@@ -1,0 +1,203 @@
+cmake_minimum_required(VERSION 4.3)
+
+# Enable experimental `import std;` support. This MUST be set before project()
+# enables the CXX language. The value is a per-release gate UUID — this one is
+# for CMake 4.3.x; bump it if a future CMake changes the gate (grep the cmake
+# binary for CxxImportStd). See the modules section below for details.
+set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+
+# ------------------------------------------------------------------------------
+# Project
+# ------------------------------------------------------------------------------
+project(
+  centurion
+  VERSION 0.1.0
+  DESCRIPTION "Workflow agent runner daemon and CLI"
+  LANGUAGES CXX)
+
+# ------------------------------------------------------------------------------
+# Guard against in-source builds
+# ------------------------------------------------------------------------------
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+  message(
+    FATAL_ERROR
+      "In-source builds are not allowed. Configure with e.g.:\n"
+      "  cmake -S . -B build")
+endif()
+
+# ------------------------------------------------------------------------------
+# Language standard: C++23 and beyond, no compiler extensions
+# ------------------------------------------------------------------------------
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# ------------------------------------------------------------------------------
+# C++ modules — this is a modules-first codebase (see CLAUDE.md).
+#
+# Module dependency scanning requires the Ninja generator (the presets pin it).
+# `import std;` is still experimental in CMake and gated behind a per-release
+# UUID, set above project() in CMAKE_EXPERIMENTAL_CXX_IMPORT_STD.
+#
+# `import std;` is opted in per-target via the CXX_MODULE_STD property (see
+# src/*/CMakeLists.txt) — NOT globally. Forcing it on third-party library
+# targets (spdlog/simdjson) only makes them drag in the std module and breaks
+# their configure, so it's scoped to our own executables.
+# ------------------------------------------------------------------------------
+
+# ------------------------------------------------------------------------------
+# Defaults that only apply when centurion is the top-level project
+# ------------------------------------------------------------------------------
+if(PROJECT_IS_TOP_LEVEL)
+  # Always emit compile_commands.json for clang-tidy / editors / LSP.
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+  # Put all build artifacts in predictable locations.
+  set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+  set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+  set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")
+
+  # Default to a Release build if the user didn't pick one (single-config gens).
+  get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(NOT _is_multi_config AND NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE
+        "RelWithDebInfo"
+        CACHE STRING "Build type" FORCE)
+    set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release
+                                                 RelWithDebInfo MinSizeRel)
+  endif()
+
+  # Prefer position-independent code and hidden visibility by default.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+  set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+endif()
+
+# ------------------------------------------------------------------------------
+# Standard install directory layout (bin/, lib/, etc.)
+# ------------------------------------------------------------------------------
+include(GNUInstallDirs)
+
+# ------------------------------------------------------------------------------
+# Options
+# ------------------------------------------------------------------------------
+option(CENTURION_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(CENTURION_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds" OFF)
+option(CENTURION_BUILD_CLI "Build the centurion CLI" ON)
+option(CENTURION_BUILD_DAEMON "Build the centurion daemon" ON)
+
+# ------------------------------------------------------------------------------
+# Shared compile settings, consumed by every target via target_link_libraries.
+# These are INTERFACE libraries: they carry flags, not code.
+# ------------------------------------------------------------------------------
+
+# centurion::options — language level + project-wide build settings.
+add_library(centurion_options INTERFACE)
+add_library(centurion::options ALIAS centurion_options)
+target_compile_features(centurion_options INTERFACE cxx_std_23)
+
+# centurion::warnings — a strict, portable warning set.
+add_library(centurion_warnings INTERFACE)
+add_library(centurion::warnings ALIAS centurion_warnings)
+
+set(_clang_gcc_warnings
+    -Wall
+    -Wextra
+    -Wpedantic
+    -Wshadow
+    -Wnon-virtual-dtor
+    -Wold-style-cast
+    -Wcast-align
+    -Wunused
+    -Woverloaded-virtual
+    -Wconversion
+    -Wsign-conversion
+    -Wnull-dereference
+    -Wdouble-promotion
+    -Wformat=2
+    -Wimplicit-fallthrough)
+
+set(_msvc_warnings /W4 /permissive-)
+
+target_compile_options(
+  centurion_warnings
+  INTERFACE
+    $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:${_clang_gcc_warnings}>
+    $<$<CXX_COMPILER_ID:MSVC>:${_msvc_warnings}>)
+
+if(CENTURION_WARNINGS_AS_ERRORS)
+  target_compile_options(
+    centurion_warnings
+    INTERFACE
+      $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:-Werror>
+      $<$<CXX_COMPILER_ID:MSVC>:/WX>)
+endif()
+
+# Optional sanitizers, scoped to the options target so everything inherits them.
+if(CENTURION_ENABLE_SANITIZERS)
+  set(_sanitizers
+      $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=address,undefined;-fno-omit-frame-pointer>
+  )
+  target_compile_options(centurion_options INTERFACE ${_sanitizers})
+  target_link_options(centurion_options INTERFACE ${_sanitizers})
+endif()
+
+# ------------------------------------------------------------------------------
+# Third-party dependencies (CPM)
+#
+# Vendored release archives live in vendor/ and are committed, so once a
+# dependency is fetched the build never touches the network again.
+# ------------------------------------------------------------------------------
+set(CPM_SOURCE_CACHE
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor"
+    CACHE PATH "Directory where CPM vendors third-party sources")
+
+# Bootstrap CPM.cmake on first configure if it isn't checked in yet. The
+# scripts/get_cpm.sh helper does the same thing for command-line/CI use.
+set(_cpm_file "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CPM.cmake")
+if(NOT EXISTS "${_cpm_file}")
+  message(STATUS "Downloading latest CPM.cmake -> ${_cpm_file}")
+  file(
+    DOWNLOAD
+    "https://github.com/cpm-cmake/CPM.cmake/releases/latest/download/CPM.cmake"
+    "${_cpm_file}"
+    STATUS _cpm_status
+    TLS_VERIFY ON)
+  list(GET _cpm_status 0 _cpm_status_code)
+  if(NOT _cpm_status_code EQUAL 0)
+    file(REMOVE "${_cpm_file}")
+    list(GET _cpm_status 1 _cpm_status_msg)
+    message(FATAL_ERROR "Failed to download CPM.cmake: ${_cpm_status_msg}")
+  endif()
+endif()
+
+include("${_cpm_file}")
+
+# Third-party libraries are declared in cmake/dependencies.cmake. Current set:
+#   * spdlog   1.17.0 — logging        (https://github.com/gabime/spdlog)
+#   * simdjson 4.6.4  — JSON parsing   (https://github.com/simdjson/simdjson)
+include(cmake/dependencies.cmake)
+
+# ------------------------------------------------------------------------------
+# Subdirectories
+# ------------------------------------------------------------------------------
+if(CENTURION_BUILD_DAEMON)
+  add_subdirectory(src/daemon)
+endif()
+
+if(CENTURION_BUILD_CLI)
+  add_subdirectory(src/cli)
+endif()
+
+# ------------------------------------------------------------------------------
+# Summary
+# ------------------------------------------------------------------------------
+message(STATUS "centurion ${PROJECT_VERSION} configured")
+message(STATUS "  C++ standard ......... ${CMAKE_CXX_STANDARD}")
+message(STATUS "  Build type ........... ${CMAKE_BUILD_TYPE}")
+message(STATUS "  Compiler ............. ${CMAKE_CXX_COMPILER_ID} "
+               "${CMAKE_CXX_COMPILER_VERSION}")
+message(STATUS "  Build daemon ......... ${CENTURION_BUILD_DAEMON}")
+message(STATUS "  Build CLI ............ ${CENTURION_BUILD_CLI}")
+message(STATUS "  Warnings as errors ... ${CENTURION_WARNINGS_AS_ERRORS}")
+message(STATUS "  Sanitizers ........... ${CENTURION_ENABLE_SANITIZERS}")
