@@ -2,10 +2,10 @@ export module centurion.engine;
 
 import std;
 
-export namespace centurion {
+namespace centurion {
 
 /** @brief A single agent session tracked by the engine. */
-class session {
+export class session {
   std::string _id;
 
 public:
@@ -16,13 +16,16 @@ public:
    * @brief Construct a session with the given id.
    * @param id Unique identifier for the session.
    */
-  explicit session(std::string id) : _id(std::move(id)) {}
+  explicit session(std::string id) : _id(std::move(id)) {
+  }
 
   /**
    * @brief The session's unique identifier.
    * @return A view of the id, valid for the session's lifetime.
    */
-  [[nodiscard]] auto id() const -> std::string_view { return _id; }
+  [[nodiscard]] auto id() const -> std::string_view {
+    return _id;
+  }
 };
 
 /**
@@ -30,10 +33,10 @@ public:
  *
  * A pure module, consumed by the daemon and CLI.
  */
-class engine {
+export class engine {
 public:
   /** @brief Construct an engine with no active sessions. */
   engine() = default;
 };
 
-}  // namespace centurion
+} // namespace centurion

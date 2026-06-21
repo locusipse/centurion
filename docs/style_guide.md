@@ -4,6 +4,19 @@ The conventions for all C++ in this repository. Some are enforced by tooling
 (`.clang-format`, `.clang-tidy`); others are conventions you must follow by hand
 because no tool can check them. Each rule below notes which.
 
+## Formatting
+
+Layout is owned by `.clang-format` — run it, don't hand-format:
+
+```sh
+clang-format -i <file>
+```
+
+It is the source of truth for whitespace, wrapping, include ordering, and
+brace/body layout. One consequence worth calling out: function bodies are **never
+collapsed onto one line** (`AllowShortFunctionsOnASingleLine: None`) — even a
+trivial accessor or an empty constructor body spans multiple lines.
+
 ## Language and idioms
 
 **C++23 and beyond, always.** This is a modern C++ codebase — target C++23
@@ -23,6 +36,13 @@ default — interfaces belong in module interface units. If a header is genuinel
 unavoidable (a toolchain/library gap with no module-based path), that's
 acceptable, but treat it as the exception and prefer `.hpp` for our own headers.
 Reserve `.h` for C headers and third-party libraries.
+
+**Export individual members, not whole namespaces.** Open the namespace *without*
+`export`, and mark each entity that belongs to the public API with `export`
+individually (`export class …`, `export auto …`). Do not write
+`export namespace centurion { … }` — that exports everything in the block
+indiscriminately. Per-entity `export` keeps the public surface deliberate and lets
+a module hold internal helpers alongside its public types.
 
 ## Class and struct layout
 
@@ -98,10 +118,10 @@ export module centurion.engine;
 
 import std;
 
-export namespace centurion {
+namespace centurion {
 
 /** @brief A single agent session tracked by the engine. */
-class session {
+export class session {
   std::string _id;  ///< members at the top; private -> leading underscore
 
 public:
@@ -112,13 +132,16 @@ public:
    * @brief Construct a session with the given id.
    * @param id Unique identifier for the session.
    */
-  explicit session(std::string id) : _id(std::move(id)) {}
+  explicit session(std::string id) : _id(std::move(id)) {
+  }
 
   /**
    * @brief The session's unique identifier.
    * @return A view of the id, valid for the session's lifetime.
    */
-  [[nodiscard]] auto id() const -> std::string_view { return _id; }
+  [[nodiscard]] auto id() const -> std::string_view {
+    return _id;
+  }
 };
 
 }  // namespace centurion
