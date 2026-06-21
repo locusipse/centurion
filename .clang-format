@@ -22,7 +22,6 @@ AlignOperands: Align
 AlignTrailingComments: true
 
 # Pointers and references
-PointerAlignment: Left
 SpaceAroundPointerQualifiers: Default
 
 # Spaces
