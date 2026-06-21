@@ -18,7 +18,8 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(
   centuriond
-  PRIVATE centurion::options
+  PRIVATE centurion::engine
+          centurion::options
           centurion::warnings
           spdlog::spdlog
           simdjson::simdjson)

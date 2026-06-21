@@ -9,6 +9,7 @@ module;
 export module centurion.cli;
 
 import std;
+import centurion.engine;
 
 export namespace centurion::cli {
 

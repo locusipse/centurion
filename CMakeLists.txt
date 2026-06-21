@@ -199,6 +199,10 @@ include(cmake/dependencies.cmake)
 # ------------------------------------------------------------------------------
 # Subdirectories
 # ------------------------------------------------------------------------------
+# Core engine library — consumed by the daemon and CLI below, so it's always
+# built (not gated behind an option).
+add_subdirectory(src/engine)
+
 if(CENTURION_BUILD_DAEMON)
   add_subdirectory(src/daemon)
 endif()

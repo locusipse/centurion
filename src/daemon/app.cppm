@@ -9,6 +9,7 @@ module;
 export module centurion.daemon;
 
 import std;
+import centurion.engine;
 
 export namespace centurion::daemon {
 
