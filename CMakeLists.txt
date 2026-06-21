@@ -1,5 +1,18 @@
 cmake_minimum_required(VERSION 4.3)
 
+# ------------------------------------------------------------------------------
+# Guard against in-source builds — BEFORE project() so a bare `cmake .` aborts
+# before compiler detection writes CMakeCache.txt/CMakeFiles into the source
+# root. Only rejects the degenerate case where the build tree == source tree;
+# building into build/<preset> is unaffected.
+# ------------------------------------------------------------------------------
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
+  message(
+    FATAL_ERROR
+      "In-source builds are not allowed. Configure into a build directory, e.g.:\n"
+      "  cmake --preset debug   (build tree: build/debug)")
+endif()
+
 # Enable experimental `import std;` support. This MUST be set before project()
 # enables the CXX language. The value is a per-release gate UUID — this one is
 # for CMake 4.3.x; bump it if a future CMake changes the gate (grep the cmake
@@ -16,13 +29,21 @@ project(
   LANGUAGES CXX)
 
 # ------------------------------------------------------------------------------
-# Guard against in-source builds
+# Editor / tooling integration
+#
+# Always emit compile_commands.json (for clangd, nvim, clang-tidy, etc.). The
+# database itself lives in the out-of-source build dir; at the top level we also
+# symlink it to the source root, where clangd discovers it with zero config.
+# Only the symlink lands in the tree (it's git-ignored). It's recreated on every
+# configure, so it always points at the build you last configured — keep a debug
+# build configured for editor tooling.
 # ------------------------------------------------------------------------------
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
-  message(
-    FATAL_ERROR
-      "In-source builds are not allowed. Configure with e.g.:\n"
-      "  cmake -S . -B build")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(PROJECT_IS_TOP_LEVEL)
+  file(REMOVE "${CMAKE_SOURCE_DIR}/compile_commands.json")
+  file(CREATE_LINK "${CMAKE_BINARY_DIR}/compile_commands.json"
+       "${CMAKE_SOURCE_DIR}/compile_commands.json" SYMBOLIC)
 endif()
 
 # ------------------------------------------------------------------------------
@@ -49,9 +70,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Defaults that only apply when centurion is the top-level project
 # ------------------------------------------------------------------------------
 if(PROJECT_IS_TOP_LEVEL)
-  # Always emit compile_commands.json for clang-tidy / editors / LSP.
-  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-
   # Put all build artifacts in predictable locations.
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
   set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib")

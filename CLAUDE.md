@@ -56,14 +56,43 @@ Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON).
 
 ## Build
 
+Building is two distinct steps — **configure** then **build** — and you must
+configure before you can build:
+
 ```sh
-cmake --preset debug      # or: release, asan
-cmake --build --preset debug
+cmake --preset debug          # configure: generates build/debug/ (run once)
+cmake --build --preset debug  # build: re-run this on every code change
 ```
 
-Out-of-source only (in-source builds are blocked); artifacts land in
-`build/<preset>/bin`. Presets pin Homebrew clang + libc++, use the Ninja
-generator, and require CMake 4.3.
+- **Configure** (`cmake --preset <name>`) runs the CMakeLists logic, resolves
+  deps, and generates the build system. It creates `build/<preset>/` for you.
+- **Build** (`cmake --build --preset <name>`) just drives Ninja in that already
+  generated directory; it does *not* configure, so it errors with "not a
+  directory" if you skip the configure step. Ninja auto-re-runs configure when
+  it detects a `CMakeLists.txt`/preset edit, so for plain code changes you only
+  need the build command.
+
+Presets (`cmake --list-presets`):
+
+| Preset    | Build type     | Notes                                |
+|-----------|----------------|--------------------------------------|
+| `debug`   | Debug          | warnings-as-errors                   |
+| `asan`    | Debug          | + Address / UB sanitizers            |
+| `release` | RelWithDebInfo | optimized                            |
+
+Each configures into its own `build/<preset>/` so they coexist. Binaries land
+in `build/<preset>/bin/` (`centuriond`, `centurion`). To start clean, delete the
+dir: `rm -rf build/debug` then reconfigure.
+
+In-tree builds under `build/` are expected and git-ignored; in-source builds
+(`cmake .` at the root) are rejected by a guard. A single command that chains
+configure + build (`cmake --workflow`) is not set up yet. Presets pin Homebrew
+clang + libc++, use the Ninja generator, and require CMake 4.3.
+
+**Editor / clangd:** configuring symlinks `compile_commands.json` to the repo
+root, where clangd/nvim discover it with no extra config. The link is recreated
+each configure and points at the build you last configured, so keep a `debug`
+build configured for tooling. (Both the link and the database are git-ignored.)
 
 ### Modules / `import std;` toolchain notes
 

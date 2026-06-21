@@ -44,13 +44,27 @@ build/
 Build/
 build-*/
 
-# CMake generated files
+# In-source build output dirs (CMAKE_*_OUTPUT_DIRECTORY at the repo root).
+# Anchored to root so src/ subdirs named bin/lib are unaffected.
+/bin/
+/lib/
+
+# CMake generated files (also at the repo root for in-tree `cmake .` builds)
 CMakeFiles/
 CMakeCache.txt
 cmake_install.cmake
 Makefile
 install_manifest.txt
 compile_commands.json
+CTestTestfile.cmake
+CMakeUserPresets.json
+_deps/
+
+# Ninja generated files
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
 
 # Temporary files
 *.tmp
