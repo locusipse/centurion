@@ -1,0 +1,125 @@
+# C++ Style Guide
+
+The conventions for all C++ in this repository. Some are enforced by tooling
+(`.clang-format`, `.clang-tidy`); others are conventions you must follow by hand
+because no tool can check them. Each rule below notes which.
+
+## Language and idioms
+
+**C++23 and beyond, always.** This is a modern C++ codebase — target C++23
+features freely and prefer modern idioms (ranges, `std::expected`, concepts,
+`constexpr`, RAII, value semantics, `auto`-returning trailing syntax) over legacy
+patterns. Don't reach for a C++17-or-earlier-era workaround when a current
+language feature does the job.
+
+## Modules
+
+**Modules first.** Author new code as C++ modules (`.cppm` / `export module`),
+not translation-unit-plus-header pairs. Reach for a module before reaching for a
+header.
+
+**Avoid header files.** Do not create `.h`/`.hpp` headers for our own code as the
+default — interfaces belong in module interface units. If a header is genuinely
+unavoidable (a toolchain/library gap with no module-based path), that's
+acceptable, but treat it as the exception and prefer `.hpp` for our own headers.
+Reserve `.h` for C headers and third-party libraries.
+
+## Class and struct layout
+
+**Member variables at the top.** Declare member variables at the **top** of a
+`class`/`struct`, before constructors and methods. Do not move them below the
+methods.
+
+*Convention only* — neither clang-format nor clang-tidy can enforce member
+ordering, so respect it by hand.
+
+## Naming
+
+**Member variables use underscores to encode visibility:**
+
+- **Private** (and protected) members take a **leading** underscore: `_id`.
+- **Public** members take a **trailing** underscore: `id_`.
+
+*Enforced* by `.clang-tidy`'s `readability-identifier-naming`:
+`PrivateMemberPrefix` / `ProtectedMemberPrefix` = `_` and `PublicMemberSuffix` =
+`_`. Identifiers are otherwise `lower_case` (classes, structs, functions,
+methods, namespaces, enums, variables, parameters).
+
+## Comments and documentation
+
+Public API carries Doxygen comments, and they are written and updated **with the
+code, in the same change** — never deferred to "later." A missing or stale doc
+comment is a defect, exactly like a failing test. When you generate or modify a
+declaration, write or update its comment in the same edit.
+
+**What must be documented.** Every exported entity in a module interface unit
+(`*.cppm`): public types, their member functions, free functions, template
+parameters, enums. Non-exported implementation details use plain `//` comments
+where they aid understanding — explain *why*, not *what* — and are not part of
+the public-doc requirement.
+
+**Style.** Doxygen block comment `/** ... */` on the declaration; trailing
+`/**< ... */` to document a member inline. clang-format preserves and reflows
+both. Only these tags are recognized (they're the configured doc pragmas):
+
+> `@file` `@brief` `@param` `@return` `@tparam` `@note` `@see` `@throws`
+> `@pre` `@post`
+
+**Minimum per entity:**
+
+- `@brief` — one line, always.
+- `@param <name>` — one for **every** parameter.
+- `@return` — whenever the function returns a value.
+- `@tparam <name>` — one for every template parameter.
+- `@throws` / `@pre` / `@post` / `@note` / `@see` — when they convey something the
+  signature doesn't.
+
+**Keep it in sync.** Change a signature or behavior → update the `@brief`,
+`@param`, `@return`, etc. in the same edit. Never leave a comment describing what
+the code no longer does.
+
+**Linting.** `Doxyfile.lint` checks the module interfaces:
+
+```sh
+doxygen Doxyfile.lint   # requires doxygen (brew install doxygen)
+```
+
+It warns on undocumented entities, undocumented parameters, and
+incomplete/erroneous docs (`WARN_IF_UNDOCUMENTED`, `WARN_NO_PARAMDOC`,
+`WARN_IF_INCOMPLETE_DOC`, `WARN_IF_DOC_ERROR`). Treat every warning as a defect to
+fix, even though the lint is non-fatal (`WARN_AS_ERROR = NO`).
+
+## Example
+
+Putting layout, naming, and documentation together:
+
+```cpp
+export module centurion.engine;
+
+import std;
+
+export namespace centurion {
+
+/** @brief A single agent session tracked by the engine. */
+class session {
+  std::string _id;  ///< members at the top; private -> leading underscore
+
+public:
+  /** @brief Construct an empty session. */
+  session() = default;
+
+  /**
+   * @brief Construct a session with the given id.
+   * @param id Unique identifier for the session.
+   */
+  explicit session(std::string id) : _id(std::move(id)) {}
+
+  /**
+   * @brief The session's unique identifier.
+   * @return A view of the id, valid for the session's lifetime.
+   */
+  [[nodiscard]] auto id() const -> std::string_view { return _id; }
+};
+
+}  // namespace centurion
+```

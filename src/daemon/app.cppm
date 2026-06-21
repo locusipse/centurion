@@ -13,7 +13,12 @@ import centurion.engine;
 
 export namespace centurion::daemon {
 
-// Daemon entry point. Returns a process exit code.
+/**
+ * @brief Daemon entry point.
+ * @param argc Argument count, as received by `main`.
+ * @param argv Argument vector, as received by `main`.
+ * @return Process exit code.
+ */
 auto run(int argc, char** argv) -> int {
   const std::span args(argv, static_cast<std::size_t>(argc));
   spdlog::info("centuriond starting ({} arg(s); spdlog {}.{}.{}, simdjson {})", args.size(), SPDLOG_VER_MAJOR,

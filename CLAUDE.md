@@ -6,28 +6,11 @@ Workflow agent runner — the daemon (`centuriond`) plus a terminal CLI
 
 ## C++ conventions
 
-- **C++23 and beyond, always.** This is a modern C++ codebase — target C++23
-  features freely and prefer modern idioms (ranges, `std::expected`, concepts,
-  `constexpr`, RAII, value semantics, `auto`-returning trailing syntax) over
-  legacy patterns. No C++17-or-earlier-era workarounds when a current language
-  feature does the job.
-- **Modules first.** Author new code as C++ modules (`.cppm` / `export module`),
-  not translation-unit-plus-header pairs. Reach for a module before reaching for
-  a header.
-- **Avoid header files.** Do not create `.h`/`.hpp` headers for our own code as
-  the default — interfaces belong in module interface units. If a header is
-  genuinely unavoidable (a toolchain/library gap with no module-based path),
-  that's acceptable, but treat it as the exception and prefer `.hpp` for our own
-  headers. Reserve `.h` for C headers and third-party libraries.
-- **Member layout — variables at the top.** Declare member variables at the
-  **top** of a `class`/`struct`, before constructors and methods. Do not move
-  them below the methods. This is a convention only — neither clang-format nor
-  clang-tidy can enforce member ordering — so respect it by hand.
-- **Member naming — underscores.** Private (and protected) member variables take
-  a **leading** underscore (`_id`); public member variables take a **trailing**
-  underscore (`id_`). This *is* enforced: `.clang-tidy`'s
-  `readability-identifier-naming` sets `PrivateMemberPrefix`/
-  `ProtectedMemberPrefix` to `_` and `PublicMemberSuffix` to `_`.
+All C++ style rules live in **[docs/style_guide.md](docs/style_guide.md)** —
+language level (C++23+), modules-first / no headers, class member layout, the
+underscore member-naming rules, and the Doxygen comment/documentation policy
+(public API documented, comments updated with the code at generation time).
+Follow it for all C++ in this repo.
 
 ## Third-party dependency convention
 
