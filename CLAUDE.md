@@ -19,6 +19,15 @@ Workflow agent runner — the daemon (`centuriond`) plus a terminal CLI
   genuinely unavoidable (a toolchain/library gap with no module-based path),
   that's acceptable, but treat it as the exception and prefer `.hpp` for our own
   headers. Reserve `.h` for C headers and third-party libraries.
+- **Member layout — variables at the top.** Declare member variables at the
+  **top** of a `class`/`struct`, before constructors and methods. Do not move
+  them below the methods. This is a convention only — neither clang-format nor
+  clang-tidy can enforce member ordering — so respect it by hand.
+- **Member naming — underscores.** Private (and protected) member variables take
+  a **leading** underscore (`_id`); public member variables take a **trailing**
+  underscore (`id_`). This *is* enforced: `.clang-tidy`'s
+  `readability-identifier-naming` sets `PrivateMemberPrefix`/
+  `ProtectedMemberPrefix` to `_` and `PublicMemberSuffix` to `_`.
 
 ## Third-party dependency convention
 
