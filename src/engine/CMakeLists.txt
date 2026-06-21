@@ -8,7 +8,7 @@
 add_library(centurion_engine STATIC)
 add_library(centurion::engine ALIAS centurion_engine)
 
-target_sources(centurion_engine PUBLIC FILE_SET CXX_MODULES FILES engine.cppm)
+target_sources(centurion_engine PUBLIC FILE_SET CXX_MODULES FILES engine.cppm error.cppm)
 
 # The engine uses `import std;` (experimental gate set in the top-level
 # CMakeLists.txt); opt in per target, as the executables do.
