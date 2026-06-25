@@ -10,6 +10,10 @@ add_library(centurion::engine ALIAS centurion_engine)
 
 target_sources(centurion_engine PUBLIC FILE_SET CXX_MODULES FILES engine.cppm error.cppm)
 
+# Module *implementation* units are ordinary sources, not part of the
+# CXX_MODULES file set (that's only for interface units / partitions).
+target_sources(centurion_engine PRIVATE engine.cpp)
+
 # The engine uses `import std;` (experimental gate set in the top-level
 # CMakeLists.txt); opt in per target, as the executables do.
 set_target_properties(centurion_engine PROPERTIES CXX_MODULE_STD ON)

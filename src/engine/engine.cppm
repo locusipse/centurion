@@ -1,5 +1,7 @@
 export module centurion.engine;
 
+import centurion.error;
+
 import std;
 
 namespace centurion {
@@ -37,6 +39,9 @@ export class engine {
 public:
   /** @brief Construct an engine with no active sessions. */
   engine() = default;
+
+  auto initialize() -> std::expected<void, error>;
+  auto shutdown() -> std::expected<void, error>;
 };
 
 } // namespace centurion
