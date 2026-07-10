@@ -1,0 +1,443 @@
+# Centurion Implementation Roadmap
+
+## Status
+
+Draft execution sequence for the product described in
+[product-spec.md](product-spec.md), [tech-spec.md](tech-spec.md), and
+[data-model.md](data-model.md). Milestones are ordered to prove the durability
+model before adding expensive model-driven behavior.
+
+## Delivery principles
+
+- Build vertical slices with executable recovery tests.
+- Prove deterministic replay before building the full agent harness.
+- Use fake activities and a fake model server before relying on providers.
+- Every public C++ API is documented when introduced.
+- All C++ follows the modules-first conventions in
+  [style_guide.md](style_guide.md).
+- All third-party libraries follow the repository's CPM release-archive,
+  checksum, vendoring, and version-documentation convention.
+- Do not declare a milestone complete based only on happy-path demos.
+- Keep migrations, event shapes, workflow fixtures, and recovery tests under
+  version control from their first introduction.
+
+## Phase 0 — Architecture contracts
+
+### Objective
+
+Resolve the decisions that would otherwise cause persistence or API rework.
+
+### Deliverables
+
+- Accept or amend the four planning documents.
+- Record ADRs for:
+  - deterministic replay rather than Lua-stack serialization;
+  - SQLite as the authoritative local state store;
+  - activities as the sole side-effect boundary;
+  - frozen workflow source and skill snapshots;
+  - CLIProxyAPI versus Centurion retry/failover responsibilities;
+  - Protobuf as the canonical service contract, gRPC as the initial socket
+    transport, and a shared in-process adapter;
+  - Lua release and compatibility policy;
+  - UUID and timestamp representation.
+- Define initial workflow, run, activity, and event state machines.
+- Define the frozen initial Lua host-function allowlist.
+- Define the first configuration-file shape and lookup order.
+- Select and pin SQLite and Lua release archives.
+- Select compatible Protobuf and gRPC release archives and decide the hermetic
+  code-generation policy.
+- Define the `centurion.v1` package and field/enum compatibility rules.
+
+### Exit gate
+
+- State transitions and transaction boundaries are reviewable without referring
+  to model behavior.
+- No open decision changes the identity or uniqueness of workflow commands.
+- Dependency additions satisfy the vendoring convention.
+
+## Phase 1 — SQLite store and event history
+
+### Objective
+
+Create the durable substrate before adding scheduling or Lua.
+
+### Deliverables
+
+- `centurion.store` module and connection lifecycle.
+- WAL, foreign-key, busy-timeout, and durability configuration.
+- Checked sequential migration runner with migration checksums.
+- Initial migrations for workflow definitions, runs, events, activities, and
+  activity attempts.
+- Typed repository operations for runs and append-only events.
+- Atomic per-run event sequencing.
+- Database integrity, backup, and diagnostic commands.
+- Read-only query models suitable for the CLI.
+- Initial Protobuf run/event entity messages and an in-process application
+  service adapter over the typed store APIs.
+
+### Verification
+
+- Migration application and idempotency.
+- Sequence gap, missing migration, and checksum mismatch refusal.
+- Concurrent readers with the controlled writer.
+- Transaction rollback leaves no half-created run or event.
+- Reopen the database and reconstruct run state without process memory.
+
+### Exit gate
+
+A test can create, transition, close, reopen, and audit a workflow run entirely
+through typed store APIs.
+
+## Phase 2 — Durable activity scheduler and auto-resume
+
+### Objective
+
+Implement the generic execution and recovery machinery with fake activities.
+
+### Deliverables
+
+- Activity registry and typed input/result validation.
+- Pending-work selection with conditional atomic claims.
+- Worker leases, heartbeats, timeouts, cancellation, and retry timers.
+- Bounded concurrency and graceful daemon shutdown.
+- Startup scan of non-terminal runs and activities.
+- Automatic resume policy and manual pause/resume controls.
+- Reconciliation of expired leases and abandoned attempts.
+- Durable client-visible progress events.
+- gRPC server adapters for Unix-domain-socket and optional TLS/TCP listeners.
+- Authentication principal and authorization context shared by embedded, local,
+  and remote calls.
+- Idempotent mutating request ledger and ordered `WatchRun` replay from an event
+  sequence.
+- A deterministic fake activity capable of delay, success, transient failure,
+  permanent failure, and simulated crash.
+
+### Verification
+
+- Crash before and after activity claim.
+- Crash after an activity result is stored but before supervisor wake-up.
+- Lease expiration and exactly one accepted terminal result.
+- Retry timer restoration after restart.
+- `waiting_user` and manually paused runs do not auto-resume.
+- Cancellation wins against a late worker result according to documented policy.
+- Embedded, in-process gRPC, Unix-socket, and TLS test clients observe identical
+  service semantics.
+- A remote event stream reconnects from its cursor without an event gap.
+
+### Exit gate
+
+A multi-step fake workflow survives process termination at every persistence
+boundary without losing progress or duplicating a completed fake effect.
+
+## Phase 3 — Sandboxed Lua and deterministic replay
+
+### Objective
+
+Make Lua the workflow language while keeping all effects durable.
+
+### Deliverables
+
+- Vendored Lua dependency and C++23 module wrapper.
+- Per-evaluation Lua state with memory and instruction/time ceilings.
+- Restricted standard libraries and denied dynamic-loading surfaces.
+- Frozen, tested host-function registry.
+- Frozen workflow-definition storage with source hash and compatibility version.
+- Canonical JSON bridge with deterministic object ordering.
+- Explicit stable command-key contract.
+- Replay interpreter that returns recorded results and emits at most one new
+  command per evaluation.
+- Nondeterminism diagnostics for key, type, order, or input mismatch.
+- Initial `workflow`, `timer`, `context`, and fake-activity Lua APIs.
+- Workflow validation and graph/command preview command.
+
+### Verification
+
+- Denied `os`, `io`, process, environment, network, filesystem, random, time,
+  package, debug, and dynamic-load access.
+- Memory exhaustion and runaway-loop termination.
+- Replay after the source file on disk changes uses frozen stored source.
+- Recorded commands do not dispatch again.
+- Changed command ID, input, order, and type produce nondeterminism without a
+  new effect.
+- Child-run command identities remain stable across replay.
+
+### Exit gate
+
+A checked-in Lua workflow runs, sleeps durably, calls fake activities, branches
+on recorded results, survives restarts, and completes through replay.
+
+## Phase 4 — CLIProxyAPI model client and routing
+
+### Objective
+
+Add model connectivity and deterministic role-profile routing independently of
+the full agent/tool loop.
+
+### Deliverables
+
+- OpenAI-compatible CLIProxyAPI client using the Centurion development endpoint.
+- Streaming response normalization.
+- Model discovery from `/v1/models`.
+- Project-owned model capability registry and endpoint adapters.
+- Role and model-profile configuration.
+- Deterministic candidate filtering and ordering.
+- Model health, cooldown, and circuit-breaker state.
+- Failure classifier for rate limits, quota, transport, `5xx`, invalid response,
+  context limits, and safety refusal.
+- Durable model attempts, usage, and routing rationale.
+- Short-wait retry and cross-model failover policies.
+- A fake CLIProxyAPI server covering every classified outcome.
+
+### Verification
+
+- An orchestration profile can prefer an Opus-class model while a coding
+  profile prefers a GPT implementation model.
+- A short `Retry-After` creates a durable timer.
+- A long rate limit selects the configured compatible fallback.
+- Safety refusal does not trigger provider-shopping.
+- Candidate ordering and concrete selection reproduce from stored inputs.
+- Retry ceilings prevent CLIProxyAPI and Centurion from creating a retry storm.
+
+### Exit gate
+
+A durable model activity records its preferred attempt, fails over under a
+simulated quota condition, and completes through a fallback with a complete
+routing audit.
+
+## Phase 5 — Agent sessions, prompts, context, skills, and tools
+
+### Objective
+
+Turn model calls into bounded, resumable logical agent assignments.
+
+### Deliverables
+
+- Agent-role registry and response-schema validation.
+- Logical agent sessions with multiple model attempts.
+- Prompt compiler with explicit authority ordering.
+- Repository-instruction discovery and snapshotting.
+- Metadata-only skill catalog and trigger resolution.
+- Complete selected-skill loading plus routed reference loading.
+- Skill snapshot and resume policy.
+- Typed context records, selection, token estimation, and capsule compilation.
+- Provider-neutral agent checkpoints.
+- Tool registry, schemas, authorization, and idempotency keys.
+- Recorded model/tool loop with no repeated completed tool effect.
+- Workspace records and scoped read/write modes.
+- Redaction before persistence.
+
+### Verification
+
+- Prompt snapshot identifies every instruction, skill, context item, tool, and
+  response schema supplied to the model.
+- A resumed session uses frozen skills by default.
+- Failover receives a portable checkpoint without provider-private reasoning.
+- A completed tool call is reused after a simulated stream disconnect.
+- A reviewer profile cannot obtain write tools under the default policy.
+- Context compaction retains decisions, risks, artifacts, outstanding work, and
+  provenance while excluding redundant raw output.
+
+### Exit gate
+
+A planner or coder agent can use tools, checkpoint, fail over between compatible
+models, resume after restart, and return a schema-valid terminal result.
+
+## Phase 6 — Reference coder/reviewer workflow
+
+### Objective
+
+Deliver the first valuable deterministic orchestration pipeline.
+
+### Deliverables
+
+- Versioned built-in Lua workflows for:
+  - dispatch planning;
+  - one coding cycle;
+  - deterministic repository gates;
+  - optional test-coder expansion;
+  - independent review;
+  - reviewer-verdict routing;
+  - durable user escalation;
+  - final closeout.
+- Closed reviewer-verdict schema.
+- Hard review iteration cap.
+- Role capability separation.
+- Workspace base/head/diff capture.
+- Structured context handoff between coder, test-coder, and reviewer.
+- Optional Planar adapter for task brief, claim, heartbeat, completion, block,
+  and context-record operations.
+
+### Verification
+
+- Approve on the first pass.
+- Multiple request-changes cycles followed by approval.
+- Request-changes at the cap cannot loop again.
+- Open question pauses durably and resumes after a client response.
+- Abort preserves worktree, logs, model attempts, and findings.
+- Daemon restart during coder, tool, gate, reviewer, retry, and interaction.
+- The reviewer sees requirements, diff, gates, decisions, and scope—not the
+  coder's full transcript.
+
+### Exit gate
+
+Centurion can deterministically run one real coding task through implementation,
+gates, independent review, bounded corrections, and completion.
+
+## Phase 7 — Child workflows, worktrees, and parallel fan-out
+
+### Objective
+
+Support long plans with isolated concurrent work and deterministic fan-in.
+
+### Deliverables
+
+- Named child workflows with stable parent/child command identity.
+- Bounded `parallel_children` API.
+- Dependency-respecting wave planning and validation.
+- Exclusive workspace/worktree ownership and leases.
+- Per-lane coder/reviewer workflow execution.
+- Heartbeats across long model and gate activities.
+- Deterministic merge order, conflict detection, and escalation.
+- Fan-in context capsule and final reviewer cadence options.
+- Orphaned-worktree reconciliation and safe cleanup.
+
+### Verification
+
+- Two or more independent lanes run concurrently without shared-worktree edits.
+- Serialized tasks never enter a parallel wave.
+- Restart with partially completed waves resumes only unfinished lanes.
+- Merge conflict pauses with durable evidence and no destructive auto-resolution.
+- Parallelism, model calls, and tokens cannot exceed root budgets.
+
+### Exit gate
+
+A multi-wave plan runs across isolated worktrees, resumes after interruption,
+and fans in deterministically with full lineage.
+
+## Phase 8 — Dynamic workflow authoring
+
+### Objective
+
+Allow models to propose useful workflows without granting uncontrolled execution.
+
+### Deliverables
+
+- Workflow-author agent role and source response schema.
+- Static validation of API names, capabilities, explicit command IDs, and
+  declared budgets.
+- Best-effort detection plus runtime enforcement of bounded loops and fan-out.
+- Dry-run graph and maximum-resource preview.
+- Operator-approval policy for generated definitions.
+- Immutable generated definition versions and provenance.
+- Optional explicit child-workflow adoption point.
+- Compatibility checks for adopting a generated child during a run.
+- Workflow validation diagnostics designed for model repair.
+
+### Verification
+
+- Reject general exec, raw network/filesystem access, undeclared capabilities,
+  missing stable IDs, and budget escalation.
+- Reject or safely stop an unbounded generated workflow.
+- Identical accepted source produces an identical source hash and graph.
+- A workflow cannot rewrite its own active definition.
+- Adoption records author session, validation result, approval, source, hash,
+  capabilities, and budget.
+
+### Exit gate
+
+An operator can ask an agent for a workflow, inspect its graph and resource
+envelope, approve it, run it, and later audit the exact accepted source.
+
+## Phase 9 — Operational UX and hardening
+
+### Objective
+
+Make long-running operation understandable, maintainable, and safe.
+
+### Deliverables
+
+- Stable versioned Protobuf API with compatibility and breaking-change checks.
+- CLI run tree, session tree, logs, follow, model-routing explanation, budget,
+  interactions, pause/resume/cancel, and recovery views.
+- Client disconnect and reattach from an event cursor.
+- FTS-backed search over redacted logs, messages, and context.
+- Retention, archive/export, pruning, WAL checkpoint, vacuum, backup, restore,
+  and integrity-check commands.
+- Metrics for run outcomes, activity latency, model health, failover, tool calls,
+  tokens, and budget exhaustion.
+- Database, Unix-socket, TLS, authentication, and RPC authorization hardening.
+- Load, soak, corruption, and forced-crash test suites.
+- Upgrade compatibility fixtures for migrations, events, workflow definitions,
+  and non-terminal runs.
+
+### Verification
+
+- Multi-day soak with injected provider and daemon failures.
+- Database remains queryable while workflows and log followers are active.
+- Backup and restore preserve resumability and audit relationships.
+- Retention cannot delete data required by a live run or capsule provenance.
+- Upgrade an older database containing non-terminal runs and resume compatible
+  workflows.
+
+### Exit gate
+
+Centurion can be operated as a dependable local daemon rather than a development
+demo.
+
+## Cross-cutting workstreams
+
+### Documentation
+
+- Keep product, technical, data-model, roadmap, ADRs, CLI reference, Lua API
+  reference, configuration reference, and operator recovery guide synchronized.
+- Include runnable workflow examples and failure/recovery walkthroughs.
+
+### Security
+
+- Threat-model generated Lua, prompt injection, tool authorization, path
+  confinement, persisted secrets, malicious repository content, and model
+  safety-refusal handling.
+- Test the exact Lua host allowlist and role/tool capability matrix.
+
+### Compatibility
+
+- Version database migrations, workflow history payloads, Lua host APIs, prompt
+  schemas, tool schemas, and model adapters independently.
+- Keep replay fixtures from every released workflow compatibility version.
+
+### Performance
+
+- Measure replay time, prompt compilation, log write amplification, WAL growth,
+  context selection, FTS indexing, and large run-tree queries.
+- Add snapshots or projections only when measurement shows replay/query cost,
+  while preserving append-only history as the authority.
+
+## MVP boundary
+
+The first useful MVP ends after Phase 6 and includes:
+
+- SQLite durability and audit history;
+- one versioned Protobuf contract across embedded, Unix-socket, and authenticated
+  remote gRPC clients;
+- auto-resume after daemon interruption;
+- deterministic Lua replay;
+- CLIProxyAPI connectivity;
+- role-specific model profiles and failover;
+- prompt, skill, context, session, message, tool, usage, and log persistence;
+- one sequential coder/gate/reviewer workflow with a hard iteration cap;
+- durable user questions and CLI observation.
+
+Parallel fan-out, LLM-authored workflows, rich search, and archival are valuable
+but should not delay proving the sequential durable loop.
+
+## Open sequencing decisions
+
+- Whether the Planar adapter belongs in the Phase 6 MVP or immediately after it.
+- Whether mutual TLS, short-lived bearer credentials, or both ship in the first
+  remote-access release.
+- Whether context capsule compilation initially uses deterministic templates or
+  a dedicated inexpensive model profile.
+- Whether workflow graph preview begins as traced dry evaluation or a restricted
+  static parser/IR.
+- Whether dynamic in-run child-workflow adoption ships with Phase 8 or remains a
+  later hardening item.

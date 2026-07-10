@@ -1,0 +1,742 @@
+# Centurion Data Model
+
+## Status
+
+Draft logical schema for Centurion's SQLite database. Names and columns may
+change during implementation, but the entity boundaries, provenance, and
+transaction invariants are architectural requirements.
+
+## Scope
+
+SQLite stores all orchestration state and audit data:
+
+- frozen workflow definitions and runs;
+- append-only workflow history;
+- activities, attempts, leases, retries, and timers;
+- logical agent sessions and concrete model attempts;
+- prompt snapshots, messages, and model usage;
+- tool calls and authorization decisions;
+- skill snapshots, context records, and capsules;
+- artifacts and Git/workspace references;
+- user questions and approvals;
+- structured operational logs and client event cursors;
+- idempotent Protobuf RPC requests and authenticated principal audit records;
+- budget reservations and consumption.
+
+Repository files, Git object databases, worktrees, and CLIProxyAPI credential
+files remain outside SQLite. The database stores their paths, identifiers,
+hashes, and lifecycle observations.
+
+## Database requirements
+
+On every connection:
+
+```sql
+pragma foreign_keys = on;
+pragma busy_timeout = 5000;
+```
+
+At initialization:
+
+```sql
+pragma journal_mode = wal;
+```
+
+The durability setting should be configurable, with `synchronous = normal` as a
+reasonable local-development default and `full` available for operators who
+prefer stronger fsync behavior.
+
+Additional rules:
+
+- Use checked, sequential migrations with stored checksums.
+- Use UTC timestamps in a single documented representation.
+- Prefer sortable UUIDv7 identifiers represented consistently as text or
+  16-byte blobs; do not mix representations.
+- Validate JSON before insertion and use `check(json_valid(...))` where useful.
+- Keep write transactions short and never span model, tool, Git, process, or
+  network execution.
+- Models, Lua, tools, and clients never receive a raw database handle.
+- Delete durable history only through an explicit retention/archive operation.
+
+## Entity graph
+
+```mermaid
+erDiagram
+    WORKFLOW_DEFINITIONS ||--o{ WORKFLOW_RUNS : instantiates
+    WORKFLOW_RUNS ||--o{ WORKFLOW_RUNS : parent_of
+    WORKFLOW_RUNS ||--o{ WORKFLOW_EVENTS : records
+    WORKFLOW_RUNS ||--o{ ACTIVITIES : schedules
+    WORKFLOW_RUNS ||--o{ CONTEXT_RECORDS : retains
+    WORKFLOW_RUNS ||--o{ ARTIFACTS : references
+    WORKFLOW_RUNS ||--o{ INTERACTIONS : waits_for
+    WORKFLOW_RUNS ||--o{ LOG_ENTRIES : emits
+
+    ACTIVITIES ||--o{ ACTIVITY_ATTEMPTS : attempts
+    ACTIVITIES ||--o| AGENT_SESSIONS : may_execute_as
+    ACTIVITIES ||--o| DURABLE_TIMERS : may_wait_as
+
+    AGENT_SESSIONS ||--o{ MODEL_ATTEMPTS : routes_through
+    AGENT_SESSIONS ||--o{ PROMPT_SNAPSHOTS : compiles
+    AGENT_SESSIONS ||--o{ MESSAGES : contains
+    AGENT_SESSIONS ||--o{ TOOL_CALLS : invokes
+    AGENT_SESSIONS ||--o{ SKILL_SNAPSHOTS : loads
+
+    MODEL_ATTEMPTS ||--o{ MESSAGES : produces
+    MODEL_ATTEMPTS ||--o{ MODEL_USAGE : consumes
+    TOOL_CALLS ||--o{ TOOL_CALL_ATTEMPTS : retries
+
+    CONTEXT_RECORDS ||--o{ CONTEXT_RECORD_SOURCES : capsule
+    CONTEXT_RECORDS ||--o{ CONTEXT_RECORD_SOURCES : source
+    ARTIFACTS ||--o{ CONTEXT_RECORD_ARTIFACTS : cited_by
+    CONTEXT_RECORDS ||--o{ CONTEXT_RECORD_ARTIFACTS : cites
+
+    RPC_REQUESTS ||--o{ RPC_AUDIT_ENTRIES : audited_by
+```
+
+## Schema domains
+
+### Migrations
+
+#### `schema_migrations`
+
+| Column | Meaning |
+|---|---|
+| `version` | Monotonic migration number; primary key |
+| `name` | Stable migration name |
+| `checksum` | SHA-256 of the applied migration |
+| `applied_at` | UTC application time |
+
+Startup fails on an applied checksum mismatch, missing applied migration, or
+sequence gap.
+
+### Workflow definitions
+
+#### `workflow_definitions`
+
+| Column | Meaning |
+|---|---|
+| `id` | Definition-version identifier |
+| `name` | Human-readable workflow name |
+| `version` | Monotonic version within `name` |
+| `source` | Exact Lua source used for replay |
+| `source_sha256` | Hash of `source` |
+| `lua_version` | Lua compatibility version |
+| `engine_version` | Centurion replay compatibility version |
+| `capabilities_json` | Declared host capabilities |
+| `default_policy_json` | Definition-owned defaults below operator ceilings |
+| `origin` | `builtin`, `file`, `generated`, or `imported` |
+| `created_by_session_id` | Optional authoring agent session |
+| `created_at` | Creation time |
+
+Constraints:
+
+- Unique `(name, version)`.
+- `source_sha256` must match the stored source before execution.
+- A run references a definition version, never merely a mutable name.
+
+### Workflow runs
+
+#### `workflow_runs`
+
+| Column | Meaning |
+|---|---|
+| `id` | Run identifier |
+| `definition_id` | Frozen workflow definition |
+| `parent_run_id` | Parent child-workflow run, if any |
+| `root_run_id` | Root run for efficient tree queries |
+| `parent_command_key` | Command in the parent that created this child |
+| `status` | Durable run state |
+| `input_json` | Validated workflow input |
+| `result_json` | Terminal result, when completed |
+| `error_json` | Classified terminal or suspension error |
+| `policy_snapshot_json` | Immutable effective policy for this run |
+| `budget_snapshot_json` | Immutable ceilings and routing budgets |
+| `auto_resume` | Whether eligible startup recovery is automatic |
+| `replay_count` | Number of replay evaluations |
+| `resume_count` | Number of interruption recoveries |
+| `last_event_sequence` | Cached committed event sequence |
+| `started_at` | Start time |
+| `suspended_at` | Most recent suspension time |
+| `completed_at` | Terminal time |
+| `created_at`, `updated_at` | Audit timestamps |
+
+Allowed status values:
+
+```text
+pending
+runnable
+running
+waiting_activity
+waiting_retry
+waiting_user
+paused
+suspended
+completed
+failed
+cancelled
+nondeterministic
+```
+
+Terminal states are `completed`, `failed`, `cancelled`, and
+`nondeterministic`. A terminal run cannot transition to another state.
+
+Recommended indexes:
+
+- `(status, updated_at)` for supervisor recovery;
+- `(root_run_id, created_at)` for trees;
+- `(parent_run_id, created_at)` for direct children.
+
+### Workflow event history
+
+#### `workflow_events`
+
+| Column | Meaning |
+|---|---|
+| `id` | Event identifier |
+| `run_id` | Owning workflow run |
+| `sequence` | Strictly increasing sequence within the run |
+| `event_type` | Stable event discriminator |
+| `command_key` | Related deterministic command, if any |
+| `activity_id` | Related activity, if any |
+| `causation_event_id` | Event directly causing this event |
+| `correlation_id` | Cross-run/session correlation identifier |
+| `payload_json` | Versioned event payload |
+| `created_at` | Commit time |
+
+Constraints:
+
+- Unique `(run_id, sequence)`.
+- Event rows are append-only.
+- An event payload includes a schema version when its shape can evolve.
+- `workflow_runs.last_event_sequence` advances in the same transaction as the
+  inserted event.
+
+Representative event types:
+
+```text
+workflow.started                 workflow.completed
+workflow.failed                  workflow.cancelled
+workflow.paused                  workflow.resumed
+workflow.nondeterministic
+activity.scheduled               activity.claimed
+activity.heartbeat               activity.completed
+activity.failed                  activity.retry_scheduled
+agent.session_started            agent.session_checkpointed
+model.attempt_started            model.rate_limited
+model.failover_selected          model.attempt_completed
+tool.requested                   tool.completed
+context.recorded                 context.capsule_compiled
+interaction.requested            interaction.answered
+budget.reserved                  budget.consumed
+```
+
+### Activities
+
+#### `activities`
+
+| Column | Meaning |
+|---|---|
+| `id` | Activity identifier |
+| `run_id` | Scheduling workflow run |
+| `command_key` | Stable replay identity |
+| `activity_type` | Registered activity type |
+| `status` | Activity lifecycle state |
+| `input_json` | Canonical activity input |
+| `input_sha256` | Replay comparison hash |
+| `result_json` | Successful result |
+| `error_json` | Latest classified error |
+| `retry_policy_json` | Frozen retry policy |
+| `timeout_at` | Overall activity deadline |
+| `next_attempt_at` | Durable retry time |
+| `lease_owner` | Current worker identity |
+| `lease_expires_at` | Worker lease deadline |
+| `heartbeat_at` | Latest heartbeat |
+| `attempt_count` | Attempts started |
+| `created_at`, `started_at`, `completed_at` | Lifecycle timestamps |
+
+Constraints:
+
+- Unique `(run_id, command_key)`.
+- A completed activity result is immutable.
+- `input_sha256` mismatch during replay is nondeterminism.
+- Only conditional, atomic claims may move `pending` or retry-ready work to
+  `running`.
+
+Activity status values:
+
+```text
+pending
+running
+waiting_retry
+waiting_user
+completed
+failed
+cancelled
+abandoned
+```
+
+#### `activity_attempts`
+
+| Column | Meaning |
+|---|---|
+| `id` | Attempt identifier |
+| `activity_id` | Parent activity |
+| `ordinal` | Monotonic attempt number |
+| `worker_id` | Executing worker |
+| `status` | Attempt outcome |
+| `error_class`, `error_message` | Classified failure |
+| `retry_after_at` | Provider or engine retry time |
+| `started_at`, `heartbeat_at`, `completed_at` | Timing |
+
+Unique `(activity_id, ordinal)`.
+
+#### `durable_timers`
+
+| Column | Meaning |
+|---|---|
+| `id` | Timer identifier |
+| `activity_id` | Owning timer activity |
+| `fire_at` | UTC deadline |
+| `status` | `pending`, `fired`, or `cancelled` |
+| `fired_at` | Actual durable fire time |
+
+Timers are restored by querying pending rows on startup; no sleeping process is
+the durable representation.
+
+### Agent sessions
+
+#### `agent_sessions`
+
+| Column | Meaning |
+|---|---|
+| `id` | Logical agent-session identifier |
+| `run_id` | Owning workflow run |
+| `activity_id` | Owning `agent.run` activity; unique |
+| `parent_session_id` | Orchestrator or previous related session |
+| `role` | Planner, orchestrator, coder, reviewer, or custom role |
+| `model_profile` | Requested logical routing profile |
+| `status` | Logical session state |
+| `objective` | Human-readable assignment |
+| `response_schema_json` | Required structured terminal response |
+| `checkpoint_json` | Latest provider-neutral checkpoint |
+| `next_action` | Concise resume instruction |
+| `workspace_id` | Optional workspace association |
+| `started_at`, `checkpointed_at`, `completed_at` | Lifecycle timestamps |
+
+Model failover does not create a new `agent_sessions` row. It creates another
+`model_attempts` row under the same logical session.
+
+#### `model_attempts`
+
+| Column | Meaning |
+|---|---|
+| `id` | Concrete model-attempt identifier |
+| `session_id` | Logical agent session |
+| `ordinal` | Attempt ordering |
+| `provider` | Resolved provider |
+| `model` | Resolved concrete model |
+| `model_family` | Family used for diversity constraints |
+| `endpoint_adapter` | Protocol adapter used |
+| `routing_reason_json` | Candidate scoring and failover reason |
+| `provider_request_id` | Provider/CLIProxy request correlation |
+| `provider_session_id` | Optional resumable provider session |
+| `status` | Attempt state/outcome |
+| `error_class`, `error_message` | Classified failure |
+| `retry_after_at` | Rate-limit retry time |
+| `started_at`, `completed_at` | Timing |
+
+Unique `(session_id, ordinal)`.
+
+Attempt states include `running`, `completed`, `rate_limited`, `unavailable`,
+`invalid_response`, `failed`, and `cancelled`.
+
+#### `model_usage`
+
+| Column | Meaning |
+|---|---|
+| `id` | Usage record identifier |
+| `model_attempt_id` | Owning attempt |
+| `request_ordinal` | Model request within the attempt |
+| `input_tokens`, `output_tokens`, `cached_tokens` | Token accounting |
+| `estimated_cost` | Optional configured cost estimate |
+| `latency_ms` | Request latency |
+| `created_at` | Record time |
+
+Usage is append-only and drives budget consumption.
+
+### Prompt and conversation records
+
+#### `prompt_snapshots`
+
+| Column | Meaning |
+|---|---|
+| `id` | Snapshot identifier |
+| `session_id` | Logical session |
+| `ordinal` | Compilation order |
+| `policy_text` | Effective runtime policy |
+| `role_text` | Role instructions |
+| `repository_instructions_json` | Paths, hashes, and content |
+| `task_brief` | Workflow-authored assignment |
+| `context_json` | Selected context records and artifacts |
+| `tool_schema_json` | Tools exposed in this prompt |
+| `response_schema_json` | Required response contract |
+| `rendered_prompt` | Exact normalized prompt sent through the adapter |
+| `token_estimate` | Preflight estimate |
+| `content_sha256` | Reproducibility hash |
+| `created_at` | Compilation time |
+
+Unique `(session_id, ordinal)`.
+
+#### `messages`
+
+| Column | Meaning |
+|---|---|
+| `id` | Message identifier |
+| `session_id` | Logical session |
+| `model_attempt_id` | Producing/consuming attempt, if applicable |
+| `sequence` | Logical session ordering |
+| `role` | `system`, `developer`, `user`, `assistant`, or `tool` |
+| `content_json` | Normalized multipart content |
+| `finish_reason` | Provider-neutral completion reason |
+| `content_sha256` | Deduplication/audit hash |
+| `created_at` | Record time |
+
+Unique `(session_id, sequence)`. Stream deltas are buffered; do not create one
+row per token.
+
+### Skills
+
+#### `skill_snapshots`
+
+| Column | Meaning |
+|---|---|
+| `id` | Snapshot identifier |
+| `session_id` | Agent session using the skill |
+| `skill_name` | Stable skill name |
+| `source_path` | Source locator |
+| `source_sha256` | Full instruction hash |
+| `instructions` | Complete selected instruction content |
+| `references_json` | Loaded reference locators and hashes |
+| `trigger_reason` | Explicit or semantic trigger evidence |
+| `loaded_at` | Load time |
+
+Unique `(session_id, skill_name, source_sha256)`.
+
+### Context plane
+
+#### `context_records`
+
+| Column | Meaning |
+|---|---|
+| `id` | Context record identifier |
+| `run_id` | Owning run |
+| `session_id` | Producing session, if any |
+| `activity_id` | Producing activity, if any |
+| `stage` | Workflow-defined stage |
+| `kind` | Typed record kind |
+| `status` | `active`, `consumed`, or `superseded` |
+| `body_json` | Structured record content |
+| `token_estimate` | Context budgeting estimate |
+| `content_sha256` | Integrity/deduplication hash |
+| `created_at`, `consumed_at` | Lifecycle timestamps |
+
+Kinds include `decision`, `finding`, `risk`, `artifact`, `followup`, `question`,
+`summary`, and `capsule`.
+
+#### `context_record_sources`
+
+| Column | Meaning |
+|---|---|
+| `capsule_id` | A `context_records` row with kind `capsule` |
+| `source_record_id` | Source record compiled into the capsule |
+| `relationship` | `compiled`, `superseded`, or another controlled value |
+
+Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
+
+### Tools and authorization
+
+#### `tool_calls`
+
+| Column | Meaning |
+|---|---|
+| `id` | Stable call identifier |
+| `session_id` | Requesting agent session |
+| `model_attempt_id` | Attempt that requested the call |
+| `call_key` | Stable idempotency key within the session |
+| `tool_name` | Registered tool |
+| `status` | Call lifecycle state |
+| `arguments_json` | Validated canonical arguments |
+| `arguments_sha256` | Replay/idempotency hash |
+| `result_json` | Completed normalized result |
+| `error_json` | Classified failure |
+| `authorization_json` | Policy decision and approval reference |
+| `started_at`, `completed_at` | Timing |
+
+Unique `(session_id, call_key)`.
+
+#### `tool_call_attempts`
+
+Tracks bounded execution attempts separately from the logical tool call. It
+contains ordinal, worker, lease, status, error, start, heartbeat, and completion
+fields analogous to `activity_attempts`.
+
+### Workspaces and artifacts
+
+#### `workspaces`
+
+| Column | Meaning |
+|---|---|
+| `id` | Workspace identifier |
+| `run_id` | Owning root or child run |
+| `kind` | `checkout` or `worktree` |
+| `repo_root` | Canonical repository root |
+| `path` | Canonical workspace path |
+| `branch` | Branch name, if applicable |
+| `base_sha` | Starting revision |
+| `head_sha` | Latest observed revision |
+| `dirty` | Latest observed dirty state |
+| `status` | `active`, `merged`, `released`, or `orphaned` |
+| `created_at`, `released_at` | Lifecycle timestamps |
+
+#### `artifacts`
+
+| Column | Meaning |
+|---|---|
+| `id` | Artifact identifier |
+| `run_id` | Owning run |
+| `session_id` | Producing session, if any |
+| `workspace_id` | Related workspace, if any |
+| `kind` | Diff, report, test result, document, log bundle, etc. |
+| `title` | Human-readable title |
+| `uri` | Confined path or external identifier |
+| `git_sha` | Relevant Git revision |
+| `content_sha256` | Integrity hash |
+| `inline_content` | Optional size-limited textual content |
+| `metadata_json` | Typed metadata |
+| `created_at` | Record time |
+
+Large or binary artifact bodies remain on disk. Inline content has an explicit
+size ceiling.
+
+#### `context_record_artifacts`
+
+Many-to-many citation link between context records and artifacts.
+
+### User interactions
+
+#### `interactions`
+
+| Column | Meaning |
+|---|---|
+| `id` | Interaction identifier |
+| `run_id` | Waiting run |
+| `activity_id` | Waiting activity, if any |
+| `session_id` | Requesting agent session, if any |
+| `interaction_type` | `question`, `approval`, or `choice` |
+| `status` | `pending`, `answered`, `expired`, or `cancelled` |
+| `prompt` | User-facing prompt |
+| `options_json` | Optional structured options |
+| `response_json` | Durable response |
+| `requested_at`, `responded_at`, `expires_at` | Timing |
+
+Answering an interaction and making its run runnable occur in one transaction.
+
+### Protobuf RPC control plane
+
+Protocol Buffers define the application and wire contract but do not replace the
+normalized durable schema. RPC handlers map database entities to versioned
+Protobuf messages. Opaque serialized messages are stored only when a feature
+specifically requires preserving an unknown payload.
+
+#### `rpc_requests`
+
+| Column | Meaning |
+|---|---|
+| `id` | Internal request record identifier |
+| `request_id` | Client-generated idempotency identifier |
+| `principal` | Authenticated embedded, local, or remote principal |
+| `api_version` | Protobuf package/API version |
+| `service`, `method` | Fully qualified RPC operation |
+| `request_sha256` | Canonical semantic request hash |
+| `status` | `running`, `completed`, or `failed` |
+| `response_type` | Protobuf response type name or durable entity reference kind |
+| `response_ref` | Created/updated durable entity identifier, when applicable |
+| `error_code`, `error_message` | Stable redacted error result |
+| `created_at`, `completed_at` | Timing |
+
+Unique `(principal, request_id)`. An identical retry returns the prior durable
+result. A different request hash using the same key is rejected.
+
+#### `rpc_audit_entries`
+
+| Column | Meaning |
+|---|---|
+| `id` | Audit entry identifier |
+| `rpc_request_id` | Related idempotent request, if present |
+| `principal` | Authenticated identity |
+| `transport` | `embedded`, `grpc_in_process`, `unix`, or `tls` |
+| `service`, `method` | Invoked operation |
+| `target_kind`, `target_id` | Authorized resource |
+| `authorization` | `allowed` or `denied` |
+| `peer` | Redacted local or remote peer metadata |
+| `created_at` | Decision time |
+
+Read-only streaming calls may produce audit entries without `rpc_requests` rows.
+Client event cursors are normally supplied on reconnect rather than persisted as
+server-side session state. An optional named subscription feature can later add
+a durable cursor table without changing event ordering.
+
+### Budgets
+
+#### `budget_accounts`
+
+Represents run-, child-workflow-, activity-, or session-level ceilings for model
+calls, tokens, retries, failovers, wall time, and parallelism.
+
+#### `budget_ledger`
+
+Append-only reservations, consumptions, releases, and adjustments. Each entry
+includes account, resource kind, amount, related activity/session/attempt, and
+timestamp. Scheduling work reserves budget atomically; completion converts the
+reservation to actual consumption or releases the unused amount.
+
+Generated workflows may create narrower child accounts but cannot increase the
+effective root ceiling.
+
+### Structured logs
+
+#### `log_entries`
+
+| Column | Meaning |
+|---|---|
+| `id` | Log identifier |
+| `run_id`, `activity_id`, `session_id`, `model_attempt_id` | Correlation keys |
+| `level` | Controlled log level |
+| `component` | Emitting subsystem |
+| `message` | Redacted human-readable message |
+| `fields_json` | Redacted structured fields |
+| `created_at` | Log time |
+
+Workflow events are state transitions; logs are diagnostics. A log entry must
+not be required to reconstruct workflow state.
+
+FTS5 indexes may be added for redacted log messages, normalized messages, and
+context records. Search indexes are rebuildable projections, not authoritative
+state.
+
+## Transaction invariants
+
+### Schedule a new workflow command
+
+In one transaction:
+
+1. Confirm the run is `running` and still owned by the evaluator.
+2. Compare the expected next event sequence.
+3. Insert the command event.
+4. Insert the activity with unique `(run_id, command_key)`.
+5. Reserve budget.
+6. Move the run to the matching waiting state.
+7. Commit before dispatch.
+
+### Complete an activity
+
+In one transaction:
+
+1. Verify the active lease or accepted late-result policy.
+2. Store the immutable result and terminal activity status.
+3. Close the attempt and convert budget reservation to consumption.
+4. Append the completion event.
+5. Move the waiting run to `runnable` unless paused or cancelled.
+6. Commit before waking the supervisor.
+
+### Retry or fail over
+
+In one transaction:
+
+1. Close the failed attempt with a classified reason.
+2. Append the failure/rate-limit event.
+3. Consume the retry or failover budget.
+4. Either create a durable timer, start the next model attempt, or terminally
+   fail the activity.
+5. Record the complete routing rationale.
+
+### Tool execution
+
+Before execution, persist the validated call, canonical arguments, authorization
+decision, and idempotency key. After execution, persist the result before
+returning it to the model. A crash between these transactions may require tool-
+specific reconciliation, but must not silently rerun an unknown side effect.
+
+### User response
+
+In one transaction, store the response, mark the interaction answered, append an
+event, and make the run runnable. Duplicate client submissions return the
+recorded response when identical and conflict when different.
+
+### Idempotent RPC mutation
+
+In one transaction:
+
+1. Insert or read `(principal, request_id)`.
+2. Reject a hash mismatch or return the prior completed result.
+3. Apply the domain mutation through the same store operation used in-process.
+4. Store the durable response reference and completed request status.
+5. Commit before returning a successful Protobuf response.
+
+## Recovery queries
+
+Startup begins with non-terminal workflow runs:
+
+```sql
+select id, status, auto_resume
+from workflow_runs
+where status not in ('completed', 'failed', 'cancelled', 'nondeterministic');
+```
+
+Expired activity leases:
+
+```sql
+select id, run_id, activity_type
+from activities
+where status = 'running'
+  and lease_expires_at < :now;
+```
+
+Due timers and retries:
+
+```sql
+select id, activity_id
+from durable_timers
+where status = 'pending' and fire_at <= :now;
+
+select id, run_id
+from activities
+where status = 'waiting_retry' and next_attempt_at <= :now;
+```
+
+Recovery modifies state through the same store operations used during normal
+execution and appends explicit reconciliation events.
+
+## Retention and privacy
+
+- Default database file permissions are user-only.
+- Redaction occurs before persistence, not only when rendering CLI output.
+- Prompt and transcript retention is independently configurable from workflow
+  state and aggregate usage retention.
+- Terminal runs may be archived into a versioned export before pruning.
+- Pruning never removes rows required by a live run, a context capsule's
+  provenance, or an audit-retention hold.
+- Large stream chunks and verbose tool output may have shorter retention than
+  final normalized messages and results.
+- WAL checkpointing, incremental vacuum, backup, and integrity-check operations
+  are explicit maintenance tasks with observable results.
+
+## Schema evolution
+
+Events and JSON payloads carry versioned shapes. Database migrations change
+storage structure; event upcasters or compatibility readers handle older event
+payloads. A workflow definition declares its minimum compatible engine version.
+
+The project should prefer additive migrations early. State-machine changes need
+explicit migration plans for existing non-terminal rows and replay fixtures from
+older versions.

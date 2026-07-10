@@ -1,0 +1,30 @@
+# Local-only CLIProxyAPI configuration for the Centurion development stack.
+# The Compose port mapping restricts the API to the host loopback interface.
+host: ""
+port: 8317
+
+tls:
+  enable: false
+  cert: ""
+  key: ""
+
+# Keep the management API and its downloadable control panel disabled in dev.
+remote-management:
+  allow-remote: false
+  secret-key: ""
+  disable-control-panel: true
+  disable-auto-update-panel: true
+
+auth-dir: "~/.cli-proxy-api"
+
+# This is intentionally a non-secret development credential. It is only safe
+# because Compose publishes the API on 127.0.0.1.
+api-keys:
+  - "centurion-dev"
+
+debug: false
+logging-to-file: false
+usage-statistics-enabled: false
+
+routing:
+  strategy: "round-robin"

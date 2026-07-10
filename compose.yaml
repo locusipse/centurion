@@ -1,0 +1,26 @@
+name: centurion-dev
+
+services:
+  centurion-cli-proxy-api:
+    container_name: centurion-cli-proxy-api
+    image: ${CLIPROXYAPI_IMAGE:-eceasy/cli-proxy-api:v7.2.65}
+    pull_policy: missing
+    restart: unless-stopped
+    ports:
+      # API consumed by a host-built centuriond. Host port 18317 avoids
+      # Pensum's CLIProxyAPI development port (8317).
+      - "127.0.0.1:${CLIPROXYAPI_PORT:-18317}:8317"
+      # OAuth callback ports used by the supported provider login flows.
+      - "127.0.0.1:8085:8085"
+      - "127.0.0.1:1455:1455"
+      - "127.0.0.1:54545:54545"
+      - "127.0.0.1:51121:51121"
+      - "127.0.0.1:11451:11451"
+    volumes:
+      - ./dev/cliproxyapi/config.yaml:/CLIProxyAPI/config.yaml:ro
+      - cli-proxy-api-auth:/root/.cli-proxy-api
+      - cli-proxy-api-logs:/CLIProxyAPI/logs
+
+volumes:
+  cli-proxy-api-auth:
+  cli-proxy-api-logs:
