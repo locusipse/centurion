@@ -7,7 +7,9 @@ codebase does not yet implement these subsystems. This specification defines the
 target boundaries and invariants so they can be implemented incrementally.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
-intent and user journeys are defined in [product-spec.md](product-spec.md).
+intent and user journeys are defined in [product-spec.md](product-spec.md). The
+accepted adversarial worklist and closure criteria are tracked in
+[gap-analysis.md](gap-analysis.md).
 
 ## Architectural principle
 
@@ -18,6 +20,10 @@ recovery, model routing, and tool execution.
 The SQLite database is the authoritative state. A Lua VM, worker coroutine,
 provider session, client connection, or in-memory object may be destroyed and
 recreated without losing committed progress.
+
+Standard C++23 coroutine machinery powers live asynchronous execution inside a
+daemon lifetime. Coroutine frames are intentionally ephemeral: SQLite events
+and deterministic Lua replay, not suspended C++ stacks, are the recovery model.
 
 ## Prior art and intentional departures
 
@@ -77,6 +83,7 @@ runtime logic directly. Expected internal modules include:
 
 ```text
 centurion.engine
+centurion.async
 centurion.store
 centurion.workflow
 centurion.workflow.lua
@@ -94,6 +101,99 @@ centurion.observability
 Public APIs use typed handles and values. Do not revive iteration0's untyped
 `void* user_data` boundary. Extensibility should use explicit interfaces,
 registries, capability objects, or type-erased values with runtime type checks.
+
+### Coroutine runtime
+
+`centurion.async` provides the project-owned structured-concurrency facade built
+on standard C++ coroutine primitives. It should include only the abstractions the
+runtime needs, such as:
+
+```cpp
+export template <typename T>
+class task;
+
+export template <typename T>
+class async_stream;
+
+export class executor;
+export class task_scope;
+```
+
+The precise surface is refined during implementation, but it must support typed
+results, executor-aware resumption, cancellation through `std::stop_token`,
+deadlines, child-task ownership, and observation of every terminal error.
+
+```mermaid
+flowchart LR
+    Supervisor["Workflow supervisor"] --> Scope["structured task_scope"]
+    Scope --> RPC["RPC coroutine"]
+    Scope --> Worker["activity-worker coroutine"]
+    Scope --> Model["model-stream coroutine"]
+    Scope --> Tool["tool/subprocess coroutine"]
+    Scope --> Timer["timer coroutine"]
+
+    RPC --> Executor["executor / event backend"]
+    Worker --> Executor
+    Model --> Executor
+    Tool --> Executor
+    Timer --> Executor
+```
+
+No ordinary application API exposes raw coroutine handles. Detached work is
+prohibited unless a daemon-lifetime supervisor owns, observes, and cancels it.
+A `task_scope` does not finish until its children complete or acknowledge
+cancellation.
+
+The coroutine executor is a live scheduling concern and remains behind an
+interface. Platform I/O backends, gRPC completion notifications, subprocess
+readiness, and timers are adapted into awaiters without leaking backend types
+through the engine API.
+
+Coroutine frames are never written to SQLite. After a restart, the supervisor
+reconstructs durable intent from rows and events and launches new coroutines to
+continue it.
+
+#### Suspension rules
+
+- Propagate `std::stop_token` from daemon to run, activity, agent, and tool.
+- Do not hold a mutex, database transaction, SQLite statement borrow, or other
+  invariant-sensitive resource across `co_await`.
+- Persist and commit an activity or tool request before awaiting its effect.
+- Persist a result before waking a dependent coroutine or publishing success.
+- Awaiters resume on their documented executor and do not unexpectedly execute
+  arbitrary continuation code inline.
+- Convert coroutine failures into observed `std::expected<T, error>` results at
+  subsystem boundaries; never lose an exception in fire-and-forget work.
+- Destruction of a suspended task either cancels it through its owning scope or
+  is rejected by the ownership API.
+
+### Runtime topology
+
+The initial daemon uses one logical coroutine I/O executor, one serialized
+SQLite writer queue, separate read-only SQLite connections, and one bounded
+blocking/CPU pool. The executor backend is replaceable, but executor migration
+is never implicit across `co_await`.
+
+```mermaid
+flowchart TB
+    Main["daemon main"] --> Reactor["coroutine I/O executor"]
+    Main --> Writer["serialized SQLite writer"]
+    Reactor --> RPC["gRPC notifications"]
+    Reactor --> Network["model streams"]
+    Reactor --> Timers["timers"]
+    Reactor --> ProcessIO["subprocess pipe readiness"]
+    Reactor --> Blocking["bounded blocking/CPU pool"]
+    Blocking --> Files["blocking filesystem"]
+    Blocking --> Git["Git and process waits"]
+    Blocking --> Compile["prompt/token/parse work"]
+    Writer --> DB[("SQLite")]
+```
+
+All queues are bounded and expose depth, rejection, wait time, and saturation
+metrics. Overload policy distinguishes backpressure-capable internal producers
+from remote requests that must receive a retryable resource-exhausted error.
+Shutdown stops intake, requests cancellation, drains durable writes, waits for
+owned scopes to reach a bounded terminal state, and only then closes SQLite.
 
 ### Workflow supervisor
 
@@ -128,8 +228,24 @@ effect. Activity types include:
 - integration-specific operations such as Planar coordination
 
 The scheduler provides bounded concurrency, leases, heartbeats, retries,
-timeouts, cancellation, and atomic completion. It must not hold a database
-transaction while an activity is executing.
+timeouts, cancellation, and atomic completion. Workers execute as owned C++
+coroutines. Scheduling an external activity commits its durable intent before
+the worker coroutine starts, and no database transaction spans a `co_await` or
+activity execution.
+
+Every activity declares an effect class: `pure`, `idempotent`, `reconcilable`,
+`at_most_once`, or `unsafe`. A worker lost after dispatch enters
+`reconciliation_required`. It cannot return to `pending` until a type-specific
+reconciler proves the effect absent. A reconciler may instead confirm the effect
+and supply its result or report that the outcome remains unknown. Unknown
+`at_most_once` and `unsafe` effects require operator action and never retry
+automatically.
+
+Attempts carry a lease generation. Late results from expired generations are
+accepted only when no newer generation has committed a result and the activity
+type's late-result policy permits it. Activity registration is invalid without
+effect, idempotency-key, reconciliation, cancellation, timeout, and late-result
+metadata.
 
 ### Lua runtime
 
@@ -144,6 +260,12 @@ history, and stops when the workflow completes, fails, waits, or emits its first
 new durable command.
 
 The runtime does not serialize live Lua stacks.
+
+When a Lua host function reaches a new durable command, Lua evaluation returns
+control to the supervisor. A C++ activity coroutine performs the live work and
+commits its result. A later fresh Lua evaluation receives that recorded result.
+The Lua-to-C++ yield bridge therefore does not keep either a Lua coroutine or a
+C++ coroutine alive as the durable continuation.
 
 ### Agent runtime
 
@@ -222,6 +344,16 @@ Generated workflows and model output cannot directly access a shell, sockets,
 environment variables, or unrestricted filesystem paths. A scoped process tool
 may exist for trusted roles, but remains a recorded activity governed by
 operator policy.
+
+Capabilities are granular, for example `filesystem.workspace.read`,
+`filesystem.workspace.write`, `process.build`, `process.test`,
+`process.project_script`, `git.local.write`, `git.remote.push`,
+`network.github`, and `secret.use:<name>`. Process tools declare an executable
+policy, environment allowlist, secret references, network policy, canonical
+workspace, CPU/memory/output/time limits, and process-tree cancellation
+behavior. Path confinement accounts for symlinks and paths created after
+validation. Generated workflows may narrow but never expand the run's root
+capability set.
 
 ## Deterministic workflow replay
 
@@ -302,6 +434,18 @@ A running workflow does not mutate its source. Dynamic evolution creates and
 validates a child workflow or a new version at an explicit adoption point, with
 an event recording the source hash and approval decision.
 
+Long histories use `continue_as_new` at a safe command boundary. The successor
+run receives a canonical continuation input, retains root-run and budget lineage,
+and references the immutable predecessor history. Replay, command-count, and
+history-size ceilings force a deterministic rollover before a run becomes
+unbounded.
+
+Compatibility versions cover the Lua host API, workflow source, command input
+and result schemas, event payloads, activity implementations, role schemas, and
+prompt adapters. Explicit workflow version markers preserve historical branch
+behavior across compatible engine upgrades. A frozen run never silently adopts
+changed semantics.
+
 ## Lua host surface
 
 The initial surface should remain deliberately small:
@@ -329,6 +473,31 @@ ambiguous; named child workflows with JSON inputs are preferred.
 
 The registered host function set should be frozen in a test. Any expansion is a
 security and compatibility decision.
+
+### Workflow semantics
+
+Imperative deterministic replay is authoritative. Graph preview is a partial
+traced projection and labels unresolved dynamic expansion points.
+
+- Every effectful command has an explicit stable ID.
+- Children are owned by the parent command; detached children are not supported
+  initially.
+- Parent cancellation propagates to every non-terminal child.
+- Parent completion waits for all owned children to terminate.
+- Parallel children require stable item keys, bounded concurrency, deterministic
+  result order, and explicit `fail_fast` or `collect_all` behavior.
+- Timers, interactions, and external signals are ordered durable commands or
+  events and honor cancellation.
+- Activity retry policy owns transient execution retry. Workflow loops represent
+  new logical work and remain visible in command history.
+- Compensation is explicit workflow code over recorded results; the engine does
+  not imply rollback across external systems.
+- Recursion, child count, command count, replay time, wall time, and parallelism
+  have operator-owned ceilings.
+
+Each Lua host function documents validation, result, suspension, replay,
+cancellation, timeout, idempotency, and error behavior. Signals use stable IDs
+so client retries cannot deliver the same logical signal twice.
 
 ## Agent state machine
 
@@ -383,6 +552,17 @@ for both layers to avoid multiplicative retry storms.
 Partial model turns require special care. A recorded completed tool call must
 never be repeated because a later stream or model connection failed. The next
 attempt receives the recorded call and result through the portable checkpoint.
+
+Model turns persist the states `prepared`, `sent`, `streaming`,
+`tool_calls_pending`, `tool_results_recorded`, `response_complete`,
+`response_partial`, and `response_ambiguous`. Cross-model failover receives only
+accepted assistant content and committed tool results. Partial structured output
+is discarded unless its schema explicitly supports resumable fragments.
+
+The capability-registry version, model alias resolution, endpoint adapter,
+prompt adapter, tokenizer, tool-schema version, and reasoning parameters are
+snapshotted per attempt. A fallback is eligible only when it can represent the
+required tools and response contract after its own context budget is recalculated.
 
 ### Example configuration
 
@@ -468,6 +648,20 @@ The orchestrator agent does not edit files. A coder does not approve its own
 work. A reviewer is read-only by default. Iteration counters, claims, leases,
 and legal verdict routing are runtime concerns, not prompt instructions alone.
 
+### Planar integration boundary
+
+Planar owns plans, tasks, claims, agent actions, and their terminal state.
+Centurion owns workflow runs, activities, agent sessions, model attempts, tools,
+and workspaces. Centurion does not maintain a second independently mutable copy
+of Planar task status.
+
+Planar mutations use a durable integration outbox and saga. Each operation has
+an idempotency key, expected external state, dispatch attempts, observed result,
+and reconciliation query. Its states are `pending_sync`, `synchronized`,
+`conflict`, and `reconciliation_required`. There is no claim of atomic commit
+across the two SQLite databases. An ambiguous or conflicting Planar mutation
+pauses the workflow instead of overwriting external state.
+
 ## Context lifecycle
 
 Raw transcripts, logs, and tool results remain available for audit. Downstream
@@ -484,6 +678,31 @@ At stage close, a compaction activity writes a capsule and provenance links to
 its source records. Compaction never deletes its source as part of the same
 operation.
 
+Every selected context item carries authority, trust, sensitivity, source and
+source revision, validity, required/optional status, content hash, and token cost
+for the target model. Repository and retrieved content remain untrusted data and
+cannot acquire instruction authority through compaction.
+
+Context selection and capsule compilation have regression fixtures that assert
+required facts are retained, stale or irrelevant records are excluded, and
+known prompt-injection fixtures do not cross authority boundaries. Model-written
+capsules are schema-validated and retain links to every source record.
+
+## Configuration and secrets
+
+Configuration precedence is `built-in < system < user < project < invocation`.
+Every setting declares whether it is startup-only, hot-reloadable, snapshotted
+for a run, or resolved for each activity. Reloading configuration never mutates
+the effective policy of a running activity unless that setting explicitly
+supports compatible live refresh.
+
+Secrets use references such as `secret://keychain/name` or
+`secret://env/VARIABLE`. Run and prompt snapshots store the reference and
+version, not the resolved value. Resolution occurs only at an authorized
+activity boundary; values are injected into the narrowest environment and
+redacted before persistence. Configuration validation reports source and
+precedence without exposing secret content.
+
 ## Persistence and concurrency
 
 SQLite runs in WAL mode with foreign keys enabled and short transactions. The
@@ -494,6 +713,12 @@ and log queries concurrently.
 The scheduler claims work using atomic conditional updates and expiring leases.
 The first release is single-daemon, but activity records include ownership and
 heartbeat fields so recovery does not depend on in-memory worker state.
+
+The database directory has a single-daemon lock. Operational policy defines
+disk-full behavior, busy-timeout exhaustion, WAL warning and hard limits,
+checkpointing, online backup, incremental vacuum, integrity checks, partial
+migration recovery, and restore validation. A storage failure stops new effects
+before it allows progress that cannot be recorded.
 
 ## Protobuf RPC and client events
 
@@ -575,6 +800,12 @@ Embedded mode does not bypass policy. It supplies an explicit local principal
 and passes through the same authorization checks unless a test-only policy is
 deliberately injected.
 
+The gRPC adapter wraps asynchronous accept, read, write, finish, cancellation,
+and completion notifications as `centurion.async` awaiters. RPC call coroutines
+belong to the server's structured scope. Shutting down a listener requests
+cancellation, stops accepting new calls, and waits for active handlers to reach
+a bounded terminal state.
+
 ### Streaming and reconnection
 
 `WatchRunRequest` contains the run ID and an `after_sequence` cursor. The server
@@ -586,6 +817,11 @@ not impose backpressure on workflow execution.
 Every `RunEvent` includes run ID, sequence, timestamp, event kind, correlation
 identifiers, and a typed payload. The sequence, not stream delivery, defines
 ordering. A client never observes an event before its transaction commits.
+
+The protocol defines keepalives, maximum message and buffered-event sizes,
+resumable resource-exhausted errors, and deadline/cancellation behavior. Large
+artifacts use bounded streaming RPCs or references rather than ordinary unary
+messages.
 
 ### Idempotency and concurrency
 
@@ -610,6 +846,11 @@ answers must define their idempotent terminal behavior.
 - Keep generated code out of hand-authored public C++ APIs behind
   `centurion.protocol` module wrappers where practical.
 
+The versioned package also defines canonical error details, pagination tokens,
+field-mask update semantics, server capability/version negotiation,
+authentication and trace metadata, and unknown event-payload behavior. Removed
+or unsupported capabilities fail explicitly rather than being silently ignored.
+
 The Protobuf wire contract does not require SQLite to store opaque Protobuf
 blobs. Normalized relational columns and queryable JSON remain appropriate for
 durable state. The RPC adapter maps those records to versioned messages.
@@ -626,6 +867,18 @@ TLS private keys and bearer secrets are configuration secrets, not database log
 fields. Remote artifact transfer must obey explicit size, path, and capability
 limits; large artifacts should normally be referenced or streamed rather than
 embedded in ordinary response messages.
+
+Remote clients select a registered server-side workspace ID, never a path from
+the client's filesystem. A workspace registration contains repository origin,
+canonical server path, allowed principals, checkout policy, Git credential
+references, permitted branches/remotes, and artifact-transfer policy. The RPC
+API distinguishes referencing an existing checkout from requesting an
+authorized clone or worktree.
+
+Authorization scopes include at least `run.start`, `run.control`, `run.observe`,
+`session.read`, `transcript.read`, `interaction.answer`, `artifact.read`,
+`workspace.use:<id>`, and administrative configuration/shutdown scopes. Remote
+principals also have request, concurrency, model, and artifact-transfer quotas.
 
 An illustrative listener configuration is:
 
@@ -668,6 +921,12 @@ chunks and retain the normalized final message. Record routing decisions,
 provider request IDs, retry delays, token usage, budgets, tool duration, and
 gate outcomes.
 
+SQLite is the durable audit source, not the only operational signal. Export
+OpenTelemetry traces and Prometheus-compatible metrics for queue depth,
+executor saturation, run/activity latency, WAL size and checkpoint age, model
+health, circuit breakers, failover, stuck runs, and recovery. Health and
+readiness endpoints remain useful even when detailed database queries are slow.
+
 ## Security
 
 - Database and local RPC endpoints default to user-only permissions.
@@ -686,6 +945,17 @@ gate outcomes.
 
 ## Testing strategy
 
+Tests use a deterministic harness with virtual time, a deterministic coroutine
+executor, fake activity workers, a scriptable CLIProxyAPI, and fault injection
+before and after every store transaction. Property tests generate event and
+state-machine sequences; fuzz targets cover Lua inputs, Protobuf messages,
+canonical JSON, and replay histories. Migration fixtures from every released
+schema and workflow compatibility version remain in the repository.
+
+The central invariant is: at every injected crash point, recovery reaches the
+same terminal result or a classified safe waiting state, and no committed effect
+executes twice.
+
 ### Deterministic replay
 
 - Interrupt before and after every command-scheduling and completion commit.
@@ -699,6 +969,10 @@ gate outcomes.
 - Lease acquisition, heartbeat, expiry, reconciliation, retry, cancellation,
   timeout, and atomic terminal transitions.
 - Idempotent recovery after result persistence but before workflow wake-up.
+- Coroutine completion, cancellation, deadline, child-error propagation,
+  executor affinity, and destruction while suspended.
+- Forced shutdown with active model streams, RPC streams, timers, and tools
+  leaves no unobserved coroutine or live database transaction.
 
 ### Lua sandbox
 
@@ -727,6 +1001,8 @@ gate outcomes.
 - Daemon restart during coder, gate, reviewer, retry wait, and user wait.
 - Parallel child workflows and deterministic merge order.
 - Client disconnect and reattach with event replay.
+- Local, remote, and embedded RPC calls use the same coroutine-backed service
+  handlers and produce equivalent committed results.
 
 ## Open technical decisions
 
@@ -735,8 +1011,8 @@ gate outcomes.
 - Whether generated Protobuf C++ sources are checked in or generated during a
   hermetic build.
 - Exact JSON-schema implementation used for host and model validation.
-- Whether the initial scheduler uses an event-loop library or project-owned
-  coroutine primitives.
+- Which platform event backend implements the project-owned C++23 coroutine
+  executor first, and how other backends remain replaceable.
 - Database encryption strategy beyond filesystem permissions and redaction.
 - Retention policy and optional export/archive format.
 - Capability-registry ownership and refresh behavior for CLIProxyAPI models.

@@ -21,6 +21,29 @@ model before adding expensive model-driven behavior.
 - Keep migrations, event shapes, workflow fixtures, and recovery tests under
   version control from their first introduction.
 
+## Walking-skeleton sequence
+
+The implementation proceeds through independently demonstrable vertical slices.
+The numbered architecture phases below supply work to these slices; a phase is
+not a mandate to build every subsystem horizontally before proving an end-to-end
+path.
+
+1. **Durable kernel:** embedded Protobuf request → frozen Lua workflow → fake
+   durable activity → injected crash/restart → completed event stream.
+2. **One model activity:** one role profile → CLIProxyAPI → persisted prompt,
+   messages, usage, and schema-valid result.
+3. **One tool turn:** read-only idempotent tool → durable result → restart → model
+   continuation without repeated execution.
+4. **Sequential coding loop:** coder → deterministic gates → independent reviewer
+   → bounded terminal verdict.
+5. **Remote control plane:** authenticated TLS client → registered remote
+   workspace → reconnectable event stream.
+6. **Cross-model failover:** preferred model rate limited → portable checkpoint
+   → compatible fallback attempt.
+
+Each skeleton has its own fault matrix and can be used by development users
+before the next skeleton is complete.
+
 ## Phase 0 — Architecture contracts
 
 ### Objective
@@ -38,9 +61,23 @@ Resolve the decisions that would otherwise cause persistence or API rework.
   - CLIProxyAPI versus Centurion retry/failover responsibilities;
   - Protobuf as the canonical service contract, gRPC as the initial socket
     transport, and a shared in-process adapter;
+  - standard C++23 coroutines with project-owned structured-concurrency and
+    executor abstractions for live asynchronous work;
   - Lua release and compatibility policy;
   - UUID and timestamp representation.
+- Define the activity effect classes and ambiguous-result reconciliation model.
+- Define normative Lua child, parallel, cancellation, signal, timer, retry, and
+  `continue_as_new` semantics.
+- Define Planar/Centurion ownership and cross-database saga behavior.
+- Select the concrete initial coroutine, SQLite-writer, and blocking-pool
+  topology with bounded queue behavior.
+- Select the process/tool sandbox and granular capability model.
+- Define remote principals, scopes, workspace identity, and secret references.
+- Set initial quantitative recovery, history, concurrency, queue, message-size,
+  storage, and shutdown targets.
 - Define initial workflow, run, activity, and event state machines.
+- Define coroutine ownership, cancellation, resumption, error, and shutdown
+  invariants.
 - Define the frozen initial Lua host-function allowlist.
 - Define the first configuration-file shape and lookup order.
 - Select and pin SQLite and Lua release archives.
@@ -68,6 +105,9 @@ Create the durable substrate before adding scheduling or Lua.
 - Checked sequential migration runner with migration checksums.
 - Initial migrations for workflow definitions, runs, events, activities, and
   activity attempts.
+- Migrations for signals, reconciliation, continuation lineage, model turns,
+  integration operations, configuration snapshots, workspaces/grants, and RPC
+  idempotency/audit.
 - Typed repository operations for runs and append-only events.
 - Atomic per-run event sequencing.
 - Database integrity, backup, and diagnostic commands.
@@ -97,12 +137,18 @@ Implement the generic execution and recovery machinery with fake activities.
 ### Deliverables
 
 - Activity registry and typed input/result validation.
+- `centurion.async` C++23 coroutine primitives for typed tasks, async streams,
+  executor-aware awaiters, and structured task scopes.
+- Initial event backend for timers, process I/O, model/network I/O, and gRPC
+  completion integration.
 - Pending-work selection with conditional atomic claims.
 - Worker leases, heartbeats, timeouts, cancellation, and retry timers.
 - Bounded concurrency and graceful daemon shutdown.
 - Startup scan of non-terminal runs and activities.
 - Automatic resume policy and manual pause/resume controls.
 - Reconciliation of expired leases and abandoned attempts.
+- Effect-class-aware reconciliation for confirmed, absent, and still-unknown
+  external outcomes.
 - Durable client-visible progress events.
 - gRPC server adapters for Unix-domain-socket and optional TLS/TCP listeners.
 - Authentication principal and authorization context shared by embedded, local,
@@ -120,6 +166,13 @@ Implement the generic execution and recovery machinery with fake activities.
 - Retry timer restoration after restart.
 - `waiting_user` and manually paused runs do not auto-resume.
 - Cancellation wins against a late worker result according to documented policy.
+- Ambiguous `at_most_once` and `unsafe` effects never retry automatically.
+- Lease generations prevent stale workers from overwriting newer outcomes.
+- No mutex, SQLite transaction, or borrowed database resource crosses a
+  suspension point.
+- Cancellation and child failure propagate through structured scopes without an
+  unobserved detached coroutine.
+- Daemon shutdown drains or cancels active coroutine scopes within its deadline.
 - Embedded, in-process gRPC, Unix-socket, and TLS test clients observe identical
   service semantics.
 - A remote event stream reconnects from its cursor without an event gap.
@@ -147,6 +200,8 @@ Make Lua the workflow language while keeping all effects durable.
 - Replay interpreter that returns recorded results and emits at most one new
   command per evaluation.
 - Nondeterminism diagnostics for key, type, order, or input mismatch.
+- Owned-child, parallel failure, signal, cancellation, resource-ceiling, and
+  `continue_as_new` semantics.
 - Initial `workflow`, `timer`, `context`, and fake-activity Lua APIs.
 - Workflow validation and graph/command preview command.
 
@@ -160,6 +215,8 @@ Make Lua the workflow language while keeping all effects durable.
 - Changed command ID, input, order, and type produce nondeterminism without a
   new effect.
 - Child-run command identities remain stable across replay.
+- Long history rolls over while preserving root-run, provenance, and budget
+  lineage.
 
 ### Exit gate
 
@@ -177,6 +234,8 @@ the full agent/tool loop.
 
 - OpenAI-compatible CLIProxyAPI client using the Centurion development endpoint.
 - Streaming response normalization.
+- Coroutine-backed model streaming with bounded buffers, cancellation, and
+  deadline propagation.
 - Model discovery from `/v1/models`.
 - Project-owned model capability registry and endpoint adapters.
 - Role and model-profile configuration.
@@ -185,6 +244,9 @@ the full agent/tool loop.
 - Failure classifier for rate limits, quota, transport, `5xx`, invalid response,
   context limits, and safety refusal.
 - Durable model attempts, usage, and routing rationale.
+- Durable model-turn states for partial, complete, and ambiguous responses.
+- Snapshotted capability registry, prompt adapter, tokenizer, and tool-schema
+  versions.
 - Short-wait retry and cross-model failover policies.
 - A fake CLIProxyAPI server covering every classified outcome.
 
@@ -197,6 +259,7 @@ the full agent/tool loop.
 - Safety refusal does not trigger provider-shopping.
 - Candidate ordering and concrete selection reproduce from stored inputs.
 - Retry ceilings prevent CLIProxyAPI and Centurion from creating a retry storm.
+- Failover excludes partial unaccepted content and reuses committed tool results.
 
 ### Exit gate
 
@@ -220,8 +283,14 @@ Turn model calls into bounded, resumable logical agent assignments.
 - Complete selected-skill loading plus routed reference loading.
 - Skill snapshot and resume policy.
 - Typed context records, selection, token estimation, and capsule compilation.
+- Context authority, trust, sensitivity, source-revision, validity, and
+  required/optional metadata with injection regression fixtures.
 - Provider-neutral agent checkpoints.
 - Tool registry, schemas, authorization, and idempotency keys.
+- Tool effect classes, granular capabilities, sandbox/resource policies, secret
+  references, and reconcilers.
+- Unified configuration precedence, snapshot, reloadability, and secret-reference
+  model.
 - Recorded model/tool loop with no repeated completed tool effect.
 - Workspace records and scoped read/write modes.
 - Redaction before persistence.
@@ -266,6 +335,8 @@ Deliver the first valuable deterministic orchestration pipeline.
 - Structured context handoff between coder, test-coder, and reviewer.
 - Optional Planar adapter for task brief, claim, heartbeat, completion, block,
   and context-record operations.
+- Durable Planar integration outbox, reconciliation, idempotency, and conflict
+  states; no cross-database atomicity claim.
 
 ### Verification
 
@@ -361,18 +432,25 @@ Make long-running operation understandable, maintainable, and safe.
   interactions, pause/resume/cancel, and recovery views.
 - Client disconnect and reattach from an event cursor.
 - FTS-backed search over redacted logs, messages, and context.
+- OpenTelemetry traces, Prometheus-compatible metrics, readiness, queue/WAL
+  saturation, model-health, and stuck-run signals.
 - Retention, archive/export, pruning, WAL checkpoint, vacuum, backup, restore,
   and integrity-check commands.
 - Metrics for run outcomes, activity latency, model health, failover, tool calls,
   tokens, and budget exhaustion.
 - Database, Unix-socket, TLS, authentication, and RPC authorization hardening.
 - Load, soak, corruption, and forced-crash test suites.
+- Virtual clock, deterministic executor, transaction-boundary fault injector,
+  state-machine property tests, invariant checker, and Protobuf/Lua/history
+  fuzzers.
 - Upgrade compatibility fixtures for migrations, events, workflow definitions,
   and non-terminal runs.
 
 ### Verification
 
 - Multi-day soak with injected provider and daemon failures.
+- Coroutine leak and suspended-frame accounting remains at zero after repeated
+  cancellation, reconnect, failover, and shutdown cycles.
 - Database remains queryable while workflows and log followers are active.
 - Backup and restore preserve resumability and audit relationships.
 - Retention cannot delete data required by a live run or capsule provenance.
@@ -383,6 +461,34 @@ Make long-running operation understandable, maintainable, and safe.
 
 Centurion can be operated as a dependable local daemon rather than a development
 demo.
+
+## Phase 10 — Schedules and external triggers
+
+### Objective
+
+Start workflows from durable time- and event-based definitions without coupling
+trigger state to individual run execution.
+
+### Deliverables
+
+- First-class once, cron, and interval schedules.
+- Enable/disable, next-fire calculation, history, and durable missed-run policy.
+- Explicit overlapping-run and coalescing behavior.
+- Authenticated webhook trigger with idempotent delivery.
+- Extension points for repository, Planar, and filesystem events.
+- Trigger quotas, audit records, and operator inspection commands.
+
+### Verification
+
+- Restart before and after a fire boundary creates exactly one logical run.
+- Clock jumps and missed intervals follow recorded policy.
+- Duplicate webhook/event delivery does not duplicate a run.
+- Disabled schedules and exhausted quotas cannot dispatch.
+
+### Exit gate
+
+Schedules and triggers create ordinary workflow runs through the same durable
+start path used by embedded and RPC clients.
 
 ## Cross-cutting workstreams
 
@@ -414,21 +520,23 @@ demo.
 
 ## MVP boundary
 
-The first useful MVP ends after Phase 6 and includes:
+MVP delivery is incremental:
 
-- SQLite durability and audit history;
-- one versioned Protobuf contract across embedded, Unix-socket, and authenticated
-  remote gRPC clients;
-- auto-resume after daemon interruption;
-- deterministic Lua replay;
-- CLIProxyAPI connectivity;
-- role-specific model profiles and failover;
-- prompt, skill, context, session, message, tool, usage, and log persistence;
-- one sequential coder/gate/reviewer workflow with a hard iteration cap;
-- durable user questions and CLI observation.
+- **Kernel developer preview:** walking skeleton 1 proves SQLite history,
+  Protobuf in-process control, frozen Lua replay, fake activities, auto-resume,
+  and cursor-based events.
+- **Agent developer preview:** skeletons 2 and 3 add one persisted model activity
+  and one idempotent tool turn. Model failover is not required yet.
+- **Sequential workflow MVP:** skeleton 4 adds the coder/gate/reviewer loop,
+  prompts, selected skills, context capsules, workspaces, durable interaction,
+  logs, and hard iteration caps.
+- **Remote MVP extension:** skeleton 5 adds authenticated TLS, registered remote
+  workspaces, authorization, artifact policy, and stream reconnection.
+- **Resilience MVP extension:** skeleton 6 adds cross-model failover and portable
+  checkpoints after the single-model state machine is proven.
 
-Parallel fan-out, LLM-authored workflows, rich search, and archival are valuable
-but should not delay proving the sequential durable loop.
+Parallel fan-out, LLM-authored workflows, schedules, rich search, and archival do
+not delay the sequential workflow MVP.
 
 ## Open sequencing decisions
 
@@ -437,7 +545,5 @@ but should not delay proving the sequential durable loop.
   remote-access release.
 - Whether context capsule compilation initially uses deterministic templates or
   a dedicated inexpensive model profile.
-- Whether workflow graph preview begins as traced dry evaluation or a restricted
-  static parser/IR.
 - Whether dynamic in-run child-workflow adoption ships with Phase 8 or remains a
   later hardening item.

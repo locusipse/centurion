@@ -98,7 +98,7 @@ daemon must have the same workflow and session controls as a local client.
 
 - Reimplementing Imperium, centurion-iteration0, Planar, or Temporal one-to-one.
 - Making arbitrary Lua code or arbitrary shell execution trusted.
-- Serializing a live Lua VM or coroutine stack for recovery.
+- Serializing a live Lua VM or C++ coroutine frame for recovery.
 - Storing Git object databases or complete worktrees inside SQLite.
 - Moving CLIProxyAPI credential files into the Centurion database.
 - Automatically switching providers to evade a safety refusal.
@@ -311,6 +311,8 @@ selected by configuration.
 
 - A workflow interrupted at every activity boundary resumes without duplicating
   a completed effect.
+- An ambiguous non-idempotent effect enters a durable reconciliation or operator
+  state and is never retried as if it were known to be absent.
 - A rate-limited preferred model can fail over to a compatible model while
   preserving one logical agent session and a complete routing audit.
 - A workflow can deliberately use different model profiles for orchestration,
@@ -329,6 +331,16 @@ selected by configuration.
 - Generated Lua cannot access undeclared processes, network, environment, time,
   randomness, or filesystem paths.
 - The daemon can explain every terminal workflow outcome from durable events.
+
+## Initial operating targets
+
+Phase 0 must assign measurable development targets for concurrent runs and
+activities, queue capacities, maximum history before `continue_as_new`, restart
+recovery time, event-stream reconnect latency, prompt/message/log/artifact sizes,
+SQLite database and WAL warning thresholds, graceful shutdown, and model retry,
+failover, token, and wall-time budgets. The first values are engineering
+envelopes rather than promises, but every later performance or reliability claim
+is evaluated against a recorded target.
 
 ## Risks
 

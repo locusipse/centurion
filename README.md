@@ -74,6 +74,7 @@ The planned durable Lua workflow and agent harness is described in:
 - [Technical specification](docs/tech-spec.md)
 - [SQLite data model](docs/data-model.md)
 - [Implementation roadmap](docs/roadmap.md)
+- [Design gap analysis](docs/gap-analysis.md)
 
 ## Dependencies
 

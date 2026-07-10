@@ -27,6 +27,10 @@ Repository files, Git object databases, worktrees, and CLIProxyAPI credential
 files remain outside SQLite. The database stores their paths, identifiers,
 hashes, and lifecycle observations.
 
+C++ coroutine frames and executor queues are also intentionally absent. After a
+restart, durable run, activity, lease, timer, and event records are used to
+launch new coroutines; an in-memory suspension is never the recovery artifact.
+
 ## Database requirements
 
 On every connection:
@@ -70,8 +74,11 @@ erDiagram
     WORKFLOW_RUNS ||--o{ ARTIFACTS : references
     WORKFLOW_RUNS ||--o{ INTERACTIONS : waits_for
     WORKFLOW_RUNS ||--o{ LOG_ENTRIES : emits
+    WORKFLOW_RUNS ||--o{ WORKFLOW_SIGNALS : receives
+    WORKFLOW_RUNS ||--o{ INTEGRATION_OPERATIONS : coordinates
 
     ACTIVITIES ||--o{ ACTIVITY_ATTEMPTS : attempts
+    ACTIVITIES ||--o{ ACTIVITY_RECONCILIATIONS : reconciles
     ACTIVITIES ||--o| AGENT_SESSIONS : may_execute_as
     ACTIVITIES ||--o| DURABLE_TIMERS : may_wait_as
 
@@ -82,6 +89,7 @@ erDiagram
     AGENT_SESSIONS ||--o{ SKILL_SNAPSHOTS : loads
 
     MODEL_ATTEMPTS ||--o{ MESSAGES : produces
+    MODEL_ATTEMPTS ||--o{ MODEL_TURNS : contains
     MODEL_ATTEMPTS ||--o{ MODEL_USAGE : consumes
     TOOL_CALLS ||--o{ TOOL_CALL_ATTEMPTS : retries
 
@@ -91,6 +99,8 @@ erDiagram
     CONTEXT_RECORDS ||--o{ CONTEXT_RECORD_ARTIFACTS : cites
 
     RPC_REQUESTS ||--o{ RPC_AUDIT_ENTRIES : audited_by
+    INTEGRATION_OPERATIONS ||--o{ INTEGRATION_ATTEMPTS : attempts
+    WORKSPACES ||--o{ WORKSPACE_GRANTS : authorizes
 ```
 
 ## Schema domains
@@ -144,6 +154,8 @@ Constraints:
 | `definition_id` | Frozen workflow definition |
 | `parent_run_id` | Parent child-workflow run, if any |
 | `root_run_id` | Root run for efficient tree queries |
+| `continued_from_run_id` | Predecessor when created by `continue_as_new` |
+| `history_generation` | Generation within the continued root-run lineage |
 | `parent_command_key` | Command in the parent that created this child |
 | `status` | Durable run state |
 | `input_json` | Validated workflow input |
@@ -218,9 +230,11 @@ workflow.started                 workflow.completed
 workflow.failed                  workflow.cancelled
 workflow.paused                  workflow.resumed
 workflow.nondeterministic
+workflow.signalled               workflow.continued_as_new
 activity.scheduled               activity.claimed
 activity.heartbeat               activity.completed
 activity.failed                  activity.retry_scheduled
+activity.reconciliation_required activity.reconciled
 agent.session_started            agent.session_checkpointed
 model.attempt_started            model.rate_limited
 model.failover_selected          model.attempt_completed
@@ -229,6 +243,22 @@ context.recorded                 context.capsule_compiled
 interaction.requested            interaction.answered
 budget.reserved                  budget.consumed
 ```
+
+#### `workflow_signals`
+
+| Column | Meaning |
+|---|---|
+| `id` | Signal record identifier |
+| `run_id` | Target workflow run |
+| `signal_id` | Client/integration idempotency identifier |
+| `signal_type` | Registered signal name |
+| `payload_json` | Validated signal payload |
+| `status` | `pending`, `consumed`, `rejected`, or `cancelled` |
+| `event_sequence` | Workflow event sequence assigned on acceptance |
+| `created_at`, `consumed_at` | Timing |
+
+Unique `(run_id, signal_id)`. Signal consumption follows event ordering, not
+network arrival order.
 
 ### Activities
 
@@ -240,6 +270,10 @@ budget.reserved                  budget.consumed
 | `run_id` | Scheduling workflow run |
 | `command_key` | Stable replay identity |
 | `activity_type` | Registered activity type |
+| `effect_class` | `pure`, `idempotent`, `reconcilable`, `at_most_once`, or `unsafe` |
+| `idempotency_key` | Key propagated to the external effect when supported |
+| `reconciliation_policy_json` | Frozen reconciler and ambiguous-result policy |
+| `late_result_policy_json` | Rules for results from expired lease generations |
 | `status` | Activity lifecycle state |
 | `input_json` | Canonical activity input |
 | `input_sha256` | Replay comparison hash |
@@ -251,6 +285,7 @@ budget.reserved                  budget.consumed
 | `lease_owner` | Current worker identity |
 | `lease_expires_at` | Worker lease deadline |
 | `heartbeat_at` | Latest heartbeat |
+| `lease_generation` | Incremented for every worker ownership generation |
 | `attempt_count` | Attempts started |
 | `created_at`, `started_at`, `completed_at` | Lifecycle timestamps |
 
@@ -273,6 +308,7 @@ completed
 failed
 cancelled
 abandoned
+reconciliation_required
 ```
 
 #### `activity_attempts`
@@ -283,6 +319,8 @@ abandoned
 | `activity_id` | Parent activity |
 | `ordinal` | Monotonic attempt number |
 | `worker_id` | Executing worker |
+| `lease_generation` | Activity generation this worker claimed |
+| `dispatch_state` | Whether external dispatch was attempted or acknowledged |
 | `status` | Attempt outcome |
 | `error_class`, `error_message` | Classified failure |
 | `retry_after_at` | Provider or engine retry time |
@@ -302,6 +340,31 @@ Unique `(activity_id, ordinal)`.
 
 Timers are restored by querying pending rows on startup; no sleeping process is
 the durable representation.
+
+#### `activity_reconciliations`
+
+| Column | Meaning |
+|---|---|
+| `id` | Reconciliation identifier |
+| `activity_id`, `attempt_id` | Ambiguous activity and attempt |
+| `ordinal` | Reconciliation attempt number |
+| `reconciler_version` | Frozen activity reconciler implementation version |
+| `status` | `running`, `effect_confirmed`, `effect_absent`, or `still_unknown` |
+| `evidence_json` | Redacted external evidence and observed identifiers |
+| `result_json` | Discovered activity result when confirmed |
+| `started_at`, `completed_at` | Timing |
+
+Only `effect_absent` permits a new activity dispatch. `still_unknown` preserves
+the safe waiting state.
+
+#### `schedules` (post-MVP compatibility model)
+
+Schedules are first-class trigger definitions, separate from the runs they
+create. Fields include stable name, workflow definition, input, trigger type and
+configuration, enabled state, overlap policy, missed-run policy, coalescing
+policy, last/next fire time, and timestamps. Initial trigger types may include
+`once`, `cron`, and `interval`; webhook, repository, Planar, and filesystem
+events can follow without changing workflow-run identity.
 
 ### Agent sessions
 
@@ -337,6 +400,10 @@ Model failover does not create a new `agent_sessions` row. It creates another
 | `model` | Resolved concrete model |
 | `model_family` | Family used for diversity constraints |
 | `endpoint_adapter` | Protocol adapter used |
+| `capability_registry_version` | Frozen registry snapshot/version |
+| `prompt_adapter_version` | Provider prompt adapter version |
+| `tokenizer_version` | Token counting implementation/version |
+| `tool_schema_version` | Tool representation version |
 | `routing_reason_json` | Candidate scoring and failover reason |
 | `provider_request_id` | Provider/CLIProxy request correlation |
 | `provider_session_id` | Optional resumable provider session |
@@ -349,6 +416,25 @@ Unique `(session_id, ordinal)`.
 
 Attempt states include `running`, `completed`, `rate_limited`, `unavailable`,
 `invalid_response`, `failed`, and `cancelled`.
+
+#### `model_turns`
+
+| Column | Meaning |
+|---|---|
+| `id` | Logical turn identifier |
+| `session_id`, `model_attempt_id` | Owning session and concrete attempt |
+| `ordinal` | Turn order within the session |
+| `prompt_snapshot_id` | Exact prompt used for the request |
+| `status` | Turn lifecycle/ambiguity state |
+| `provider_request_id` | Provider correlation for this request |
+| `accepted_content_json` | Only content accepted into logical history |
+| `partial_content_json` | Optional retained diagnostic partial output |
+| `error_json` | Classified turn failure |
+| `started_at`, `completed_at` | Timing |
+
+Turn states are `prepared`, `sent`, `streaming`, `tool_calls_pending`,
+`tool_results_recorded`, `response_complete`, `response_partial`, and
+`response_ambiguous`. Unique `(session_id, ordinal)`.
 
 #### `model_usage`
 
@@ -435,8 +521,15 @@ Unique `(session_id, skill_name, source_sha256)`.
 | `stage` | Workflow-defined stage |
 | `kind` | Typed record kind |
 | `status` | `active`, `consumed`, or `superseded` |
+| `authority` | Instruction/data authority classification |
+| `trust` | Trusted, project, retrieved, model-generated, or untrusted |
+| `sensitivity` | Data-handling classification |
+| `source_uri`, `source_revision` | Provenance and revision |
+| `valid_from`, `valid_until` | Optional validity interval |
+| `required` | Whether selection may omit the record |
 | `body_json` | Structured record content |
 | `token_estimate` | Context budgeting estimate |
+| `tokenizer_version` | Model tokenizer used for the estimate |
 | `content_sha256` | Integrity/deduplication hash |
 | `created_at`, `consumed_at` | Lifecycle timestamps |
 
@@ -464,12 +557,15 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 | `model_attempt_id` | Attempt that requested the call |
 | `call_key` | Stable idempotency key within the session |
 | `tool_name` | Registered tool |
+| `effect_class` | Tool effect/idempotency classification |
+| `capability` | Authorized granular capability |
 | `status` | Call lifecycle state |
 | `arguments_json` | Validated canonical arguments |
 | `arguments_sha256` | Replay/idempotency hash |
 | `result_json` | Completed normalized result |
 | `error_json` | Classified failure |
 | `authorization_json` | Policy decision and approval reference |
+| `reconciliation_policy_json` | Ambiguous-effect policy |
 | `started_at`, `completed_at` | Timing |
 
 Unique `(session_id, call_key)`.
@@ -489,14 +585,30 @@ fields analogous to `activity_attempts`.
 | `id` | Workspace identifier |
 | `run_id` | Owning root or child run |
 | `kind` | `checkout` or `worktree` |
+| `workspace_key` | Stable server-side selector used by remote clients |
 | `repo_root` | Canonical repository root |
 | `path` | Canonical workspace path |
+| `repository_origin` | Registered repository identity/origin |
+| `checkout_policy_json` | Clone/fetch/branch/worktree policy |
+| `credential_refs_json` | Secret references, never resolved values |
+| `artifact_policy_json` | Remote transfer and size policy |
 | `branch` | Branch name, if applicable |
 | `base_sha` | Starting revision |
 | `head_sha` | Latest observed revision |
 | `dirty` | Latest observed dirty state |
 | `status` | `active`, `merged`, `released`, or `orphaned` |
 | `created_at`, `released_at` | Lifecycle timestamps |
+
+#### `workspace_grants`
+
+| Column | Meaning |
+|---|---|
+| `workspace_id` | Registered workspace |
+| `principal` | Authenticated principal or group |
+| `scopes_json` | Allowed workspace operations |
+| `created_at`, `expires_at` | Grant lifetime |
+
+Unique `(workspace_id, principal)` for active grants.
 
 #### `artifacts`
 
@@ -521,6 +633,35 @@ size ceiling.
 #### `context_record_artifacts`
 
 Many-to-many citation link between context records and artifacts.
+
+### External integration sagas
+
+#### `integration_operations`
+
+| Column | Meaning |
+|---|---|
+| `id` | Durable integration operation identifier |
+| `run_id`, `activity_id` | Owning workflow and activity |
+| `system` | Registered external system, for example `planar` |
+| `operation` | Typed external verb |
+| `idempotency_key` | Stable external-operation key |
+| `expected_state_json` | Preconditions observed before dispatch |
+| `request_json`, `request_sha256` | Canonical external mutation |
+| `status` | `pending_sync`, `synchronized`, `conflict`, or `reconciliation_required` |
+| `external_ref` | External entity/operation identifier |
+| `observed_state_json` | Latest reconciled external state |
+| `result_json`, `error_json` | Terminal or diagnostic result |
+| `attempt_count`, `next_attempt_at` | Retry scheduling |
+| `created_at`, `completed_at` | Timing |
+
+Unique `(system, idempotency_key)`. An integration worker never infers that a
+timed-out mutation failed; it reconciles the external state first.
+
+#### `integration_attempts`
+
+Stores ordinal, dispatch acknowledgement, external request ID, error class,
+response, reconciliation evidence, and lifecycle timestamps for each operation
+attempt.
 
 ### User interactions
 
@@ -585,6 +726,33 @@ Read-only streaming calls may produce audit entries without `rpc_requests` rows.
 Client event cursors are normally supplied on reconnect rather than persisted as
 server-side session state. An optional named subscription feature can later add
 a durable cursor table without changing event ordering.
+
+### Configuration and runtime ownership
+
+#### `configuration_snapshots`
+
+| Column | Meaning |
+|---|---|
+| `id` | Snapshot identifier |
+| `scope_kind`, `scope_id` | Run, activity, session, or daemon scope |
+| `effective_json` | Redacted effective non-secret configuration |
+| `sources_json` | Source and precedence metadata |
+| `secret_refs_json` | Secret references and versions, never values |
+| `content_sha256` | Integrity/reproducibility hash |
+| `created_at` | Snapshot time |
+
+#### `daemon_instances`
+
+| Column | Meaning |
+|---|---|
+| `id` | Daemon-instance identifier |
+| `pid`, `host` | Local process identity |
+| `version` | Engine/build version |
+| `started_at`, `heartbeat_at`, `stopped_at` | Lifecycle timestamps |
+| `status` | `starting`, `ready`, `draining`, `stopped`, or `abandoned` |
+
+The database directory also uses an operating-system lock. This table is audit
+and stale-instance evidence, not a substitute for the lock.
 
 ### Budgets
 
@@ -660,6 +828,15 @@ In one transaction:
    fail the activity.
 5. Record the complete routing rationale.
 
+### Reconcile an ambiguous activity
+
+In one transaction, close the reconciliation attempt and apply exactly one
+verdict. `effect_confirmed` commits the discovered result and wakes the run;
+`effect_absent` moves the activity to retry-ready with a new lease generation;
+`still_unknown` preserves `reconciliation_required` and records the evidence.
+A late worker result is compared with the current generation and policy before
+it can alter state.
+
 ### Tool execution
 
 Before execution, persist the validated call, canonical arguments, authorization
@@ -683,6 +860,22 @@ In one transaction:
 4. Store the durable response reference and completed request status.
 5. Commit before returning a successful Protobuf response.
 
+### Continue a workflow as new
+
+In one transaction, validate a safe command boundary, create the successor run
+with canonical continuation input and incremented history generation, append the
+predecessor's `workflow.continued_as_new` event, link both rows, transfer or
+reserve the remaining budget lineage, and mark the predecessor completed. Child
+ownership and pending interactions must be resolved by the workflow's rollover
+policy before this transaction.
+
+### Dispatch an integration operation
+
+Commit the `pending_sync` operation before calling the external system. On an
+ambiguous response, transition to `reconciliation_required`; never create a new
+mutation attempt until reconciliation proves absence. External acknowledgement
+and the workflow wake-up commit together.
+
 ## Recovery queries
 
 Startup begins with non-terminal workflow runs:
@@ -700,6 +893,14 @@ select id, run_id, activity_type
 from activities
 where status = 'running'
   and lease_expires_at < :now;
+```
+
+Activities requiring effect reconciliation:
+
+```sql
+select id, run_id, activity_type, effect_class, lease_generation
+from activities
+where status = 'reconciliation_required';
 ```
 
 Due timers and retries:
@@ -730,6 +931,10 @@ execution and appends explicit reconciliation events.
   final normalized messages and results.
 - WAL checkpointing, incremental vacuum, backup, and integrity-check operations
   are explicit maintenance tasks with observable results.
+- Disk-full, corruption, lock-timeout, WAL-limit, and partial-migration failures
+  have classified errors and stop new effects before unrecorded progress.
+- A `continue_as_new` predecessor cannot be pruned while its successor or root
+  run remains under an applicable audit-retention policy.
 
 ## Schema evolution
 

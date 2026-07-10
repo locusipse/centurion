@@ -25,6 +25,34 @@ features freely and prefer modern idioms (ranges, `std::expected`, concepts,
 patterns. Don't reach for a C++17-or-earlier-era workaround when a current
 language feature does the job.
 
+## Coroutines
+
+Use standard C++ coroutine primitives (`std::coroutine_handle`,
+`std::coroutine_traits`, and custom promise/awaiter types) for asynchronous
+engine work. Coroutines are the live-execution mechanism for RPC, timers, model
+streams, tools, subprocesses, and activity workers; they are not the durable
+workflow state. SQLite history and Lua replay own restart recovery, so never
+attempt to serialize or restore a coroutine frame.
+
+Project coroutine abstractions belong in C++ modules and return typed values,
+for example `task<T>` or `async_stream<T>`. Do not expose raw coroutine handles
+as ordinary application APIs. Every suspended coroutine must be owned by a
+structured scope, supervisor, or scheduler. Detached fire-and-forget coroutines
+are prohibited unless a documented daemon-lifetime supervisor owns, observes,
+and cancels them.
+
+Cancellation uses `std::stop_token` and must propagate through child operations.
+Awaiters must resume on their documented executor and must not unexpectedly run
+user code inline. Never suspend while holding a mutex, SQLite transaction,
+borrowed stack reference, or other resource whose lifetime/invariant cannot span
+the suspension. In particular, commit durable state before awaiting external
+work.
+
+Coroutine errors are values at subsystem boundaries (`std::expected<T, error>`
+inside the task result where appropriate), not unobserved exceptions escaping a
+detached frame. Tests must cover completion, cancellation, timeout, exception or
+error propagation, and destruction while suspended.
+
 ## Modules
 
 **Modules first.** Author new code as C++ modules (`.cppm` / `export module`),

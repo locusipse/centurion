@@ -1,0 +1,373 @@
+# Centurion Design Gap Analysis
+
+## Status
+
+Accepted design worklist. This document records gaps found during an adversarial
+review of the product, technical, data-model, and roadmap specifications. A gap
+is closed only when its contract is represented in the normative specification,
+data model where applicable, roadmap deliverables, and verification plan.
+
+## Review summary
+
+The design has strong product direction and component boundaries. Its largest
+risks are at ambiguity boundaries: an external effect may have occurred without
+a recorded result; two durable systems may disagree; a model stream may fail in
+the middle of a tool turn; or a long workflow may outgrow replay from its first
+event. These cases require explicit states and reconciliation behavior rather
+than optimistic retry.
+
+## Priority definitions
+
+| Priority | Meaning |
+|---|---|
+| P0 | Must be resolved before implementing the durable scheduler or committing public APIs |
+| P1 | Must be resolved before the sequential agent-workflow MVP is considered complete |
+| P2 | May follow the sequential MVP but the architecture must leave a compatible path |
+
+## Gap register
+
+| ID | Priority | Gap | Closure artifact |
+|---|---|---|---|
+| GAP-001 | P0 | Ambiguous external effects and late results | Activity effect classes, reconciliation state machine, per-tool policy |
+| GAP-002 | P0 | Incomplete Lua workflow semantics | Normative semantics for children, parallelism, cancellation, timers, signals, retries, and limits |
+| GAP-003 | P0 | Planar and Centurion dual-write consistency | Integration saga, outbox, idempotency, ownership contract |
+| GAP-004 | P0 | Unspecified coroutine/thread/SQLite topology | Executor, blocking pool, database-writer, queue, and shutdown design |
+| GAP-005 | P0 | Tool execution isolation | Capability taxonomy, sandbox, secrets, network, resource, and process-tree policy |
+| GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
+| GAP-007 | P1 | Incomplete remote authorization | Principal, scope, workspace ACL, credential lifecycle, and audit model |
+| GAP-008 | P1 | Remote workspace and artifact identity | Workspace registry, checkout policy, artifact transfer, and Git credential contract |
+| GAP-009 | P1 | Partial model-turn ambiguity | Turn state machine, accepted tool-call semantics, fallback handoff rules |
+| GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
+| GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
+| GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
+| GAP-013 | P1 | Protobuf operational details | Errors, pagination, field masks, negotiation, limits, streaming, and cancellation |
+| GAP-014 | P1 | SQLite operational failure behavior | Disk-full, corruption, locking, backup, WAL, migration, and single-daemon lock handling |
+| GAP-015 | P1 | Testing lacks a deterministic simulator | Virtual time, deterministic executor, fault injection, fuzzing, and invariant checking |
+| GAP-016 | P1 | MVP is too broad | Walking-skeleton delivery sequence with independent exit gates |
+| GAP-017 | P2 | Scheduling and external triggers | First-class schedule and trigger model with overlap/missed-run policy |
+| GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
+| GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
+
+## P0 contracts
+
+### GAP-001 — Activity effects and reconciliation
+
+Every registered activity and tool declares one effect class:
+
+| Effect class | Meaning | Automatic retry after ambiguous worker loss |
+|---|---|---|
+| `pure` | No externally observable mutation | Yes |
+| `idempotent` | Repeating with the same idempotency key is safe | Yes |
+| `reconcilable` | The target can be queried to determine whether the effect occurred | Only after reconciliation |
+| `at_most_once` | Repetition may duplicate an irreversible effect | No |
+| `unsafe` | No reliable idempotency or reconciliation contract | No; explicit approval required before dispatch |
+
+An activity whose worker disappears after dispatch enters
+`reconciliation_required`, not `pending`. Its type-specific reconciler returns:
+
+```text
+effect_confirmed(result)
+effect_absent
+still_unknown(reason)
+```
+
+Only `effect_absent` permits another dispatch. `effect_confirmed` records the
+discovered result. `still_unknown` pauses for an operator unless policy defines
+a safer terminal action.
+
+Late results include the lease generation used by the worker. A result from an
+expired generation is accepted only through the activity's late-result policy
+and only while no newer generation has committed a result.
+
+#### Closure criteria
+
+- Activity registration requires an effect class and reconciliation policy.
+- The database has a durable reconciliation state and attempt generation.
+- Fault tests cover process death before dispatch, after dispatch, after effect,
+  after result receipt, and after result commit.
+- No ambiguous `at_most_once` or `unsafe` activity retries automatically.
+
+### GAP-002 — Workflow-language semantics
+
+The authoritative language is imperative deterministic Lua replay. Graph
+preview is a partial traced projection and must label unresolved dynamic
+expansion points rather than claim completeness.
+
+Normative initial semantics:
+
+- Every effectful command has an explicit stable ID.
+- A child run has one parent command and one frozen workflow definition.
+- Cancelling a parent requests cancellation of all non-detached children.
+- The initial API does not support detached child workflows.
+- Parallel children use a stable item key, bounded concurrency, deterministic
+  result ordering, and explicit `fail_fast` or `collect_all` policy.
+- Parent completion waits for all owned children to reach terminal states.
+- Workflow retries wrap a new activity attempt; activity retry policy owns
+  transient execution retries. Lua does not create hidden retry loops.
+- Timers and user interactions are durable commands and honor run cancellation.
+- External signals are ordered workflow events with stable signal IDs.
+- Recursion depth, command count, child count, parallelism, replay time, and wall
+  time have operator-owned ceilings.
+- Compensation is explicit workflow code over recorded activity results; the
+  engine does not imply transaction rollback across external systems.
+
+#### Closure criteria
+
+- Each host function documents input, output, suspension, cancellation,
+  idempotency, and replay behavior.
+- Parallel and cancellation semantics have state-machine tests.
+- Preview output distinguishes known nodes from dynamic expansion points.
+- Resource ceilings terminate or pause runaway workflows predictably.
+
+### GAP-003 — Planar integration consistency
+
+Planar owns plan/task/claim state. Centurion owns workflow/activity/session/tool
+state. Centurion must not mirror Planar task status as an independently mutable
+authority.
+
+Calls that mutate Planar use a durable integration operation:
+
+1. Record an outbox operation with an idempotency key.
+2. Dispatch the Planar verb.
+3. Query Planar to reconcile ambiguous completion.
+4. Record the observed Planar entity state and external acknowledgement.
+5. Wake the Centurion workflow.
+
+There is no cross-database atomicity claim. The adapter is a saga and exposes
+`pending_sync`, `synchronized`, `conflict`, and `reconciliation_required`.
+
+#### Closure criteria
+
+- A Planar integration specification assigns ownership for every shared concept.
+- All mutations have idempotency or reconciliation behavior.
+- A crash matrix covers every boundary between outbox write, command execution,
+  Planar commit, acknowledgement, and workflow wake-up.
+- Conflicting external Planar changes pause rather than being overwritten.
+
+### GAP-004 — Runtime topology
+
+The initial daemon uses:
+
+- one coroutine I/O executor abstraction with a selected platform backend;
+- one serialized SQLite writer queue and separate read-only connections;
+- one bounded blocking pool for operations without native async integration;
+- structured task scopes rooted at daemon, listener, run, and activity lifetimes;
+- bounded queues with observable saturation and explicit rejection/backpressure;
+- no implicit executor migration across an `await` boundary.
+
+The database writer accepts transaction closures or typed store commands; it
+does not expose connections across executors. CPU-heavy prompt processing,
+compression, and parsing use a bounded CPU/blocking executor rather than the I/O
+reactor.
+
+#### Closure criteria
+
+- An ADR selects the first event backend and thread topology.
+- Queue sizes and overload behavior are configurable and observable.
+- Shutdown ordering is specified and tested with every queue saturated.
+- Thread and executor affinity assertions exist in debug builds.
+
+### GAP-005 — Tool isolation
+
+Tool authorization uses granular capabilities rather than a single shell flag:
+
+```text
+filesystem.workspace.read
+filesystem.workspace.write
+process.build
+process.test
+process.project_script
+git.local.read
+git.local.write
+git.remote.push
+network.github
+network.package_registry
+secret.use:<name>
+```
+
+Every process activity declares workspace, executable policy, environment
+allowlist, secret references, network policy, CPU/memory/output/time limits, and
+process-tree cancellation behavior. Canonical path validation must account for
+symlinks and paths created after validation.
+
+#### Closure criteria
+
+- A platform sandbox decision is documented for macOS and any supported remote
+  deployment target.
+- Generated workflows cannot request capabilities above the root run policy.
+- Secrets are injected only into the specific activity that is authorized to
+  use them and are redacted before persistence.
+- Escape, symlink-race, fork-bomb, output-flood, and cancellation tests exist.
+
+### GAP-006 — History rollover and compatibility
+
+Long histories use `continue_as_new`. The workflow emits or the supervisor
+requests a rollover at a safe command boundary. A new run starts with a
+canonical continuation input and references the previous run; the prior history
+remains immutable and queryable.
+
+The compatibility model versions:
+
+- Lua host API;
+- workflow definition source;
+- command input and result schemas;
+- workflow event payloads;
+- activity implementations;
+- prompt and role schemas.
+
+Workflow code may use explicit version markers to preserve historical branch
+behavior after a compatible upgrade. A frozen run never silently executes
+changed semantics.
+
+#### Closure criteria
+
+- Replay and storage limits trigger deterministic rollover before exhaustion.
+- A continued run preserves root-run observability and budget lineage.
+- Upgrade fixtures replay histories from every released compatibility version.
+- Operators have a documented repair/terminate path for incompatible or buggy
+  frozen workflows.
+
+## P1 contracts
+
+### GAP-007 and GAP-008 — Remote principals and workspaces
+
+Remote authentication maps to a principal. Authorization is expressed through
+scopes such as `run.start`, `run.control`, `run.observe`, `transcript.read`,
+`interaction.answer`, `artifact.read`, `workspace.use:<id>`, and
+`admin.configure`.
+
+A remote run selects a server-side workspace ID, not a client-local path. The
+workspace registry owns repository origin, canonical path, allowed principals,
+credential references, checkout policy, and artifact-transfer policy.
+
+### GAP-009 — Model-turn ambiguity
+
+Persist model requests and turns with explicit states:
+
+```text
+prepared → sent → streaming → tool_calls_pending → tool_results_recorded
+         → response_complete
+         → response_partial
+         → response_ambiguous
+```
+
+Fallback receives only accepted assistant content and committed tool results.
+Partial structured output is discarded unless the response schema explicitly
+supports resumable fragments. Capability-registry and prompt-adapter versions
+are snapshotted per attempt.
+
+### GAP-010 — Context correctness
+
+Context records add authority, trust, sensitivity, source revision, validity,
+required/optional status, and tokenizer-specific cost. Selection and compaction
+are evaluated with regression fixtures that assert required facts are retained
+and poisoned or irrelevant content is excluded.
+
+Model-generated capsules retain provenance and are schema-validated. Security
+policy clearly separates repository content from runtime instructions.
+
+### GAP-011 — Configuration and secrets
+
+Configuration precedence is:
+
+```text
+built-in defaults < system < user < project < invocation
+```
+
+Each setting declares whether it is startup-only, hot-reloadable, or snapshotted
+per run/activity. Secret values use references and are resolved only at the
+authorized activity boundary; snapshots store the reference and version, not
+the value.
+
+### GAP-012 — Initial quantitative targets
+
+Targets must be benchmarked and revised, but Phase 0 should set an initial
+envelope for:
+
+- maximum concurrent runs and activities;
+- default queue capacities;
+- maximum event history before continue-as-new;
+- event-stream reconnect latency;
+- restart recovery time for a defined number of runs;
+- maximum prompt, message, log, and artifact-inline sizes;
+- SQLite database/WAL warning thresholds;
+- graceful-shutdown deadline;
+- default model retry, failover, and token ceilings.
+
+### GAP-013 — Protobuf completeness
+
+The `centurion.v1` contract adds a canonical error detail model, pagination,
+field masks, deadline/cancellation rules, API-capability negotiation, message
+size limits, artifact streaming, authentication metadata, watch keepalives, and
+resumable backpressure errors. Direct embedded calls use the same asynchronous
+service contract with an optional synchronous CLI convenience wrapper.
+
+### GAP-014 — SQLite operations
+
+Specify and test single-daemon locking, disk-full behavior, busy timeout,
+corruption detection, WAL thresholds, online backup, checkpointing, incremental
+vacuum, partial migration recovery, and restore validation. A failed maintenance
+operation is observable and cannot silently delete live-run provenance.
+
+### GAP-015 — Deterministic test harness
+
+Provide a virtual clock, deterministic executor, fake activity worker,
+scriptable CLIProxyAPI, transaction-boundary fault injector, state-machine
+property tests, replay-history fuzzer, Protobuf/Lua fuzz targets, migration
+fixtures, and an invariant checker.
+
+The central property is:
+
+> At every injected crash point, recovery reaches the same terminal result or a
+> classified safe waiting state, and no committed effect executes twice.
+
+## P2 contracts
+
+### Scheduling and triggers
+
+Keep schedules separate from task/activity executions. Future schedule types
+include once, cron, interval, webhook, repository event, Planar event, and file
+change. Each schedule defines overlap, missed-run, coalescing, enable/disable,
+and history policy.
+
+### External observability
+
+SQLite remains the durable audit source while OpenTelemetry traces,
+Prometheus-compatible metrics, health/readiness, saturation, WAL, stuck-run,
+model-health, and failover signals support remote operations and alerting.
+
+### Deployment and upgrades
+
+Define configuration/data directories, service-manager integration, graceful
+drain, schema and protocol compatibility checks, backup-before-upgrade, rollback
+limits, certificate rotation, and operator recovery runbooks.
+
+## Walking-skeleton delivery plan
+
+The first implementation sequence is intentionally narrower than the complete
+MVP described in the original roadmap:
+
+1. **Durable kernel:** embedded Protobuf call → frozen Lua → fake durable
+   activity → crash/restart → completed event stream.
+2. **One model activity:** one role profile → CLIProxyAPI → persisted prompt,
+   messages, usage, and structured result.
+3. **One tool turn:** read-only idempotent tool → durable result → restart → model
+   continuation without repeated execution.
+4. **Sequential coding loop:** coder → gates → reviewer → bounded verdict route.
+5. **Remote control plane:** authenticated TLS client → remote daemon → cursor-
+   resumable event stream over a registered remote workspace.
+6. **Cross-model failover:** preferred attempt rate limited → portable checkpoint
+   → compatible fallback attempt.
+
+Each skeleton is independently demonstrable, fault-tested, and releasable to
+development users before the next begins.
+
+## Closure process
+
+- P0 gaps become ADRs and normative technical/data-model language before Phase 1
+  public APIs are finalized.
+- P1 gaps become milestone acceptance criteria before the sequential MVP exits.
+- P2 gaps remain visible roadmap work and receive compatibility hooks where
+  needed.
+- Closing a gap updates this register with links to its ADR, specification
+  section, migrations, and tests.
