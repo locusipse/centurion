@@ -102,7 +102,8 @@ Create the durable substrate before adding scheduling or Lua.
 
 - `centurion.store` module and connection lifecycle.
 - WAL, foreign-key, busy-timeout, and durability configuration.
-- Checked sequential migration runner with migration checksums.
+- SQLx-style reversible sequential migration pairs and a checked compatible
+  runner with migration checksums.
 - Initial migrations for workflow definitions, runs, events, activities, and
   activity attempts.
 - Migrations for signals, reconciliation, continuation lineage, model turns,
@@ -118,6 +119,8 @@ Create the durable substrate before adding scheduling or Lua.
 ### Verification
 
 - Migration application and idempotency.
+- Apply every up migration, revert every down migration in reverse order, then
+  reapply the full chain.
 - Sequence gap, missing migration, and checksum mismatch refusal.
 - Concurrent readers with the controlled writer.
 - Transaction rollback leaves no half-created run or event.

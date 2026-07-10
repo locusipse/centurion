@@ -52,7 +52,8 @@ prefer stronger fsync behavior.
 
 Additional rules:
 
-- Use checked, sequential migrations with stored checksums.
+- Use checked, reversible sequential SQLx-style migration pairs with stored
+  checksums.
 - Use UTC timestamps in a single documented representation.
 - Prefer sortable UUIDv7 identifiers represented consistently as text or
   16-byte blobs; do not mix representations.
@@ -107,17 +108,16 @@ erDiagram
 
 ### Migrations
 
-#### `schema_migrations`
+Migration files use paired `NNNN_name.up.sql` and `NNNN_name.down.sql` names,
+created with `sqlx migrate add --reversible --sequential`. SQLx-compatible
+migration metadata lives in the tool-owned `_sqlx_migrations` table and records
+version, description, installation time, success, checksum, and execution time.
+It is migration-tool state rather than a Centurion domain entity.
 
-| Column | Meaning |
-|---|---|
-| `version` | Monotonic migration number; primary key |
-| `name` | Stable migration name |
-| `checksum` | SHA-256 of the applied migration |
-| `applied_at` | UTC application time |
-
-Startup fails on an applied checksum mismatch, missing applied migration, or
-sequence gap.
+Up migrations apply in ascending order. Revert applies the matching down file
+for the latest applied version. Startup or explicit deployment migration fails
+on a checksum mismatch, missing applied file, missing pair, failed prior
+migration, or sequence gap.
 
 ### Workflow definitions
 

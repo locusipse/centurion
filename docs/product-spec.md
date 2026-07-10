@@ -254,7 +254,8 @@ reviewer, or janitor.
 ### Resume after a daemon restart
 
 1. The daemon stops after a coder edit was recorded but before the next build.
-2. On startup, Centurion migrates the database and scans non-terminal runs.
+2. On startup, Centurion verifies the SQLx migration state, applies pending
+   migrations when configured to own that step, and scans non-terminal runs.
 3. It reconciles the activity lease and replays the frozen Lua source.
 4. Completed commands return their recorded results.
 5. The first new command is the build gate; the edit is not repeated.
