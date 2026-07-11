@@ -64,10 +64,14 @@ its input as the result. A definition whose frozen source is exactly
 `fake.echo(input)` instead emits one durable `fake.echo` command, stops at the
 activity boundary, and completes from a fresh history replay after the activity
 result commits. Definitions using `engine_version = "lua-5.5"` execute frozen
-Lua source in a fresh restricted state. The initial Lua host surface contains
-only `workflow.complete(result_json)`; activity host calls are the next slice.
-Other engine versions remain runnable until a compatible evaluator is
-registered.
+Lua source in a fresh restricted state with the completion-only
+`workflow.complete(result_json)` host surface. New definitions can select
+`engine_version = "lua-5.5-v1"` to add `workflow.input()` and
+`workflow.activity(command_key, activity_type, input_json)`. The v1 activity
+surface emits pure, single-attempt durable commands; a fresh evaluation replays
+recorded results in command order and the worker rejects any contract mismatch
+as nondeterministic before scheduling another effect. Other engine versions
+remain runnable until a compatible evaluator is registered.
 
 ## Development services
 

@@ -615,6 +615,88 @@ TEST_CASE("daemon restart continues a fake workflow after its command commit", "
   CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
 }
 
+TEST_CASE("daemon restart replays a durable Lua activity after its command commit", "[daemon][workflow][lua][restart]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+  const auto source = R"lua(local result = workflow.activity("echo", "fake.echo", "{}")
+return workflow.complete(result))lua";
+  const auto run_id =
+      seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "lua-5.5-v1", source);
+  const auto activity_id = std::string("019c0000-0000-7000-8000-000000000220");
+  {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    centurion::store::activity_repository activities(database);
+    auto                                  running = workflows.transition_run(centurion::store::run_transition{
+        .run_id_             = run_id,
+        .expected_status_    = centurion::store::run_status::runnable,
+        .expected_sequence_  = 2,
+        .target_status_      = centurion::store::run_status::running,
+        .result_json_        = std::nullopt,
+        .error_json_         = std::nullopt,
+        .event_id_           = "019c0000-0000-7000-8000-000000000213",
+        .event_type_         = "workflow.running",
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = run_id,
+        .payload_json_       = "{}",
+        .created_at_         = daemon_time(3),
+    });
+    REQUIRE(running.has_value());
+    auto scheduled = activities.schedule(centurion::store::schedule_activity_request{
+        .id_                         = activity_id,
+        .run_id_                     = run_id,
+        .command_key_                = "echo",
+        .activity_type_              = "fake.echo",
+        .effect_                     = centurion::store::activity_effect::pure,
+        .idempotency_key_            = std::nullopt,
+        .reconciliation_policy_json_ = "{}",
+        .late_result_policy_json_    = "{}",
+        .input_json_                 = "{}",
+        .input_sha256_               = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        .retry_policy_json_          = R"json({"max_attempts":1})json",
+        .timeout_at_                 = std::nullopt,
+        .expected_run_status_        = centurion::store::run_status::running,
+        .expected_run_sequence_      = running->last_event_sequence_,
+        .event_id_                   = "019c0000-0000-7000-8000-000000000221",
+        .correlation_id_             = run_id,
+        .event_payload_json_         = "{}",
+        .created_at_                 = daemon_time(4),
+    });
+    REQUIRE(scheduled.has_value());
+  }
+
+  auto resumed = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .max_workflow_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((resumed.has_value() ? std::string_view{} : resumed.error()));
+  REQUIRE(resumed.has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  centurion::store::activity_repository activities(database);
+  auto                                  run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  CHECK((**run).result_json_ == "{}");
+  CHECK((**run).last_event_sequence_ == 7U);
+  CHECK((**run).replay_count_ == 2U);
+  auto attempts = activities.attempts(activity_id);
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 1U);
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
+}
+
 TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[daemon][recovery][manual]") {
   SECTION("auto resume disabled") {
     daemon_workspace workspace;

@@ -382,16 +382,18 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   if (!evaluator_registered) {
     return std::unexpected(std::string(evaluator_registered.error().message()));
   }
-  auto lua_evaluator = lua::make_evaluator();
-  if (!lua_evaluator) {
-    return std::unexpected(lua_evaluator.error());
-  }
-  evaluator_registered = evaluators.register_evaluator(workflow::evaluator_registration{
-      .engine_version_ = "lua-5.5",
-      .handler_        = std::move(*lua_evaluator),
-  });
-  if (!evaluator_registered) {
-    return std::unexpected(std::string(evaluator_registered.error().message()));
+  for (const auto api : {lua::host_api::completion_v0, lua::host_api::durable_v1}) {
+    auto lua_evaluator = lua::make_evaluator(api);
+    if (!lua_evaluator) {
+      return std::unexpected(lua_evaluator.error());
+    }
+    evaluator_registered = evaluators.register_evaluator(workflow::evaluator_registration{
+        .engine_version_ = std::string(lua::engine_version(api)),
+        .handler_        = std::move(*lua_evaluator),
+    });
+    if (!evaluator_registered) {
+      return std::unexpected(std::string(evaluator_registered.error().message()));
+    }
   }
   auto workflow_worker =
       workflow::workflow_worker::create(workflows, activities, evaluators, utc_now, [&identifiers] { return identifiers(); });

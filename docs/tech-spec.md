@@ -339,10 +339,12 @@ relevant targets.
 
 Centurion's active adapter tracks the latest stable upstream Lua release,
 currently pinned at Lua 5.5.0, and treats frozen source—not bytecode—as the
-compatibility artifact. Definitions select the adapter with
-`engine_version = "lua-5.5"` and record `lua_version = "5.5"`. Patch upgrades
-within this line require the normal dependency review and replay fixtures. A
-new upstream language line becomes the active adapter under a new
+compatibility artifact. Definitions record `lua_version = "5.5"` and select a
+frozen host contract with their engine version. `lua-5.5` retains the
+completion-only compatibility surface. `lua-5.5-v1` adds durable input and
+activity calls without changing already-frozen definitions. Patch upgrades
+within this language line require the normal dependency review and replay
+fixtures. A new upstream language line becomes the active adapter under a new
 engine-version key; already-frozen definitions retain their original key so
 their replay contract remains explicit.
 
@@ -356,17 +358,32 @@ The runtime does not serialize live Lua stacks.
 The implemented foundation creates a new `lua_State` per evaluation with a
 counting allocator and instruction hook. Defaults cap Lua-owned memory at 4 MiB
 and execution at approximately one million VM instructions. Chunks are loaded
-in text-only mode, no standard libraries are opened, and the only initial global
-capability is `workflow.complete(result_json)`. Completion currently accepts a
-JSON string and validates it before returning a typed evaluator result. Compile,
-runtime, memory, instruction, missing-completion, and invalid-result failures
-become structured workflow failures; Lua diagnostic text is not persisted.
+in text-only mode, no standard libraries are opened, and the only global
+capability for `lua-5.5` is `workflow.complete(result_json)`. Completion accepts
+a JSON string and validates it before returning a typed evaluator result.
+Compile, runtime, memory, instruction, missing-completion, and invalid-result
+failures become structured workflow failures; Lua diagnostic text is not
+persisted.
+
+The `lua-5.5-v1` surface additionally exposes `workflow.input()` and
+`workflow.activity(command_key, activity_type, input_json)`. Input returns the
+run's frozen JSON bytes. Activity input must be valid JSON and is hashed from
+the exact supplied bytes. V1 commands are deliberately restricted to the
+`pure` effect class, no idempotency key or timeout, empty reconciliation and
+late-result policies, and `{"max_attempts":1}`. This narrow contract is the
+first deterministic bridge; richer effect and retry policy APIs require a new
+versioned host surface.
 
 When a Lua host function reaches a new durable command, Lua evaluation returns
 control to the supervisor. A C++ activity coroutine performs the live work and
 commits its result. A later fresh Lua evaluation receives that recorded result.
-The Lua-to-C++ yield bridge therefore does not keep either a Lua coroutine or a
-C++ coroutine alive as the durable continuation.
+The evaluator receives activity projections in the order established by
+`activity.scheduled` history. A completed projection returns its recorded JSON
+to Lua; a failed, cancelled, or abandoned projection fails the workflow. Each
+replayed call also emits its reconstructed command contract to the worker,
+which compares it with durable state before accepting completion or scheduling
+the next command. The Lua-to-C++ boundary therefore does not keep either a Lua
+coroutine or a C++ coroutine alive as the durable continuation.
 
 ### Agent runtime
 

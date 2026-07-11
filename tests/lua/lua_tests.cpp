@@ -8,7 +8,8 @@ import std;
 
 namespace {
 
-auto context_with_source(std::string source) -> centurion::workflow::evaluation_context {
+auto context_with_source(std::string source, std::string input_json = "{}",
+                         std::vector<centurion::store::activity> activities = {}) -> centurion::workflow::evaluation_context {
   return centurion::workflow::evaluation_context{
       .definition_ =
           centurion::store::workflow_definition{
@@ -35,7 +36,7 @@ auto context_with_source(std::string source) -> centurion::workflow::evaluation_
               .history_generation_    = 0,
               .parent_command_key_    = std::nullopt,
               .status_                = centurion::store::run_status::running,
-              .input_json_            = "{}",
+              .input_json_            = std::move(input_json),
               .result_json_           = std::nullopt,
               .error_json_            = std::nullopt,
               .policy_snapshot_json_  = "{}",
@@ -50,7 +51,37 @@ auto context_with_source(std::string source) -> centurion::workflow::evaluation_
               .created_at_            = {},
               .updated_at_            = {},
           },
-      .history_ = {},
+      .history_    = {},
+      .activities_ = std::move(activities),
+  };
+}
+
+auto completed_activity(std::string result_json = R"json({"echoed":true})json") -> centurion::store::activity {
+  return centurion::store::activity{
+      .id_                         = "019e0000-0000-7000-8000-000000000020",
+      .run_id_                     = "019e0000-0000-7000-8000-000000000010",
+      .command_key_                = "echo",
+      .activity_type_              = "fake.echo",
+      .effect_                     = centurion::store::activity_effect::pure,
+      .idempotency_key_            = std::nullopt,
+      .reconciliation_policy_json_ = "{}",
+      .late_result_policy_json_    = "{}",
+      .status_                     = centurion::store::activity_status::completed,
+      .input_json_                 = R"json({"value":42})json",
+      .input_sha256_               = "dc60e632a90329ccfd34fbe904d94704dbbb6669575185e26389854ff64139c3",
+      .result_json_                = std::move(result_json),
+      .error_json_                 = std::nullopt,
+      .retry_policy_json_          = R"json({"max_attempts":1})json",
+      .timeout_at_                 = std::nullopt,
+      .next_attempt_at_            = std::nullopt,
+      .lease_owner_                = std::nullopt,
+      .lease_expires_at_           = std::nullopt,
+      .heartbeat_at_               = std::nullopt,
+      .lease_generation_           = 0,
+      .attempt_count_              = 1,
+      .created_at_                 = {},
+      .started_at_                 = std::nullopt,
+      .completed_at_               = std::nullopt,
   };
 }
 
@@ -59,16 +90,74 @@ auto consume(centurion::workflow::evaluator evaluator, centurion::workflow::eval
   result = co_await evaluator(std::move(context));
 }
 
-auto evaluate(std::string source, centurion::lua::sandbox_limits limits = {}) -> centurion::workflow::evaluation_result {
-  auto evaluator = centurion::lua::make_evaluator(limits);
+auto evaluate(std::string source, centurion::lua::sandbox_limits limits = {},
+              centurion::lua::host_api api = centurion::lua::host_api::completion_v0, std::string input_json = "{}",
+              std::vector<centurion::store::activity> activities = {}) -> centurion::workflow::evaluation_result {
+  auto evaluator = centurion::lua::make_evaluator(api, limits);
   REQUIRE(evaluator.has_value());
   centurion::async::manual_executor                     executor;
   centurion::async::task_scope                          scope(executor);
   std::optional<centurion::workflow::evaluation_result> result;
-  REQUIRE(scope.spawn(consume(*evaluator, context_with_source(std::move(source)), result)));
+  REQUIRE(scope.spawn(
+      consume(*evaluator, context_with_source(std::move(source), std::move(input_json), std::move(activities)), result)));
   CHECK(scope.join().failures_.empty());
   REQUIRE(result.has_value());
   return std::move(*result);
+}
+
+TEST_CASE("durable Lua exposes frozen run input", "[lua][host][input]") {
+  auto result = evaluate("return workflow.complete(workflow.input())", {}, centurion::lua::host_api::durable_v1,
+                         R"json({"request":"build"})json");
+  REQUIRE(result.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(result.result_json_ == R"json({"request":"build"})json");
+  CHECK(centurion::lua::engine_version(centurion::lua::host_api::durable_v1) == "lua-5.5-v1");
+}
+
+TEST_CASE("completion-only Lua preserves its frozen host surface", "[lua][host][version]") {
+  auto result = evaluate("return workflow.complete(workflow.input())");
+  CHECK(result.status_ == centurion::workflow::evaluation_status::failed);
+  REQUIRE(result.error_json_.has_value());
+  CHECK(result.error_json_->find("lua_runtime_error") != std::string::npos);
+}
+
+TEST_CASE("durable Lua emits a pure activity command", "[lua][host][activity]") {
+  auto result = evaluate(
+      R"lua(local result = workflow.activity("echo", "fake.echo", [[{"value":42}]])
+return workflow.complete(result))lua",
+      {}, centurion::lua::host_api::durable_v1);
+  REQUIRE(result.status_ == centurion::workflow::evaluation_status::schedule_activity);
+  REQUIRE(result.activity_.has_value());
+  CHECK(result.activity_->command_key_ == "echo");
+  CHECK(result.activity_->activity_type_ == "fake.echo");
+  CHECK(result.activity_->effect_ == centurion::store::activity_effect::pure);
+  CHECK(result.activity_->input_sha256_ == "dc60e632a90329ccfd34fbe904d94704dbbb6669575185e26389854ff64139c3");
+  CHECK(result.activity_->retry_policy_json_ == R"json({"max_attempts":1})json");
+  CHECK(result.replayed_commands_.empty());
+}
+
+TEST_CASE("durable Lua replays a completed activity result", "[lua][host][activity][replay]") {
+  auto result = evaluate(
+      R"lua(local result = workflow.activity("echo", "fake.echo", [[{"value":42}]])
+return workflow.complete(result))lua",
+      {}, centurion::lua::host_api::durable_v1, "{}", {completed_activity()});
+  REQUIRE(result.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(result.result_json_ == R"json({"echoed":true})json");
+  REQUIRE(result.replayed_commands_.size() == 1U);
+  CHECK(result.replayed_commands_.front().command_key_ == "echo");
+}
+
+TEST_CASE("durable Lua converts a failed recorded activity into workflow failure", "[lua][host][activity][failure]") {
+  auto activity         = completed_activity();
+  activity.status_      = centurion::store::activity_status::failed;
+  activity.result_json_ = std::nullopt;
+  activity.error_json_  = R"json({"code":"echo_failed","retryable":false})json";
+  auto result           = evaluate(
+      R"lua(local result = workflow.activity("echo", "fake.echo", [[{"value":42}]])
+return workflow.complete(result))lua",
+      {}, centurion::lua::host_api::durable_v1, "{}", {std::move(activity)});
+  CHECK(result.status_ == centurion::workflow::evaluation_status::failed);
+  CHECK(result.error_json_ == R"json({"code":"echo_failed","retryable":false})json");
+  CHECK(result.replayed_commands_.size() == 1U);
 }
 
 } // namespace

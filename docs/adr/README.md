@@ -48,7 +48,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 
 ## Index
 
-_No ADRs recorded yet._
+- [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md)
 
 ## Retroactive backlog
 

@@ -62,14 +62,14 @@ any mismatch terminates the run as nondeterministic without a new effect.
 Live-scope shutdown deliberately leaves in-flight claims for lease recovery
 rather than recording a false terminal failure.
 
-Lua 5.5.0 is now pinned and vendored. The first `lua-5.5` evaluator loads only
-frozen source into a fresh state, exposes no standard libraries, enforces memory
-and instruction ceilings, validates JSON completion, and runs through the
-durable daemon supervisor. Its host surface is `workflow.complete` only: it
-cannot yet read run input or history or emit durable activity commands, so the
-replay machinery is currently exercised only by the built-in `fake-1`
-evaluator. Durable Lua activity host calls and replay are the next Phase 3
-slice.
+Lua 5.5.0 is now pinned and vendored. The `lua-5.5` evaluator retains its frozen
+completion-only surface, while `lua-5.5-v1` adds frozen run input and pure,
+single-attempt durable activities. Activity outcomes are projected in history
+order into each fresh Lua evaluation, reconstructed commands are checked
+against their immutable stored contracts, and restart coverage exercises the
+command-commit boundary through daemon completion. Richer activity effects,
+retry policies, timers, signals, child workflows, and model-facing activity
+types remain later Phase 3 slices.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

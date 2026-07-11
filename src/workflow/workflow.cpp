@@ -56,24 +56,18 @@ auto command_matches(const activity_command& command, const store::activity& rec
          command.timeout_at_ == recorded.timeout_at_;
 }
 
-auto replay_matches(const evaluation_result& result, std::span<const store::workflow_event> history,
-                    store::activity_repository& activities) -> std::expected<bool, store::error> {
-  std::vector<const store::workflow_event*> recorded_commands;
+auto load_activities(std::span<const store::workflow_event> history, store::activity_repository& repository)
+    -> std::expected<std::vector<store::activity>, store::error> {
+  std::vector<store::activity> activities;
   for (const auto& event : history) {
-    if (event.event_type_ == "activity.scheduled") {
-      recorded_commands.push_back(std::addressof(event));
+    if (event.event_type_ != "activity.scheduled") {
+      continue;
     }
-  }
-  if (recorded_commands.size() != result.replayed_commands_.size()) {
-    return false;
-  }
-  for (std::size_t index = 0; index < recorded_commands.size(); ++index) {
-    const auto* event = recorded_commands[index];
-    if (!event->activity_id_) {
+    if (!event.activity_id_) {
       return std::unexpected(
           store::error(store::error_code::invalid_data, "activity.scheduled history event has no durable activity identity"));
     }
-    auto recorded = activities.find(*event->activity_id_);
+    auto recorded = repository.find(*event.activity_id_);
     if (!recorded) {
       return std::unexpected(std::move(recorded.error()));
     }
@@ -81,7 +75,17 @@ auto replay_matches(const evaluation_result& result, std::span<const store::work
       return std::unexpected(
           store::error(store::error_code::not_found, "activity.scheduled history references a missing activity"));
     }
-    if (!command_matches(result.replayed_commands_[index], **recorded)) {
+    activities.push_back(std::move(**recorded));
+  }
+  return activities;
+}
+
+auto replay_matches(const evaluation_result& result, std::span<const store::activity> activities) -> bool {
+  if (activities.size() != result.replayed_commands_.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < activities.size(); ++index) {
+    if (!command_matches(result.replayed_commands_[index], activities[index])) {
       return false;
     }
   }
@@ -106,6 +110,7 @@ struct workflow_worker::execution_state {
   store::workflow_definition          definition_;
   store::workflow_run                 run_;
   std::vector<store::workflow_event>  history_;
+  std::vector<store::activity>        activities_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
 };
@@ -189,6 +194,10 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     if (!history) {
       return std::unexpected(error(error_code::store, std::string(history.error().message())));
     }
+    auto activities = load_activities(*history, *_activities);
+    if (!activities) {
+      return std::unexpected(error(error_code::store, std::string(activities.error().message())));
+    }
     auto claimed = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
         .expected_status_    = store::run_status::runnable,
@@ -215,6 +224,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .definition_   = std::move(**definition),
         .run_          = std::move(*claimed),
         .history_      = std::move(*history),
+        .activities_   = std::move(*activities),
         .registration_ = std::move(*registration),
         .active_       = _runtime->active_,
     });
@@ -287,6 +297,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .definition_ = state->definition_,
         .run_        = state->run_,
         .history_    = state->history_,
+        .activities_ = state->activities_,
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -298,11 +309,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     co_return;
   }
 
-  auto replay = replay_matches(result, state->history_, *_activities);
-  if (!replay) {
-    throw store_failure("validate workflow command replay", replay.error());
-  }
-  if (!*replay) {
+  if (!replay_matches(result, state->activities_)) {
     auto nondeterministic = _repository->transition_run(store::run_transition{
         .run_id_            = state->run_.id_,
         .expected_status_   = store::run_status::running,

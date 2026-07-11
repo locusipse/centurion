@@ -77,6 +77,7 @@ export struct evaluation_context {
   store::workflow_definition         definition_; /**< Immutable workflow definition version. */
   store::workflow_run                run_;        /**< Claimed running projection. */
   std::vector<store::workflow_event> history_;    /**< History preceding this evaluation attempt. */
+  std::vector<store::activity>       activities_; /**< Scheduled activity projections in command-history order. */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */
@@ -221,8 +222,8 @@ public:
 
 /** @brief Polling and admission policy for continuous workflow supervision. */
 export struct supervisor_config {
-  std::size_t               max_concurrency_;  /**< Maximum simultaneous workflow evaluations. */
-  std::chrono::milliseconds poll_interval_;    /**< Delay between durable runnable scans. */
+  std::size_t               max_concurrency_;   /**< Maximum simultaneous workflow evaluations. */
+  std::chrono::milliseconds poll_interval_;     /**< Delay between durable runnable scans. */
   notify::run_notifier*     notifier_{nullptr}; /**< Optional notifier for early wake; null disables early wake. */
 };
 
