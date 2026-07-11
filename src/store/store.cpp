@@ -1581,6 +1581,7 @@ UPDATE workflow_runs
 SET status = ?1,
     result_json = ?2,
     error_json = ?3,
+    resume_count = resume_count + CASE WHEN ?6 = 'suspended' AND ?1 = 'runnable' THEN 1 ELSE 0 END,
     started_at = CASE WHEN ?1 = 'running' THEN COALESCE(started_at, ?4) ELSE started_at END,
     suspended_at = CASE WHEN ?1 = 'suspended' THEN ?4 ELSE suspended_at END,
     completed_at = CASE WHEN ?1 IN ('completed', 'failed', 'cancelled', 'nondeterministic') THEN ?4 ELSE completed_at END,
@@ -1692,6 +1693,42 @@ WHERE id = ?1
     return std::unexpected(std::move(record.error()));
   }
   return std::optional<workflow_run>{std::move(*record)};
+}
+
+auto workflow_repository::non_terminal_runs() const -> std::expected<std::vector<workflow_run>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot scan workflow runs in a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, status, input_json, result_json,
+       error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       replay_count, resume_count, last_event_sequence, started_at, suspended_at,
+       completed_at, created_at, updated_at
+FROM workflow_runs
+WHERE status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
+ORDER BY created_at, id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  std::vector<workflow_run> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "scan non-terminal workflow runs"));
+    }
+    auto record = read_run_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    result.push_back(std::move(*record));
+  }
 }
 
 auto workflow_repository::events(std::string_view run_id, std::uint64_t after_sequence) const

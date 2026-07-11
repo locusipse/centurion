@@ -320,6 +320,70 @@ TEST_CASE("legal run transitions preserve ordered history", "[store][workflow][s
   CHECK((*tail)[1].sequence_ == 4U);
 }
 
+TEST_CASE("startup scan returns only non-terminal workflow runs", "[store][workflow][recovery]") {
+  using centurion::store::run_status;
+
+  repository_workspace workspace("workflow-recovery-scan");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+  REQUIRE(repository.create_run(sample_run()).has_value());
+
+  auto pending = repository.non_terminal_runs();
+  REQUIRE(pending.has_value());
+  REQUIRE(pending->size() == 1U);
+  CHECK(pending->front().status_ == run_status::pending);
+
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::pending, 1, run_status::runnable, "01980000-0000-7000-8000-000000000040",
+                                            "workflow.runnable", 2))
+              .has_value());
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::runnable, 2, run_status::paused, "01980000-0000-7000-8000-000000000041",
+                                            "workflow.paused", 3))
+              .has_value());
+  auto paused = repository.non_terminal_runs();
+  REQUIRE(paused.has_value());
+  REQUIRE(paused->size() == 1U);
+  CHECK(paused->front().status_ == run_status::paused);
+
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::paused, 3, run_status::cancelled, "01980000-0000-7000-8000-000000000042",
+                                            "workflow.cancelled", 4))
+              .has_value());
+  auto terminal = repository.non_terminal_runs();
+  REQUIRE(terminal.has_value());
+  CHECK(terminal->empty());
+}
+
+TEST_CASE("resuming a suspended workflow increments its durable recovery count", "[store][workflow][recovery]") {
+  using centurion::store::run_status;
+
+  repository_workspace workspace("workflow-resume-count");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+  REQUIRE(repository.create_run(sample_run()).has_value());
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::pending, 1, run_status::runnable, "01980000-0000-7000-8000-000000000050",
+                                            "workflow.runnable", 2))
+              .has_value());
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::runnable, 2, run_status::running, "01980000-0000-7000-8000-000000000051",
+                                            "workflow.running", 3))
+              .has_value());
+  REQUIRE(repository
+              .transition_run(transition_to(run_status::running, 3, run_status::suspended, "01980000-0000-7000-8000-000000000052",
+                                            "workflow.suspended", 4))
+              .has_value());
+  auto resumed = repository.transition_run(transition_to(run_status::suspended, 4, run_status::runnable,
+                                                         "01980000-0000-7000-8000-000000000053", "workflow.resumed", 5));
+  REQUIRE(resumed.has_value());
+  CHECK(resumed->resume_count_ == 1U);
+}
+
 TEST_CASE("concurrent stale transitions accept exactly one writer", "[store][workflow][concurrency]") {
   using centurion::store::error_code;
   using centurion::store::run_status;

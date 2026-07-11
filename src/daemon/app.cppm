@@ -1,29 +1,38 @@
-module;
-
-// Third-party libraries that aren't modularized are included in the global
-// module fragment, ahead of the module declaration.
-#include <simdjson.h>
-#include <spdlog/spdlog.h>
-
 export module centurion.daemon;
 
 import std;
-import centurion.engine;
-import centurion.protocol;
 
 namespace centurion::daemon {
 
+/** @brief Operational mode selected for one daemon invocation. */
+export enum class run_mode {
+  continuous,   /**< Poll and execute until a process shutdown signal arrives. */
+  once,         /**< Drain currently claimable activities and then exit. */
+  migrate_only, /**< Apply checked migrations and exit without starting workers. */
+};
+
+/** @brief Minimal daemon configuration used before the full configuration layer. */
+export struct configuration {
+  std::filesystem::path     database_path_;               /**< SQLite database path. */
+  run_mode                  mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
+  std::size_t               max_activity_concurrency_{4}; /**< Logical activity admission bound. */
+  std::chrono::milliseconds activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
+  std::stop_token           shutdown_token_{};            /**< Optional embedded-lifecycle cancellation. */
+};
+
 /**
- * @brief Daemon entry point.
+ * @brief Run the configured daemon lifecycle.
+ * @param configuration Store, mode, and activity-supervisor policy.
+ * @return Success or a human-readable startup/runtime failure.
+ */
+export auto run(configuration configuration) -> std::expected<void, std::string>;
+
+/**
+ * @brief Parse command-line arguments and run the daemon.
  * @param argc Argument count, as received by `main`.
  * @param argv Argument vector, as received by `main`.
  * @return Process exit code.
  */
-export auto run(int argc, char** argv) -> int {
-  const std::span args(argv, static_cast<std::size_t>(argc));
-  spdlog::info("centuriond starting ({} arg(s); API {}; spdlog {}.{}.{}, simdjson {})", args.size(),
-               centurion::protocol::api_package(), SPDLOG_VER_MAJOR, SPDLOG_VER_MINOR, SPDLOG_VER_PATCH, SIMDJSON_VERSION);
-  return 0;
-}
+export auto run(int argc, char** argv) -> int;
 
 } // namespace centurion::daemon

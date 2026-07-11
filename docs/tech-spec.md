@@ -144,14 +144,15 @@ prohibited unless a daemon-lifetime supervisor owns, observes, and cancels it.
 A `task_scope` does not finish until its children complete or acknowledge
 cancellation.
 
-The initial implemented slice provides lazy move-only `task<T>` values, a FIFO
-`manual_executor`, explicit executor rescheduling, inherited `std::stop_token`
+The implemented runtime provides lazy move-only `task<T>` values, a FIFO
+`manual_executor`, a production `thread_executor` with one dedicated serialized
+event-loop thread, explicit executor rescheduling, inherited `std::stop_token`
 access, cancellation-aware steady-clock timers, and `task_scope` ownership.
 Both child startup and parent continuation are queued, so a `co_await` boundary
 never resumes arbitrary application code inline. Deadline and cancellation
 race through a single atomic completion gate; the losing path cannot resume the
-coroutine again. Asynchronous streams, production event backends, and bounded
-admission build on this contract rather than changing task ownership semantics.
+coroutine again. Asynchronous streams and platform I/O adapters build on this
+contract rather than changing task ownership semantics.
 
 The coroutine executor is a live scheduling concern and remains behind an
 interface. Platform I/O backends, gRPC completion notifications, subprocess
@@ -182,6 +183,16 @@ The initial daemon uses one logical coroutine I/O executor, one serialized
 SQLite writer queue, separate read-only SQLite connections, and one bounded
 blocking/CPU pool. The executor backend is replaceable, but executor migration
 is never implicit across `co_await`.
+
+The current daemon slice realizes the logical executor as one dedicated
+`thread_executor`, applies migrations before worker startup, and owns the
+activity supervisor in a daemon-lifetime `task_scope`. `SIGINT` and `SIGTERM`
+or an injected embedded-lifecycle `std::stop_token` request structured
+cancellation and drain that scope before the executor and database are
+destroyed. A bounded `--once` mode performs startup recovery, fires due timers,
+drains currently claimable work, and exits; `--migrate-only` does not construct
+the runtime. Network/process completion adapters, the dedicated SQLite writer
+queue, and the blocking pool remain later work.
 
 ```mermaid
 flowchart TB
@@ -649,6 +660,16 @@ when the daemon is configured to own that step, scans non-terminal runs,
 reconciles activity leases, restores timers, leaves user interactions paused,
 and replays eligible runs. Recovery decisions and outcomes are appended to
 history.
+
+The implemented startup coordinator treats a persisted `running` projection as
+an interrupted evaluation and first transitions it to `suspended` with a
+`workflow.suspended` event. If the run's frozen `auto_resume` policy is enabled,
+the coordinator then transitions `suspended` to `runnable`, appends
+`workflow.resumed`, and increments the durable `resume_count`. The two
+transactions deliberately make a crash between suspension and resumption safe
+to retry. Runs in `waiting_activity`, `waiting_retry`, `waiting_user`, `paused`,
+or `pending` are not promoted by startup recovery; activity completion, timers,
+explicit user action, or initial admission own those transitions.
 
 ## Coding and review workflow
 

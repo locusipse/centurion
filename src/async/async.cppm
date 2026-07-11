@@ -147,6 +147,73 @@ public:
   [[nodiscard]] auto pending() const -> std::size_t;
 };
 
+/** @brief Serialized real-time executor owned by one dedicated event-loop thread. */
+export class thread_executor final : public executor {
+  struct timed_work {
+    std::chrono::steady_clock::time_point deadline_;
+    std::uint64_t                         sequence_;
+    timer_registration                    registration_;
+    work_item                             work_;
+  };
+
+  mutable std::mutex      _mutex;
+  std::condition_variable _ready;
+  std::deque<work_item>   _work;
+  std::vector<timed_work> _timers;
+  std::uint64_t           _next_sequence{};
+  bool                    _stopping{};
+  std::jthread            _thread;
+
+  auto run(std::stop_token token) -> void;
+
+public:
+  /** @brief Start a dedicated serialized event-loop thread. */
+  thread_executor();
+
+  /** @brief Stop and join the event loop after all structured scopes drain. */
+  ~thread_executor() override;
+
+  /** @brief Thread executors cannot be copied. */
+  thread_executor(const thread_executor&) = delete;
+
+  /** @brief Thread executors cannot be copy-assigned. */
+  auto operator=(const thread_executor&) -> thread_executor& = delete;
+
+  /**
+   * @brief Queue immediate work on the dedicated event-loop thread.
+   * @param work Work item whose ownership transfers to the executor.
+   * @pre The executor has not begun destruction.
+   */
+  auto post(work_item work) -> void override;
+
+  /**
+   * @brief Queue timed work on the dedicated event-loop thread.
+   * @param deadline Earliest real monotonic time at which work may execute.
+   * @param work Work item whose ownership transfers to the executor.
+   * @return Shared cancellation registration for the timer.
+   * @pre The executor has not begun destruction.
+   */
+  auto post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration override;
+
+  /**
+   * @brief Return the current process monotonic time.
+   * @return `std::chrono::steady_clock::now()`.
+   */
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override;
+
+  /**
+   * @brief Decline external driving because the event-loop thread owns execution.
+   * @return Always `false`.
+   */
+  auto run_one() -> bool override;
+
+  /**
+   * @brief Return immediate plus uncancelled timer queue depth.
+   * @return Snapshot of pending executor work.
+   */
+  [[nodiscard]] auto pending() const -> std::size_t;
+};
+
 /** @brief Awaiter that defers the current coroutine through its executor. */
 export class reschedule_awaitable {
 public:

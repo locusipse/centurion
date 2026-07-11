@@ -31,6 +31,33 @@ static lib in `build/<preset>/lib/`. Builds are out-of-source (in-source `cmake 
 is rejected). See [CLAUDE.md](CLAUDE.md) for the full toolchain notes — modules /
 `import std;`, why the toolchain is pinned, and editor/clangd setup.
 
+## Daemon
+
+The current daemon applies checked migrations before it starts its durable
+activity supervisor. It uses a dedicated serialized coroutine event-loop thread
+and stops its structured worker scope on `SIGINT`, `SIGTERM`, or an injected
+`std::stop_token` when hosted in-process:
+
+```sh
+build/debug/bin/centuriond --database ./centurion.db
+```
+
+Two bounded operational modes are useful for development and deployment:
+
+```sh
+build/debug/bin/centuriond --database ./centurion.db --migrate-only
+build/debug/bin/centuriond --database ./centurion.db --once --max-activities 4
+```
+
+`--migrate-only` applies migrations without starting workers. `--once` recovers
+interrupted auto-resumable workflow projections, recovers expired leases, fires
+due durable timers, drains the activities that are currently claimable within
+the configured concurrency bound, and exits. Recovery preserves paused and
+user-waiting runs and records suspension/resumption in workflow history. The
+only built-in activity handler in this initial runtime slice is the pure
+`fake.echo` test activity; workflow and provider handlers follow in later
+walking skeletons.
+
 ## Development services
 
 The development stack runs
@@ -122,8 +149,13 @@ recovery. Service tests exercise embedded Protobuf idempotency and cursor replay
 for workflow and activity events. Coroutine tests verify deferred resumption,
 typed child results, cancellation propagation, observed exceptions, and frame
 lifetime under structured ownership. Timer cases use deterministic monotonic
-time to cover elapsed deadlines, cancellation races, and scope destruction.
+time to cover elapsed deadlines, cancellation races, and scope destruction;
+real-time cases verify serialized event-thread affinity and timer cancellation.
 Activity-worker cases exercise registry ownership, lease heartbeats, fenced
 success, durable transient retry, unregistered-type failure, and shutdown into
 lease recovery. Supervisor cases cover bounded admission, retry-to-success
-polling, expired-lease startup recovery, and graceful drain.
+polling, expired-lease startup recovery, and graceful drain. Daemon integration
+tests cover startup migration, one-pass durable activity execution, and
+in-process cancellation of continuous mode. Recovery cases verify non-terminal
+run discovery, durable resume counts, automatic interruption recovery, and
+preservation of manual and user-waiting policy.

@@ -7,7 +7,8 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
-Implementation is currently in Phase 1. The repository has versioned Protobuf
+Implementation has satisfied the Phase 1 core exit gate and is now building
+the Phase 2 durable scheduler walking skeleton. The repository has versioned Protobuf
 run/workflow contracts, a configured SQLite connection and checked SQLx-style
 migration runner, and the first workflow-core migration with typed definition,
 run, transition, and event-history operations. A direct embedded Protobuf
@@ -26,10 +27,17 @@ fenced lease in a sibling coroutine, and atomically commits success, terminal
 failure, or durable retry using injected clocks and UUIDv7 sources. The
 continuous supervisor now enforces logical concurrency, polls retry timers,
 recovers expired leases, observes worker failures, and drains its private work
-scope on shutdown. The production event backend, broader query models,
-authenticated RPC request ledger, and live event notification remain before the
-later exit gates. Live-scope shutdown deliberately leaves in-flight claims for
-lease recovery rather than recording a false terminal failure.
+scope on shutdown. A production serialized event-loop executor now supplies
+real-time scheduling, and `centuriond` applies migrations before constructing
+the worker runtime, supports bounded one-pass execution, and handles process
+signals through structured cancellation and drain. Startup now scans
+non-terminal workflow projections, durably suspends interrupted evaluations,
+and resumes only runs whose frozen policy allows it, while preserving manual
+and user-waiting states. Broader query models, authenticated RPC request ledger,
+live event notification, platform I/O adapters, and the remaining fake-workflow
+recovery matrix remain before the later exit gates. Live-scope shutdown
+deliberately leaves in-flight claims for lease recovery rather than recording a
+false terminal failure.
 
 ## Delivery principles
 

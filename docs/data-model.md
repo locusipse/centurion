@@ -925,6 +925,14 @@ where status = 'waiting_retry' and next_attempt_at <= :now;
 Recovery modifies state through the same store operations used during normal
 execution and appends explicit reconciliation events.
 
+An interrupted `running` workflow is recovered through two ordinary optimistic
+transitions: `running -> suspended` appends `workflow.suspended`, followed by
+`suspended -> runnable` and `workflow.resumed` only when `auto_resume` is true.
+The latter transition increments `resume_count`. A crash between the two leaves
+a durable `suspended` row that the next startup can safely reconsider. Paused,
+user-waiting, activity-waiting, retry-waiting, and terminal rows are never
+promoted by this scan.
+
 ## Retention and privacy
 
 - Default database file permissions are user-only.

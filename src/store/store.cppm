@@ -364,6 +364,12 @@ public:
   [[nodiscard]] auto run(std::string_view id) const -> std::expected<std::optional<workflow_run>, error>;
 
   /**
+   * @brief List every non-terminal workflow projection for startup recovery.
+   * @return Runs ordered by creation time and identifier, or a store error.
+   */
+  [[nodiscard]] auto non_terminal_runs() const -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
    * @brief Read committed run events after an exclusive sequence cursor.
    * @param run_id Owning run identifier.
    * @param after_sequence Exclusive lower sequence bound.

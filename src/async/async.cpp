@@ -112,6 +112,96 @@ auto manual_executor::pending() const -> std::size_t {
                             _timers, [](const timed_work& timer) { return !timer.registration_.cancelled(); }));
 }
 
+thread_executor::thread_executor() : _thread([this](std::stop_token token) { run(token); }) {
+}
+
+thread_executor::~thread_executor() {
+  {
+    std::scoped_lock lock(_mutex);
+    _stopping = true;
+  }
+  _thread.request_stop();
+  _ready.notify_all();
+}
+
+auto thread_executor::post(work_item work) -> void {
+  {
+    std::scoped_lock lock(_mutex);
+    if (_stopping) {
+      std::terminate();
+    }
+    _work.push_back(std::move(work));
+  }
+  _ready.notify_one();
+}
+
+auto thread_executor::post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration {
+  timer_registration registration;
+  {
+    std::scoped_lock lock(_mutex);
+    if (_stopping) {
+      std::terminate();
+    }
+    _timers.push_back(timed_work{
+        .deadline_     = deadline,
+        .sequence_     = _next_sequence++,
+        .registration_ = registration,
+        .work_         = std::move(work),
+    });
+  }
+  _ready.notify_one();
+  return registration;
+}
+
+auto thread_executor::now() const -> std::chrono::steady_clock::time_point {
+  return std::chrono::steady_clock::now();
+}
+
+auto thread_executor::run_one() -> bool {
+  return false;
+}
+
+auto thread_executor::pending() const -> std::size_t {
+  std::scoped_lock lock(_mutex);
+  return _work.size() + static_cast<std::size_t>(std::ranges::count_if(
+                            _timers, [](const timed_work& timer) { return !timer.registration_.cancelled(); }));
+}
+
+auto thread_executor::run(std::stop_token token) -> void {
+  while (true) {
+    work_item work;
+    {
+      std::unique_lock lock(_mutex);
+      while (true) {
+        std::erase_if(_timers, [](const timed_work& timer) { return timer.registration_.cancelled(); });
+        if (!_work.empty()) {
+          work = std::move(_work.front());
+          _work.pop_front();
+          break;
+        }
+        const auto earliest = std::ranges::min_element(_timers, [](const timed_work& left, const timed_work& right) {
+          return std::tie(left.deadline_, left.sequence_) < std::tie(right.deadline_, right.sequence_);
+        });
+        if (earliest != _timers.end() && earliest->deadline_ <= std::chrono::steady_clock::now()) {
+          work = std::move(earliest->work_);
+          _timers.erase(earliest);
+          break;
+        }
+        if (_stopping || token.stop_requested()) {
+          _timers.clear();
+          return;
+        }
+        if (earliest == _timers.end()) {
+          _ready.wait(lock);
+        } else {
+          _ready.wait_until(lock, earliest->deadline_);
+        }
+      }
+    }
+    work();
+  }
+}
+
 auto sleep_awaitable::state::post_resume() -> void {
   if (resume_posted_.exchange(true, std::memory_order_acq_rel)) {
     return;

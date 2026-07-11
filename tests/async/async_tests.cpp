@@ -56,6 +56,17 @@ auto wait_until_timer(std::chrono::steady_clock::time_point deadline, std::optio
   result = co_await centurion::async::sleep_until(deadline);
 }
 
+auto record_threaded_timer(std::array<std::thread::id, 2>& threads, centurion::async::wait_status& status)
+    -> centurion::async::task<void> {
+  threads[0] = std::this_thread::get_id();
+  status     = co_await centurion::async::sleep_for(std::chrono::milliseconds(5));
+  threads[1] = std::this_thread::get_id();
+}
+
+auto wait_for_cancellation(centurion::async::wait_status& status) -> centurion::async::task<void> {
+  status = co_await centurion::async::sleep_for(std::chrono::hours(1));
+}
+
 } // namespace
 
 TEST_CASE("typed tasks and continuations are always deferred", "[async][task][executor]") {
@@ -184,5 +195,62 @@ TEST_CASE("scope destruction cancels and drains a sleeping child", "[async][time
 
   REQUIRE(result.has_value());
   CHECK(*result == centurion::async::wait_status::cancelled);
+  CHECK(executor.pending() == 0U);
+}
+
+TEST_CASE("thread executor keeps callbacks serialized on one event-loop thread", "[async][executor][thread]") {
+  centurion::async::thread_executor executor;
+  constexpr auto                    work_count = 16;
+  std::latch                        completed(work_count);
+  std::atomic_int                   active{};
+  std::atomic_int                   maximum{};
+  std::mutex                        threads_mutex;
+  std::vector<std::thread::id>      threads;
+
+  for (auto index = 0; index < work_count; ++index) {
+    executor.post([&] {
+      const auto current = active.fetch_add(1, std::memory_order_acq_rel) + 1;
+      maximum.store(std::max(maximum.load(std::memory_order_acquire), current), std::memory_order_release);
+      {
+        std::scoped_lock lock(threads_mutex);
+        threads.push_back(std::this_thread::get_id());
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      active.fetch_sub(1, std::memory_order_acq_rel);
+      completed.count_down();
+    });
+  }
+  completed.wait();
+
+  CHECK(maximum.load() == 1);
+  REQUIRE(threads.size() == static_cast<std::size_t>(work_count));
+  CHECK(std::ranges::all_of(threads, [&threads](std::thread::id thread) { return thread == threads.front(); }));
+  CHECK(threads.front() != std::this_thread::get_id());
+}
+
+TEST_CASE("thread executor resumes timed tasks on its event-loop thread", "[async][executor][thread][timer]") {
+  centurion::async::thread_executor executor;
+  centurion::async::task_scope      scope(executor);
+  std::array<std::thread::id, 2>    threads;
+  auto                              status = centurion::async::wait_status::cancelled;
+
+  REQUIRE(scope.spawn(record_threaded_timer(threads, status)));
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+  CHECK(status == centurion::async::wait_status::elapsed);
+  CHECK(threads[0] == threads[1]);
+  CHECK(threads[0] != std::this_thread::get_id());
+}
+
+TEST_CASE("thread executor wakes a cancelled long timer for scope drain", "[async][executor][thread][cancellation]") {
+  centurion::async::thread_executor executor;
+  centurion::async::task_scope      scope(executor);
+  auto                              status = centurion::async::wait_status::elapsed;
+
+  REQUIRE(scope.spawn(wait_for_cancellation(status)));
+  REQUIRE(scope.request_stop());
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+  CHECK(status == centurion::async::wait_status::cancelled);
   CHECK(executor.pending() == 0U);
 }

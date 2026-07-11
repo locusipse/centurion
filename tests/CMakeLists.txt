@@ -11,3 +11,7 @@ add_subdirectory(store)
 add_subdirectory(service)
 add_subdirectory(async)
 add_subdirectory(activity)
+
+if(TARGET centurion_daemon_app)
+  add_subdirectory(daemon)
+endif()
