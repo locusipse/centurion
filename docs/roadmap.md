@@ -49,6 +49,12 @@ any mismatch terminates the run as nondeterministic without a new effect.
 Live-scope shutdown deliberately leaves in-flight claims for lease recovery
 rather than recording a false terminal failure.
 
+Lua 5.5.0 is now pinned and vendored. The first `lua-5.5` evaluator loads only
+frozen source into a fresh state, exposes no standard libraries, enforces memory
+and instruction ceilings, validates JSON completion, and runs through the
+durable daemon supervisor. Durable Lua activity host calls and replay are the
+next Phase 3 slice.
+
 ## Delivery principles
 
 - Build vertical slices with executable recovery tests.

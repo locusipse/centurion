@@ -55,7 +55,7 @@ auto insert_activity_definition(centurion::store::workflow_repository& repositor
       .version_               = 1,
       .source_                = "return activity.run()\n",
       .source_sha256_         = std::string(64, 'c'),
-      .lua_version_           = "5.4",
+      .lua_version_           = "5.5",
       .engine_version_        = "1",
       .capabilities_json_     = "{}",
       .default_policy_json_   = "{}",

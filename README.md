@@ -11,6 +11,7 @@ around a core engine library shared by both.
 | `src/activity/` | `centurion::activity` — registry and durable coroutine workers    |
 | `src/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
 | `src/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
+| `src/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator            |
 | `src/engine/`  | `centurion::engine` — core engine module                            |
 | `src/store/`   | `centurion::store` — durable SQLite state                           |
 | `src/service/` | Embedded Protobuf application services                              |
@@ -62,8 +63,11 @@ use the built-in deterministic evaluator, which currently completes a run with
 its input as the result. A definition whose frozen source is exactly
 `fake.echo(input)` instead emits one durable `fake.echo` command, stops at the
 activity boundary, and completes from a fresh history replay after the activity
-result commits. Other engine versions remain runnable until a compatible
-evaluator—eventually the Lua runtime—is registered.
+result commits. Definitions using `engine_version = "lua-5.5"` execute frozen
+Lua source in a fresh restricted state. The initial Lua host surface contains
+only `workflow.complete(result_json)`; activity host calls are the next slice.
+Other engine versions remain runnable until a compatible evaluator is
+registered.
 
 ## Development services
 
@@ -131,6 +135,7 @@ needed once vendored.
 | [spdlog](https://github.com/gabime/spdlog)             | 1.17.0     | Logging          |
 | [simdjson](https://github.com/simdjson/simdjson)       | 4.6.4      | JSON parsing     |
 | [SQLite](https://sqlite.org)                           | 3.53.3     | Durable store    |
+| [Lua](https://www.lua.org)                            | 5.5.0      | Workflow language |
 | [Catch2](https://github.com/catchorg/Catch2)           | 3.15.0     | Testing          |
 | [Abseil](https://github.com/abseil/abseil-cpp)         | 20250512.1 | Protobuf support |
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
@@ -172,3 +177,6 @@ shutdown. Replay cases compare the evaluator's ordered command trace against
 the immutable activity contract and reject mismatches without creating a new
 effect. The daemon suite includes uninterrupted and post-command-restart
 multi-step workflow paths.
+Lua sandbox cases cover JSON completion, unavailable OS capabilities,
+instruction and memory ceilings, invalid results, and daemon execution of a
+persisted Lua definition.

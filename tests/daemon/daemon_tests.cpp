@@ -51,7 +51,7 @@ auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
                   .version_               = 1,
                   .source_                = "return daemon.run()\n",
                   .source_sha256_         = std::string(64, 'c'),
-                  .lua_version_           = "5.4",
+                  .lua_version_           = "5.5",
                   .engine_version_        = "1",
                   .capabilities_json_     = "{}",
                   .default_policy_json_   = "{}",
@@ -149,7 +149,7 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
                   .version_               = 1,
                   .source_                = std::move(source),
                   .source_sha256_         = std::string(64, 'e'),
-                  .lua_version_           = "5.4",
+                  .lua_version_           = "5.5",
                   .engine_version_        = std::move(engine_version),
                   .capabilities_json_     = "{}",
                   .default_policy_json_   = "{}",
@@ -385,6 +385,37 @@ TEST_CASE("one-pass daemon evaluates a compatible fake workflow exactly once", "
   REQUIRE(unchanged.has_value());
   REQUIRE(unchanged->has_value());
   CHECK((**unchanged).last_event_sequence_ == 4U);
+}
+
+TEST_CASE("one-pass daemon evaluates a sandboxed Lua definition", "[daemon][workflow][lua]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+  const auto run_id = seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "lua-5.5",
+                                        R"lua(return workflow.complete([[{"lua":true}]]))lua");
+
+  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .max_workflow_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((executed.has_value() ? std::string_view{} : executed.error()));
+  REQUIRE(executed.has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  auto                                  run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  CHECK((**run).result_json_ == R"json({"lua":true})json");
+  CHECK((**run).last_event_sequence_ == 4U);
+  CHECK((**run).replay_count_ == 1U);
 }
 
 TEST_CASE("fake workflow survives a durable activity boundary and replay", "[daemon][workflow][activity][replay]") {

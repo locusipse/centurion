@@ -331,12 +331,30 @@ convention: pinned release archive, SHA-256 verified, declared in
 `cmake/dependencies.cmake`, cached under `vendor/`, and linked only to the
 relevant targets.
 
+Centurion's active adapter tracks the latest stable upstream Lua release,
+currently pinned at Lua 5.5.0, and treats frozen source—not bytecode—as the
+compatibility artifact. Definitions select the adapter with
+`engine_version = "lua-5.5"` and record `lua_version = "5.5"`. Patch upgrades
+within this line require the normal dependency review and replay fixtures. A
+new upstream language line becomes the active adapter under a new
+engine-version key; already-frozen definitions retain their original key so
+their replay contract remains explicit.
+
 Each workflow evaluation uses a fresh sandbox. The runtime loads the frozen
 source associated with the run, exposes an allowlisted host surface, replays
 history, and stops when the workflow completes, fails, waits, or emits its first
 new durable command.
 
 The runtime does not serialize live Lua stacks.
+
+The implemented foundation creates a new `lua_State` per evaluation with a
+counting allocator and instruction hook. Defaults cap Lua-owned memory at 4 MiB
+and execution at approximately one million VM instructions. Chunks are loaded
+in text-only mode, no standard libraries are opened, and the only initial global
+capability is `workflow.complete(result_json)`. Completion currently accepts a
+JSON string and validates it before returning a typed evaluator result. Compile,
+runtime, memory, instruction, missing-completion, and invalid-result failures
+become structured workflow failures; Lua diagnostic text is not persisted.
 
 When a Lua host function reaches a new durable command, Lua evaluation returns
 control to the supervisor. A C++ activity coroutine performs the live work and
@@ -1101,7 +1119,6 @@ executes twice.
 
 ## Open technical decisions
 
-- Lua release and whether source or bytecode is the compatibility artifact.
 - Remote authentication choice and certificate/token provisioning UX.
 - Whether generated Protobuf C++ sources are checked in or generated during a
   hermetic build.

@@ -68,7 +68,7 @@ auto insert_definition(centurion::store::workflow_repository& repository) -> voi
       .version_               = 1,
       .source_                = "return workflow.complete({ ok = true })\n",
       .source_sha256_         = std::string(64, 'b'),
-      .lua_version_           = "5.4",
+      .lua_version_           = "5.5",
       .engine_version_        = "1",
       .capabilities_json_     = "{}",
       .default_policy_json_   = "{}",

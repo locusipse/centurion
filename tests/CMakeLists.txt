@@ -12,6 +12,7 @@ add_subdirectory(service)
 add_subdirectory(async)
 add_subdirectory(activity)
 add_subdirectory(workflow)
+add_subdirectory(lua)
 
 if(TARGET centurion_daemon_app)
   add_subdirectory(daemon)

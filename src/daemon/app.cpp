@@ -7,6 +7,7 @@ module centurion.daemon;
 
 import centurion.activity;
 import centurion.async;
+import centurion.lua;
 import centurion.protocol;
 import centurion.store;
 import centurion.workflow;
@@ -276,6 +277,17 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   auto                         evaluator_registered = evaluators.register_evaluator(workflow::evaluator_registration{
       .engine_version_ = "fake-1",
       .handler_        = fake_workflow,
+  });
+  if (!evaluator_registered) {
+    return std::unexpected(std::string(evaluator_registered.error().message()));
+  }
+  auto lua_evaluator = lua::make_evaluator();
+  if (!lua_evaluator) {
+    return std::unexpected(lua_evaluator.error());
+  }
+  evaluator_registered = evaluators.register_evaluator(workflow::evaluator_registration{
+      .engine_version_ = "lua-5.5",
+      .handler_        = std::move(*lua_evaluator),
   });
   if (!evaluator_registered) {
     return std::unexpected(std::string(evaluator_registered.error().message()));
