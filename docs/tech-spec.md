@@ -712,6 +712,12 @@ daemon owns writes through a controlled store API; Lua, models, and external
 clients never receive a database handle. Read-only connections may serve status
 and log queries concurrently.
 
+The daemon uses the built-in `centurion.store` migration runner at startup. It
+accepts paired sequential SQLx filenames, stores SQLx-compatible SHA-384
+checksums and metadata in `_sqlx_migrations`, and applies or reverts each script
+atomically. SQLx CLI remains interoperable for deployment-time inspection,
+application, and rollback.
+
 The scheduler claims work using atomic conditional updates and expiring leases.
 The first release is single-daemon, but activity records include ownership and
 heartbeat fields so recovery does not depend on in-memory worker state.
@@ -1016,8 +1022,6 @@ executes twice.
 - Which platform event backend implements the project-owned C++23 coroutine
   executor first, and how other backends remain replaceable.
 - Database encryption strategy beyond filesystem permissions and redaction.
-- Whether deployments run SQLx CLI before daemon startup or the daemon uses a
-  built-in runner compatible with SQLx reversible migration files and metadata.
 - Retention policy and optional export/archive format.
 - Capability-registry ownership and refresh behavior for CLIProxyAPI models.
 - Whether in-run workflow evolution is postponed until after the initial

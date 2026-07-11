@@ -87,9 +87,21 @@ needed once vendored.
 |--------------------------------------------------------|------------|------------------|
 | [spdlog](https://github.com/gabime/spdlog)             | 1.17.0     | Logging          |
 | [simdjson](https://github.com/simdjson/simdjson)       | 4.6.4      | JSON parsing     |
+| [SQLite](https://sqlite.org)                           | 3.53.3     | Durable store    |
 | [Abseil](https://github.com/abseil/abseil-cpp)         | 20250512.1 | Protobuf support |
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
 
 Declarations live in [`cmake/dependencies.cmake`](cmake/dependencies.cmake). To
 add one, append a `CPMAddPackage(NAME ... URL ... URL_HASH SHA256=...)` block,
 configure once to populate `vendor/`, then commit the new `vendor/` subtree.
+
+## Tests
+
+After configuring and building a preset, run its tests with:
+
+```sh
+ctest --preset debug
+```
+
+The store suite exercises reversible migrations, idempotency, checksum
+validation, sequence and pair validation, and close/reopen recovery.

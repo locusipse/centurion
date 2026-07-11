@@ -1,8 +1,8 @@
 # centurion
 
 Workflow agent runner — the daemon (`centuriond`) plus a terminal CLI
-(`centurion`). C++23, built with CMake. Sources live in `src/daemon` and
-`src/cli`; shared CMake machinery lives in `cmake/`.
+(`centurion`). C++23, built with CMake. Project modules and executables live
+under `src/`; shared CMake machinery lives in `cmake/`.
 
 ## C++ conventions
 
@@ -45,8 +45,8 @@ dependencies.
    table in `README.md`.
 
 Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON),
-**Abseil 20250512.1** (Protocol Buffers support), and **Protocol Buffers 35.1**
-(service contracts and C++ generation).
+**SQLite 3.53.3** (durable store), **Abseil 20250512.1** (Protocol Buffers
+support), and **Protocol Buffers 35.1** (service contracts and C++ generation).
 
 ## Build
 

@@ -48,7 +48,8 @@ The database URL must select SQLite when invoking SQLx CLI.
 - Both directions must be exercised by migration tests.
 
 SQLx-compatible migration metadata lives in the tool-owned `_sqlx_migrations`
-table and records applied version, description, checksum, success, and execution
-time. Whether production migrations are driven by SQLx CLI before daemon startup
-or by a built-in compatible runner remains an implementation decision; both use
-the same files and metadata semantics.
+table and records applied version, description, SHA-384 checksum, success, and
+execution time. The daemon's built-in `centurion.store` runner owns startup
+migration and uses the same files, metadata schema, and checksum bytes as SQLx
+CLI. Operators may still use `sqlx migrate info`, `run`, and `revert` directly
+for inspection and deployment workflows.

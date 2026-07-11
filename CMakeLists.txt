@@ -36,7 +36,7 @@ project(
   centurion
   VERSION 0.1.0
   DESCRIPTION "Workflow agent runner daemon and CLI"
-  LANGUAGES CXX)
+  LANGUAGES C CXX)
 
 # ------------------------------------------------------------------------------
 # Editor / tooling integration
@@ -114,6 +114,8 @@ option(CENTURION_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds" OFF)
 option(CENTURION_BUILD_CLI "Build the centurion CLI" ON)
 option(CENTURION_BUILD_DAEMON "Build the centurion daemon" ON)
 
+include(CTest)
+
 # ------------------------------------------------------------------------------
 # Shared compile settings, consumed by every target via target_link_libraries.
 # These are INTERFACE libraries: they carry flags, not code.
@@ -151,6 +153,9 @@ target_compile_options(
   centurion_warnings
   INTERFACE
     $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:${_clang_gcc_warnings}>
+    # libc++ necessarily names its standard-library module `std`; CMake's
+    # synthesized module target can inherit our warning policy under sanitizers.
+    $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>>:-Wno-reserved-module-identifier>
     $<$<CXX_COMPILER_ID:MSVC>:${_msvc_warnings}>)
 
 if(CENTURION_WARNINGS_AS_ERRORS)
@@ -204,6 +209,7 @@ include("${_cpm_file}")
 # Third-party libraries are declared in cmake/dependencies.cmake. Current set:
 #   * spdlog   1.17.0     — logging       (https://github.com/gabime/spdlog)
 #   * simdjson 4.6.4      — JSON parsing  (https://github.com/simdjson/simdjson)
+#   * SQLite   3.53.3      — durable store (https://sqlite.org)
 #   * Abseil   20250512.1 — Protobuf support (https://github.com/abseil/abseil-cpp)
 #   * Protobuf 35.1       — service contracts (https://github.com/protocolbuffers/protobuf)
 include(cmake/dependencies.cmake)
@@ -214,6 +220,7 @@ include(cmake/dependencies.cmake)
 # Core engine library — consumed by the daemon and CLI below, so it's always
 # built (not gated behind an option).
 add_subdirectory(src/protocol)
+add_subdirectory(src/store)
 add_subdirectory(src/engine)
 
 if(CENTURION_BUILD_DAEMON)
@@ -222,6 +229,10 @@ endif()
 
 if(CENTURION_BUILD_CLI)
   add_subdirectory(src/cli)
+endif()
+
+if(BUILD_TESTING)
+  add_subdirectory(tests)
 endif()
 
 # ------------------------------------------------------------------------------

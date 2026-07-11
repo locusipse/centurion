@@ -42,6 +42,26 @@ CPMAddPackage(
     "SIMDJSON_DEVELOPER_MODE OFF"
     "BUILD_SHARED_LIBS OFF")
 
+# SQLite — embedded durable state store. https://sqlite.org
+CPMAddPackage(
+  NAME sqlite
+  VERSION 3.53.3
+  URL https://sqlite.org/2026/sqlite-amalgamation-3530300.zip
+  URL_HASH SHA256=646421e12aac110282ef8cc68f1a62d4bb15fc7b8f09da0b53e29ee690500431
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+if(sqlite_ADDED)
+  add_library(sqlite3 STATIC "${sqlite_SOURCE_DIR}/sqlite3.c")
+  add_library(SQLite::SQLite3 ALIAS sqlite3)
+  target_include_directories(sqlite3 SYSTEM PUBLIC "${sqlite_SOURCE_DIR}")
+  target_compile_definitions(
+    sqlite3
+    PRIVATE SQLITE_THREADSAFE=1 SQLITE_DEFAULT_FOREIGN_KEYS=1 SQLITE_DQS=0
+            SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_USE_URI=1)
+endif()
+
 # Abseil — support library required by Protocol Buffers.
 # https://github.com/abseil/abseil-cpp
 CPMAddPackage(
