@@ -7,9 +7,29 @@ target_compile_options(
 list(APPEND CMAKE_MODULE_PATH "${Catch2_SOURCE_DIR}/extras")
 include(Catch)
 
+# The fake provider is a test fixture rather than an application dependency.
+# It intentionally uses only Python's standard library.
+find_program(CENTURION_PYTHON_EXECUTABLE NAMES python3 REQUIRED)
+execute_process(
+  COMMAND "${CENTURION_PYTHON_EXECUTABLE}" -c
+          "import sys; raise SystemExit(sys.version_info < (3, 9))"
+  RESULT_VARIABLE CENTURION_PYTHON_TOO_OLD)
+if(CENTURION_PYTHON_TOO_OLD)
+  message(FATAL_ERROR "Centurion test fixtures require Python 3.9 or newer")
+endif()
+add_test(
+  NAME centurion.fake-cliproxyapi.contract
+  COMMAND "${CENTURION_PYTHON_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/fakes/cliproxyapi_contract_test.py")
+set_tests_properties(
+  centurion.fake-cliproxyapi.contract
+  PROPERTIES LABELS "model;fake;contract"
+             ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+
 add_subdirectory(store)
 add_subdirectory(service)
 add_subdirectory(async)
+add_subdirectory(http)
 add_subdirectory(notify)
 add_subdirectory(activity)
 add_subdirectory(workflow)

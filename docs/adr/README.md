@@ -49,6 +49,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 ## Index
 
 - [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md)
+- [0002 — libuv and libcurl runtime topology](0002-libuv-libcurl-runtime-topology.md)
 
 ## Retroactive backlog
 

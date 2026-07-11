@@ -254,3 +254,89 @@ TEST_CASE("thread executor wakes a cancelled long timer for scope drain", "[asyn
   CHECK(status == centurion::async::wait_status::cancelled);
   CHECK(executor.pending() == 0U);
 }
+
+TEST_CASE("libuv executor serializes callbacks on its loop thread", "[async][executor][libuv][thread]") {
+  centurion::async::io_executor executor;
+  constexpr auto                work_count = 16;
+  std::latch                    completed(work_count);
+  std::atomic_int               active{};
+  std::atomic_int               maximum{};
+  std::atomic_bool              all_on_loop{true};
+  std::mutex                    threads_mutex;
+  std::vector<std::thread::id>  threads;
+
+  for (auto index = 0; index < work_count; ++index) {
+    REQUIRE(executor.try_post([&] {
+      all_on_loop.store(all_on_loop.load(std::memory_order_acquire) && executor.on_loop_thread(), std::memory_order_release);
+      const auto current = active.fetch_add(1, std::memory_order_acq_rel) + 1;
+      maximum.store(std::max(maximum.load(std::memory_order_acquire), current), std::memory_order_release);
+      {
+        std::scoped_lock lock(threads_mutex);
+        threads.push_back(std::this_thread::get_id());
+      }
+      active.fetch_sub(1, std::memory_order_acq_rel);
+      completed.count_down();
+    }) == centurion::async::schedule_status::accepted);
+  }
+  completed.wait();
+
+  CHECK(maximum.load() == 1);
+  CHECK(all_on_loop.load());
+  REQUIRE(threads.size() == static_cast<std::size_t>(work_count));
+  CHECK(std::ranges::all_of(threads, [&threads](std::thread::id thread) { return thread == threads.front(); }));
+  CHECK(threads.front() != std::this_thread::get_id());
+}
+
+TEST_CASE("libuv executor reports saturation without leaking rejected tasks", "[async][executor][libuv][saturation]") {
+  centurion::async::io_executor executor(centurion::async::io_executor_config{
+      .queue_capacity_ = 1,
+      .max_batch_      = 1,
+  });
+  std::latch                    entered(1);
+  std::latch                    release(1);
+  std::latch                    queued_completed(1);
+  REQUIRE(executor.try_post([&] {
+    entered.count_down();
+    release.wait();
+  }) == centurion::async::schedule_status::accepted);
+  entered.wait();
+  REQUIRE(executor.try_post([&] { queued_completed.count_down(); }) == centurion::async::schedule_status::accepted);
+  CHECK(executor.try_post([] {}) == centurion::async::schedule_status::saturated);
+
+  auto retained = std::make_shared<int>(42);
+  auto weak     = std::weak_ptr<int>(retained);
+  {
+    centurion::async::task_scope scope(executor);
+    auto                         rejected = retain_parameter(retained);
+    retained.reset();
+    CHECK_FALSE(scope.spawn(std::move(rejected)));
+    CHECK(scope.active() == 0U);
+  }
+  CHECK(weak.expired());
+  release.count_down();
+  queued_completed.wait();
+}
+
+TEST_CASE("libuv executor resumes and cancels timers through structured scopes", "[async][executor][libuv][timer]") {
+  SECTION("elapsed") {
+    centurion::async::io_executor  executor;
+    centurion::async::task_scope   scope(executor);
+    std::array<std::thread::id, 2> threads;
+    auto                           status = centurion::async::wait_status::cancelled;
+    REQUIRE(scope.spawn(record_threaded_timer(threads, status)));
+    CHECK(scope.join().failures_.empty());
+    CHECK(status == centurion::async::wait_status::elapsed);
+    CHECK(threads[0] == threads[1]);
+  }
+
+  SECTION("cancelled") {
+    centurion::async::io_executor executor;
+    centurion::async::task_scope  scope(executor);
+    auto                          status = centurion::async::wait_status::elapsed;
+    REQUIRE(scope.spawn(wait_for_cancellation(status)));
+    REQUIRE(scope.request_stop());
+    CHECK(scope.join().failures_.empty());
+    CHECK(status == centurion::async::wait_status::cancelled);
+    CHECK(executor.pending() == 0U);
+  }
+}

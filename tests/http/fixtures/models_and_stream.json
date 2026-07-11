@@ -1,0 +1,24 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "claude-opus-test", "object": "model", "owned_by": "anthropic"},
+    {"id": "gpt-coder-test", "object": "model", "owned_by": "openai"}
+  ],
+  "responses": [
+    {
+      "request": {
+        "method": "POST",
+        "path": "/v1/chat/completions"
+      },
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/event-stream"},
+        "fragments": [
+          "data: {\"choices\":[{\"delta\":{\"content\":\"hel",
+          "lo\"}}]}\n\n",
+          "data: [DONE]\n\n"
+        ]
+      }
+    }
+  ]
+}

@@ -7,6 +7,13 @@ namespace centurion::async {
 /** @brief Deferred unit of executor work. */
 export using work_item = std::function<void()>;
 
+/** @brief Outcome of attempting to admit executor work. */
+export enum class schedule_status {
+  accepted,  /**< Executor accepted ownership of the work. */
+  saturated, /**< Bounded executor capacity is currently exhausted. */
+  stopped,   /**< Executor shutdown has begun. */
+};
+
 /** @brief Shared cancellation handle for one executor timer registration. */
 export class timer_registration {
   std::shared_ptr<std::atomic_bool> _cancelled;
@@ -38,11 +45,19 @@ public:
   virtual ~executor() = default;
 
   /**
-   * @brief Queue work without executing it inline.
-   * @param work Work item whose ownership transfers to the executor.
+   * @brief Attempt to queue externally admitted work without executing it inline.
+   * @param work Work item consumed by this admission attempt.
+   * @return Accepted, saturated, or stopped disposition.
    * @note The item cannot begin before this call returns.
    */
-  virtual auto post(work_item work) -> void = 0;
+  virtual auto try_post(work_item work) -> schedule_status = 0;
+
+  /**
+   * @brief Queue an already-admitted continuation or fail on an invariant violation.
+   * @param work Work item whose ownership transfers to the executor.
+   * @pre Capacity was reserved by structured admission and shutdown has not begun.
+   */
+  auto post(work_item work) -> void;
 
   /**
    * @brief Queue work for a steady-clock deadline without executing it inline.
@@ -51,7 +66,17 @@ public:
    * @return Shared registration that can suppress the timer before dispatch.
    * @note The item runs under the same serialization guarantee as immediate work.
    */
-  virtual auto post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration = 0;
+  virtual auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+      -> std::expected<timer_registration, schedule_status> = 0;
+
+  /**
+   * @brief Queue already-admitted timed work or fail on an invariant violation.
+   * @param deadline Earliest executor time at which the work becomes runnable.
+   * @param work Work item whose ownership transfers to the executor.
+   * @return Shared registration that can suppress the timer before dispatch.
+   * @pre Capacity was reserved by structured admission and shutdown has not begun.
+   */
+  auto post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration;
 
   /**
    * @brief Return this executor's current monotonic time.
@@ -98,7 +123,7 @@ public:
    * @brief Append work to the FIFO without running it inline.
    * @param work Work item whose ownership transfers to the queue.
    */
-  auto post(work_item work) -> void override;
+  auto try_post(work_item work) -> schedule_status override;
 
   /**
    * @brief Register work for a deterministic monotonic deadline.
@@ -106,7 +131,8 @@ public:
    * @param work Work item whose ownership transfers to the timer queue.
    * @return Shared cancellation registration for the queued timer.
    */
-  auto post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration override;
+  auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+      -> std::expected<timer_registration, schedule_status> override;
 
   /**
    * @brief Return the current manually controlled monotonic time.
@@ -184,7 +210,7 @@ public:
    * @param work Work item whose ownership transfers to the executor.
    * @pre The executor has not begun destruction.
    */
-  auto post(work_item work) -> void override;
+  auto try_post(work_item work) -> schedule_status override;
 
   /**
    * @brief Queue timed work on the dedicated event-loop thread.
@@ -193,7 +219,8 @@ public:
    * @return Shared cancellation registration for the timer.
    * @pre The executor has not begun destruction.
    */
-  auto post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration override;
+  auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+      -> std::expected<timer_registration, schedule_status> override;
 
   /**
    * @brief Return the current process monotonic time.
@@ -212,6 +239,90 @@ public:
    * @return Snapshot of pending executor work.
    */
   [[nodiscard]] auto pending() const -> std::size_t;
+};
+
+/** @brief Capacity and fairness limits for the libuv-backed I/O executor. */
+export struct io_executor_config {
+  std::size_t queue_capacity_{4096}; /**< Combined immediate and logical-timer capacity. */
+  std::size_t max_batch_{64};        /**< Maximum immediate work items run per loop callback. */
+};
+
+/** @brief Bounded serialized executor backed by one dedicated libuv event loop. */
+export class io_executor final : public executor {
+  struct runtime;
+  std::unique_ptr<runtime> _runtime;
+
+public:
+  /**
+   * @brief Start a dedicated libuv loop thread.
+   * @param configuration Queue and fairness limits.
+   * @throws std::invalid_argument When a configured limit is zero.
+   * @throws std::runtime_error When libuv initialization fails.
+   */
+  explicit io_executor(io_executor_config configuration = {});
+
+  /** @brief Drain accepted immediate work, cancel timers, close handles, and join the loop thread. */
+  ~io_executor() override;
+
+  /** @brief I/O executors cannot be copied. */
+  io_executor(const io_executor&) = delete;
+
+  /** @brief I/O executors cannot be copy-assigned. */
+  auto operator=(const io_executor&) -> io_executor& = delete;
+
+  /** @brief I/O executors cannot move while callbacks retain their runtime address. */
+  io_executor(io_executor&&) = delete;
+
+  /** @brief I/O executors cannot be move-assigned while callbacks retain their runtime address. */
+  auto operator=(io_executor&&) -> io_executor& = delete;
+
+  /**
+   * @brief Attempt to queue immediate work on the libuv loop thread.
+   * @param work Work consumed by this admission attempt.
+   * @return Accepted, saturated, or stopped disposition.
+   */
+  auto try_post(work_item work) -> schedule_status override;
+
+  /**
+   * @brief Attempt to register logical timed work on the libuv loop thread.
+   * @param deadline Earliest monotonic deadline.
+   * @param work Work consumed by this admission attempt.
+   * @return Cancellation registration or a saturated/stopped disposition.
+   */
+  auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+      -> std::expected<timer_registration, schedule_status> override;
+
+  /**
+   * @brief Return the current process monotonic time.
+   * @return `std::chrono::steady_clock::now()`.
+   */
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override;
+
+  /**
+   * @brief Decline external driving because the libuv thread owns execution.
+   * @return Always `false`.
+   */
+  auto run_one() -> bool override;
+
+  /**
+   * @brief Return immediate plus uncancelled logical-timer queue depth.
+   * @return Snapshot of accepted pending work.
+   */
+  [[nodiscard]] auto pending() const -> std::size_t;
+
+  /**
+   * @brief Report whether the caller is the libuv loop thread.
+   * @return `true` only from the executor's dedicated thread.
+   */
+  [[nodiscard]] auto on_loop_thread() const noexcept -> bool;
+
+  /**
+   * @brief Return the internal event-loop address for loop-thread transport adapters.
+   * @return Opaque `uv_loop_t*` valid for this executor's lifetime.
+   * @pre The caller is executing on this executor's loop thread.
+   * @note Application code must not use this hook; it exists for internal I/O adapters that keep libuv types private.
+   */
+  [[nodiscard]] auto native_loop_handle() noexcept -> void*;
 };
 
 /** @brief Awaiter that defers the current coroutine through its executor. */
@@ -441,12 +552,16 @@ private:
   explicit task(handle_type handle) noexcept : _handle(handle) {
   }
 
-  auto start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> void {
+  auto start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> bool {
     auto handle                  = std::exchange(_handle, handle_type{});
     handle.promise()._executor   = std::addressof(target);
     handle.promise()._stop_token = token;
     handle.promise()._completion = std::move(completion);
-    target.post([handle] { handle.resume(); });
+    if (target.try_post([handle] { handle.resume(); }) != schedule_status::accepted) {
+      handle.destroy();
+      return false;
+    }
+    return true;
   }
 
   friend class task_scope;
@@ -683,7 +798,7 @@ private:
   explicit task(handle_type handle) noexcept : _handle(handle) {
   }
 
-  auto start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> void;
+  auto start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> bool;
 
   friend class task_scope;
 

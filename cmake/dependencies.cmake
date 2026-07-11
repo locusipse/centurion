@@ -116,6 +116,50 @@ if(lua_ADDED)
   endif()
 endif()
 
+# libuv — cross-platform asynchronous event backend. https://libuv.org
+CPMAddPackage(
+  NAME libuv
+  VERSION 1.52.1
+  URL https://github.com/libuv/libuv/archive/refs/tags/v1.52.1.tar.gz
+  URL_HASH SHA256=478baf2599bfbc882c355288c9cb6f92e0e7dda435fa04031fa5b607cf3f414c
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "LIBUV_BUILD_SHARED OFF"
+    "LIBUV_BUILD_TESTS OFF"
+    "LIBUV_BUILD_BENCH OFF")
+
+# libcurl — event-driven HTTP transport. https://curl.se/libcurl/
+CPMAddPackage(
+  NAME curl
+  VERSION 8.21.0
+  URL https://curl.se/download/curl-8.21.0.tar.xz
+  URL_HASH SHA256=aa1b66a70eace83dc624508745646c08ae561de512ab403adffb93ac87fc72e6
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "BUILD_CURL_EXE OFF"
+    "BUILD_SHARED_LIBS OFF"
+    "BUILD_STATIC_LIBS ON"
+    "BUILD_TESTING OFF"
+    "BUILD_EXAMPLES OFF"
+    "CURL_DISABLE_INSTALL ON"
+    "CURL_ENABLE_SSL OFF"
+    "HTTP_ONLY ON"
+    "CURL_DISABLE_COOKIES ON"
+    "CURL_DISABLE_ALTSVC ON"
+    "CURL_DISABLE_HSTS ON"
+    "CURL_DISABLE_PROXY ON"
+    "CURL_USE_LIBPSL OFF"
+    "CURL_USE_LIBSSH2 OFF"
+    "CURL_ZLIB OFF"
+    "CURL_BROTLI OFF"
+    "CURL_ZSTD OFF"
+    "USE_LIBIDN2 OFF"
+    "USE_NGHTTP2 OFF"
+    "ENABLE_ARES OFF"
+    "PICKY_COMPILER OFF")
+
 if(BUILD_TESTING)
   # Catch2 — unit and integration test framework. https://github.com/catchorg/Catch2
   CPMAddPackage(

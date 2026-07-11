@@ -1,8 +1,26 @@
+module;
+
+#include <uv.h>
+
 module centurion.async;
 
 import std;
 
 namespace centurion::async {
+
+auto executor::post(work_item work) -> void {
+  if (try_post(std::move(work)) != schedule_status::accepted) {
+    std::terminate();
+  }
+}
+
+auto executor::post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration {
+  auto registration = try_post_at(deadline, std::move(work));
+  if (!registration) {
+    std::terminate();
+  }
+  return std::move(*registration);
+}
 
 timer_registration::timer_registration() : _cancelled(std::make_shared<std::atomic_bool>(false)) {
 }
@@ -16,12 +34,14 @@ auto timer_registration::cancelled() const noexcept -> bool {
   return _cancelled->load(std::memory_order_acquire);
 }
 
-auto manual_executor::post(work_item work) -> void {
+auto manual_executor::try_post(work_item work) -> schedule_status {
   std::scoped_lock lock(_mutex);
   _work.push_back(std::move(work));
+  return schedule_status::accepted;
 }
 
-auto manual_executor::post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration {
+auto manual_executor::try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+    -> std::expected<timer_registration, schedule_status> {
   timer_registration registration;
   std::scoped_lock   lock(_mutex);
   _timers.push_back(timed_work{
@@ -124,23 +144,25 @@ thread_executor::~thread_executor() {
   _ready.notify_all();
 }
 
-auto thread_executor::post(work_item work) -> void {
+auto thread_executor::try_post(work_item work) -> schedule_status {
   {
     std::scoped_lock lock(_mutex);
     if (_stopping) {
-      std::terminate();
+      return schedule_status::stopped;
     }
     _work.push_back(std::move(work));
   }
   _ready.notify_one();
+  return schedule_status::accepted;
 }
 
-auto thread_executor::post_at(std::chrono::steady_clock::time_point deadline, work_item work) -> timer_registration {
+auto thread_executor::try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+    -> std::expected<timer_registration, schedule_status> {
   timer_registration registration;
   {
     std::scoped_lock lock(_mutex);
     if (_stopping) {
-      std::terminate();
+      return std::unexpected(schedule_status::stopped);
     }
     _timers.push_back(timed_work{
         .deadline_     = deadline,
@@ -202,6 +224,247 @@ auto thread_executor::run(std::stop_token token) -> void {
   }
 }
 
+struct io_executor::runtime {
+  struct timed_work {
+    std::chrono::steady_clock::time_point deadline_;
+    std::uint64_t                         sequence_;
+    timer_registration                    registration_;
+    work_item                             work_;
+  };
+
+  io_executor_config      configuration_;
+  mutable std::mutex      mutex_;
+  std::condition_variable initialized_;
+  std::deque<work_item>   work_;
+  std::vector<timed_work> timers_;
+  std::uint64_t           next_sequence_{};
+  bool                    ready_{};
+  bool                    stopping_{};
+  int                     initialization_status_{};
+  uv_loop_t               loop_{};
+  uv_async_t              wakeup_{};
+  uv_timer_t              timer_{};
+  std::thread::id         loop_thread_{};
+  std::jthread            thread_;
+
+  explicit runtime(io_executor_config configuration) : configuration_(configuration), thread_([this] { run(); }) {
+    std::unique_lock lock(mutex_);
+    initialized_.wait(lock, [this] { return ready_; });
+    if (initialization_status_ != 0) {
+      lock.unlock();
+      thread_.join();
+      throw std::runtime_error(std::format("libuv executor initialization failed: {}", uv_strerror(initialization_status_)));
+    }
+  }
+
+  ~runtime() {
+    {
+      std::scoped_lock lock(mutex_);
+      stopping_ = true;
+    }
+    uv_async_send(std::addressof(wakeup_));
+    thread_.join();
+  }
+
+  auto pending_locked() const -> std::size_t {
+    return work_.size() + static_cast<std::size_t>(std::ranges::count_if(
+                              timers_, [](const timed_work& timer) { return !timer.registration_.cancelled(); }));
+  }
+
+  auto try_post(work_item work) -> schedule_status {
+    std::scoped_lock lock(mutex_);
+    if (stopping_) {
+      return schedule_status::stopped;
+    }
+    if (pending_locked() >= configuration_.queue_capacity_) {
+      return schedule_status::saturated;
+    }
+    work_.push_back(std::move(work));
+    if (uv_async_send(std::addressof(wakeup_)) != 0) {
+      work_.pop_back();
+      return schedule_status::stopped;
+    }
+    return schedule_status::accepted;
+  }
+
+  auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+      -> std::expected<timer_registration, schedule_status> {
+    timer_registration registration;
+    std::scoped_lock   lock(mutex_);
+    if (stopping_) {
+      return std::unexpected(schedule_status::stopped);
+    }
+    if (pending_locked() >= configuration_.queue_capacity_) {
+      return std::unexpected(schedule_status::saturated);
+    }
+    timers_.push_back(timed_work{
+        .deadline_     = deadline,
+        .sequence_     = next_sequence_++,
+        .registration_ = registration,
+        .work_         = std::move(work),
+    });
+    if (uv_async_send(std::addressof(wakeup_)) != 0) {
+      timers_.pop_back();
+      return std::unexpected(schedule_status::stopped);
+    }
+    return registration;
+  }
+
+  static auto close_handle(uv_handle_t*) -> void {
+  }
+
+  static auto on_timer(uv_timer_t* handle) -> void {
+    auto& self = *static_cast<runtime*>(handle->data);
+    {
+      std::scoped_lock lock(self.mutex_);
+      const auto       now = std::chrono::steady_clock::now();
+      std::erase_if(self.timers_, [&self, now](timed_work& timer) {
+        if (timer.registration_.cancelled()) {
+          return true;
+        }
+        if (timer.deadline_ <= now) {
+          self.work_.push_back(std::move(timer.work_));
+          return true;
+        }
+        return false;
+      });
+    }
+    uv_async_send(std::addressof(self.wakeup_));
+  }
+
+  auto arm_timer() -> void {
+    std::optional<std::chrono::steady_clock::time_point> deadline;
+    {
+      std::scoped_lock lock(mutex_);
+      std::erase_if(timers_, [](const timed_work& timer) { return timer.registration_.cancelled(); });
+      const auto earliest = std::ranges::min_element(timers_, [](const timed_work& left, const timed_work& right) {
+        return std::tie(left.deadline_, left.sequence_) < std::tie(right.deadline_, right.sequence_);
+      });
+      if (earliest != timers_.end()) {
+        deadline = earliest->deadline_;
+      }
+    }
+    uv_timer_stop(std::addressof(timer_));
+    if (!deadline) {
+      return;
+    }
+    const auto delay        = std::max(*deadline - std::chrono::steady_clock::now(), std::chrono::steady_clock::duration::zero());
+    const auto milliseconds = std::chrono::ceil<std::chrono::milliseconds>(delay).count();
+    uv_timer_start(std::addressof(timer_), on_timer, static_cast<std::uint64_t>(milliseconds), 0);
+  }
+
+  static auto on_wakeup(uv_async_t* handle) -> void {
+    auto& self = *static_cast<runtime*>(handle->data);
+    for (std::size_t count = 0; count < self.configuration_.max_batch_; ++count) {
+      work_item work;
+      {
+        std::scoped_lock lock(self.mutex_);
+        if (self.work_.empty()) {
+          break;
+        }
+        work = std::move(self.work_.front());
+        self.work_.pop_front();
+      }
+      work();
+    }
+
+    bool stopping{};
+    bool more_work{};
+    {
+      std::scoped_lock lock(self.mutex_);
+      stopping  = self.stopping_;
+      more_work = !self.work_.empty();
+      if (stopping) {
+        self.timers_.clear();
+      }
+    }
+    if (more_work) {
+      uv_async_send(std::addressof(self.wakeup_));
+    }
+    self.arm_timer();
+    if (stopping && !more_work) {
+      uv_timer_stop(std::addressof(self.timer_));
+      uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(self.timer_)), close_handle);
+      uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(self.wakeup_)), close_handle);
+    }
+  }
+
+  auto run() -> void {
+    loop_thread_ = std::this_thread::get_id();
+    auto status  = uv_loop_init(std::addressof(loop_));
+    if (status == 0) {
+      status = uv_async_init(std::addressof(loop_), std::addressof(wakeup_), on_wakeup);
+    }
+    if (status == 0) {
+      wakeup_.data = this;
+      status       = uv_timer_init(std::addressof(loop_), std::addressof(timer_));
+    }
+    if (status == 0) {
+      timer_.data = this;
+    }
+    {
+      std::scoped_lock lock(mutex_);
+      initialization_status_ = status;
+      ready_                 = true;
+    }
+    initialized_.notify_all();
+    if (status != 0) {
+      if (wakeup_.loop) {
+        uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(wakeup_)), close_handle);
+        uv_run(std::addressof(loop_), UV_RUN_DEFAULT);
+      }
+      uv_loop_close(std::addressof(loop_));
+      return;
+    }
+    uv_run(std::addressof(loop_), UV_RUN_DEFAULT);
+    if (uv_loop_close(std::addressof(loop_)) != 0) {
+      std::terminate();
+    }
+  }
+};
+
+io_executor::io_executor(io_executor_config configuration) {
+  if (configuration.queue_capacity_ == 0U || configuration.max_batch_ == 0U) {
+    throw std::invalid_argument("libuv executor limits must be non-zero");
+  }
+  _runtime = std::make_unique<runtime>(configuration);
+}
+
+io_executor::~io_executor() = default;
+
+auto io_executor::try_post(work_item work) -> schedule_status {
+  return _runtime->try_post(std::move(work));
+}
+
+auto io_executor::try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+    -> std::expected<timer_registration, schedule_status> {
+  return _runtime->try_post_at(deadline, std::move(work));
+}
+
+auto io_executor::now() const -> std::chrono::steady_clock::time_point {
+  return std::chrono::steady_clock::now();
+}
+
+auto io_executor::run_one() -> bool {
+  return false;
+}
+
+auto io_executor::pending() const -> std::size_t {
+  std::scoped_lock lock(_runtime->mutex_);
+  return _runtime->pending_locked();
+}
+
+auto io_executor::on_loop_thread() const noexcept -> bool {
+  return std::this_thread::get_id() == _runtime->loop_thread_;
+}
+
+auto io_executor::native_loop_handle() noexcept -> void* {
+  if (!on_loop_thread()) {
+    std::terminate();
+  }
+  return std::addressof(_runtime->loop_);
+}
+
 auto sleep_awaitable::state::post_resume() -> void {
   if (resume_posted_.exchange(true, std::memory_order_acq_rel)) {
     return;
@@ -261,12 +524,16 @@ auto sleep_until(std::chrono::steady_clock::time_point deadline, std::stop_token
   return sleep_awaitable(deadline, token);
 }
 
-auto task<void>::start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> void {
+auto task<void>::start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> bool {
   auto handle                  = std::exchange(_handle, handle_type{});
   handle.promise()._executor   = std::addressof(target);
   handle.promise()._stop_token = token;
   handle.promise()._completion = std::move(completion);
-  target.post([handle] { handle.resume(); });
+  if (target.try_post([handle] { handle.resume(); }) != schedule_status::accepted) {
+    handle.destroy();
+    return false;
+  }
+  return true;
 }
 
 task<void>::~task() {
@@ -384,7 +651,13 @@ auto task_scope::spawn(task<void> child) -> bool {
     }
     ++_children;
   }
-  child.start(*_executor, _stop_source.get_token(), [this](std::exception_ptr failure) { child_completed(std::move(failure)); });
+  if (!child.start(*_executor, _stop_source.get_token(),
+                   [this](std::exception_ptr failure) { child_completed(std::move(failure)); })) {
+    std::scoped_lock lock(_mutex);
+    --_children;
+    _completed.notify_all();
+    return false;
+  }
   return true;
 }
 

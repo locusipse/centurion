@@ -71,6 +71,22 @@ command-commit boundary through daemon completion. Richer activity effects,
 retry policies, timers, signals, child workflows, and model-facing activity
 types remain later Phase 3 slices.
 
+A deterministic, test-only CLIProxyAPI server now establishes the provider
+contract ahead of the production model client. It supports authenticated model
+discovery, exact ordered request expectations, arbitrary JSON failures and
+headers, SSE response streams, and a captured request ledger. Its contract test
+runs under CTest without Docker or real provider credentials. Model-client and
+durable failover tests will reuse this fixture; live CLIProxyAPI coverage remains
+an opt-in smoke-test layer.
+
+ADR-0002 now closes the runtime-topology selection: a dedicated libuv loop
+thread backs the project-owned C++23 coroutine executor, libcurl's multi-socket
+API supplies bounded HTTP/SSE transfers on that loop, and SQLite writes and
+blocking/CPU work retain separate bounded execution domains. Implementation is
+underway: the bounded executor and aggregate HTTP transport run against the
+scripted fake. Incremental SSE consumption and curl pause/resume backpressure
+come before the durable model activity.
+
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`
 facade module remains an unwired stub (used only by the stub CLI) pending the
@@ -212,8 +228,10 @@ Implement the generic execution and recovery machinery with fake activities.
 - Activity registry and typed input/result validation.
 - `centurion.async` C++23 coroutine primitives for typed tasks, async streams,
   executor-aware awaiters, and structured task scopes.
-- Initial event backend for timers, process I/O, model/network I/O, and gRPC
-  completion integration.
+- Initial libuv event backend for timers, process I/O, model/network I/O, and
+  gRPC completion integration. ADR-0002 records the backend and topology; the
+  executor and initial HTTP adapter are implemented, while process and gRPC
+  adapters remain open.
 - Pending-work selection with conditional atomic claims.
 - Worker leases, heartbeats, timeouts, cancellation, and retry timers.
 - Bounded concurrency and graceful daemon shutdown.
@@ -321,7 +339,9 @@ the full agent/tool loop.
 - Snapshotted capability registry, prompt adapter, tokenizer, and tool-schema
   versions.
 - Short-wait retry and cross-model failover policies.
-- A fake CLIProxyAPI server covering every classified outcome.
+- A fake CLIProxyAPI server covering every classified outcome. The reusable
+  scripted server and its base contract tests are implemented; classified
+  client outcomes are added as each production classifier lands.
 
 ### Verification
 

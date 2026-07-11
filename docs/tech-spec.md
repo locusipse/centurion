@@ -185,10 +185,11 @@ continue it.
 
 ### Runtime topology
 
-The initial daemon uses one logical coroutine I/O executor, one serialized
-SQLite writer queue, separate read-only SQLite connections, and one bounded
-blocking/CPU pool. The executor backend is replaceable, but executor migration
-is never implicit across `co_await`.
+The runtime topology is fixed by
+[ADR-0002](adr/0002-libuv-libcurl-runtime-topology.md): one libuv-backed logical
+coroutine I/O executor, one serialized SQLite writer queue, separate read-only
+SQLite connections, and one bounded blocking/CPU pool. The executor backend is
+replaceable, but executor migration is never implicit across `co_await`.
 
 The current daemon slice realizes the logical executor as one dedicated
 `thread_executor`, applies migrations before worker startup, and owns the
@@ -197,8 +198,24 @@ or an injected embedded-lifecycle `std::stop_token` request structured
 cancellation and drain that scope before the executor and database are
 destroyed. A bounded `--once` mode performs startup recovery, fires due timers,
 drains currently claimable work, and exits; `--migrate-only` does not construct
-the runtime. Network/process completion adapters, the dedicated SQLite writer
-queue, and the blocking pool remain later work.
+the runtime. The daemon still uses `thread_executor` as a transitional
+timer/work backend. The standalone `io_executor` and first libcurl multi-socket
+adapter are implemented and exercised against the scripted provider fake.
+Wiring them into the daemon, incremental response consumption, network/process
+completion adapters, the dedicated SQLite writer queue, and the blocking pool
+remain later work.
+
+The `io_executor` owns one `uv_loop_t` on one dedicated thread. Cross-thread
+posts enter a bounded queue and use `uv_async_send` only as a wakeup; its loop
+callback drains the queue because wakeups may be coalesced. All libuv and
+libcurl handles are thread-confined to that loop. The libcurl multi-socket
+adapter maps socket interests and curl's timer callback into loop-owned poll and
+timer handles. The initial HTTP adapter bounds headers and the aggregate
+response body, but resumes its caller only after transfer completion. The
+streaming extension will place bytes into bounded per-transfer queues; capacity
+exhaustion will pause the curl transfer and only the I/O thread may unpause it.
+Cancellation and shutdown retire each current transfer exactly once before the
+loop closes.
 
 ```mermaid
 flowchart TB
@@ -1083,10 +1100,14 @@ readiness endpoints remain useful even when detailed database queries are slow.
 
 Tests use a deterministic harness with virtual time, a deterministic coroutine
 executor, fake activity workers, a scriptable CLIProxyAPI, and fault injection
-before and after every store transaction. Property tests generate event and
-state-machine sequences; fuzz targets cover Lua inputs, Protobuf messages,
-canonical JSON, and replay histories. Migration fixtures from every released
-schema and workflow compatibility version remain in the repository.
+before and after every store transaction. The test-only CLIProxyAPI binds an
+ephemeral loopback port, requires an optional bearer token, serves a frozen
+model catalog, consumes ordered request/response expectations, emits JSON or
+SSE responses, and records provider-facing requests for assertions. It uses no
+real credentials and makes no upstream network calls. Property tests generate
+event and state-machine sequences; fuzz targets cover Lua inputs, Protobuf
+messages, canonical JSON, and replay histories. Migration fixtures from every
+released schema and workflow compatibility version remain in the repository.
 
 The central invariant is: at every injected crash point, recovery reaches the
 same terminal result or a classified safe waiting state, and no committed effect
@@ -1146,8 +1167,6 @@ executes twice.
 - Whether generated Protobuf C++ sources are checked in or generated during a
   hermetic build.
 - Exact JSON-schema implementation used for host and model validation.
-- Which platform event backend implements the project-owned C++23 coroutine
-  executor first, and how other backends remain replaceable.
 - Database encryption strategy beyond filesystem permissions and redaction.
 - Retention policy and optional export/archive format.
 - Capability-registry ownership and refresh behavior for CLIProxyAPI models.

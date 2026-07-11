@@ -182,6 +182,15 @@ There is no cross-database atomicity claim. The adapter is a saga and exposes
 
 ### GAP-004 — Runtime topology
 
+[ADR-0002](adr/0002-libuv-libcurl-runtime-topology.md) selects libuv as the
+cross-platform event backend, a single loop-owned I/O thread, libcurl's
+multi-socket API for bounded HTTP streams, a separate serialized SQLite writer,
+and a separate bounded blocking/CPU pool. The decision portion of this gap is
+closed. The bounded libuv executor and first aggregate libcurl transport are
+implemented; incremental stream consumption with pause/resume backpressure,
+saturation telemetry, the writer and blocking queues, and fully saturated
+shutdown tests remain open.
+
 The initial daemon uses:
 
 - one coroutine I/O executor abstraction with a selected platform backend;

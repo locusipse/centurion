@@ -1,0 +1,91 @@
+export module centurion.http;
+
+import centurion.async;
+import std;
+
+namespace centurion::http {
+
+/** @brief HTTP request method supported by the initial transport. */
+export enum class method {
+  get,  /**< Retrieve a resource without a request body. */
+  post, /**< Submit one bounded request body. */
+};
+
+/** @brief One HTTP header name and value. */
+export struct header {
+  std::string name_;  /**< Header field name. */
+  std::string value_; /**< Header field value. */
+};
+
+/** @brief Stable transport failure classification. */
+export enum class error_code {
+  invalid_request,    /**< URL, header, or method violates the transport policy. */
+  cancelled,          /**< Structured cancellation won before completion. */
+  deadline_exceeded,  /**< The configured request deadline elapsed. */
+  response_too_large, /**< Headers or body exceeded a configured bound. */
+  transport,          /**< libcurl or the peer ended the transfer unsuccessfully. */
+};
+
+/** @brief Classified HTTP transport failure without provider semantics. */
+export struct error {
+  error_code  code_;    /**< Stable transport classification. */
+  std::string message_; /**< Redacted diagnostic suitable for logs. */
+};
+
+/** @brief Bounded HTTP request accepted by the loopback-only initial client. */
+export struct request {
+  method                    method_{method::get};               /**< HTTP method. */
+  std::string               url_;                               /**< Numeric-loopback HTTP URL. */
+  std::vector<header>       headers_;                           /**< Explicit request headers. */
+  std::string               body_;                              /**< Optional POST body. */
+  std::chrono::milliseconds timeout_{std::chrono::seconds(30)}; /**< Overall transfer deadline. */
+  std::size_t               max_response_bytes_{1024U * 1024U}; /**< Maximum accepted response body. */
+  std::size_t               max_header_bytes_{64U * 1024U};     /**< Maximum accepted response headers. */
+};
+
+/** @brief Completed bounded HTTP response. */
+export struct response {
+  long                     status_;  /**< HTTP response status code. */
+  std::vector<header>      headers_; /**< Normalized response headers. */
+  std::vector<std::string> chunks_;  /**< Body chunks in libcurl delivery order. */
+  std::string              body_;    /**< Concatenated body bytes. */
+};
+
+/** @brief Event-driven libcurl client attached to one libuv I/O executor. */
+export class client {
+  struct runtime;
+  std::shared_ptr<runtime> _runtime;
+
+public:
+  /**
+   * @brief Attach one libcurl multi handle to an I/O executor.
+   * @param executor Loop executor that owns all curl and libuv handles.
+   * @throws std::runtime_error When libcurl or loop integration initialization fails.
+   */
+  explicit client(async::io_executor& executor);
+
+  /** @brief Cancel active transfers and retire loop-owned transport handles. */
+  ~client();
+
+  /** @brief Clients cannot be copied. */
+  client(const client&) = delete;
+
+  /** @brief Clients cannot be copy-assigned. */
+  auto operator=(const client&) -> client& = delete;
+
+  /** @brief Clients cannot move while active callbacks retain runtime identity. */
+  client(client&&) = delete;
+
+  /** @brief Clients cannot be move-assigned while active callbacks retain runtime identity. */
+  auto operator=(client&&) -> client& = delete;
+
+  /**
+   * @brief Perform one bounded loopback HTTP transfer.
+   * @param value Request and resource limits.
+   * @return Completed response or classified transport failure.
+   * @note The returned task retains transport ownership and may outlive this client object.
+   */
+  auto fetch(request value) -> async::task<std::expected<response, error>>;
+};
+
+} // namespace centurion::http

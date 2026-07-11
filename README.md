@@ -140,6 +140,8 @@ needed once vendored.
 | [simdjson](https://github.com/simdjson/simdjson)       | 4.6.4      | JSON parsing     |
 | [SQLite](https://sqlite.org)                           | 3.53.3     | Durable store    |
 | [Lua](https://www.lua.org)                            | 5.5.0      | Workflow language |
+| [libuv](https://libuv.org)                            | 1.52.1     | Event backend    |
+| [libcurl](https://curl.se/libcurl/)                    | 8.21.0     | HTTP transport   |
 | [Catch2](https://github.com/catchorg/Catch2)           | 3.15.0     | Testing          |
 | [Abseil](https://github.com/abseil/abseil-cpp)         | 20250512.1 | Protobuf support |
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |

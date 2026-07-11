@@ -7,4 +7,4 @@ target_sources(centurion_async PRIVATE async.cpp)
 set_target_properties(centurion_async PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(centurion_async PRIVATE centurion::options
-                                              centurion::warnings)
+                                              centurion::warnings uv_a)

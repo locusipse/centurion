@@ -1,0 +1,16 @@
+{
+  "responses": [
+    {
+      "request": {
+        "method": "GET",
+        "path": "/v1/fail"
+      },
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "application/json"},
+        "fragments": ["{\"partial\":", "true}"],
+        "disconnect_after_fragments": 1
+      }
+    }
+  ]
+}
