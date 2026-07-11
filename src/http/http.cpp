@@ -45,21 +45,107 @@ auto validate(const request& value) -> std::optional<error> {
   return std::nullopt;
 }
 
+struct stream_state {
+  response_head           head_;
+  std::deque<std::string> chunks_;
+  std::size_t             buffered_bytes_{};
+  std::size_t             buffer_capacity_{};
+  std::size_t             resume_threshold_{};
+  std::optional<error>    failure_;
+  std::coroutine_handle<> waiting_{};
+  async::executor*        executor_{};
+  std::function<void()>   cancel_;
+  std::function<void()>   unpause_;
+  std::atomic_size_t      peak_buffered_bytes_{};
+  std::atomic_size_t      pause_count_{};
+  bool                    head_ready_{};
+  bool                    complete_{};
+  bool                    paused_{};
+  bool                    next_pending_{};
+};
+
+auto update_peak(stream_state& state) -> void {
+  auto peak = state.peak_buffered_bytes_.load(std::memory_order_relaxed);
+  while (peak < state.buffered_bytes_ &&
+         !state.peak_buffered_bytes_.compare_exchange_weak(peak, state.buffered_bytes_, std::memory_order_relaxed)) {
+  }
+}
+
+auto notify_consumer(stream_state& state) -> void {
+  if (const auto continuation = std::exchange(state.waiting_, {})) {
+    state.executor_->post([continuation] { continuation.resume(); });
+  }
+}
+
+struct stream_next_awaitable {
+  std::shared_ptr<stream_state> state_;
+  bool                          invalid_{};
+
+  [[nodiscard]] auto await_ready() const noexcept -> bool {
+    return false;
+  }
+
+  template <typename Promise>
+  auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+    auto& executor = continuation.promise().current_executor();
+    if (std::addressof(executor) != state_->executor_ || state_->next_pending_) {
+      invalid_ = true;
+      executor.post([continuation] { continuation.resume(); });
+      return;
+    }
+    state_->next_pending_ = true;
+    if (!state_->chunks_.empty() || state_->failure_ || state_->complete_) {
+      executor.post([continuation] { continuation.resume(); });
+      return;
+    }
+    state_->waiting_ = continuation;
+  }
+
+  auto await_resume() -> std::expected<std::optional<std::string>, error> {
+    if (invalid_) {
+      return std::unexpected(
+          error{.code_ = error_code::invalid_request, .message_ = "HTTP stream requires one consumer on its I/O executor"});
+    }
+    state_->next_pending_ = false;
+    if (!state_->chunks_.empty()) {
+      auto chunk = std::move(state_->chunks_.front());
+      state_->chunks_.pop_front();
+      state_->buffered_bytes_ -= chunk.size();
+      if (state_->paused_ && state_->buffered_bytes_ <= state_->resume_threshold_) {
+        state_->unpause_();
+      }
+      return std::optional<std::string>(std::move(chunk));
+    }
+    if (state_->failure_) {
+      return std::unexpected(*state_->failure_);
+    }
+    return std::nullopt;
+  }
+};
+
+auto next_stream_chunk(std::shared_ptr<stream_state> state) -> async::task<std::expected<std::optional<std::string>, error>> {
+  co_return co_await stream_next_awaitable{.state_ = std::move(state)};
+}
+
 } // namespace
 
 struct client::runtime : std::enable_shared_from_this<runtime> {
   struct transfer {
-    runtime*                                                   owner_{};
-    request                                                    request_;
-    response                                                   response_;
-    std::optional<error>                                       failure_;
-    std::optional<std::expected<response, error>>              result_;
-    std::coroutine_handle<>                                    continuation_{};
-    CURL*                                                      easy_{};
-    curl_slist*                                                request_headers_{};
-    std::size_t                                                header_bytes_{};
-    bool                                                       cancelled_{};
-    std::unique_ptr<std::stop_callback<std::function<void()>>> cancellation_;
+    runtime*                                                           owner_{};
+    request                                                            request_;
+    response                                                           response_;
+    std::optional<error>                                               failure_;
+    std::optional<std::expected<response, error>>                      result_;
+    std::coroutine_handle<>                                            continuation_{};
+    std::shared_ptr<stream_state>                                      stream_;
+    std::optional<std::expected<std::shared_ptr<stream_state>, error>> stream_open_result_;
+    std::coroutine_handle<>                                            stream_open_continuation_{};
+    CURL*                                                              easy_{};
+    curl_slist*                                                        request_headers_{};
+    std::size_t                                                        header_bytes_{};
+    std::size_t                                                        accepted_body_bytes_{};
+    bool                                                               cancelled_{};
+    std::unique_ptr<std::stop_callback<std::function<void()>>>         cancellation_;
   };
 
   struct socket_watch {
@@ -88,6 +174,25 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
 
     auto await_resume() -> std::expected<response, error> {
       return std::move(*transfer_->result_);
+    }
+  };
+
+  struct stream_awaitable {
+    std::shared_ptr<runtime>  owner_;
+    std::shared_ptr<transfer> transfer_;
+    std::stop_token           token_;
+
+    [[nodiscard]] auto await_ready() const noexcept -> bool {
+      return false;
+    }
+
+    auto await_suspend(std::coroutine_handle<> continuation) -> void {
+      transfer_->stream_open_continuation_ = continuation;
+      owner_->start(transfer_, token_);
+    }
+
+    auto await_resume() -> std::expected<std::shared_ptr<stream_state>, error> {
+      return std::move(*transfer_->stream_open_result_);
     }
   };
 
@@ -140,6 +245,17 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     return transfer_awaitable{.owner_ = shared_from_this(), .transfer_ = std::move(state), .token_ = token};
   }
 
+  auto open_stream(request value, stream_options options, std::stop_token token) -> stream_awaitable {
+    auto state                        = std::make_shared<transfer>();
+    state->owner_                     = this;
+    state->request_                   = std::move(value);
+    state->stream_                    = std::make_shared<stream_state>();
+    state->stream_->executor_         = executor_;
+    state->stream_->buffer_capacity_  = options.buffer_capacity_;
+    state->stream_->resume_threshold_ = options.resume_threshold_;
+    return stream_awaitable{.owner_ = shared_from_this(), .transfer_ = std::move(state), .token_ = token};
+  }
+
   static auto fetch(std::shared_ptr<runtime> owner, request value) -> async::task<std::expected<response, error>> {
     const auto token = co_await async::current_stop_token();
     co_return co_await owner->perform(std::move(value), token);
@@ -148,6 +264,29 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
   static auto write_callback(char* data, std::size_t size, std::size_t count, void* context) noexcept -> std::size_t {
     auto&      state = *static_cast<transfer*>(context);
     const auto bytes = size * count;
+    if (state.stream_) {
+      auto& stream = *state.stream_;
+      if (bytes > state.request_.max_response_bytes_ - std::min(state.request_.max_response_bytes_, state.accepted_body_bytes_)) {
+        stream.failure_ = error{.code_ = error_code::response_too_large, .message_ = "HTTP response body exceeded its limit"};
+        return 0;
+      }
+      if (bytes > stream.buffer_capacity_ - std::min(stream.buffer_capacity_, stream.buffered_bytes_)) {
+        stream.paused_ = true;
+        stream.pause_count_.fetch_add(1U, std::memory_order_relaxed);
+        return CURL_WRITEFUNC_PAUSE;
+      }
+      try {
+        stream.chunks_.emplace_back(data, bytes);
+        stream.buffered_bytes_ += bytes;
+        state.accepted_body_bytes_ += bytes;
+        update_peak(stream);
+        notify_consumer(stream);
+        return bytes;
+      } catch (...) {
+        stream.failure_ = error{.code_ = error_code::transport, .message_ = "HTTP stream buffering failed"};
+        return 0;
+      }
+    }
     if (bytes > state.request_.max_response_bytes_ - std::min(state.request_.max_response_bytes_, state.response_.body_.size())) {
       state.failure_ = error{.code_ = error_code::response_too_large, .message_ = "HTTP response body exceeded its limit"};
       return 0;
@@ -176,7 +315,10 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     }
     try {
       std::string_view line(data, bytes);
-      const auto       colon = line.find(':');
+      if (line.starts_with("HTTP/")) {
+        state.response_.headers_.clear();
+      }
+      const auto colon = line.find(':');
       if (colon != std::string_view::npos) {
         auto name  = lower(std::string(line.substr(0, colon)));
         auto value = line.substr(colon + 1);
@@ -188,6 +330,13 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
         }
         state.response_.headers_.push_back(header{.name_ = std::move(name), .value_ = std::string(value)});
       }
+      if (state.stream_ && (line == "\r\n" || line == "\n")) {
+        long status{};
+        curl_easy_getinfo(state.easy_, CURLINFO_RESPONSE_CODE, std::addressof(status));
+        if (status >= 200L) {
+          state.owner_->publish_stream_head(state, status);
+        }
+      }
       return bytes;
     } catch (...) {
       state.failure_ = error{.code_ = error_code::transport, .message_ = "HTTP header buffering failed"};
@@ -198,6 +347,11 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
   auto configure(const std::shared_ptr<transfer>& state) -> std::optional<error> {
     if (auto invalid = validate(state->request_)) {
       return invalid;
+    }
+    if (state->stream_ && (state->stream_->buffer_capacity_ < static_cast<std::size_t>(CURL_MAX_WRITE_SIZE) ||
+                           state->stream_->resume_threshold_ >= state->stream_->buffer_capacity_)) {
+      return error{.code_    = error_code::invalid_request,
+                   .message_ = "HTTP stream capacity must fit one curl chunk and exceed its resume threshold"};
     }
     state->easy_ = curl_easy_init();
     if (!state->easy_) {
@@ -232,21 +386,81 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     return std::nullopt;
   }
 
+  auto publish_stream_head(transfer& state, long status) -> void {
+    auto& stream = *state.stream_;
+    if (stream.head_ready_) {
+      return;
+    }
+    stream.head_              = response_head{.status_ = status, .headers_ = std::move(state.response_.headers_)};
+    stream.head_ready_        = true;
+    state.stream_open_result_ = state.stream_;
+    const auto continuation   = std::exchange(state.stream_open_continuation_, {});
+    executor_->post([continuation] { continuation.resume(); });
+  }
+
+  auto finish_stream(const std::shared_ptr<transfer>& state, std::optional<error> failure) -> void {
+    auto& stream = *state->stream_;
+    if (stream.complete_) {
+      return;
+    }
+    if (failure) {
+      stream.failure_ = std::move(*failure);
+      stream.chunks_.clear();
+      stream.buffered_bytes_ = 0U;
+    }
+    stream.complete_ = true;
+    cleanup(*state);
+    if (!stream.head_ready_) {
+      state->stream_open_result_ = std::unexpected(
+          stream.failure_.value_or(error{.code_ = error_code::transport, .message_ = "HTTP response ended before headers"}));
+      const auto continuation = std::exchange(state->stream_open_continuation_, {});
+      executor_->post([continuation] { continuation.resume(); });
+      return;
+    }
+    notify_consumer(stream);
+  }
+
+  auto fail(const std::shared_ptr<transfer>& state, error failure) -> void {
+    if (state->stream_) {
+      finish_stream(state, std::move(failure));
+    } else {
+      cleanup(*state);
+      finish(state, std::unexpected(std::move(failure)));
+    }
+  }
+
   auto start(const std::shared_ptr<transfer>& state, std::stop_token token) -> void {
     if (!executor_->on_loop_thread()) {
       std::terminate();
     }
     if (shutting_down_ || token.stop_requested()) {
-      finish(state, std::unexpected(error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"}));
+      fail(state, error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"});
       return;
     }
     if (auto failure = configure(state)) {
-      cleanup(*state);
-      finish(state, std::unexpected(std::move(*failure)));
+      fail(state, std::move(*failure));
       return;
     }
     transfers_.emplace(state->easy_, state);
-    const auto weak      = std::weak_ptr<transfer>(state);
+    const auto weak = std::weak_ptr<transfer>(state);
+    if (state->stream_) {
+      state->stream_->cancel_ = [owner = weak_from_this(), weak] {
+        if (auto runtime = owner.lock()) {
+          runtime->executor_->post([runtime = std::move(runtime), weak] {
+            if (auto transfer = weak.lock()) {
+              runtime->cancel(transfer);
+            }
+          });
+        }
+      };
+      state->stream_->unpause_ = [owner = weak_from_this(), weak] {
+        if (auto runtime = owner.lock()) {
+          if (auto transfer = weak.lock()) {
+            runtime->resume_stream(transfer);
+          }
+        }
+      };
+    }
     state->cancellation_ = std::make_unique<std::stop_callback<std::function<void()>>>(token, [owner = weak_from_this(), weak] {
       if (auto runtime = owner.lock()) {
         runtime->executor_->post([runtime = std::move(runtime), weak] {
@@ -259,8 +473,7 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     const auto added     = curl_multi_add_handle(multi_, state->easy_);
     if (added != CURLM_OK) {
       transfers_.erase(state->easy_);
-      cleanup(*state);
-      finish(state, std::unexpected(error{.code_ = error_code::transport, .message_ = "libcurl rejected the transfer"}));
+      fail(state, error{.code_ = error_code::transport, .message_ = "libcurl rejected the transfer"});
       return;
     }
     drive(CURL_SOCKET_TIMEOUT, 0);
@@ -273,8 +486,21 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     state->cancelled_ = true;
     curl_multi_remove_handle(multi_, state->easy_);
     transfers_.erase(state->easy_);
-    cleanup(*state);
-    finish(state, std::unexpected(error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"}));
+    fail(state, error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"});
+  }
+
+  auto resume_stream(const std::shared_ptr<transfer>& state) -> void {
+    if (!state->easy_ || !transfers_.contains(state->easy_) || !state->stream_->paused_) {
+      return;
+    }
+    state->stream_->paused_ = false;
+    if (curl_easy_pause(state->easy_, CURLPAUSE_CONT) != CURLE_OK) {
+      curl_multi_remove_handle(multi_, state->easy_);
+      transfers_.erase(state->easy_);
+      fail(state, error{.code_ = error_code::transport, .message_ = "libcurl failed to resume the HTTP stream"});
+      return;
+    }
+    drive(CURL_SOCKET_TIMEOUT, 0);
   }
 
   auto cleanup(transfer& state) -> void {
@@ -313,6 +539,23 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
       transfers_.erase(found);
       long status{};
       curl_easy_getinfo(message->easy_handle, CURLINFO_RESPONSE_CODE, std::addressof(status));
+      if (state->stream_) {
+        std::optional<error> failure;
+        if (state->stream_->failure_) {
+          failure = std::move(*state->stream_->failure_);
+        } else if (state->failure_) {
+          failure = std::move(*state->failure_);
+        } else if (message->data.result == CURLE_OPERATION_TIMEDOUT) {
+          failure = error{.code_ = error_code::deadline_exceeded, .message_ = "HTTP request deadline exceeded"};
+        } else if (message->data.result != CURLE_OK) {
+          failure = error{.code_ = error_code::transport, .message_ = "HTTP transfer failed"};
+        }
+        if (!failure && !state->stream_->head_ready_ && status >= 200L) {
+          publish_stream_head(*state, status);
+        }
+        finish_stream(state, std::move(failure));
+        continue;
+      }
       state->response_.status_              = status;
       std::expected<response, error> result = std::move(state->response_);
       if (state->failure_) {
@@ -425,6 +668,43 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
   }
 };
 
+stream_response::stream_response(std::shared_ptr<void> state) : _state(std::move(state)) {
+}
+
+stream_response::~stream_response() {
+  if (_state) {
+    std::static_pointer_cast<stream_state>(_state)->cancel_();
+  }
+}
+
+stream_response::stream_response(stream_response&& other) noexcept = default;
+
+auto stream_response::operator=(stream_response&& other) noexcept -> stream_response& {
+  if (this != std::addressof(other)) {
+    if (_state) {
+      std::static_pointer_cast<stream_state>(_state)->cancel_();
+    }
+    _state = std::move(other._state);
+  }
+  return *this;
+}
+
+auto stream_response::head() const noexcept -> const response_head& {
+  return std::static_pointer_cast<stream_state>(_state)->head_;
+}
+
+auto stream_response::next() -> async::task<std::expected<std::optional<std::string>, error>> {
+  return next_stream_chunk(std::static_pointer_cast<stream_state>(_state));
+}
+
+auto stream_response::metrics() const noexcept -> stream_metrics {
+  const auto state = std::static_pointer_cast<stream_state>(_state);
+  return stream_metrics{
+      .peak_buffered_bytes_ = state->peak_buffered_bytes_.load(std::memory_order_relaxed),
+      .pause_count_         = state->pause_count_.load(std::memory_order_relaxed),
+  };
+}
+
 client::client(async::io_executor& executor) : _runtime(std::make_shared<runtime>(executor)) {
   std::mutex                 mutex;
   std::condition_variable    ready;
@@ -455,6 +735,20 @@ client::~client() {
 
 auto client::fetch(request value) -> async::task<std::expected<response, error>> {
   return runtime::fetch(_runtime, std::move(value));
+}
+
+auto client::stream_impl(std::shared_ptr<runtime> runtime, request value, stream_options options)
+    -> async::task<std::expected<stream_response, error>> {
+  const auto token  = co_await async::current_stop_token();
+  auto       opened = co_await runtime->open_stream(std::move(value), options, token);
+  if (!opened) {
+    co_return std::unexpected(std::move(opened.error()));
+  }
+  co_return stream_response(std::move(*opened));
+}
+
+auto client::stream(request value, stream_options options) -> async::task<std::expected<stream_response, error>> {
+  return stream_impl(_runtime, std::move(value), options);
 }
 
 } // namespace centurion::http

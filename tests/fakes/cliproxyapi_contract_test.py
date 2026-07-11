@@ -181,6 +181,25 @@ class CLIProxyAPIFakeContractTest(unittest.TestCase):
                 {"responses": [{"response": {"status": 200, "json": {}, "body": "duplicate"}}]},
             )
 
+    def test_generates_a_bounded_repeated_response_without_a_large_fixture(self) -> None:
+        scenario = {
+            "responses": [
+                {
+                    "request": {"method": "GET", "path": "/v1/generated"},
+                    "response": {
+                        "status": 200,
+                        "repeat": {"fragment": "abcd", "count": 1024},
+                    },
+                }
+            ]
+        }
+        with RunningFake(scenario) as fake:
+            with fake.request("/v1/generated") as response:
+                body = response.read()
+            self.assertEqual(len(body), 4096)
+            self.assertTrue(body.startswith(b"abcdabcd"))
+            self.assertTrue(body.endswith(b"abcdabcd"))
+
     def test_rejects_non_loopback_binding(self) -> None:
         with self.assertRaises(ScenarioError):
             ScriptedCLIProxyAPIServer("0.0.0.0", 0, {"responses": []})

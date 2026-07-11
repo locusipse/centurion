@@ -17,6 +17,7 @@ import os
 import pathlib
 import socket
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -43,12 +44,28 @@ def _validate_scenario(scenario: JsonObject) -> None:
     for index, response in enumerate(scenario.get("responses", [])):
         if not isinstance(response, dict) or "response" not in response:
             raise ScenarioError(f"responses[{index}] must contain response")
-        variants = {"json", "body", "stream", "fragments"}.intersection(
+        variants = {"json", "body", "stream", "fragments", "repeat"}.intersection(
             response["response"]
         )
         if len(variants) != 1:
             raise ScenarioError(
-                f"responses[{index}].response must select exactly one of json, body, stream, or fragments"
+                f"responses[{index}].response must select exactly one of json, body, stream, fragments, or repeat"
+            )
+        repeated = response["response"].get("repeat")
+        if repeated is not None and (
+            not isinstance(repeated, dict)
+            or not isinstance(repeated.get("fragment"), str)
+            or not isinstance(repeated.get("count"), int)
+            or repeated["count"] < 0
+            or repeated["count"] > 65536
+        ):
+            raise ScenarioError(
+                f"responses[{index}].response.repeat requires a fragment string and count from 0 through 65536"
+            )
+        delay = response["response"].get("delay_before_fragments_ms", 0)
+        if not isinstance(delay, int) or delay < 0 or delay > 5000:
+            raise ScenarioError(
+                f"responses[{index}].response.delay_before_fragments_ms must be from 0 through 5000"
             )
 
 
@@ -246,6 +263,14 @@ class _CLIProxyAPIHandler(BaseHTTPRequestHandler):
                 headers,
                 response,
             )
+        elif "repeat" in response:
+            fragment = response["repeat"]["fragment"].encode()
+            self._send_fragments(
+                status,
+                [fragment] * int(response["repeat"]["count"]),
+                headers,
+                response,
+            )
         else:
             body = response["body"].encode()
             disconnect_after = response.get("disconnect_after_bytes")
@@ -270,6 +295,9 @@ class _CLIProxyAPIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(expected_length))
         self.send_header("Connection", "close")
         self.end_headers()
+        delay = int(response.get("delay_before_fragments_ms", 0))
+        if delay:
+            time.sleep(delay / 1000)
         for index, fragment in enumerate(fragments):
             if disconnect_after is not None and index >= int(disconnect_after):
                 self._abort_connection()

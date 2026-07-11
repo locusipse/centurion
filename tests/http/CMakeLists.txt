@@ -1,4 +1,4 @@
-add_executable(centurion_http_tests http_tests.cpp)
+add_executable(centurion_http_tests http_tests.cpp sse_tests.cpp)
 
 set_target_properties(centurion_http_tests PROPERTIES CXX_MODULE_STD ON)
 

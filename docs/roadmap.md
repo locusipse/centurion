@@ -83,9 +83,11 @@ ADR-0002 now closes the runtime-topology selection: a dedicated libuv loop
 thread backs the project-owned C++23 coroutine executor, libcurl's multi-socket
 API supplies bounded HTTP/SSE transfers on that loop, and SQLite writes and
 blocking/CPU work retain separate bounded execution domains. Implementation is
-underway: the bounded executor and aggregate HTTP transport run against the
-scripted fake. Incremental SSE consumption and curl pause/resume backpressure
-come before the durable model activity.
+underway: the bounded executor, aggregate HTTP transport, and coroutine-consumed
+streaming transport run against the scripted fake. Stream buffers enforce byte
+capacity with curl pause/resume backpressure. The bounded incremental SSE
+framer is implemented and tested across every two-chunk split. Provider JSON
+decoding, outcome classification, and the durable model activity come next.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

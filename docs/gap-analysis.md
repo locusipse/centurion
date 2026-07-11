@@ -187,9 +187,10 @@ cross-platform event backend, a single loop-owned I/O thread, libcurl's
 multi-socket API for bounded HTTP streams, a separate serialized SQLite writer,
 and a separate bounded blocking/CPU pool. The decision portion of this gap is
 closed. The bounded libuv executor and first aggregate libcurl transport are
-implemented; incremental stream consumption with pause/resume backpressure,
-saturation telemetry, the writer and blocking queues, and fully saturated
-shutdown tests remain open.
+implemented. Incremental coroutine stream consumption now enforces a byte bound
+with curl pause/resume backpressure. Saturation telemetry, the writer and
+blocking queues, daemon composition, and fully saturated shutdown tests remain
+open.
 
 The initial daemon uses:
 

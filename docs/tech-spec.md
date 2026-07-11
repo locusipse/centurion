@@ -201,21 +201,29 @@ drains currently claimable work, and exits; `--migrate-only` does not construct
 the runtime. The daemon still uses `thread_executor` as a transitional
 timer/work backend. The standalone `io_executor` and first libcurl multi-socket
 adapter are implemented and exercised against the scripted provider fake.
-Wiring them into the daemon, incremental response consumption, network/process
-completion adapters, the dedicated SQLite writer queue, and the blocking pool
-remain later work.
+Wiring them into the daemon, network/process completion adapters, the dedicated
+SQLite writer queue, and the blocking pool remain later work.
 
 The `io_executor` owns one `uv_loop_t` on one dedicated thread. Cross-thread
 posts enter a bounded queue and use `uv_async_send` only as a wakeup; its loop
 callback drains the queue because wakeups may be coalesced. All libuv and
 libcurl handles are thread-confined to that loop. The libcurl multi-socket
 adapter maps socket interests and curl's timer callback into loop-owned poll and
-timer handles. The initial HTTP adapter bounds headers and the aggregate
-response body, but resumes its caller only after transfer completion. The
-streaming extension will place bytes into bounded per-transfer queues; capacity
-exhaustion will pause the curl transfer and only the I/O thread may unpause it.
-Cancellation and shutdown retire each current transfer exactly once before the
-loop closes.
+timer handles. `fetch()` bounds headers and the aggregate response body for
+small requests. `stream()` publishes final response headers first and exposes a
+move-only coroutine-consumed body whose queue is bounded in bytes. Capacity
+exhaustion returns `CURL_WRITEFUNC_PAUSE`; consumption at the configured low
+watermark unpauses curl on a later I/O-loop turn. Cancellation, dropping a
+stream handle, and shutdown retire each transfer exactly once before the loop
+closes. Peak queued bytes and pause count are observable per stream.
+
+`centurion.http.sse` incrementally frames the streamed bytes without assuming
+curl chunk, UTF-8 code-point, or line boundaries. It strips one leading UTF-8
+BOM, accepts CRLF, LF, and CR line endings, joins repeated `data` fields,
+preserves the last accepted event ID, ignores comments and unknown fields, and
+dispatches only on a blank line. EOF discards an incomplete event as required
+by the WHATWG event-stream algorithm. Independent line and accumulated-event
+byte limits fail closed before provider JSON parsing.
 
 ```mermaid
 flowchart TB

@@ -172,11 +172,12 @@ that third-party runtimes create no internal threads.
 
 ## Consequences
 
-The next implementation slice extends the executor contract, then vendors
-libuv and builds `io_executor` queue, wakeup, timer, affinity, saturation, and
-shutdown tests before integrating libcurl. A following slice vendors a minimal
-HTTP-only libcurl, implements a generic bounded HTTP stream, and runs model
-discovery and fragmented SSE tests against the scripted CLIProxyAPI fake.
+Implementation extends the executor contract, vendors libuv, and builds the
+`io_executor` queue, wakeup, timer, affinity, saturation, and shutdown tests
+before integrating libcurl. The next layer vendors a minimal HTTP-only libcurl,
+implements aggregate and bounded streaming APIs, and runs model discovery,
+fragmentation, pause/resume, cancellation, and disconnect tests against the
+scripted CLIProxyAPI fake.
 
 The daemon gains two additional explicit queues—the SQLite writer and blocking
 pool—rather than treating the I/O loop as a general work executor. Debug builds
@@ -195,3 +196,4 @@ state or Lua replay contracts.
 - [libcurl multi interface](https://curl.se/libcurl/c/libcurl-multi.html)
 - [libcurl socket callback](https://curl.se/libcurl/c/CURLMOPT_SOCKETFUNCTION.html)
 - [libcurl pause behavior](https://curl.se/libcurl/c/curl_easy_pause.html)
+- [WHATWG server-sent event parsing](https://html.spec.whatwg.org/multipage/server-sent-events.html#parsing-an-event-stream)
