@@ -1,5 +1,7 @@
 module;
 
+#include "ingress.hpp"
+
 #include <csignal>
 #include <spdlog/spdlog.h>
 
@@ -54,6 +56,38 @@ public:
 
 auto utc_now() -> store::timestamp {
   return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+}
+
+// The builtin `fake.echo` workflow ships with the daemon so the embedded
+// service always has a definition to start. Its source is the frozen fixture
+// the `fake-1` evaluator recognizes; the digest is the real SHA-256 of that
+// source.
+constexpr std::string_view builtin_definition_id     = "00000000-0000-7000-8000-0000000000f1";
+constexpr std::string_view builtin_definition_source = "fake.echo(input)";
+constexpr std::string_view builtin_definition_sha256 = "b14a1f3918e9c9ce468abdcd6d1e8423068b1ae79f54d4f3587a03c6da93ce6d";
+
+auto ensure_builtin_definition(store::workflow_repository& workflows) -> std::expected<void, store::error> {
+  auto existing = workflows.definition(builtin_definition_id);
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  if (*existing) {
+    return {};
+  }
+  return workflows.insert_definition(store::workflow_definition{
+      .id_                    = std::string(builtin_definition_id),
+      .name_                  = "builtin.fake-echo",
+      .version_               = 1,
+      .source_                = std::string(builtin_definition_source),
+      .source_sha256_         = std::string(builtin_definition_sha256),
+      .lua_version_           = "none",
+      .engine_version_        = "fake-1",
+      .capabilities_json_     = "{}",
+      .default_policy_json_   = "{}",
+      .origin_                = store::workflow_origin::builtin,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = utc_now(),
+  });
 }
 
 auto fake_echo(activity::activity_context context) -> async::task<activity::execution_result> {
@@ -111,6 +145,7 @@ struct recovery_summary {
   std::size_t scanned_{};
   std::size_t interrupted_{};
   std::size_t resumed_{};
+  std::size_t admitted_{};
   std::size_t runnable_{};
   std::size_t deferred_{};
 };
@@ -170,6 +205,31 @@ auto recover_workflows(store::workflow_repository& workflows, uuid_v7_source& id
       run = std::move(*resumed);
       ++summary.resumed_;
     }
+    // Initial admission: a freshly created run (for example one just started
+    // through the embedded service) becomes eligible for evaluation.
+    if (run.status_ == store::run_status::pending) {
+      auto admitted = workflows.transition_run(store::run_transition{
+          .run_id_             = run.id_,
+          .expected_status_    = store::run_status::pending,
+          .expected_sequence_  = run.last_event_sequence_,
+          .target_status_      = store::run_status::runnable,
+          .result_json_        = std::nullopt,
+          .error_json_         = std::nullopt,
+          .event_id_           = identifiers(),
+          .event_type_         = "workflow.status_changed",
+          .command_key_        = std::nullopt,
+          .activity_id_        = std::nullopt,
+          .causation_event_id_ = std::nullopt,
+          .correlation_id_     = run.root_run_id_,
+          .payload_json_       = "{}",
+          .created_at_         = utc_now(),
+      });
+      if (!admitted) {
+        return std::unexpected(std::move(admitted.error()));
+      }
+      run = std::move(*admitted);
+      ++summary.admitted_;
+    }
     if (run.status_ == store::run_status::runnable) {
       ++summary.runnable_;
     } else {
@@ -209,6 +269,18 @@ auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std:
       result.mode_ = run_mode::once;
     } else if (argument == "--migrate-only") {
       result.mode_ = run_mode::migrate_only;
+    } else if (argument == "--start") {
+      result.start_run_ = true;
+    } else if (argument == "--start-input") {
+      if (++index >= arguments.size()) {
+        return std::unexpected("--start-input requires a JSON string");
+      }
+      result.start_input_json_ = arguments[index];
+    } else if (argument == "--start-request-id") {
+      if (++index >= arguments.size()) {
+        return std::unexpected("--start-request-id requires a UUIDv7");
+      }
+      result.start_request_id_ = std::string(arguments[index]);
     } else if (argument == "--max-activities") {
       if (++index >= arguments.size()) {
         return std::unexpected("--max-activities requires a positive integer");
@@ -265,12 +337,33 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
 
   store::workflow_repository workflows(*database);
   uuid_v7_source             identifiers;
-  auto                       recovery = recover_workflows(workflows, identifiers);
+  if (auto ensured = ensure_builtin_definition(workflows); !ensured) {
+    return std::unexpected(std::format("ensure builtin workflow definition: {}", ensured.error().message()));
+  }
+
+  if (configuration.start_run_) {
+    const auto request_id = configuration.start_request_id_.value_or(identifiers());
+    auto       started    = start_run_embedded(start_run_input{
+        .database_path = configuration.database_path_,
+        .request_id    = request_id,
+        .definition_id = std::string(builtin_definition_id),
+        .input_json    = configuration.start_input_json_,
+        .auto_resume   = true,
+    });
+    if (!started) {
+      return std::unexpected(std::format("embedded start request failed: {}", started.error()));
+    }
+    spdlog::info("Embedded service started run {} ({}) at event sequence {}", started->run_id, started->status,
+                 started->last_event_sequence);
+  }
+
+  auto recovery = recover_workflows(workflows, identifiers);
   if (!recovery) {
     return std::unexpected(std::string(recovery.error().message()));
   }
-  spdlog::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} runnable, {} deferred", recovery->scanned_,
-               recovery->interrupted_, recovery->resumed_, recovery->runnable_, recovery->deferred_);
+  spdlog::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
+               recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
+               recovery->deferred_);
 
   store::activity_repository   activities(*database);
   workflow::evaluator_registry evaluators;
@@ -325,32 +418,30 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     if (!recovered || !fired) {
       return std::unexpected(!recovered ? std::string(recovered.error().message()) : std::string(fired.error().message()));
     }
+    // One-pass draining is deliberately serial: each dispatched evaluation or
+    // activity is drained to quiescence before the next is claimed, so a
+    // workflow transition and an activity completion never race on the same
+    // run's state. Logical concurrency bounds belong to the continuous
+    // supervisors, not to this bounded recovery drain.
     async::task_scope work(executor);
     while (true) {
       auto workflow_dispatched = workflow_worker->dispatch_one(work);
       if (!workflow_dispatched) {
         return std::unexpected(std::string(workflow_dispatched.error().message()));
       }
+      if (auto joined = work.join(); !joined.failures_.empty()) {
+        return std::unexpected("workflow worker failed during one-pass execution");
+      }
       auto activity_dispatched = worker->dispatch_one(work);
       if (!activity_dispatched) {
         return std::unexpected(std::string(activity_dispatched.error().message()));
       }
-      const auto saturated = workflow_worker->active() >= configuration.max_workflow_concurrency_ ||
-                             worker->active() >= configuration.max_activity_concurrency_;
-      if (saturated || (!*workflow_dispatched && !*activity_dispatched && work.active() != 0)) {
-        auto joined = work.join();
-        if (!joined.failures_.empty()) {
-          return std::unexpected("workflow or activity worker failed during one-pass execution");
-        }
-        continue;
+      if (auto joined = work.join(); !joined.failures_.empty()) {
+        return std::unexpected("activity worker failed during one-pass execution");
       }
       if (!*workflow_dispatched && !*activity_dispatched) {
         break;
       }
-    }
-    auto joined = work.join();
-    if (!joined.failures_.empty()) {
-      return std::unexpected("workflow or activity worker failed during one-pass execution");
     }
     return {};
   }

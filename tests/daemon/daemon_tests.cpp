@@ -316,6 +316,69 @@ TEST_CASE("one-pass daemon executes a durable fake echo activity", "[daemon][act
   CHECK((**completed).result_json_ == R"json({"echo":"hello"})json");
 }
 
+TEST_CASE("one-pass daemon starts and completes a run through the embedded service", "[daemon][ingress][once]") {
+  daemon_workspace  workspace;
+  const std::string request_id = "01990000-0000-7000-8000-0000000000a1";
+
+  auto started = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_          = workspace.database_path(),
+      .mode_                   = centurion::daemon::run_mode::once,
+      .activity_poll_interval_ = std::chrono::milliseconds(1),
+      .start_run_              = true,
+      .start_input_json_       = R"json({"goal":"prove ingress"})json",
+      .start_request_id_       = request_id,
+  });
+  INFO((started.has_value() ? std::string_view{} : started.error()));
+  REQUIRE(started.has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+
+  auto run = workflows.run(request_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  REQUIRE((**run).result_json_.has_value());
+  CHECK(*(**run).result_json_ == R"json({"goal":"prove ingress"})json");
+
+  // The builtin workflow definition ships with the daemon.
+  auto definition = workflows.definition((**run).definition_id_);
+  REQUIRE(definition.has_value());
+  REQUIRE(definition->has_value());
+  CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
+  CHECK((**definition).engine_version_ == "fake-1");
+
+  // History proves the full request -> admit -> schedule -> complete loop.
+  auto events = workflows.events(request_id);
+  REQUIRE(events.has_value());
+  const auto has_event = [&events](std::string_view type) {
+    return std::ranges::any_of(*events, [type](const auto& event) { return event.event_type_ == type; });
+  };
+  CHECK(has_event("workflow.started"));
+  CHECK(has_event("activity.scheduled"));
+  CHECK(has_event("activity.completed"));
+  CHECK(has_event("workflow.completed"));
+  const auto committed_events = events->size();
+
+  // A repeated start with the same request identifier is idempotent: the run
+  // is not recreated and no new history is appended.
+  auto repeated = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_          = workspace.database_path(),
+      .mode_                   = centurion::daemon::run_mode::once,
+      .activity_poll_interval_ = std::chrono::milliseconds(1),
+      .start_run_              = true,
+      .start_input_json_       = R"json({"goal":"prove ingress"})json",
+      .start_request_id_       = request_id,
+  });
+  INFO((repeated.has_value() ? std::string_view{} : repeated.error()));
+  REQUIRE(repeated.has_value());
+  auto                                  replayed_events = open_database(workspace.database_path());
+  centurion::store::workflow_repository replayed_repository(replayed_events);
+  auto                                  after = replayed_repository.events(request_id);
+  REQUIRE(after.has_value());
+  CHECK(after->size() == committed_events);
+}
+
 TEST_CASE("daemon startup durably resumes an eligible interrupted workflow", "[daemon][recovery][auto-resume]") {
   daemon_workspace workspace;
   REQUIRE(centurion::daemon::run(centurion::daemon::configuration{

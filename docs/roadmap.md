@@ -14,9 +14,16 @@ run/workflow contracts, a configured SQLite connection and checked SQLx-style
 migration runner, and the first workflow-core migration with typed definition,
 run, transition, and event-history operations. A direct embedded Protobuf
 adapter provides durable `StartRun`, `GetRun`, and replay-only `WatchRun`
-semantics; it is implemented and tested but not yet linked into `centuriond`,
-so the daemon currently has no run-creation ingress — wiring the embedded
-service into the daemon is the first remaining walking-skeleton-1 step. Activity and attempt persistence now includes atomic sequential
+semantics. The embedded service is now linked into `centuriond`: the daemon
+ships a builtin `fake.echo` workflow definition and can start a run of it
+through `run_service::start_run` (the `--start` flag), perform initial
+`pending -> runnable` admission during recovery, and drain it to completion in
+one `--once` pass. This closes the first arrow of walking skeleton 1 — an
+embedded Protobuf request now produces a durable run that the supervisors
+execute to a terminal event stream, all in one process. Live `WatchRun`
+following and a socket transport remain; the terminal CLI is still a stub, and
+runs created against a running continuous daemon are not admitted until the next
+boot pending the in-process event notifier. Activity and attempt persistence now includes atomic sequential
 scheduling, conditional claims, heartbeats, dispatch tracking, lease-generation
 fencing, completion, and effect-aware expired-lease recovery. Retry/failure
 transitions now apply effect-class safety, persist restart-safe retry timers,

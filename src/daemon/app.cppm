@@ -13,12 +13,15 @@ export enum class run_mode {
 
 /** @brief Minimal daemon configuration used before the full configuration layer. */
 export struct configuration {
-  std::filesystem::path     database_path_;               /**< SQLite database path. */
-  run_mode                  mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
-  std::size_t               max_activity_concurrency_{4}; /**< Logical activity admission bound. */
-  std::size_t               max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
-  std::stop_token           shutdown_token_{};            /**< Optional embedded-lifecycle cancellation. */
+  std::filesystem::path      database_path_;               /**< SQLite database path. */
+  run_mode                   mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
+  std::size_t                max_activity_concurrency_{4}; /**< Logical activity admission bound. */
+  std::size_t                max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
+  std::chrono::milliseconds  activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
+  std::stop_token            shutdown_token_{};            /**< Optional embedded-lifecycle cancellation. */
+  bool                       start_run_{false};            /**< Start the builtin workflow through the embedded service. */
+  std::string                start_input_json_{"{}"};      /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string> start_request_id_{};          /**< Optional UUIDv7 idempotency key for the embedded start. */
 };
 
 /**
