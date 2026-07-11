@@ -1,0 +1,375 @@
+module centurion.activity;
+
+import centurion.async;
+import centurion.store;
+import std;
+
+namespace centurion::activity {
+namespace {
+
+auto store_failure(std::string_view context, const store::error& failure) -> std::runtime_error {
+  return std::runtime_error(std::format("{}: {}", context, failure.message()));
+}
+
+auto protobuf_error_code(std::string_view error_class) -> std::string_view {
+  if (error_class == "invalid_argument") {
+    return "ERROR_CODE_INVALID_ARGUMENT";
+  }
+  if (error_class == "not_found") {
+    return "ERROR_CODE_NOT_FOUND";
+  }
+  if (error_class == "conflict") {
+    return "ERROR_CODE_CONFLICT";
+  }
+  if (error_class == "resource_exhausted") {
+    return "ERROR_CODE_RESOURCE_EXHAUSTED";
+  }
+  if (error_class == "unavailable") {
+    return "ERROR_CODE_UNAVAILABLE";
+  }
+  if (error_class == "cancelled") {
+    return "ERROR_CODE_CANCELLED";
+  }
+  return "ERROR_CODE_INTERNAL";
+}
+
+auto protobuf_timestamp(store::timestamp value) -> std::string {
+  const auto day  = std::chrono::floor<std::chrono::days>(value);
+  const auto date = std::chrono::year_month_day(day);
+  const auto time = std::chrono::hh_mm_ss(value - day);
+  return std::format("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z", static_cast<int>(date.year()),
+                     static_cast<unsigned>(date.month()), static_cast<unsigned>(date.day()), time.hours().count(),
+                     time.minutes().count(), time.seconds().count(), time.subseconds().count());
+}
+
+auto completed_payload(const store::activity_claim& claim, std::string_view result_json) -> std::string {
+  return std::format(R"json({{"schema_version":1,"activity_id":"{}","attempt_id":"{}","lease_generation":{},"result":{}}})json",
+                     claim.activity_.id_, claim.attempt_.id_, claim.activity_.lease_generation_, result_json);
+}
+
+auto failed_payload(const store::activity_claim& claim, const execution_result& result, std::optional<store::timestamp> retry_at)
+    -> std::string {
+  auto payload = std::format(
+      R"json({{"schema_version":1,"activity_id":"{}","attempt_id":"{}","error":{{"code":"{}","message":"activity attempt failed","retryable":{}}}}})json",
+      claim.activity_.id_, claim.attempt_.id_, protobuf_error_code(result.error_class_), retry_at ? "true" : "false");
+  if (!retry_at) {
+    return payload;
+  }
+  payload.pop_back();
+  payload += std::format(R"json(,"retry_at":"{}"}})json", protobuf_timestamp(*retry_at));
+  return payload;
+}
+
+auto internal_failure(std::string error_class, std::string message) -> execution_result {
+  return execution_result{
+      .status_        = execution_status::failed,
+      .result_json_   = std::nullopt,
+      .error_class_   = std::move(error_class),
+      .error_message_ = std::move(message),
+      .error_json_    = R"json({"code":"internal","retryable":false})json",
+      .retry_after_   = std::nullopt,
+  };
+}
+
+auto validate_result(execution_result result) -> execution_result {
+  if (result.status_ == execution_status::succeeded && result.result_json_ && !result.error_json_ &&
+      !result.result_json_->empty()) {
+    return result;
+  }
+  if (result.status_ == execution_status::failed && !result.result_json_ && result.error_json_ && !result.error_class_.empty()) {
+    return result;
+  }
+  return internal_failure("invalid_handler_result", "activity handler returned an invalid result");
+}
+
+class execution_completion {
+  std::stop_source*                   _source;
+  std::shared_ptr<std::atomic_size_t> _active;
+
+public:
+  execution_completion(std::stop_source& source, std::shared_ptr<std::atomic_size_t> active) noexcept
+      : _source(std::addressof(source)), _active(std::move(active)) {
+  }
+
+  ~execution_completion() {
+    _source->request_stop();
+    _active->fetch_sub(1, std::memory_order_acq_rel);
+  }
+};
+
+} // namespace
+
+struct activity_worker::execution_state {
+  store::activity_claim                claim_;
+  std::optional<activity_registration> registration_;
+  std::stop_source                     heartbeat_stop_;
+  std::shared_ptr<std::atomic_size_t>  active_;
+};
+
+struct activity_worker::runtime_state {
+  std::shared_ptr<std::atomic_size_t> active_{std::make_shared<std::atomic_size_t>(0)};
+};
+
+error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
+}
+
+auto error::code() const noexcept -> error_code {
+  return _code;
+}
+
+auto error::message() const noexcept -> std::string_view {
+  return _message;
+}
+
+auto activity_registry::register_activity(activity_registration registration) -> std::expected<void, error> {
+  if (registration.activity_type_.empty() || !registration.handler_) {
+    return std::unexpected(error(error_code::invalid_registration, "activity registration requires a type and handler"));
+  }
+  const auto       type = registration.activity_type_;
+  std::unique_lock lock(_mutex);
+  if (!_registrations.emplace(type, std::move(registration)).second) {
+    return std::unexpected(error(error_code::duplicate_type, std::format("activity type {} is already registered", type)));
+  }
+  return {};
+}
+
+auto activity_registry::find(std::string_view activity_type) const -> std::optional<activity_registration> {
+  std::shared_lock lock(_mutex);
+  const auto       found = _registrations.find(std::string(activity_type));
+  if (found == _registrations.end()) {
+    return std::nullopt;
+  }
+  return found->second;
+}
+
+auto activity_registry::size() const -> std::size_t {
+  std::shared_lock lock(_mutex);
+  return _registrations.size();
+}
+
+activity_worker::activity_worker(store::activity_repository& repository, activity_registry& registry, worker_config configuration,
+                                 clock_source clock, identifier_source identifiers)
+    : _repository(std::addressof(repository)), _registry(std::addressof(registry)), _configuration(std::move(configuration)),
+      _clock(std::move(clock)), _identifiers(std::move(identifiers)), _runtime(std::make_shared<runtime_state>()) {
+}
+
+auto activity_worker::create(store::activity_repository& repository, activity_registry& registry, worker_config configuration,
+                             clock_source clock, identifier_source identifiers) -> std::expected<activity_worker, error> {
+  if (configuration.worker_id_.empty() || configuration.heartbeat_interval_ <= std::chrono::milliseconds::zero() ||
+      configuration.lease_duration_ <= configuration.heartbeat_interval_ || !clock || !identifiers) {
+    return std::unexpected(
+        error(error_code::invalid_configuration,
+              "activity worker requires an identity, clock, ID source, and lease longer than heartbeat interval"));
+  }
+  return activity_worker(repository, registry, std::move(configuration), std::move(clock), std::move(identifiers));
+}
+
+auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
+  const auto now     = _clock();
+  auto       claimed = _repository->claim_next(store::claim_activity_request{
+      .worker_id_        = _configuration.worker_id_,
+      .attempt_id_       = _identifiers(),
+      .now_              = now,
+      .lease_expires_at_ = now + _configuration.lease_duration_,
+  });
+  if (!claimed) {
+    return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
+  }
+  if (!*claimed) {
+    return false;
+  }
+
+  auto registration = _registry->find((**claimed).activity_.activity_type_);
+  if (registration && registration->effect_ != (**claimed).activity_.effect_) {
+    registration.reset();
+  }
+  auto state = std::make_shared<execution_state>(execution_state{
+      .claim_          = std::move(**claimed),
+      .registration_   = std::move(registration),
+      .heartbeat_stop_ = {},
+      .active_         = _runtime->active_,
+  });
+  state->active_->fetch_add(1, std::memory_order_acq_rel);
+  if (!scope.spawn(heartbeat(state))) {
+    state->active_->fetch_sub(1, std::memory_order_acq_rel);
+    return std::unexpected(error(error_code::scope_stopped, "activity scope stopped before heartbeat dispatch"));
+  }
+  if (!scope.spawn(execute(state))) {
+    state->heartbeat_stop_.request_stop();
+    state->active_->fetch_sub(1, std::memory_order_acq_rel);
+    return std::unexpected(error(error_code::scope_stopped, "activity scope stopped before execution dispatch"));
+  }
+  return true;
+}
+
+auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::task<void> {
+  execution_completion completion(state->heartbeat_stop_, state->active_);
+  const auto           cancellation = co_await async::current_stop_token();
+  execution_result     result;
+  if (!state->registration_) {
+    result = internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract");
+  } else {
+    const auto dispatch_time = _clock();
+    auto       dispatched    = _repository->record_dispatch(store::activity_dispatch{
+        .activity_id_      = state->claim_.activity_.id_,
+        .attempt_id_       = state->claim_.attempt_.id_,
+        .worker_id_        = state->claim_.attempt_.worker_id_,
+        .lease_generation_ = state->claim_.activity_.lease_generation_,
+        .state_            = store::dispatch_state::dispatched,
+        .observed_at_      = dispatch_time,
+    });
+    if (!dispatched) {
+      throw store_failure("record activity dispatch", dispatched.error());
+    }
+    try {
+      result = co_await state->registration_->handler_(activity_context{.claim_ = state->claim_});
+      result = validate_result(std::move(result));
+    } catch (const std::exception& failure) {
+      result = internal_failure("handler_exception", failure.what());
+    } catch (...) {
+      result = internal_failure("handler_exception", "activity handler threw a non-standard exception");
+    }
+  }
+
+  if (cancellation.stop_requested()) {
+    co_return;
+  }
+
+  const auto finished_at = _clock();
+  if (result.status_ == execution_status::succeeded) {
+    auto completed = _repository->complete(store::complete_activity_request{
+        .activity_id_        = state->claim_.activity_.id_,
+        .attempt_id_         = state->claim_.attempt_.id_,
+        .worker_id_          = state->claim_.attempt_.worker_id_,
+        .lease_generation_   = state->claim_.activity_.lease_generation_,
+        .result_json_        = *result.result_json_,
+        .event_id_           = _identifiers(),
+        .correlation_id_     = state->claim_.activity_.run_id_,
+        .event_payload_json_ = completed_payload(state->claim_, *result.result_json_),
+        .completed_at_       = finished_at,
+    });
+    if (!completed) {
+      throw store_failure("complete activity", completed.error());
+    }
+    co_return;
+  }
+
+  const auto retry_at = result.retry_after_ ? std::optional<store::timestamp>(finished_at + *result.retry_after_) : std::nullopt;
+  auto       failed   = _repository->fail(store::fail_activity_request{
+      .activity_id_        = state->claim_.activity_.id_,
+      .attempt_id_         = state->claim_.attempt_.id_,
+      .worker_id_          = state->claim_.attempt_.worker_id_,
+      .lease_generation_   = state->claim_.activity_.lease_generation_,
+      .error_class_        = result.error_class_,
+      .error_message_      = result.error_message_,
+      .error_json_         = *result.error_json_,
+      .timer_id_           = retry_at ? std::optional<std::string>(_identifiers()) : std::nullopt,
+      .retry_at_           = retry_at,
+      .event_id_           = _identifiers(),
+      .correlation_id_     = state->claim_.activity_.run_id_,
+      .event_payload_json_ = failed_payload(state->claim_, result, retry_at),
+      .failed_at_          = finished_at,
+  });
+  if (!failed) {
+    throw store_failure("fail activity", failed.error());
+  }
+}
+
+auto activity_worker::active() const noexcept -> std::size_t {
+  return _runtime->active_->load(std::memory_order_acquire);
+}
+
+activity_supervisor::activity_supervisor(store::activity_repository& repository, activity_worker& worker,
+                                         supervisor_config configuration, clock_source clock, async::executor& executor)
+    : _repository(std::addressof(repository)), _worker(std::addressof(worker)), _configuration(configuration),
+      _clock(std::move(clock)), _work_scope(std::make_unique<async::task_scope>(executor)) {
+}
+
+auto activity_supervisor::create(store::activity_repository& repository, activity_worker& worker, supervisor_config configuration,
+                                 clock_source clock, async::executor& executor) -> std::expected<activity_supervisor, error> {
+  if (configuration.max_concurrency_ == 0 || configuration.poll_interval_ <= std::chrono::milliseconds::zero() || !clock) {
+    return std::unexpected(
+        error(error_code::invalid_configuration, "activity supervisor requires positive concurrency and polling intervals"));
+  }
+  return activity_supervisor(repository, worker, configuration, std::move(clock), executor);
+}
+
+auto activity_supervisor::run() -> async::task<std::expected<void, error>> {
+  if (_started) {
+    co_return std::unexpected(error(error_code::invalid_configuration, "activity supervisor can only run once"));
+  }
+  _started                 = true;
+  const auto cancellation  = co_await async::current_stop_token();
+  const auto stop_children = [this]() -> std::optional<error> {
+    _work_scope->request_stop();
+    auto result = _work_scope->join();
+    if (!result.failures_.empty()) {
+      return error(error_code::store, "an activity worker child terminated with an observed exception");
+    }
+    return std::nullopt;
+  };
+
+  while (!cancellation.stop_requested()) {
+    const auto now       = _clock();
+    auto       recovered = _repository->recover_expired(now);
+    if (!recovered) {
+      stop_children();
+      co_return std::unexpected(error(error_code::store, std::string(recovered.error().message())));
+    }
+    auto fired = _repository->fire_due_timers(now);
+    if (!fired) {
+      stop_children();
+      co_return std::unexpected(error(error_code::store, std::string(fired.error().message())));
+    }
+    if (!_work_scope->snapshot().failures_.empty()) {
+      auto child_error = stop_children();
+      co_return std::unexpected(std::move(*child_error));
+    }
+
+    while (_worker->active() < _configuration.max_concurrency_) {
+      auto dispatched = _worker->dispatch_one(*_work_scope);
+      if (!dispatched) {
+        stop_children();
+        co_return std::unexpected(std::move(dispatched.error()));
+      }
+      if (!*dispatched) {
+        break;
+      }
+    }
+
+    const auto waited = co_await async::sleep_for(_configuration.poll_interval_);
+    if (waited == async::wait_status::cancelled) {
+      break;
+    }
+  }
+
+  if (auto child_error = stop_children()) {
+    co_return std::unexpected(std::move(*child_error));
+  }
+  co_return std::expected<void, error>{};
+}
+
+auto activity_worker::heartbeat(std::shared_ptr<execution_state> state) -> async::task<void> {
+  const auto         parent_token = co_await async::current_stop_token();
+  std::stop_callback linked_stop(parent_token, [&state] { state->heartbeat_stop_.request_stop(); });
+  while (true) {
+    const auto wait = co_await async::sleep_for(_configuration.heartbeat_interval_, state->heartbeat_stop_.get_token());
+    if (wait == async::wait_status::cancelled) {
+      co_return;
+    }
+    const auto now     = _clock();
+    auto       renewed = _repository->heartbeat(store::activity_heartbeat{
+        .activity_id_      = state->claim_.activity_.id_,
+        .attempt_id_       = state->claim_.attempt_.id_,
+        .worker_id_        = state->claim_.attempt_.worker_id_,
+        .lease_generation_ = state->claim_.activity_.lease_generation_,
+        .now_              = now,
+        .lease_expires_at_ = now + _configuration.lease_duration_,
+    });
+    if (!renewed) {
+      throw store_failure("heartbeat activity", renewed.error());
+    }
+  }
+}
+
+} // namespace centurion::activity

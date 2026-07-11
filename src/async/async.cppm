@@ -251,6 +251,7 @@ export class sleep_awaitable {
   std::shared_ptr<state>                               _state;
   std::optional<std::chrono::steady_clock::time_point> _deadline;
   std::chrono::steady_clock::duration                  _delay{};
+  std::optional<std::stop_token>                       _stop_token;
 
 public:
   /**
@@ -260,10 +261,24 @@ public:
   explicit sleep_awaitable(std::chrono::steady_clock::duration delay);
 
   /**
+   * @brief Construct a relative timer wait with an explicit cancellation token.
+   * @param delay Non-negative duration measured from executor suspension time.
+   * @param token Cancellation token governing only this wait.
+   */
+  sleep_awaitable(std::chrono::steady_clock::duration delay, std::stop_token token);
+
+  /**
    * @brief Construct an absolute timer wait.
    * @param deadline Monotonic executor deadline.
    */
   explicit sleep_awaitable(std::chrono::steady_clock::time_point deadline);
+
+  /**
+   * @brief Construct an absolute timer wait with an explicit cancellation token.
+   * @param deadline Monotonic executor deadline.
+   * @param token Cancellation token governing only this wait.
+   */
+  sleep_awaitable(std::chrono::steady_clock::time_point deadline, std::stop_token token);
 
   /**
    * @brief Report that even an already-due timer resumes through the executor.
@@ -286,7 +301,7 @@ public:
     const auto deadline   = _deadline.value_or(target.now() + _delay);
     auto       state      = _state;
     _state->timer_        = target.post_at(deadline, [state] { state->finish(false); });
-    const auto token      = continuation.promise().stop_token();
+    const auto token      = _stop_token.value_or(continuation.promise().stop_token());
     _state->cancellation_.emplace(token, std::function<void()>([state] { state->finish(true); }));
     state->arm();
   }
@@ -311,11 +326,32 @@ auto sleep_for(std::chrono::duration<Rep, Period> delay) -> sleep_awaitable {
 }
 
 /**
+ * @brief Suspend for a relative duration governed by an explicit cancellation token.
+ * @tparam Rep Duration representation type.
+ * @tparam Period Duration tick period.
+ * @param delay Non-negative relative delay.
+ * @param token Cancellation token governing only this wait.
+ * @return Cancellation-aware executor timer awaiter.
+ */
+export template <typename Rep, typename Period>
+auto sleep_for(std::chrono::duration<Rep, Period> delay, std::stop_token token) -> sleep_awaitable {
+  return sleep_awaitable(std::chrono::duration_cast<std::chrono::steady_clock::duration>(delay), token);
+}
+
+/**
  * @brief Suspend until an absolute deadline or cancellation is requested.
  * @param deadline Monotonic executor deadline.
  * @return Cancellation-aware executor timer awaiter.
  */
 export auto sleep_until(std::chrono::steady_clock::time_point deadline) -> sleep_awaitable;
+
+/**
+ * @brief Suspend until an absolute deadline governed by an explicit cancellation token.
+ * @param deadline Monotonic executor deadline.
+ * @param token Cancellation token governing only this wait.
+ * @return Cancellation-aware executor timer awaiter.
+ */
+export auto sleep_until(std::chrono::steady_clock::time_point deadline, std::stop_token token) -> sleep_awaitable;
 
 export class task_scope;
 
@@ -802,6 +838,12 @@ public:
    * @return Snapshot of completed children and captured exceptions.
    */
   auto join() -> scope_result;
+
+  /**
+   * @brief Observe completed children and failures without waiting for active work.
+   * @return Current completion and captured-exception snapshot.
+   */
+  [[nodiscard]] auto snapshot() const -> scope_result;
 
   /**
    * @brief Return the number of children that have not completed.

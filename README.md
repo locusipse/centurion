@@ -8,6 +8,7 @@ around a core engine library shared by both.
 
 | Path           | What                                                               |
 |----------------|--------------------------------------------------------------------|
+| `src/activity/` | `centurion::activity` — registry and durable coroutine workers    |
 | `src/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
 | `src/engine/`  | `centurion::engine` — core engine module                            |
 | `src/store/`   | `centurion::store` — durable SQLite state                           |
@@ -122,3 +123,7 @@ for workflow and activity events. Coroutine tests verify deferred resumption,
 typed child results, cancellation propagation, observed exceptions, and frame
 lifetime under structured ownership. Timer cases use deterministic monotonic
 time to cover elapsed deadlines, cancellation races, and scope destruction.
+Activity-worker cases exercise registry ownership, lease heartbeats, fenced
+success, durable transient retry, unregistered-type failure, and shutdown into
+lease recovery. Supervisor cases cover bounded admission, retry-to-success
+polling, expired-lease startup recovery, and graceful drain.

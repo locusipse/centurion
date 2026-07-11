@@ -224,6 +224,7 @@ add_subdirectory(src/protocol)
 add_subdirectory(src/store)
 add_subdirectory(src/service)
 add_subdirectory(src/async)
+add_subdirectory(src/activity)
 add_subdirectory(src/engine)
 
 if(CENTURION_BUILD_DAEMON)

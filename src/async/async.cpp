@@ -75,9 +75,28 @@ auto manual_executor::advance_to(std::chrono::steady_clock::time_point target) -
     if (target < _now) {
       throw std::invalid_argument("manual executor time cannot move backwards");
     }
-    _now = target;
   }
-  return run_until_idle();
+  auto count = run_until_idle();
+  while (true) {
+    std::optional<std::chrono::steady_clock::time_point> next_deadline;
+    {
+      std::scoped_lock lock(_mutex);
+      std::erase_if(_timers, [](const timed_work& timer) { return timer.registration_.cancelled(); });
+      const auto earliest = std::ranges::min_element(_timers, [](const timed_work& left, const timed_work& right) {
+        return std::tie(left.deadline_, left.sequence_) < std::tie(right.deadline_, right.sequence_);
+      });
+      if (earliest == _timers.end() || earliest->deadline_ > target) {
+        _now = target;
+        break;
+      }
+      _now          = std::max(_now, earliest->deadline_);
+      next_deadline = _now;
+    }
+    if (next_deadline) {
+      count += run_until_idle();
+    }
+  }
+  return count;
 }
 
 auto manual_executor::advance_by(std::chrono::steady_clock::duration duration) -> std::size_t {
@@ -125,8 +144,17 @@ sleep_awaitable::sleep_awaitable(std::chrono::steady_clock::duration delay) : _s
   }
 }
 
+sleep_awaitable::sleep_awaitable(std::chrono::steady_clock::duration delay, std::stop_token token) : sleep_awaitable(delay) {
+  _stop_token = token;
+}
+
 sleep_awaitable::sleep_awaitable(std::chrono::steady_clock::time_point deadline)
     : _state(std::make_shared<state>()), _deadline(deadline) {
+}
+
+sleep_awaitable::sleep_awaitable(std::chrono::steady_clock::time_point deadline, std::stop_token token)
+    : sleep_awaitable(deadline) {
+  _stop_token = token;
 }
 
 auto sleep_awaitable::await_resume() -> wait_status {
@@ -137,6 +165,10 @@ auto sleep_awaitable::await_resume() -> wait_status {
 
 auto sleep_until(std::chrono::steady_clock::time_point deadline) -> sleep_awaitable {
   return sleep_awaitable(deadline);
+}
+
+auto sleep_until(std::chrono::steady_clock::time_point deadline, std::stop_token token) -> sleep_awaitable {
+  return sleep_awaitable(deadline, token);
 }
 
 auto task<void>::start(executor& target, std::stop_token token, std::function<void(std::exception_ptr)> completion) -> void {
@@ -276,6 +308,10 @@ auto task_scope::stop_token() const noexcept -> std::stop_token {
 
 auto task_scope::join() -> scope_result {
   drain();
+  return snapshot();
+}
+
+auto task_scope::snapshot() const -> scope_result {
   std::scoped_lock lock(_mutex);
   return scope_result{.completed_ = _completed_count, .failures_ = _failures};
 }

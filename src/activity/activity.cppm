@@ -1,0 +1,241 @@
+export module centurion.activity;
+
+import centurion.async;
+import centurion.store;
+import std;
+
+namespace centurion::activity {
+
+/** @brief Stable failure classifications for activity runtime setup and dispatch. */
+export enum class error_code {
+  invalid_configuration, /**< Worker timing, identity, clock, or ID source is invalid. */
+  duplicate_type,        /**< An activity type is already registered. */
+  invalid_registration,  /**< A registry entry lacks a type or handler. */
+  store,                 /**< Durable claim or projection access failed. */
+  scope_stopped,         /**< The target structured scope stopped accepting work. */
+};
+
+/** @brief Classified activity runtime error. */
+export class error {
+  error_code  _code;
+  std::string _message;
+
+public:
+  /**
+   * @brief Construct a classified activity runtime error.
+   * @param code Stable error classification.
+   * @param message Human-readable diagnostic.
+   */
+  error(error_code code, std::string message);
+
+  /**
+   * @brief Return the stable error classification.
+   * @return Activity runtime error code.
+   */
+  [[nodiscard]] auto code() const noexcept -> error_code;
+
+  /**
+   * @brief Return the human-readable diagnostic.
+   * @return Message owned by this error.
+   */
+  [[nodiscard]] auto message() const noexcept -> std::string_view;
+};
+
+/** @brief Terminal disposition returned by one activity handler attempt. */
+export enum class execution_status {
+  succeeded, /**< Persist a successful result. */
+  failed,    /**< Persist a classified failure with an optional retry. */
+};
+
+/** @brief Handler result consumed by the durable activity worker. */
+export struct execution_result {
+  execution_status                         status_;        /**< Successful or failed disposition. */
+  std::optional<std::string>               result_json_;   /**< Canonical success result JSON. */
+  std::string                              error_class_;   /**< Stable failure class. */
+  std::string                              error_message_; /**< Redacted failure diagnostic. */
+  std::optional<std::string>               error_json_;    /**< Canonical structured failure JSON. */
+  std::optional<std::chrono::milliseconds> retry_after_;   /**< Relative durable retry delay. */
+};
+
+/** @brief Immutable execution context passed to a registered activity handler. */
+export struct activity_context {
+  store::activity_claim claim_; /**< Claimed activity and fenced attempt. */
+};
+
+/** @brief Coroutine handler for one registered activity type. */
+export using activity_handler = std::function<async::task<execution_result>(activity_context)>;
+
+/** @brief Registry entry defining one executable activity type. */
+export struct activity_registration {
+  std::string            activity_type_; /**< Stable activity type name. */
+  store::activity_effect effect_;        /**< Effect contract required by the handler. */
+  activity_handler       handler_;       /**< Coroutine implementation. */
+};
+
+/** @brief In-process registry of typed activity coroutine implementations. */
+export class activity_registry {
+  mutable std::shared_mutex                              _mutex;
+  std::unordered_map<std::string, activity_registration> _registrations;
+
+public:
+  /** @brief Construct an empty activity registry. */
+  activity_registry() = default;
+
+  /**
+   * @brief Add one immutable activity registration.
+   * @param registration Type, effect contract, and coroutine implementation.
+   * @return Success or a duplicate/invalid registration error.
+   */
+  auto register_activity(activity_registration registration) -> std::expected<void, error>;
+
+  /**
+   * @brief Copy one registration for a claimed activity type.
+   * @param activity_type Stable activity type name.
+   * @return Registration copy, empty when the type is unknown.
+   */
+  [[nodiscard]] auto find(std::string_view activity_type) const -> std::optional<activity_registration>;
+
+  /**
+   * @brief Return the number of registered activity types.
+   * @return Registry size.
+   */
+  [[nodiscard]] auto size() const -> std::size_t;
+};
+
+/** @brief Timing and identity policy for one durable activity worker. */
+export struct worker_config {
+  std::string               worker_id_;          /**< Stable worker identity stored in leases. */
+  std::chrono::milliseconds lease_duration_;     /**< Lease duration from claim or heartbeat time. */
+  std::chrono::milliseconds heartbeat_interval_; /**< Delay between lease renewals. */
+};
+
+/** @brief UTC wall-clock source used only for durable timestamps. */
+export using clock_source = std::function<store::timestamp()>;
+
+/** @brief UUIDv7 source used for attempts, events, and retry timers. */
+export using identifier_source = std::function<std::string()>;
+
+/** @brief Coroutine dispatcher joining the registry, durable store, and worker scope. */
+export class activity_worker {
+  struct execution_state;
+  struct runtime_state;
+
+  store::activity_repository*    _repository;
+  activity_registry*             _registry;
+  worker_config                  _configuration;
+  clock_source                   _clock;
+  identifier_source              _identifiers;
+  std::shared_ptr<runtime_state> _runtime;
+
+  activity_worker(store::activity_repository& repository, activity_registry& registry, worker_config configuration,
+                  clock_source clock, identifier_source identifiers);
+
+  auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
+  auto heartbeat(std::shared_ptr<execution_state> state) -> async::task<void>;
+
+public:
+  /** @brief Activity workers cannot be copied. */
+  activity_worker(const activity_worker&) = delete;
+
+  /** @brief Activity workers cannot be copy-assigned. */
+  auto operator=(const activity_worker&) -> activity_worker& = delete;
+
+  /**
+   * @brief Move a configured worker.
+   * @param other Worker whose runtime ownership transfers.
+   */
+  activity_worker(activity_worker&& other) noexcept = default;
+
+  /**
+   * @brief Replace this worker with another configured worker.
+   * @param other Worker whose runtime ownership transfers.
+   * @return This worker after replacement.
+   */
+  auto operator=(activity_worker&& other) noexcept -> activity_worker& = default;
+
+  /**
+   * @brief Validate configuration and construct an activity worker.
+   * @param repository Durable activity repository owned by the caller.
+   * @param registry Activity implementations owned by the caller.
+   * @param configuration Worker identity and lease timing policy.
+   * @param clock UTC timestamp source.
+   * @param identifiers UUIDv7 source.
+   * @return Configured worker or an invalid-configuration error.
+   */
+  [[nodiscard]] static auto create(store::activity_repository& repository, activity_registry& registry,
+                                   worker_config configuration, clock_source clock, identifier_source identifiers)
+      -> std::expected<activity_worker, error>;
+
+  /**
+   * @brief Claim at most one activity and spawn its execution plus heartbeat children.
+   * @param scope Structured owner that must outlive the dispatched children.
+   * @return `true` when an activity was claimed, `false` when idle, or a dispatch error.
+   */
+  auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
+
+  /**
+   * @brief Return the number of claimed activities whose execution child is active.
+   * @return Current logical activity concurrency.
+   */
+  [[nodiscard]] auto active() const noexcept -> std::size_t;
+};
+
+/** @brief Polling and admission policy for continuous activity supervision. */
+export struct supervisor_config {
+  std::size_t               max_concurrency_; /**< Maximum simultaneously executing logical activities. */
+  std::chrono::milliseconds poll_interval_;   /**< Delay between durable work scans. */
+};
+
+/** @brief Continuous durable timer, recovery, and activity dispatch supervisor. */
+export class activity_supervisor {
+  store::activity_repository*        _repository;
+  activity_worker*                   _worker;
+  supervisor_config                  _configuration;
+  clock_source                       _clock;
+  std::unique_ptr<async::task_scope> _work_scope;
+  bool                               _started{};
+
+  activity_supervisor(store::activity_repository& repository, activity_worker& worker, supervisor_config configuration,
+                      clock_source clock, async::executor& executor);
+
+public:
+  /** @brief Activity supervisors cannot be copied. */
+  activity_supervisor(const activity_supervisor&) = delete;
+
+  /** @brief Activity supervisors cannot be copy-assigned. */
+  auto operator=(const activity_supervisor&) -> activity_supervisor& = delete;
+
+  /**
+   * @brief Move a supervisor before its run coroutine starts.
+   * @param other Supervisor whose ownership transfers.
+   */
+  activity_supervisor(activity_supervisor&& other) noexcept = default;
+
+  /**
+   * @brief Replace this supervisor before either run coroutine starts.
+   * @param other Supervisor whose ownership transfers.
+   * @return This supervisor after replacement.
+   */
+  auto operator=(activity_supervisor&& other) noexcept -> activity_supervisor& = default;
+
+  /**
+   * @brief Validate policy and create a continuous activity supervisor.
+   * @param repository Durable activity and timer repository.
+   * @param worker Configured worker used for claims and child dispatch.
+   * @param configuration Concurrency bound and durable scan interval.
+   * @param clock UTC timestamp source shared with recovery and timers.
+   * @param executor Serialized executor owning the supervisor's private work scope.
+   * @return Configured supervisor or an invalid-configuration error.
+   */
+  [[nodiscard]] static auto create(store::activity_repository& repository, activity_worker& worker,
+                                   supervisor_config configuration, clock_source clock, async::executor& executor)
+      -> std::expected<activity_supervisor, error>;
+
+  /**
+   * @brief Poll, recover, and dispatch until the owning task requests cancellation.
+   * @return Successful shutdown or a classified durable/child failure.
+   */
+  auto run() -> async::task<std::expected<void, error>>;
+};
+
+} // namespace centurion::activity

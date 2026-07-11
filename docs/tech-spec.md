@@ -256,6 +256,26 @@ type's late-result policy permits it. Activity registration is invalid without
 effect, idempotency-key, reconciliation, cancellation, timeout, and late-result
 metadata.
 
+The initial worker implementation resolves a claimed type from an in-process
+registry whose registration freezes its effect contract and coroutine handler.
+Each claim spawns two children in one structured scope: execution owns external
+dispatch and terminal persistence, while a heartbeat sibling renews the same
+worker and lease generation on cancellation-aware monotonic timers. Execution
+completion requests the heartbeat's private stop source, so the timer wakes
+without cancelling unrelated worker tasks. UTC clocks and UUIDv7 generation are
+injected independently from monotonic executor time for deterministic tests.
+Stopping the live worker scope does not invent a terminal durable outcome: it
+stops heartbeats and leaves the claim to effect-aware lease recovery. An
+authoritative workflow or operator cancellation instead uses the transactional
+activity cancellation operation and fences any late worker result.
+
+The initial continuous supervisor owns a private structured work scope. On each
+monotonic poll it reconciles expired leases, fires due durable retry timers, and
+claims work until the configured logical-activity concurrency bound is reached.
+Worker completion decrements that admission count independently from its
+heartbeat child's final cleanup. The supervisor observes child exceptions,
+stops admission on failure, and drains its private scope before returning.
+
 ### Lua runtime
 
 Lua is embedded as a vendored dependency according to the repository dependency

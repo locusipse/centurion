@@ -20,9 +20,16 @@ route ambiguous effects to reconciliation, and atomically fence cancellation
 against late results. The first `centurion.async` slice now provides typed lazy
 tasks, deferred executor resumption, structured task ownership, cancellation
 propagation, observed child failures, and cancellation-aware monotonic timer
-awaiters with deterministic manual time. The production event backend, activity
-worker coroutine, broader query models, authenticated RPC request ledger, and
-live event notification remain before the later exit gates.
+awaiters with deterministic manual time. The first worker slice now claims
+durable work, resolves a frozen registry entry, records dispatch, renews its
+fenced lease in a sibling coroutine, and atomically commits success, terminal
+failure, or durable retry using injected clocks and UUIDv7 sources. The
+continuous supervisor now enforces logical concurrency, polls retry timers,
+recovers expired leases, observes worker failures, and drains its private work
+scope on shutdown. The production event backend, broader query models,
+authenticated RPC request ledger, and live event notification remain before the
+later exit gates. Live-scope shutdown deliberately leaves in-flight claims for
+lease recovery rather than recording a false terminal failure.
 
 ## Delivery principles
 
