@@ -45,8 +45,9 @@ dependencies.
    table in `README.md`.
 
 Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON),
-**SQLite 3.53.3** (durable store), **Abseil 20250512.1** (Protocol Buffers
-support), and **Protocol Buffers 35.1** (service contracts and C++ generation).
+**SQLite 3.53.3** (durable store), **Catch2 3.15.0** (testing), **Abseil
+20250512.1** (Protocol Buffers support), and **Protocol Buffers 35.1** (service
+contracts and C++ generation).
 
 ## Build
 

@@ -62,6 +62,25 @@ if(sqlite_ADDED)
             SQLITE_OMIT_LOAD_EXTENSION=1 SQLITE_USE_URI=1)
 endif()
 
+if(BUILD_TESTING)
+  # Catch2 — unit and integration test framework. https://github.com/catchorg/Catch2
+  CPMAddPackage(
+    NAME Catch2
+    VERSION 3.15.0
+    URL https://github.com/catchorg/Catch2/archive/refs/tags/v3.15.0.tar.gz
+    URL_HASH SHA256=9650c55e497759cc39b977e45524bc8acb15256061c112080916ab6cb0b1ea66
+    EXCLUDE_FROM_ALL YES
+    SYSTEM YES
+    OPTIONS
+      "CATCH_BUILD_TESTING OFF"
+      "CATCH_BUILD_EXAMPLES OFF"
+      "CATCH_BUILD_EXTRA_TESTS OFF"
+      "CATCH_BUILD_FUZZERS OFF"
+      "CATCH_ENABLE_WERROR OFF"
+      "CATCH_INSTALL_DOCS OFF"
+      "CATCH_INSTALL_EXTRAS OFF")
+endif()
+
 # Abseil — support library required by Protocol Buffers.
 # https://github.com/abseil/abseil-cpp
 CPMAddPackage(

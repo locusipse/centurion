@@ -88,6 +88,7 @@ needed once vendored.
 | [spdlog](https://github.com/gabime/spdlog)             | 1.17.0     | Logging          |
 | [simdjson](https://github.com/simdjson/simdjson)       | 4.6.4      | JSON parsing     |
 | [SQLite](https://sqlite.org)                           | 3.53.3     | Durable store    |
+| [Catch2](https://github.com/catchorg/Catch2)           | 3.15.0     | Testing          |
 | [Abseil](https://github.com/abseil/abseil-cpp)         | 20250512.1 | Protobuf support |
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
 
@@ -103,5 +104,6 @@ After configuring and building a preset, run its tests with:
 ctest --preset debug
 ```
 
-The store suite exercises reversible migrations, idempotency, checksum
-validation, sequence and pair validation, and close/reopen recovery.
+Catch2 cases are discovered individually by CTest. The store suite exercises
+reversible migrations, idempotency, checksum validation, sequence and pair
+validation, atomic rollback, and close/reopen recovery.
