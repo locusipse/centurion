@@ -53,3 +53,18 @@ execution time. The daemon's built-in `centurion.store` runner owns startup
 migration and uses the same files, metadata schema, and checksum bytes as SQLx
 CLI. Operators may still use `sqlx migrate info`, `run`, and `revert` directly
 for inspection and deployment workflows.
+
+## Current schema
+
+`0001_workflow_core` introduces immutable workflow definitions, durable run
+projections, and append-only ordered workflow events. Identifiers are canonical
+UUIDv7 text, timestamps are Unix epoch milliseconds, and JSON columns are
+validated by SQLite constraints.
+
+`0002_activities` adds logical activities, concrete attempts, retry timestamps,
+worker leases, heartbeats, monotonic lease generations, dispatch state, and the
+indexes required for ready-work and expired-lease scans.
+
+`0003_durable_timers` adds restart-safe activity retry timers, a due-work index,
+one-pending-timer enforcement per activity, and immutable fired/cancelled timer
+outcomes.

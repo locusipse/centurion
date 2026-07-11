@@ -1,0 +1,16 @@
+DROP TRIGGER workflow_events_are_not_deleted;
+DROP TRIGGER workflow_events_are_not_updated;
+DROP TRIGGER workflow_events_advance_run_sequence;
+DROP TRIGGER workflow_events_require_next_sequence;
+
+DROP INDEX workflow_events_run_created_at_idx;
+DROP TABLE workflow_events;
+
+DROP INDEX workflow_runs_parent_created_at_idx;
+DROP INDEX workflow_runs_root_created_at_idx;
+DROP INDEX workflow_runs_status_updated_at_idx;
+DROP TABLE workflow_runs;
+
+DROP TRIGGER workflow_definitions_are_not_deleted;
+DROP TRIGGER workflow_definitions_are_not_updated;
+DROP TABLE workflow_definitions;

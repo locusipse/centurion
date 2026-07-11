@@ -7,6 +7,23 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
+Implementation is currently in Phase 1. The repository has versioned Protobuf
+run/workflow contracts, a configured SQLite connection and checked SQLx-style
+migration runner, and the first workflow-core migration with typed definition,
+run, transition, and event-history operations. A direct embedded Protobuf
+adapter now provides durable `StartRun`, `GetRun`, and replay-only `WatchRun`
+semantics. Activity and attempt persistence now includes atomic sequential
+scheduling, conditional claims, heartbeats, dispatch tracking, lease-generation
+fencing, completion, and effect-aware expired-lease recovery. Retry/failure
+transitions now apply effect-class safety, persist restart-safe retry timers,
+route ambiguous effects to reconciliation, and atomically fence cancellation
+against late results. The first `centurion.async` slice now provides typed lazy
+tasks, deferred executor resumption, structured task ownership, cancellation
+propagation, observed child failures, and cancellation-aware monotonic timer
+awaiters with deterministic manual time. The production event backend, activity
+worker coroutine, broader query models, authenticated RPC request ledger, and
+live event notification remain before the later exit gates.
+
 ## Delivery principles
 
 - Build vertical slices with executable recovery tests.

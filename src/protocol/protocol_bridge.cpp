@@ -1,3 +1,4 @@
+#include <centurion/v1/activity.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/run.pb.h>
@@ -14,8 +15,10 @@ extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const
   case 1:
     return ::centurion::v1::WorkflowDefinition::descriptor()->file()->name().data();
   case 2:
-    return ::centurion::v1::Run::descriptor()->file()->name().data();
+    return ::centurion::v1::ActivityScheduledEvent::descriptor()->file()->name().data();
   case 3:
+    return ::centurion::v1::Run::descriptor()->file()->name().data();
+  case 4:
     return ::centurion::v1::CheckResponse::descriptor()->file()->name().data();
   default:
     return "";

@@ -6,11 +6,14 @@ around a core engine library shared by both.
 
 ## Layout
 
-| Path          | What                                                            |
-|---------------|-----------------------------------------------------------------|
-| `src/engine/` | `centurion::engine` — core engine, a pure C++ module (static lib) |
-| `src/daemon/` | `centuriond` — the daemon                                       |
-| `src/cli/`    | `centurion` — the terminal client                              |
+| Path           | What                                                               |
+|----------------|--------------------------------------------------------------------|
+| `src/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
+| `src/engine/`  | `centurion::engine` — core engine module                            |
+| `src/store/`   | `centurion::store` — durable SQLite state                           |
+| `src/service/` | Embedded Protobuf application services                              |
+| `src/daemon/`  | `centuriond` — the daemon                                          |
+| `src/cli/`     | `centurion` — the terminal client                                  |
 
 ## Build
 
@@ -76,6 +79,11 @@ The planned durable Lua workflow and agent harness is described in:
 - [Implementation roadmap](docs/roadmap.md)
 - [Design gap analysis](docs/gap-analysis.md)
 
+The current embedded application boundary accepts the generated `centurion.v1`
+Protobuf run messages directly. It supports idempotent run creation, durable run
+lookup, and cursor-based replay of committed events without serialization or a
+socket transport.
+
 ## Dependencies
 
 Third-party libraries are vendored under `vendor/` as pinned, integrity-checked
@@ -106,4 +114,11 @@ ctest --preset debug
 
 Catch2 cases are discovered individually by CTest. The store suite exercises
 reversible migrations, idempotency, checksum validation, sequence and pair
-validation, atomic rollback, and close/reopen recovery.
+validation, atomic run/event commits, optimistic concurrency, legal workflow
+state transitions, activity leases and generation fencing, effect-aware lease
+recovery, durable retry restoration, cancellation fencing, and close/reopen
+recovery. Service tests exercise embedded Protobuf idempotency and cursor replay
+for workflow and activity events. Coroutine tests verify deferred resumption,
+typed child results, cancellation propagation, observed exceptions, and frame
+lifetime under structured ownership. Timer cases use deterministic monotonic
+time to cover elapsed deadlines, cancellation races, and scope destruction.

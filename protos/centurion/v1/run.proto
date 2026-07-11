@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package centurion.v1;
 
+import "centurion/v1/activity.proto";
 import "centurion/v1/common.proto";
 import "centurion/v1/workflow.proto";
 import "google/protobuf/struct.proto";
@@ -86,6 +87,12 @@ message RunEvent {
     RunCompletedEvent completed = 12;
     RunFailedEvent failed = 13;
     RunCancelledEvent cancelled = 14;
+    ActivityScheduledEvent activity_scheduled = 15;
+    ActivityCompletedEvent activity_completed = 16;
+    ActivityRetryScheduledEvent activity_retry_scheduled = 17;
+    ActivityFailedEvent activity_failed = 18;
+    ActivityReconciliationRequiredEvent activity_reconciliation_required = 19;
+    ActivityCancelledEvent activity_cancelled = 20;
   }
 }
 

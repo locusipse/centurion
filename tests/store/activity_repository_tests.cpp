@@ -1,0 +1,673 @@
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.store;
+import std;
+
+namespace {
+
+class activity_workspace {
+  std::filesystem::path _path;
+
+public:
+  explicit activity_workspace(std::string_view name)
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-activity-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_path);
+  }
+
+  ~activity_workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  activity_workspace(const activity_workspace&)                    = delete;
+  auto operator=(const activity_workspace&) -> activity_workspace& = delete;
+
+  [[nodiscard]] auto path() const noexcept -> const std::filesystem::path& {
+    return _path;
+  }
+};
+
+constexpr auto activity_time(std::int64_t offset = 0) -> centurion::store::timestamp {
+  return centurion::store::timestamp(std::chrono::milliseconds(1'760'000'000'000 + offset));
+}
+
+auto open_activity_database(const std::filesystem::path& path, bool create = true) -> centurion::store::database {
+  auto connection = centurion::store::database::open(centurion::store::options{.path_ = path, .create_ = create});
+  INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
+  REQUIRE(connection.has_value());
+  return std::move(*connection);
+}
+
+auto migrate_activity_database(centurion::store::database& connection) -> void {
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  INFO((migrations.has_value() ? std::string_view{} : migrations.error().message()));
+  REQUIRE(migrations.has_value());
+  auto applied = migrations->run(connection);
+  INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
+  REQUIRE(applied.has_value());
+}
+
+auto insert_activity_definition(centurion::store::workflow_repository& repository) -> void {
+  auto inserted = repository.insert_definition(centurion::store::workflow_definition{
+      .id_                    = "01990000-0000-7000-8000-000000000001",
+      .name_                  = "activity-tests",
+      .version_               = 1,
+      .source_                = "return activity.run()\n",
+      .source_sha256_         = std::string(64, 'c'),
+      .lua_version_           = "5.4",
+      .engine_version_        = "1",
+      .capabilities_json_     = "{}",
+      .default_policy_json_   = "{}",
+      .origin_                = centurion::store::workflow_origin::builtin,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = activity_time(),
+  });
+  INFO((inserted.has_value() ? std::string_view{} : inserted.error().message()));
+  REQUIRE(inserted.has_value());
+}
+
+auto create_running_run(centurion::store::workflow_repository& repository, std::string run_id, std::string start_event_id,
+                        std::string runnable_event_id, std::string running_event_id, std::string correlation_id)
+    -> centurion::store::workflow_run {
+  auto created = repository.create_run(centurion::store::new_workflow_run{
+      .id_                    = std::move(run_id),
+      .definition_id_         = "01990000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = std::move(start_event_id),
+      .correlation_id_        = correlation_id,
+      .started_payload_json_  = "{}",
+      .created_at_            = activity_time(1),
+  });
+  REQUIRE(created.has_value());
+  auto runnable = repository.transition_run(centurion::store::run_transition{
+      .run_id_             = created->id_,
+      .expected_status_    = centurion::store::run_status::pending,
+      .expected_sequence_  = 1,
+      .target_status_      = centurion::store::run_status::runnable,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = std::move(runnable_event_id),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = correlation_id,
+      .payload_json_       = "{}",
+      .created_at_         = activity_time(2),
+  });
+  REQUIRE(runnable.has_value());
+  auto running = repository.transition_run(centurion::store::run_transition{
+      .run_id_             = created->id_,
+      .expected_status_    = centurion::store::run_status::runnable,
+      .expected_sequence_  = 2,
+      .target_status_      = centurion::store::run_status::running,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = std::move(running_event_id),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = std::move(correlation_id),
+      .payload_json_       = "{}",
+      .created_at_         = activity_time(3),
+  });
+  REQUIRE(running.has_value());
+  return std::move(*running);
+}
+
+auto schedule_request(const centurion::store::workflow_run& run, std::string activity_id, std::string event_id,
+                      std::string command_key, centurion::store::activity_effect effect, char hash_character, std::int64_t offset)
+    -> centurion::store::schedule_activity_request {
+  return centurion::store::schedule_activity_request{
+      .id_                         = std::move(activity_id),
+      .run_id_                     = run.id_,
+      .command_key_                = std::move(command_key),
+      .activity_type_              = "fake.activity",
+      .effect_                     = effect,
+      .idempotency_key_            = std::optional<std::string>("fake-idempotency-key"),
+      .reconciliation_policy_json_ = R"json({"strategy":"fake"})json",
+      .late_result_policy_json_    = R"json({"accept":false})json",
+      .input_json_                 = R"json({"action":"succeed"})json",
+      .input_sha256_               = std::string(64, hash_character),
+      .retry_policy_json_          = R"json({"max_attempts":3})json",
+      .timeout_at_                 = activity_time(offset + 1'000),
+      .expected_run_status_        = centurion::store::run_status::running,
+      .expected_run_sequence_      = run.last_event_sequence_,
+      .event_id_                   = std::move(event_id),
+      .correlation_id_             = "01990000-0000-7000-8000-000000000090",
+      .event_payload_json_         = R"json({"schema_version":1})json",
+      .created_at_                 = activity_time(offset),
+  };
+}
+
+auto claim_request(std::string attempt_id, std::string worker_id, std::int64_t now, std::int64_t expires)
+    -> centurion::store::claim_activity_request {
+  return centurion::store::claim_activity_request{
+      .worker_id_        = std::move(worker_id),
+      .attempt_id_       = std::move(attempt_id),
+      .now_              = activity_time(now),
+      .lease_expires_at_ = activity_time(expires),
+  };
+}
+
+auto complete_request(const centurion::store::activity_claim& claim, std::string event_id, std::int64_t completed)
+    -> centurion::store::complete_activity_request {
+  return centurion::store::complete_activity_request{
+      .activity_id_        = claim.activity_.id_,
+      .attempt_id_         = claim.attempt_.id_,
+      .worker_id_          = claim.attempt_.worker_id_,
+      .lease_generation_   = claim.activity_.lease_generation_,
+      .result_json_        = R"json({"value":"done"})json",
+      .event_id_           = std::move(event_id),
+      .correlation_id_     = "01990000-0000-7000-8000-000000000090",
+      .event_payload_json_ = R"json({"schema_version":1,"result":{"value":"done"}})json",
+      .completed_at_       = activity_time(completed),
+  };
+}
+
+auto fail_request(const centurion::store::activity_claim& claim, std::string event_id, std::int64_t failed,
+                  std::optional<std::string> timer_id = std::nullopt, std::optional<std::int64_t> retry_at = std::nullopt)
+    -> centurion::store::fail_activity_request {
+  return centurion::store::fail_activity_request{
+      .activity_id_        = claim.activity_.id_,
+      .attempt_id_         = claim.attempt_.id_,
+      .worker_id_          = claim.attempt_.worker_id_,
+      .lease_generation_   = claim.activity_.lease_generation_,
+      .error_class_        = "unavailable",
+      .error_message_      = "provider temporarily unavailable",
+      .error_json_         = R"json({"code":"unavailable","retryable":true})json",
+      .timer_id_           = std::move(timer_id),
+      .retry_at_           = retry_at ? std::optional{activity_time(*retry_at)} : std::nullopt,
+      .event_id_           = std::move(event_id),
+      .correlation_id_     = "01990000-0000-7000-8000-000000000090",
+      .event_payload_json_ = R"json({"schema_version":1,"error":{"code":"unavailable"}})json",
+      .failed_at_          = activity_time(failed),
+  };
+}
+
+auto cancel_request(std::string activity_id, std::string event_id, std::int64_t cancelled)
+    -> centurion::store::cancel_activity_request {
+  return centurion::store::cancel_activity_request{
+      .activity_id_        = std::move(activity_id),
+      .reason_             = "operator requested cancellation",
+      .event_id_           = std::move(event_id),
+      .correlation_id_     = "01990000-0000-7000-8000-000000000090",
+      .event_payload_json_ = R"json({"schema_version":1,"reason":"operator requested cancellation"})json",
+      .cancelled_at_       = activity_time(cancelled),
+  };
+}
+
+} // namespace
+
+TEST_CASE("activity scheduling is atomic and replay-aware", "[store][activity][transaction]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("schedule");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run     = create_running_run(workflows, "01990000-0000-7000-8000-000000000010", "01990000-0000-7000-8000-000000000011",
+                                    "01990000-0000-7000-8000-000000000012", "01990000-0000-7000-8000-000000000013",
+                                    "01990000-0000-7000-8000-000000000090");
+  auto request = schedule_request(run, "01990000-0000-7000-8000-000000000020", "01990000-0000-7000-8000-000000000021", "fake-one",
+                                  centurion::store::activity_effect::idempotent, 'd', 10);
+
+  auto scheduled = activities.schedule(request);
+  INFO((scheduled.has_value() ? std::string_view{} : scheduled.error().message()));
+  REQUIRE(scheduled.has_value());
+  CHECK(scheduled->status_ == centurion::store::activity_status::pending);
+
+  auto waiting = workflows.run(run.id_);
+  REQUIRE(waiting.has_value());
+  REQUIRE(waiting->has_value());
+  CHECK((**waiting).status_ == centurion::store::run_status::waiting_activity);
+  CHECK((**waiting).last_event_sequence_ == 4U);
+
+  auto replay = activities.schedule(request);
+  REQUIRE(replay.has_value());
+  CHECK(replay->id_ == scheduled->id_);
+  auto events = workflows.events(run.id_);
+  REQUIRE(events.has_value());
+  CHECK(events->size() == 4U);
+  CHECK(events->back().event_type_ == "activity.scheduled");
+
+  request.input_sha256_ = std::string(64, 'e');
+  auto mismatch         = activities.schedule(request);
+  REQUIRE_FALSE(mismatch.has_value());
+  CHECK(mismatch.error().code() == error_code::conflict);
+}
+
+TEST_CASE("heartbeat and completion require the current lease generation", "[store][activity][lease]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("complete");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000110", "01990000-0000-7000-8000-000000000111",
+                                "01990000-0000-7000-8000-000000000112", "01990000-0000-7000-8000-000000000113",
+                                "01990000-0000-7000-8000-000000000190");
+  auto scheduled =
+      activities.schedule(schedule_request(run, "01990000-0000-7000-8000-000000000120", "01990000-0000-7000-8000-000000000121",
+                                           "complete-one", centurion::store::activity_effect::idempotent, 'f', 10));
+  REQUIRE(scheduled.has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000122", "worker-one", 20, 40));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  CHECK((**claimed).activity_.lease_generation_ == 1U);
+  CHECK((**claimed).attempt_.ordinal_ == 1U);
+
+  auto heartbeat = activities.heartbeat(centurion::store::activity_heartbeat{
+      .activity_id_      = (**claimed).activity_.id_,
+      .attempt_id_       = (**claimed).attempt_.id_,
+      .worker_id_        = (**claimed).attempt_.worker_id_,
+      .lease_generation_ = 1,
+      .now_              = activity_time(30),
+      .lease_expires_at_ = activity_time(60),
+  });
+  REQUIRE(heartbeat.has_value());
+  CHECK(heartbeat->heartbeat_at_ == activity_time(30));
+
+  auto stale_heartbeat = activities.heartbeat(centurion::store::activity_heartbeat{
+      .activity_id_      = (**claimed).activity_.id_,
+      .attempt_id_       = (**claimed).attempt_.id_,
+      .worker_id_        = (**claimed).attempt_.worker_id_,
+      .lease_generation_ = 2,
+      .now_              = activity_time(31),
+      .lease_expires_at_ = activity_time(61),
+  });
+  REQUIRE_FALSE(stale_heartbeat.has_value());
+  CHECK(stale_heartbeat.error().code() == error_code::conflict);
+
+  auto completed = activities.complete(complete_request(**claimed, "01990000-0000-7000-8000-000000000123", 50));
+  INFO((completed.has_value() ? std::string_view{} : completed.error().message()));
+  REQUIRE(completed.has_value());
+  CHECK(completed->status_ == centurion::store::activity_status::completed);
+  CHECK_FALSE(completed->lease_owner_.has_value());
+
+  auto attempts = activities.attempts(completed->id_);
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 1U);
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
+  auto resumed = workflows.run(run.id_);
+  REQUIRE(resumed.has_value());
+  REQUIRE(resumed->has_value());
+  CHECK((**resumed).status_ == centurion::store::run_status::runnable);
+  CHECK((**resumed).last_event_sequence_ == 5U);
+
+  auto stale_completion = activities.complete(complete_request(**claimed, "01990000-0000-7000-8000-000000000124", 51));
+  REQUIRE_FALSE(stale_completion.has_value());
+  CHECK(stale_completion.error().code() == error_code::conflict);
+}
+
+TEST_CASE("invalid completion event rolls back result and attempt", "[store][activity][transaction]") {
+  activity_workspace workspace("completion-rollback");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000210", "01990000-0000-7000-8000-000000000211",
+                                "01990000-0000-7000-8000-000000000212", "01990000-0000-7000-8000-000000000213",
+                                "01990000-0000-7000-8000-000000000290");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000220", "01990000-0000-7000-8000-000000000221",
+                                         "rollback-one", centurion::store::activity_effect::pure, '1', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000222", "worker-two", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+
+  auto invalid_request                = complete_request(**claimed, "01990000-0000-7000-8000-000000000223", 40);
+  invalid_request.event_payload_json_ = "not-json";
+  auto rejected                       = activities.complete(invalid_request);
+  REQUIRE_FALSE(rejected.has_value());
+
+  auto activity = activities.find((**claimed).activity_.id_);
+  REQUIRE(activity.has_value());
+  REQUIRE(activity->has_value());
+  CHECK((**activity).status_ == centurion::store::activity_status::running);
+  auto attempts = activities.attempts((**activity).id_);
+  REQUIRE(attempts.has_value());
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::running);
+  auto waiting = workflows.run(run.id_);
+  REQUIRE(waiting.has_value());
+  REQUIRE(waiting->has_value());
+  CHECK((**waiting).status_ == centurion::store::run_status::waiting_activity);
+}
+
+TEST_CASE("concurrent claims create exactly one attempt", "[store][activity][concurrency]") {
+  activity_workspace workspace("claim-race");
+  const auto         database_path = workspace.path() / "centurion.db";
+  auto               owner         = open_activity_database(database_path);
+  migrate_activity_database(owner);
+  centurion::store::workflow_repository workflows(owner);
+  centurion::store::activity_repository owner_activities(owner);
+  insert_activity_definition(workflows);
+  auto run       = create_running_run(workflows, "01990000-0000-7000-8000-000000000310", "01990000-0000-7000-8000-000000000311",
+                                      "01990000-0000-7000-8000-000000000312", "01990000-0000-7000-8000-000000000313",
+                                      "01990000-0000-7000-8000-000000000390");
+  auto scheduled = owner_activities.schedule(schedule_request(run, "01990000-0000-7000-8000-000000000320",
+                                                              "01990000-0000-7000-8000-000000000321", "claim-one",
+                                                              centurion::store::activity_effect::pure, '2', 10));
+  REQUIRE(scheduled.has_value());
+
+  auto                                  first_connection  = open_activity_database(database_path, false);
+  auto                                  second_connection = open_activity_database(database_path, false);
+  centurion::store::activity_repository first_repository(first_connection);
+  centurion::store::activity_repository second_repository(second_connection);
+  std::barrier                          gate(3);
+  std::optional<std::expected<std::optional<centurion::store::activity_claim>, centurion::store::error>> first_result;
+  std::optional<std::expected<std::optional<centurion::store::activity_claim>, centurion::store::error>> second_result;
+
+  std::jthread first([&] {
+    gate.arrive_and_wait();
+    first_result = first_repository.claim_next(claim_request("01990000-0000-7000-8000-000000000322", "worker-three", 20, 60));
+  });
+  std::jthread second([&] {
+    gate.arrive_and_wait();
+    second_result = second_repository.claim_next(claim_request("01990000-0000-7000-8000-000000000323", "worker-four", 20, 60));
+  });
+  gate.arrive_and_wait();
+  first.join();
+  second.join();
+
+  REQUIRE(first_result.has_value());
+  REQUIRE(second_result.has_value());
+  REQUIRE(first_result->has_value());
+  REQUIRE(second_result->has_value());
+  const auto claimed_count =
+      static_cast<int>(first_result->value().has_value()) + static_cast<int>(second_result->value().has_value());
+  CHECK(claimed_count == 1);
+  auto attempts = owner_activities.attempts(scheduled->id_);
+  REQUIRE(attempts.has_value());
+  CHECK(attempts->size() == 1U);
+}
+
+TEST_CASE("expired leases retry safe effects and fence unsafe effects", "[store][activity][recovery]") {
+  using centurion::store::activity_effect;
+  using centurion::store::activity_status;
+  using centurion::store::error_code;
+
+  activity_workspace workspace("lease-recovery");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+
+  auto safe_run   = create_running_run(workflows, "01990000-0000-7000-8000-000000000410", "01990000-0000-7000-8000-000000000411",
+                                       "01990000-0000-7000-8000-000000000412", "01990000-0000-7000-8000-000000000413",
+                                       "01990000-0000-7000-8000-000000000490");
+  auto unsafe_run = create_running_run(workflows, "01990000-0000-7000-8000-000000000510", "01990000-0000-7000-8000-000000000511",
+                                       "01990000-0000-7000-8000-000000000512", "01990000-0000-7000-8000-000000000513",
+                                       "01990000-0000-7000-8000-000000000590");
+  auto safe       = activities.schedule(schedule_request(safe_run, "01990000-0000-7000-8000-000000000420",
+                                                         "01990000-0000-7000-8000-000000000421", "safe-effect",
+                                                         activity_effect::idempotent, '3', 10));
+  auto unsafe     = activities.schedule(schedule_request(unsafe_run, "01990000-0000-7000-8000-000000000520",
+                                                         "01990000-0000-7000-8000-000000000521", "unsafe-effect",
+                                                         activity_effect::unsafe, '4', 11));
+  REQUIRE(safe.has_value());
+  REQUIRE(unsafe.has_value());
+
+  auto safe_claim   = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000422", "worker-safe", 20, 40));
+  auto unsafe_claim = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000522", "worker-unsafe", 20, 40));
+  REQUIRE(safe_claim.has_value());
+  REQUIRE(safe_claim->has_value());
+  REQUIRE(unsafe_claim.has_value());
+  REQUIRE(unsafe_claim->has_value());
+
+  auto ambiguous = activities.record_dispatch(centurion::store::activity_dispatch{
+      .activity_id_      = (**unsafe_claim).activity_.id_,
+      .attempt_id_       = (**unsafe_claim).attempt_.id_,
+      .worker_id_        = (**unsafe_claim).attempt_.worker_id_,
+      .lease_generation_ = (**unsafe_claim).activity_.lease_generation_,
+      .state_            = centurion::store::dispatch_state::ambiguous,
+      .observed_at_      = activity_time(30),
+  });
+  REQUIRE(ambiguous.has_value());
+
+  auto recovered = activities.recover_expired(activity_time(50));
+  INFO((recovered.has_value() ? std::string_view{} : recovered.error().message()));
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->retryable_ == 1U);
+  CHECK(recovered->reconciliation_required_ == 1U);
+
+  auto safe_after   = activities.find(safe->id_);
+  auto unsafe_after = activities.find(unsafe->id_);
+  REQUIRE(safe_after.has_value());
+  REQUIRE(safe_after->has_value());
+  REQUIRE(unsafe_after.has_value());
+  REQUIRE(unsafe_after->has_value());
+  CHECK((**safe_after).status_ == activity_status::pending);
+  CHECK((**unsafe_after).status_ == activity_status::reconciliation_required);
+
+  auto stale = activities.complete(complete_request(**safe_claim, "01990000-0000-7000-8000-000000000423", 51));
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code() == error_code::conflict);
+
+  auto reclaimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000424", "worker-safe-two", 52, 80));
+  REQUIRE(reclaimed.has_value());
+  REQUIRE(reclaimed->has_value());
+  CHECK((**reclaimed).activity_.id_ == safe->id_);
+  CHECK((**reclaimed).activity_.lease_generation_ == 2U);
+  CHECK((**reclaimed).attempt_.ordinal_ == 2U);
+  auto no_unsafe_claim = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000524", "worker-no-unsafe", 52, 80));
+  REQUIRE(no_unsafe_claim.has_value());
+  CHECK_FALSE(no_unsafe_claim->has_value());
+}
+
+TEST_CASE("durable retry timers survive restart and release a new attempt", "[store][activity][retry][timer]") {
+  activity_workspace workspace("durable-retry");
+  const auto         database_path = workspace.path() / "centurion.db";
+  const auto         activity_id   = std::string("01990000-0000-7000-8000-000000000620");
+
+  {
+    auto connection = open_activity_database(database_path);
+    migrate_activity_database(connection);
+    centurion::store::workflow_repository workflows(connection);
+    centurion::store::activity_repository activities(connection);
+    insert_activity_definition(workflows);
+    auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000610", "01990000-0000-7000-8000-000000000611",
+                                  "01990000-0000-7000-8000-000000000612", "01990000-0000-7000-8000-000000000613",
+                                  "01990000-0000-7000-8000-000000000690");
+    REQUIRE(activities
+                .schedule(schedule_request(run, activity_id, "01990000-0000-7000-8000-000000000621", "retry-one",
+                                           centurion::store::activity_effect::idempotent, '5', 10))
+                .has_value());
+    auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000622", "worker-retry", 20, 60));
+    REQUIRE(claimed.has_value());
+    REQUIRE(claimed->has_value());
+    REQUIRE(activities
+                .record_dispatch(centurion::store::activity_dispatch{
+                    .activity_id_      = activity_id,
+                    .attempt_id_       = (**claimed).attempt_.id_,
+                    .worker_id_        = (**claimed).attempt_.worker_id_,
+                    .lease_generation_ = (**claimed).activity_.lease_generation_,
+                    .state_            = centurion::store::dispatch_state::dispatched,
+                    .observed_at_      = activity_time(30),
+                })
+                .has_value());
+    auto failed = activities.fail(
+        fail_request(**claimed, "01990000-0000-7000-8000-000000000623", 40, "01990000-0000-7000-8000-000000000624", 80));
+    INFO((failed.has_value() ? std::string_view{} : failed.error().message()));
+    REQUIRE(failed.has_value());
+    CHECK(failed->status_ == centurion::store::activity_status::waiting_retry);
+    CHECK(failed->next_attempt_at_ == activity_time(80));
+    auto timers = activities.timers(activity_id);
+    REQUIRE(timers.has_value());
+    REQUIRE(timers->size() == 1U);
+    CHECK(timers->front().status_ == centurion::store::timer_status::pending);
+  }
+
+  auto                                  connection = open_activity_database(database_path, false);
+  centurion::store::activity_repository activities(connection);
+  REQUIRE(activities.fire_due_timers(activity_time(79)).value() == 0U);
+  REQUIRE(activities.fire_due_timers(activity_time(80)).value() == 1U);
+  auto timers = activities.timers(activity_id);
+  REQUIRE(timers.has_value());
+  REQUIRE(timers->size() == 1U);
+  CHECK(timers->front().status_ == centurion::store::timer_status::fired);
+  CHECK(timers->front().fired_at_ == activity_time(80));
+  auto reclaimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000625", "worker-retry-two", 81, 120));
+  REQUIRE(reclaimed.has_value());
+  REQUIRE(reclaimed->has_value());
+  CHECK((**reclaimed).activity_.id_ == activity_id);
+  CHECK((**reclaimed).activity_.lease_generation_ == 2U);
+  CHECK((**reclaimed).attempt_.ordinal_ == 2U);
+}
+
+TEST_CASE("unsafe dispatched failure requires reconciliation instead of retry", "[store][activity][retry][safety]") {
+  activity_workspace workspace("unsafe-failure");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000710", "01990000-0000-7000-8000-000000000711",
+                                "01990000-0000-7000-8000-000000000712", "01990000-0000-7000-8000-000000000713",
+                                "01990000-0000-7000-8000-000000000790");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000720", "01990000-0000-7000-8000-000000000721",
+                                         "unsafe-failure", centurion::store::activity_effect::unsafe, '6', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000722", "worker-unsafe", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  REQUIRE(activities
+              .record_dispatch(centurion::store::activity_dispatch{
+                  .activity_id_      = (**claimed).activity_.id_,
+                  .attempt_id_       = (**claimed).attempt_.id_,
+                  .worker_id_        = (**claimed).attempt_.worker_id_,
+                  .lease_generation_ = (**claimed).activity_.lease_generation_,
+                  .state_            = centurion::store::dispatch_state::ambiguous,
+                  .observed_at_      = activity_time(30),
+              })
+              .has_value());
+  auto failed = activities.fail(
+      fail_request(**claimed, "01990000-0000-7000-8000-000000000723", 40, "01990000-0000-7000-8000-000000000724", 80));
+  REQUIRE(failed.has_value());
+  CHECK(failed->status_ == centurion::store::activity_status::reconciliation_required);
+  auto timers = activities.timers(failed->id_);
+  REQUIRE(timers.has_value());
+  CHECK(timers->empty());
+  auto waiting = workflows.run(run.id_);
+  REQUIRE(waiting.has_value());
+  REQUIRE(waiting->has_value());
+  CHECK((**waiting).status_ == centurion::store::run_status::waiting_activity);
+  auto events = workflows.events(run.id_);
+  REQUIRE(events.has_value());
+  CHECK(events->back().event_type_ == "activity.reconciliation_required");
+}
+
+TEST_CASE("non-retryable failure resumes the workflow with a terminal activity", "[store][activity][failure]") {
+  activity_workspace workspace("terminal-failure");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000910", "01990000-0000-7000-8000-000000000911",
+                                "01990000-0000-7000-8000-000000000912", "01990000-0000-7000-8000-000000000913",
+                                "01990000-0000-7000-8000-000000000990");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000920", "01990000-0000-7000-8000-000000000921",
+                                         "terminal-failure", centurion::store::activity_effect::pure, '8', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000922", "worker-failure", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  auto failed = activities.fail(fail_request(**claimed, "01990000-0000-7000-8000-000000000923", 40));
+  REQUIRE(failed.has_value());
+  CHECK(failed->status_ == centurion::store::activity_status::failed);
+  CHECK(failed->completed_at_ == activity_time(40));
+  auto resumed = workflows.run(run.id_);
+  REQUIRE(resumed.has_value());
+  REQUIRE(resumed->has_value());
+  CHECK((**resumed).status_ == centurion::store::run_status::runnable);
+  auto events = workflows.events(run.id_);
+  REQUIRE(events.has_value());
+  CHECK(events->back().event_type_ == "activity.failed");
+}
+
+TEST_CASE("cancellation closes the attempt and fences a late completion", "[store][activity][cancel][race]") {
+  using centurion::store::error_code;
+
+  activity_workspace workspace("cancel-race");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "01990000-0000-7000-8000-000000000810", "01990000-0000-7000-8000-000000000811",
+                                "01990000-0000-7000-8000-000000000812", "01990000-0000-7000-8000-000000000813",
+                                "01990000-0000-7000-8000-000000000890");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "01990000-0000-7000-8000-000000000820", "01990000-0000-7000-8000-000000000821",
+                                         "cancel-one", centurion::store::activity_effect::idempotent, '7', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("01990000-0000-7000-8000-000000000822", "worker-cancel", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  auto cancelled = activities.cancel(cancel_request((**claimed).activity_.id_, "01990000-0000-7000-8000-000000000823", 40));
+  INFO((cancelled.has_value() ? std::string_view{} : cancelled.error().message()));
+  REQUIRE(cancelled.has_value());
+  CHECK(cancelled->status_ == centurion::store::activity_status::cancelled);
+  auto attempts = activities.attempts(cancelled->id_);
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 1U);
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::cancelled);
+  auto late = activities.complete(complete_request(**claimed, "01990000-0000-7000-8000-000000000824", 41));
+  REQUIRE_FALSE(late.has_value());
+  CHECK(late.error().code() == error_code::conflict);
+  auto resumed = workflows.run(run.id_);
+  REQUIRE(resumed.has_value());
+  REQUIRE(resumed->has_value());
+  CHECK((**resumed).status_ == centurion::store::run_status::runnable);
+}
+
+TEST_CASE("cancellation retires a pending durable retry timer", "[store][activity][cancel][timer]") {
+  activity_workspace workspace("cancel-timer");
+  auto               connection = open_activity_database(workspace.path() / "centurion.db");
+  migrate_activity_database(connection);
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  insert_activity_definition(workflows);
+  auto run = create_running_run(workflows, "019a0000-0000-7000-8000-000000000010", "019a0000-0000-7000-8000-000000000011",
+                                "019a0000-0000-7000-8000-000000000012", "019a0000-0000-7000-8000-000000000013",
+                                "019a0000-0000-7000-8000-000000000090");
+  REQUIRE(activities
+              .schedule(schedule_request(run, "019a0000-0000-7000-8000-000000000020", "019a0000-0000-7000-8000-000000000021",
+                                         "cancel-timer", centurion::store::activity_effect::idempotent, '9', 10))
+              .has_value());
+  auto claimed = activities.claim_next(claim_request("019a0000-0000-7000-8000-000000000022", "worker-timer", 20, 60));
+  REQUIRE(claimed.has_value());
+  REQUIRE(claimed->has_value());
+  auto failed = activities.fail(
+      fail_request(**claimed, "019a0000-0000-7000-8000-000000000023", 40, "019a0000-0000-7000-8000-000000000024", 80));
+  REQUIRE(failed.has_value());
+  REQUIRE(failed->status_ == centurion::store::activity_status::waiting_retry);
+  auto cancelled = activities.cancel(cancel_request(failed->id_, "019a0000-0000-7000-8000-000000000025", 50));
+  REQUIRE(cancelled.has_value());
+  CHECK(cancelled->status_ == centurion::store::activity_status::cancelled);
+  auto timers = activities.timers(failed->id_);
+  REQUIRE(timers.has_value());
+  REQUIRE(timers->size() == 1U);
+  CHECK(timers->front().status_ == centurion::store::timer_status::cancelled);
+  CHECK(activities.fire_due_timers(activity_time(100)).value() == 0U);
+}

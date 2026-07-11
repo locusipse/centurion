@@ -11,17 +11,20 @@ set(_centurion_proto_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(_centurion_proto_files
     "${_centurion_proto_root}/centurion/v1/common.proto"
     "${_centurion_proto_root}/centurion/v1/workflow.proto"
+    "${_centurion_proto_root}/centurion/v1/activity.proto"
     "${_centurion_proto_root}/centurion/v1/run.proto"
     "${_centurion_proto_root}/centurion/v1/health.proto")
 
 set(_centurion_proto_sources
     "${_centurion_proto_generated}/centurion/v1/common.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/workflow.pb.cc"
+    "${_centurion_proto_generated}/centurion/v1/activity.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/run.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/health.pb.cc")
 set(_centurion_proto_headers
     "${_centurion_proto_generated}/centurion/v1/common.pb.h"
     "${_centurion_proto_generated}/centurion/v1/workflow.pb.h"
+    "${_centurion_proto_generated}/centurion/v1/activity.pb.h"
     "${_centurion_proto_generated}/centurion/v1/run.pb.h"
     "${_centurion_proto_generated}/centurion/v1/health.pb.h")
 
@@ -35,6 +38,7 @@ add_custom_command(
     "--cpp_out=${_centurion_proto_generated}"
     "centurion/v1/common.proto"
     "centurion/v1/workflow.proto"
+    "centurion/v1/activity.proto"
     "centurion/v1/run.proto"
     "centurion/v1/health.proto"
   WORKING_DIRECTORY "${_centurion_proto_root}"

@@ -1,0 +1,447 @@
+#include "run_service.hpp"
+
+#include <cstdint>
+#include <format>
+#include <google/protobuf/util/json_util.h>
+#include <google/protobuf/util/message_differencer.h>
+#include <memory>
+#include <optional>
+#include <utility>
+
+import centurion.store;
+
+namespace centurion::service {
+namespace {
+
+auto service_error(store::error failure) -> error {
+  switch (failure.code()) {
+  case store::error_code::invalid_configuration:
+  case store::error_code::invalid_data:
+    return error(error_code::invalid_argument, std::string(failure.message()));
+  case store::error_code::not_found:
+    return error(error_code::not_found, std::string(failure.message()));
+  case store::error_code::already_exists:
+    return error(error_code::already_exists, std::string(failure.message()));
+  case store::error_code::conflict:
+    return error(error_code::conflict, std::string(failure.message()));
+  case store::error_code::invalid_state:
+    return error(error_code::failed_precondition, std::string(failure.message()));
+  case store::error_code::sqlite:
+  case store::error_code::io:
+  case store::error_code::invalid_migration:
+  case store::error_code::sequence_gap:
+  case store::error_code::checksum_mismatch:
+  case store::error_code::missing_migration:
+  case store::error_code::dirty_migration:
+  case store::error_code::closed:
+    return error(error_code::internal, std::string(failure.message()));
+  }
+  std::unreachable();
+}
+
+auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode {
+  switch (code) {
+  case error_code::invalid_argument:
+    return ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT;
+  case error_code::not_found:
+    return ::centurion::v1::ERROR_CODE_NOT_FOUND;
+  case error_code::already_exists:
+    return ::centurion::v1::ERROR_CODE_ALREADY_EXISTS;
+  case error_code::conflict:
+    return ::centurion::v1::ERROR_CODE_CONFLICT;
+  case error_code::failed_precondition:
+    return ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION;
+  case error_code::internal:
+    return ::centurion::v1::ERROR_CODE_INTERNAL;
+  }
+  std::unreachable();
+}
+
+auto protobuf_timestamp(store::timestamp value) -> ::google::protobuf::Timestamp {
+  const auto                    seconds     = std::chrono::floor<std::chrono::seconds>(value);
+  const auto                    nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(value - seconds);
+  ::google::protobuf::Timestamp result;
+  result.set_seconds(seconds.time_since_epoch().count());
+  result.set_nanos(static_cast<std::int32_t>(nanoseconds.count()));
+  return result;
+}
+
+auto protobuf_origin(store::workflow_origin origin) noexcept -> ::centurion::v1::WorkflowOrigin {
+  switch (origin) {
+  case store::workflow_origin::builtin:
+    return ::centurion::v1::WORKFLOW_ORIGIN_BUILTIN;
+  case store::workflow_origin::file:
+    return ::centurion::v1::WORKFLOW_ORIGIN_FILE;
+  case store::workflow_origin::generated:
+    return ::centurion::v1::WORKFLOW_ORIGIN_GENERATED;
+  case store::workflow_origin::imported:
+    return ::centurion::v1::WORKFLOW_ORIGIN_IMPORTED;
+  }
+  std::unreachable();
+}
+
+auto protobuf_status(store::run_status status) noexcept -> ::centurion::v1::RunStatus {
+  switch (status) {
+  case store::run_status::pending:
+    return ::centurion::v1::RUN_STATUS_PENDING;
+  case store::run_status::runnable:
+    return ::centurion::v1::RUN_STATUS_RUNNABLE;
+  case store::run_status::running:
+    return ::centurion::v1::RUN_STATUS_RUNNING;
+  case store::run_status::waiting_activity:
+    return ::centurion::v1::RUN_STATUS_WAITING_ACTIVITY;
+  case store::run_status::waiting_retry:
+    return ::centurion::v1::RUN_STATUS_WAITING_RETRY;
+  case store::run_status::waiting_user:
+    return ::centurion::v1::RUN_STATUS_WAITING_USER;
+  case store::run_status::paused:
+    return ::centurion::v1::RUN_STATUS_PAUSED;
+  case store::run_status::suspended:
+    return ::centurion::v1::RUN_STATUS_SUSPENDED;
+  case store::run_status::completed:
+    return ::centurion::v1::RUN_STATUS_COMPLETED;
+  case store::run_status::failed:
+    return ::centurion::v1::RUN_STATUS_FAILED;
+  case store::run_status::cancelled:
+    return ::centurion::v1::RUN_STATUS_CANCELLED;
+  case store::run_status::nondeterministic:
+    return ::centurion::v1::RUN_STATUS_NONDETERMINISTIC;
+  }
+  std::unreachable();
+}
+
+auto protobuf_definition(const store::workflow_definition& definition) -> ::centurion::v1::WorkflowDefinition {
+  ::centurion::v1::WorkflowDefinition result;
+  result.set_id(definition.id_);
+  result.set_name(definition.name_);
+  result.set_version(definition.version_);
+  result.set_source_sha256(definition.source_sha256_);
+  result.set_origin(protobuf_origin(definition.origin_));
+  result.set_lua_version(definition.lua_version_);
+  result.set_engine_version(definition.engine_version_);
+  *result.mutable_created_at() = protobuf_timestamp(definition.created_at_);
+  return result;
+}
+
+template <typename Message>
+auto message_json(const Message& message) -> std::expected<std::string, error> {
+  ::google::protobuf::util::JsonPrintOptions options;
+  options.preserve_proto_field_names = true;
+  std::string json;
+  const auto  status = ::google::protobuf::util::MessageToJsonString(message, &json, options);
+  if (!status.ok()) {
+    return std::unexpected(error(error_code::internal, std::format("serialize Protobuf JSON: {}", status.message())));
+  }
+  return json;
+}
+
+template <typename Message>
+auto parse_json(std::string_view json, Message& message, std::string_view context) -> std::expected<void, error> {
+  ::google::protobuf::util::JsonParseOptions options;
+  const auto                                 status = ::google::protobuf::util::JsonStringToMessage(json, &message, options);
+  if (!status.ok()) {
+    return std::unexpected(error(error_code::internal, std::format("{}: {}", context, status.message())));
+  }
+  return {};
+}
+
+auto protobuf_run(store::workflow_repository& repository, const store::workflow_run& run)
+    -> std::expected<::centurion::v1::Run, error> {
+  auto definition = repository.definition(run.definition_id_);
+  if (!definition) {
+    return std::unexpected(service_error(std::move(definition.error())));
+  }
+  if (!*definition) {
+    return std::unexpected(error(error_code::internal, "workflow run references a missing definition"));
+  }
+
+  ::centurion::v1::Run result;
+  result.set_id(run.id_);
+  *result.mutable_workflow() = protobuf_definition(**definition);
+  if (run.parent_run_id_) {
+    result.set_parent_run_id(*run.parent_run_id_);
+  }
+  result.set_root_run_id(run.root_run_id_);
+  result.set_status(protobuf_status(run.status_));
+  if (auto parsed = parse_json(run.input_json_, *result.mutable_input(), "parse stored workflow input"); !parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  if (run.result_json_) {
+    if (auto parsed = parse_json(*run.result_json_, *result.mutable_result(), "parse stored workflow result"); !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  }
+  if (run.error_json_) {
+    if (auto parsed = parse_json(*run.error_json_, *result.mutable_error(), "parse stored workflow error"); !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  }
+  result.set_auto_resume(run.auto_resume_);
+  result.set_last_event_sequence(run.last_event_sequence_);
+  *result.mutable_created_at() = protobuf_timestamp(run.created_at_);
+  if (run.started_at_) {
+    *result.mutable_started_at() = protobuf_timestamp(*run.started_at_);
+  }
+  *result.mutable_updated_at() = protobuf_timestamp(run.updated_at_);
+  if (run.completed_at_) {
+    *result.mutable_completed_at() = protobuf_timestamp(*run.completed_at_);
+  }
+  return result;
+}
+
+auto protobuf_event(const store::workflow_event& event) -> std::expected<::centurion::v1::RunEvent, error> {
+  ::centurion::v1::RunEvent result;
+  result.set_id(event.id_);
+  result.set_run_id(event.run_id_);
+  result.set_sequence(event.sequence_);
+  result.set_correlation_id(event.correlation_id_);
+  *result.mutable_created_at() = protobuf_timestamp(event.created_at_);
+
+  if (event.event_type_ == "workflow.started") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_started(), "parse workflow.started payload"); !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "workflow.status_changed") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_status_changed(), "parse workflow.status_changed payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "workflow.completed") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_completed(), "parse workflow.completed payload"); !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "workflow.failed") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_failed(), "parse workflow.failed payload"); !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "workflow.cancelled") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_cancelled(), "parse workflow.cancelled payload"); !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "activity.scheduled") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_activity_scheduled(), "parse activity.scheduled payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "activity.completed") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_activity_completed(), "parse activity.completed payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "activity.retry_scheduled") {
+    if (auto parsed =
+            parse_json(event.payload_json_, *result.mutable_activity_retry_scheduled(), "parse activity.retry_scheduled payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "activity.failed") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_activity_failed(), "parse activity.failed payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "activity.reconciliation_required") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_activity_reconciliation_required(),
+                                 "parse activity.reconciliation_required payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else if (event.event_type_ == "activity.cancelled") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_activity_cancelled(), "parse activity.cancelled payload");
+        !parsed) {
+      return std::unexpected(std::move(parsed.error()));
+    }
+  } else {
+    return std::unexpected(
+        error(error_code::internal, std::format("event type {} has no v1 Protobuf payload", event.event_type_)));
+  }
+  return result;
+}
+
+auto equivalent_start(const store::workflow_run& existing, const start_run_request& request, bool auto_resume)
+    -> std::expected<bool, error> {
+  if (existing.definition_id_ != request.workflow_definition_id() || existing.auto_resume_ != auto_resume) {
+    return false;
+  }
+  ::google::protobuf::Struct stored_input;
+  if (auto parsed = parse_json(existing.input_json_, stored_input, "parse idempotent workflow input"); !parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return ::google::protobuf::util::MessageDifferencer::Equivalent(stored_input, request.input());
+}
+
+} // namespace
+
+error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
+}
+
+auto error::code() const noexcept -> error_code {
+  return _code;
+}
+
+auto error::message() const noexcept -> std::string_view {
+  return _message;
+}
+
+auto error::detail() const -> error_detail {
+  error_detail result;
+  result.set_code(protobuf_error_code(_code));
+  result.set_message(_message);
+  return result;
+}
+
+run_service::run_service(store::workflow_repository& repository, clock_source clock)
+    : _repository(std::addressof(repository)), _clock(std::move(clock)) {
+  if (!_clock) {
+    _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
+  }
+}
+
+auto run_service::start_run(const start_run_request& request) -> std::expected<start_run_response, error> {
+  if (request.request_id().empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "request_id is required"));
+  }
+  if (request.workflow_definition_id().empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "workflow_definition_id is required"));
+  }
+  const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
+
+  const auto existing_response = [this, &request,
+                                  auto_resume](const store::workflow_run& existing) -> std::expected<start_run_response, error> {
+    auto equivalent = equivalent_start(existing, request, auto_resume);
+    if (!equivalent) {
+      return std::unexpected(std::move(equivalent.error()));
+    }
+    if (!*equivalent) {
+      return std::unexpected(error(error_code::conflict, "request_id was already used with different run semantics"));
+    }
+    auto run = protobuf_run(*_repository, existing);
+    if (!run) {
+      return std::unexpected(std::move(run.error()));
+    }
+    start_run_response response;
+    *response.mutable_run() = std::move(*run);
+    return response;
+  };
+
+  auto existing = _repository->run(request.request_id());
+  if (!existing) {
+    return std::unexpected(service_error(std::move(existing.error())));
+  }
+  if (*existing) {
+    return existing_response(**existing);
+  }
+
+  auto definition = _repository->definition(request.workflow_definition_id());
+  if (!definition) {
+    return std::unexpected(service_error(std::move(definition.error())));
+  }
+  if (!*definition) {
+    return std::unexpected(error(error_code::not_found, "workflow definition does not exist"));
+  }
+
+  auto input_json = message_json(request.input());
+  if (!input_json) {
+    return std::unexpected(std::move(input_json.error()));
+  }
+  ::centurion::v1::RunStartedEvent started;
+  *started.mutable_workflow() = protobuf_definition(**definition);
+  *started.mutable_input()    = request.input();
+  auto started_json           = message_json(started);
+  if (!started_json) {
+    return std::unexpected(std::move(started_json.error()));
+  }
+
+  const auto created_at = _clock();
+  auto       created    = _repository->create_run(store::new_workflow_run{
+      .id_                    = request.request_id(),
+      .definition_id_         = request.workflow_definition_id(),
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = std::move(*input_json),
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = auto_resume,
+      .event_id_              = request.request_id(),
+      .correlation_id_        = request.request_id(),
+      .started_payload_json_  = std::move(*started_json),
+      .created_at_            = created_at,
+  });
+  if (!created && created.error().code() == store::error_code::already_exists) {
+    auto raced = _repository->run(request.request_id());
+    if (!raced) {
+      return std::unexpected(service_error(std::move(raced.error())));
+    }
+    if (*raced) {
+      return existing_response(**raced);
+    }
+  }
+  if (!created) {
+    return std::unexpected(service_error(std::move(created.error())));
+  }
+
+  auto run = protobuf_run(*_repository, *created);
+  if (!run) {
+    return std::unexpected(std::move(run.error()));
+  }
+  start_run_response response;
+  *response.mutable_run() = std::move(*run);
+  return response;
+}
+
+auto run_service::get_run(const get_run_request& request) const -> std::expected<get_run_response, error> {
+  if (request.run_id().empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
+  }
+  auto stored = _repository->run(request.run_id());
+  if (!stored) {
+    return std::unexpected(service_error(std::move(stored.error())));
+  }
+  if (!*stored) {
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  }
+  auto run = protobuf_run(*_repository, **stored);
+  if (!run) {
+    return std::unexpected(std::move(run.error()));
+  }
+  get_run_response response;
+  *response.mutable_run() = std::move(*run);
+  return response;
+}
+
+auto run_service::watch_run(const watch_run_request& request) const -> std::expected<std::vector<watch_run_response>, error> {
+  if (request.run_id().empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
+  }
+  if (!request.replay_only()) {
+    return std::unexpected(
+        error(error_code::failed_precondition, "live run following is not available before the event notifier"));
+  }
+  auto run = _repository->run(request.run_id());
+  if (!run) {
+    return std::unexpected(service_error(std::move(run.error())));
+  }
+  if (!*run) {
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  }
+  auto stored_events = _repository->events(request.run_id(), request.after_sequence());
+  if (!stored_events) {
+    return std::unexpected(service_error(std::move(stored_events.error())));
+  }
+
+  std::vector<watch_run_response> responses;
+  responses.reserve(stored_events->size());
+  for (const auto& stored_event : *stored_events) {
+    auto event = protobuf_event(stored_event);
+    if (!event) {
+      return std::unexpected(std::move(event.error()));
+    }
+    auto& response            = responses.emplace_back();
+    *response.mutable_event() = std::move(*event);
+  }
+  return responses;
+}
+
+} // namespace centurion::service

@@ -1,0 +1,4 @@
+DROP TRIGGER terminal_durable_timers_are_immutable;
+DROP INDEX durable_timers_due_idx;
+DROP INDEX durable_timers_one_pending_per_activity_idx;
+DROP TABLE durable_timers;

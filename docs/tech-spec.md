@@ -144,6 +144,15 @@ prohibited unless a daemon-lifetime supervisor owns, observes, and cancels it.
 A `task_scope` does not finish until its children complete or acknowledge
 cancellation.
 
+The initial implemented slice provides lazy move-only `task<T>` values, a FIFO
+`manual_executor`, explicit executor rescheduling, inherited `std::stop_token`
+access, cancellation-aware steady-clock timers, and `task_scope` ownership.
+Both child startup and parent continuation are queued, so a `co_await` boundary
+never resumes arbitrary application code inline. Deadline and cancellation
+race through a single atomic completion gate; the losing path cannot resume the
+coroutine again. Asynchronous streams, production event backends, and bounded
+admission build on this contract rather than changing task ownership semantics.
+
 The coroutine executor is a live scheduling concern and remains behind an
 interface. Platform I/O backends, gRPC completion notifications, subprocess
 readiness, and timers are adapted into awaiters without leaking backend types

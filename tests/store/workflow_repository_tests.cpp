@@ -1,0 +1,376 @@
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.store;
+import std;
+
+namespace {
+
+class repository_workspace {
+  std::filesystem::path _path;
+
+public:
+  explicit repository_workspace(std::string_view name)
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_path);
+  }
+
+  ~repository_workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  repository_workspace(const repository_workspace&)                    = delete;
+  auto operator=(const repository_workspace&) -> repository_workspace& = delete;
+
+  [[nodiscard]] auto path() const noexcept -> const std::filesystem::path& {
+    return _path;
+  }
+};
+
+constexpr auto test_time(std::int64_t offset = 0) -> centurion::store::timestamp {
+  return centurion::store::timestamp(std::chrono::milliseconds(1'750'000'000'000 + offset));
+}
+
+auto open_database(const std::filesystem::path& path, bool create = true) -> centurion::store::database {
+  auto connection = centurion::store::database::open(centurion::store::options{.path_ = path, .create_ = create});
+  INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
+  REQUIRE(connection.has_value());
+  return std::move(*connection);
+}
+
+auto migrate_database(centurion::store::database& connection) -> void {
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  INFO((migrations.has_value() ? std::string_view{} : migrations.error().message()));
+  REQUIRE(migrations.has_value());
+  auto applied = migrations->run(connection);
+  INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
+  REQUIRE(applied.has_value());
+}
+
+auto sample_definition(std::string id = "01980000-0000-7000-8000-000000000001", std::uint64_t version = 1)
+    -> centurion::store::workflow_definition {
+  return centurion::store::workflow_definition{
+      .id_                    = std::move(id),
+      .name_                  = "coding-loop",
+      .version_               = version,
+      .source_                = "return workflow.complete({ ok = true })\n",
+      .source_sha256_         = std::string(64, 'a'),
+      .lua_version_           = "5.4",
+      .engine_version_        = "1",
+      .capabilities_json_     = R"json({"activities":["fake"]})json",
+      .default_policy_json_   = R"json({"auto_resume":true})json",
+      .origin_                = centurion::store::workflow_origin::file,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = test_time(),
+  };
+}
+
+auto sample_run(std::string id = "01980000-0000-7000-8000-000000000010") -> centurion::store::new_workflow_run {
+  return centurion::store::new_workflow_run{
+      .id_                    = std::move(id),
+      .definition_id_         = "01980000-0000-7000-8000-000000000001",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = R"json({"goal":"prove durability"})json",
+      .policy_snapshot_json_  = R"json({"auto_resume":true})json",
+      .budget_snapshot_json_  = R"json({"max_events":100})json",
+      .auto_resume_           = true,
+      .event_id_              = "01980000-0000-7000-8000-000000000011",
+      .correlation_id_        = "01980000-0000-7000-8000-000000000012",
+      .started_payload_json_  = R"json({"schema_version":1})json",
+      .created_at_            = test_time(1),
+  };
+}
+
+auto transition_to(centurion::store::run_status expected_status, std::uint64_t expected_sequence,
+                   centurion::store::run_status target_status, std::string event_id, std::string event_type,
+                   std::int64_t time_offset) -> centurion::store::run_transition {
+  return centurion::store::run_transition{
+      .run_id_             = "01980000-0000-7000-8000-000000000010",
+      .expected_status_    = expected_status,
+      .expected_sequence_  = expected_sequence,
+      .target_status_      = target_status,
+      .result_json_        = target_status == centurion::store::run_status::completed
+                                 ? std::optional<std::string>(R"json({"ok":true})json")
+                                 : std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = std::move(event_id),
+      .event_type_         = std::move(event_type),
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = "01980000-0000-7000-8000-000000000012",
+      .payload_json_       = R"json({"schema_version":1})json",
+      .created_at_         = test_time(time_offset),
+  };
+}
+
+} // namespace
+
+TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workflow][migration]") {
+  repository_workspace workspace("workflow-migration");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  auto                 migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  INFO((migrations.has_value() ? std::string_view{} : migrations.error().message()));
+  REQUIRE(migrations.has_value());
+
+  auto applied = migrations->run(connection);
+  INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
+  REQUIRE(applied.has_value());
+  CHECK(*applied == 3U);
+
+  auto repeated = migrations->run(connection);
+  REQUIRE(repeated.has_value());
+  CHECK(*repeated == 0U);
+
+  auto reverted_three = migrations->revert(connection);
+  INFO((reverted_three.has_value() ? std::string_view{} : reverted_three.error().message()));
+  REQUIRE(reverted_three.has_value());
+  REQUIRE(reverted_three->has_value());
+  CHECK(**reverted_three == 3);
+
+  auto reverted_two = migrations->revert(connection);
+  INFO((reverted_two.has_value() ? std::string_view{} : reverted_two.error().message()));
+  REQUIRE(reverted_two.has_value());
+  REQUIRE(reverted_two->has_value());
+  CHECK(**reverted_two == 2);
+
+  auto reverted_one = migrations->revert(connection);
+  INFO((reverted_one.has_value() ? std::string_view{} : reverted_one.error().message()));
+  REQUIRE(reverted_one.has_value());
+  REQUIRE(reverted_one->has_value());
+  CHECK(**reverted_one == 1);
+
+  auto reapplied = migrations->run(connection);
+  INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
+  REQUIRE(reapplied.has_value());
+  CHECK(*reapplied == 3U);
+}
+
+TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {
+  using centurion::store::error_code;
+
+  repository_workspace workspace("workflow-definition");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+
+  auto definition = sample_definition();
+  REQUIRE(repository.insert_definition(definition).has_value());
+
+  auto loaded = repository.definition(definition.id_);
+  REQUIRE(loaded.has_value());
+  REQUIRE(loaded->has_value());
+  CHECK((**loaded).source_ == definition.source_);
+  CHECK((**loaded).origin_ == centurion::store::workflow_origin::file);
+
+  auto duplicate = sample_definition("01980000-0000-7000-8000-000000000002");
+  auto rejected  = repository.insert_definition(duplicate);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::already_exists);
+
+  auto invalid_id = sample_definition("not-a-uuidv7", 2);
+  auto bad_id     = repository.insert_definition(invalid_id);
+  REQUIRE_FALSE(bad_id.has_value());
+  CHECK(bad_id.error().code() == error_code::invalid_data);
+
+  auto invalid_hash           = sample_definition("01980000-0000-7000-8000-000000000003", 2);
+  invalid_hash.source_sha256_ = "not-a-sha256";
+  auto invalid                = repository.insert_definition(invalid_hash);
+  REQUIRE_FALSE(invalid.has_value());
+  CHECK(invalid.error().code() == error_code::invalid_data);
+}
+
+TEST_CASE("run creation and event history survive database reopen", "[store][workflow][recovery]") {
+  repository_workspace workspace("workflow-reopen");
+  const auto           database_path = workspace.path() / "centurion.db";
+
+  {
+    auto connection = open_database(database_path);
+    migrate_database(connection);
+    centurion::store::workflow_repository repository(connection);
+    REQUIRE(repository.insert_definition(sample_definition()).has_value());
+
+    auto created = repository.create_run(sample_run());
+    INFO((created.has_value() ? std::string_view{} : created.error().message()));
+    REQUIRE(created.has_value());
+    CHECK(created->status_ == centurion::store::run_status::pending);
+    CHECK(created->root_run_id_ == created->id_);
+    CHECK(created->last_event_sequence_ == 1U);
+  }
+
+  auto                                  reopened = open_database(database_path, false);
+  centurion::store::workflow_repository repository(reopened);
+  auto                                  run = repository.run("01980000-0000-7000-8000-000000000010");
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::pending);
+  CHECK((**run).input_json_ == R"json({"goal":"prove durability"})json");
+
+  auto events = repository.events((**run).id_);
+  REQUIRE(events.has_value());
+  REQUIRE(events->size() == 1U);
+  CHECK(events->front().sequence_ == 1U);
+  CHECK(events->front().event_type_ == "workflow.started");
+}
+
+TEST_CASE("child and continuation runs inherit their durable root", "[store][workflow][lineage]") {
+  using centurion::store::error_code;
+
+  repository_workspace workspace("workflow-lineage");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+  auto root = repository.create_run(sample_run());
+  REQUIRE(root.has_value());
+
+  auto child                = sample_run("01980000-0000-7000-8000-000000000100");
+  child.parent_run_id_      = root->id_;
+  child.parent_command_key_ = "child-one";
+  child.event_id_           = "01980000-0000-7000-8000-000000000101";
+  child.correlation_id_     = "01980000-0000-7000-8000-000000000102";
+  auto created_child        = repository.create_run(child);
+  REQUIRE(created_child.has_value());
+  CHECK(created_child->root_run_id_ == root->id_);
+
+  auto continuation                   = sample_run("01980000-0000-7000-8000-000000000110");
+  continuation.continued_from_run_id_ = root->id_;
+  continuation.history_generation_    = 1;
+  continuation.event_id_              = "01980000-0000-7000-8000-000000000111";
+  continuation.correlation_id_        = "01980000-0000-7000-8000-000000000112";
+  auto created_continuation           = repository.create_run(continuation);
+  REQUIRE(created_continuation.has_value());
+  CHECK(created_continuation->root_run_id_ == root->id_);
+
+  auto invalid_continuation                   = sample_run("01980000-0000-7000-8000-000000000120");
+  invalid_continuation.continued_from_run_id_ = root->id_;
+  invalid_continuation.event_id_              = "01980000-0000-7000-8000-000000000121";
+  invalid_continuation.correlation_id_        = "01980000-0000-7000-8000-000000000122";
+  auto rejected                               = repository.create_run(invalid_continuation);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::invalid_data);
+}
+
+TEST_CASE("run projection and event append commit atomically", "[store][workflow][transaction]") {
+  using centurion::store::error_code;
+
+  repository_workspace workspace("workflow-atomicity");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+
+  auto invalid_request                  = sample_run();
+  invalid_request.started_payload_json_ = "not-json";
+  auto rejected                         = repository.create_run(invalid_request);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::invalid_data);
+
+  auto absent = repository.run(invalid_request.id_);
+  REQUIRE(absent.has_value());
+  CHECK_FALSE(absent->has_value());
+  auto no_events = repository.events(invalid_request.id_);
+  REQUIRE(no_events.has_value());
+  CHECK(no_events->empty());
+}
+
+TEST_CASE("legal run transitions preserve ordered history", "[store][workflow][state-machine]") {
+  using centurion::store::error_code;
+  using centurion::store::run_status;
+
+  repository_workspace workspace("workflow-transitions");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+  REQUIRE(repository.create_run(sample_run()).has_value());
+
+  auto runnable = repository.transition_run(
+      transition_to(run_status::pending, 1, run_status::runnable, "01980000-0000-7000-8000-000000000020", "workflow.resumed", 2));
+  INFO((runnable.has_value() ? std::string_view{} : runnable.error().message()));
+  REQUIRE(runnable.has_value());
+  CHECK(runnable->last_event_sequence_ == 2U);
+
+  auto running = repository.transition_run(
+      transition_to(run_status::runnable, 2, run_status::running, "01980000-0000-7000-8000-000000000021", "workflow.running", 3));
+  REQUIRE(running.has_value());
+  CHECK(running->started_at_ == test_time(3));
+
+  auto completed = repository.transition_run(transition_to(run_status::running, 3, run_status::completed,
+                                                           "01980000-0000-7000-8000-000000000022", "workflow.completed", 4));
+  REQUIRE(completed.has_value());
+  REQUIRE(completed->result_json_.has_value());
+  CHECK(completed->completed_at_ == test_time(4));
+  CHECK(completed->last_event_sequence_ == 4U);
+
+  auto illegal = repository.transition_run(transition_to(run_status::completed, 4, run_status::runnable,
+                                                         "01980000-0000-7000-8000-000000000023", "workflow.resumed", 5));
+  REQUIRE_FALSE(illegal.has_value());
+  CHECK(illegal.error().code() == error_code::invalid_state);
+
+  auto tail = repository.events(completed->id_, 2);
+  REQUIRE(tail.has_value());
+  REQUIRE(tail->size() == 2U);
+  CHECK((*tail)[0].sequence_ == 3U);
+  CHECK((*tail)[1].sequence_ == 4U);
+}
+
+TEST_CASE("concurrent stale transitions accept exactly one writer", "[store][workflow][concurrency]") {
+  using centurion::store::error_code;
+  using centurion::store::run_status;
+
+  repository_workspace workspace("workflow-concurrency");
+  const auto           database_path = workspace.path() / "centurion.db";
+  auto                 owner         = open_database(database_path);
+  migrate_database(owner);
+  centurion::store::workflow_repository owner_repository(owner);
+  REQUIRE(owner_repository.insert_definition(sample_definition()).has_value());
+  REQUIRE(owner_repository.create_run(sample_run()).has_value());
+
+  auto         first_connection  = open_database(database_path, false);
+  auto         second_connection = open_database(database_path, false);
+  std::barrier gate(3);
+  std::optional<std::expected<centurion::store::workflow_run, centurion::store::error>> first_result;
+  std::optional<std::expected<centurion::store::workflow_run, centurion::store::error>> second_result;
+
+  std::jthread first([&] {
+    centurion::store::workflow_repository repository(first_connection);
+    gate.arrive_and_wait();
+    first_result = repository.transition_run(transition_to(run_status::pending, 1, run_status::runnable,
+                                                           "01980000-0000-7000-8000-000000000030", "workflow.resumed", 2));
+  });
+  std::jthread second([&] {
+    centurion::store::workflow_repository repository(second_connection);
+    gate.arrive_and_wait();
+    second_result = repository.transition_run(transition_to(run_status::pending, 1, run_status::runnable,
+                                                            "01980000-0000-7000-8000-000000000031", "workflow.resumed", 2));
+  });
+  gate.arrive_and_wait();
+  first.join();
+  second.join();
+
+  REQUIRE(first_result.has_value());
+  REQUIRE(second_result.has_value());
+  const auto accepted = static_cast<int>(first_result->has_value()) + static_cast<int>(second_result->has_value());
+  CHECK(accepted == 1);
+  if (!first_result->has_value()) {
+    CHECK(first_result->error().code() == error_code::conflict);
+  }
+  if (!second_result->has_value()) {
+    CHECK(second_result->error().code() == error_code::conflict);
+  }
+
+  auto run = owner_repository.run("01980000-0000-7000-8000-000000000010");
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == run_status::runnable);
+  CHECK((**run).last_event_sequence_ == 2U);
+  auto events = owner_repository.events((**run).id_);
+  REQUIRE(events.has_value());
+  CHECK(events->size() == 2U);
+}

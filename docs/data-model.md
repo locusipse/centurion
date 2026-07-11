@@ -54,9 +54,11 @@ Additional rules:
 
 - Use checked, reversible sequential SQLx-style migration pairs with stored
   checksums.
-- Use UTC timestamps in a single documented representation.
-- Prefer sortable UUIDv7 identifiers represented consistently as text or
-  16-byte blobs; do not mix representations.
+- Store UTC timestamps as signed 64-bit Unix epoch milliseconds. C++ repository
+  APIs expose `std::chrono::sys_time<std::chrono::milliseconds>` and Protobuf
+  adapters convert at the service boundary.
+- Store sortable UUIDv7 identifiers as canonical lowercase text. Identifier
+  generation belongs above the repository; do not mix text and blob forms.
 - Validate JSON before insertion and use `check(json_valid(...))` where useful.
 - Keep write transactions short and never span model, tool, Git, process, or
   network execution.
@@ -235,6 +237,7 @@ activity.scheduled               activity.claimed
 activity.heartbeat               activity.completed
 activity.failed                  activity.retry_scheduled
 activity.reconciliation_required activity.reconciled
+activity.cancelled
 agent.session_started            agent.session_checkpointed
 model.attempt_started            model.rate_limited
 model.failover_selected          model.attempt_completed
@@ -334,12 +337,16 @@ Unique `(activity_id, ordinal)`.
 |---|---|
 | `id` | Timer identifier |
 | `activity_id` | Owning timer activity |
+| `timer_type` | Registered timer behavior; initially `activity_retry` |
 | `fire_at` | UTC deadline |
 | `status` | `pending`, `fired`, or `cancelled` |
-| `fired_at` | Actual durable fire time |
+| `created_at`, `fired_at` | Creation and actual durable fire times |
 
 Timers are restored by querying pending rows on startup; no sleeping process is
-the durable representation.
+the durable representation. Firing a retry timer and returning its
+`waiting_retry` activity to `pending` occur in one transaction. Cancellation
+marks a pending timer `cancelled` in the same transaction as its activity and
+workflow event.
 
 #### `activity_reconciliations`
 

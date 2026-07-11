@@ -10,6 +10,7 @@ protos/
   centurion/
     v1/
       common.proto
+      activity.proto
       workflow.proto
       run.proto
       health.proto
@@ -28,8 +29,8 @@ explicitly changes the generation policy.
 - Mutating requests carry a client-generated idempotency key.
 - Stream ordering is defined by durable event sequence, not delivery timing.
 
-The first implementation slice should add only the common run, workflow, event,
-and health contracts required by the durable-kernel walking skeleton.
+The first implementation slices include the common run, workflow, activity
+event, and health contracts required by the durable-kernel walking skeleton.
 
 ## Validation
 

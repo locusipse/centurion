@@ -222,6 +222,8 @@ include(cmake/dependencies.cmake)
 # built (not gated behind an option).
 add_subdirectory(src/protocol)
 add_subdirectory(src/store)
+add_subdirectory(src/service)
+add_subdirectory(src/async)
 add_subdirectory(src/engine)
 
 if(CENTURION_BUILD_DAEMON)

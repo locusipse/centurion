@@ -1,0 +1,188 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+
+import centurion.async;
+import std;
+
+namespace {
+
+auto deferred_value() -> centurion::async::task<int> {
+  co_await centurion::async::reschedule();
+  co_return 42;
+}
+
+auto consume_value(int& result) -> centurion::async::task<void> {
+  result = co_await deferred_value();
+}
+
+auto observe_cancellation(bool& observed, int& live_locals) -> centurion::async::task<void> {
+  struct lifetime {
+    int* count_;
+
+    explicit lifetime(int& count) : count_(std::addressof(count)) {
+      ++*count_;
+    }
+
+    ~lifetime() {
+      --*count_;
+    }
+  } local(live_locals);
+
+  co_await centurion::async::reschedule();
+  const auto token = co_await centurion::async::current_stop_token();
+  observed         = token.stop_requested();
+}
+
+auto fail_child() -> centurion::async::task<int> {
+  co_await centurion::async::reschedule();
+  throw std::runtime_error("child failed");
+}
+
+auto propagate_failure() -> centurion::async::task<void> {
+  static_cast<void>(co_await fail_child());
+}
+
+auto retain_parameter(std::shared_ptr<int> retained) -> centurion::async::task<void> {
+  static_cast<void>(retained);
+  co_return;
+}
+
+auto wait_for_timer(std::optional<centurion::async::wait_status>& result) -> centurion::async::task<void> {
+  result = co_await centurion::async::sleep_for(std::chrono::milliseconds(10));
+}
+
+auto wait_until_timer(std::chrono::steady_clock::time_point deadline, std::optional<centurion::async::wait_status>& result)
+    -> centurion::async::task<void> {
+  result = co_await centurion::async::sleep_until(deadline);
+}
+
+} // namespace
+
+TEST_CASE("typed tasks and continuations are always deferred", "[async][task][executor]") {
+  centurion::async::manual_executor executor;
+  centurion::async::task_scope      scope(executor);
+  int                               result = 0;
+
+  REQUIRE(scope.spawn(consume_value(result)));
+  CHECK(result == 0);
+  CHECK(executor.pending() == 1U);
+
+  REQUIRE(executor.run_one());
+  CHECK(result == 0);
+  CHECK(executor.pending() == 1U);
+
+  auto joined = scope.join();
+  CHECK(result == 42);
+  CHECK(joined.completed_ == 1U);
+  CHECK(joined.failures_.empty());
+  CHECK(executor.pending() == 0U);
+}
+
+TEST_CASE("scope cancellation reaches children and destruction drains suspended frames", "[async][scope][cancellation]") {
+  centurion::async::manual_executor executor;
+  bool                              observed    = false;
+  int                               live_locals = 0;
+
+  {
+    centurion::async::task_scope scope(executor);
+    REQUIRE(scope.spawn(observe_cancellation(observed, live_locals)));
+    CHECK(scope.active() == 1U);
+    REQUIRE(scope.request_stop());
+  }
+
+  CHECK(observed);
+  CHECK(live_locals == 0);
+  CHECK(executor.pending() == 0U);
+}
+
+TEST_CASE("child exceptions are observed by the owning scope", "[async][task][error]") {
+  centurion::async::manual_executor executor;
+  centurion::async::task_scope      scope(executor);
+
+  REQUIRE(scope.spawn(propagate_failure()));
+  auto joined = scope.join();
+  REQUIRE(joined.failures_.size() == 1U);
+  CHECK_THROWS_WITH(std::rethrow_exception(joined.failures_.front()), "child failed");
+}
+
+TEST_CASE("destroying an unstarted task releases its coroutine frame", "[async][task][lifetime]") {
+  auto retained = std::make_shared<int>(42);
+  auto weak     = std::weak_ptr<int>(retained);
+  {
+    auto unstarted = retain_parameter(retained);
+    retained.reset();
+    CHECK_FALSE(weak.expired());
+  }
+  CHECK(weak.expired());
+}
+
+TEST_CASE("manual time releases a timer only after its deadline", "[async][timer][deadline]") {
+  centurion::async::manual_executor            executor;
+  centurion::async::task_scope                 scope(executor);
+  std::optional<centurion::async::wait_status> result;
+
+  REQUIRE(scope.spawn(wait_for_timer(result)));
+  REQUIRE(executor.run_one());
+  CHECK_FALSE(result.has_value());
+  CHECK(executor.pending() == 1U);
+  CHECK(executor.advance_by(std::chrono::milliseconds(9)) == 0U);
+  CHECK_FALSE(result.has_value());
+  CHECK(executor.advance_by(std::chrono::milliseconds(1)) > 0U);
+  REQUIRE(result.has_value());
+  CHECK(*result == centurion::async::wait_status::elapsed);
+  CHECK(scope.join().completed_ == 1U);
+  CHECK(executor.pending() == 0U);
+}
+
+TEST_CASE("timer cancellation wins once and suppresses future deadline work", "[async][timer][cancellation]") {
+  centurion::async::manual_executor            executor;
+  centurion::async::task_scope                 scope(executor);
+  std::optional<centurion::async::wait_status> result;
+
+  REQUIRE(scope.spawn(wait_for_timer(result)));
+  REQUIRE(executor.run_one());
+  REQUIRE(scope.request_stop());
+  CHECK_FALSE(result.has_value());
+  REQUIRE(executor.run_until_idle() > 0U);
+  REQUIRE(result.has_value());
+  CHECK(*result == centurion::async::wait_status::cancelled);
+  auto joined = scope.join();
+  CHECK(joined.completed_ == 1U);
+  CHECK(joined.failures_.empty());
+  CHECK(executor.pending() == 0U);
+  CHECK(executor.advance_by(std::chrono::hours(1)) == 0U);
+  CHECK(joined.completed_ == 1U);
+}
+
+TEST_CASE("an already due timer still resumes through queued executor turns", "[async][timer][executor]") {
+  centurion::async::manual_executor            executor;
+  centurion::async::task_scope                 scope(executor);
+  std::optional<centurion::async::wait_status> result;
+
+  REQUIRE(scope.spawn(wait_until_timer(executor.now(), result)));
+  REQUIRE(executor.run_one());
+  CHECK_FALSE(result.has_value());
+  REQUIRE(executor.run_one());
+  CHECK_FALSE(result.has_value());
+  REQUIRE(executor.run_one());
+  REQUIRE(result.has_value());
+  CHECK(*result == centurion::async::wait_status::elapsed);
+  CHECK(scope.join().completed_ == 1U);
+}
+
+TEST_CASE("scope destruction cancels and drains a sleeping child", "[async][timer][scope][lifetime]") {
+  centurion::async::manual_executor            executor;
+  std::optional<centurion::async::wait_status> result;
+
+  {
+    centurion::async::task_scope scope(executor);
+    REQUIRE(scope.spawn(wait_for_timer(result)));
+    REQUIRE(executor.run_one());
+    CHECK_FALSE(result.has_value());
+    CHECK(executor.pending() == 1U);
+  }
+
+  REQUIRE(result.has_value());
+  CHECK(*result == centurion::async::wait_status::cancelled);
+  CHECK(executor.pending() == 0U);
+}
