@@ -1,0 +1,314 @@
+module centurion.workflow;
+
+import centurion.async;
+import centurion.store;
+import std;
+
+namespace centurion::workflow {
+namespace {
+
+auto store_failure(std::string_view context, const store::error& failure) -> std::runtime_error {
+  return std::runtime_error(std::format("{}: {}", context, failure.message()));
+}
+
+auto internal_failure() -> evaluation_result {
+  return evaluation_result{
+      .status_      = evaluation_status::failed,
+      .result_json_ = std::nullopt,
+      .error_json_  = R"json({"code":"internal","message":"workflow evaluator failed","retryable":false})json",
+      .activity_    = std::nullopt,
+  };
+}
+
+auto validate_result(evaluation_result result) -> evaluation_result {
+  if (result.status_ == evaluation_status::completed && result.result_json_ && !result.result_json_->empty() &&
+      !result.error_json_ && !result.activity_) {
+    return result;
+  }
+  if (result.status_ == evaluation_status::failed && result.error_json_ && !result.error_json_->empty() && !result.result_json_ &&
+      !result.activity_) {
+    return result;
+  }
+  if (result.status_ == evaluation_status::schedule_activity && result.activity_ && !result.result_json_ && !result.error_json_ &&
+      !result.activity_->command_key_.empty() && !result.activity_->activity_type_.empty() &&
+      !result.activity_->input_json_.empty() && result.activity_->input_sha256_.size() == 64U &&
+      std::ranges::all_of(result.activity_->input_sha256_,
+                          [](char value) { return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); }) &&
+      !result.activity_->reconciliation_policy_json_.empty() && !result.activity_->late_result_policy_json_.empty() &&
+      !result.activity_->retry_policy_json_.empty()) {
+    return result;
+  }
+  return internal_failure();
+}
+
+class execution_completion {
+  std::shared_ptr<std::atomic_size_t> _active;
+
+public:
+  explicit execution_completion(std::shared_ptr<std::atomic_size_t> active) : _active(std::move(active)) {
+  }
+
+  ~execution_completion() {
+    _active->fetch_sub(1, std::memory_order_acq_rel);
+  }
+};
+
+} // namespace
+
+struct workflow_worker::execution_state {
+  store::workflow_definition          definition_;
+  store::workflow_run                 run_;
+  std::vector<store::workflow_event>  history_;
+  evaluator_registration              registration_;
+  std::shared_ptr<std::atomic_size_t> active_;
+};
+
+struct workflow_worker::runtime_state {
+  std::shared_ptr<std::atomic_size_t> active_{std::make_shared<std::atomic_size_t>(0)};
+};
+
+error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
+}
+
+auto error::code() const noexcept -> error_code {
+  return _code;
+}
+
+auto error::message() const noexcept -> std::string_view {
+  return _message;
+}
+
+auto evaluator_registry::register_evaluator(evaluator_registration registration) -> std::expected<void, error> {
+  if (registration.engine_version_.empty() || !registration.handler_) {
+    return std::unexpected(
+        error(error_code::invalid_registration, "workflow evaluator registration requires an engine version and handler"));
+  }
+  const auto       version = registration.engine_version_;
+  std::unique_lock lock(_mutex);
+  if (!_registrations.emplace(version, std::move(registration)).second) {
+    return std::unexpected(
+        error(error_code::duplicate_engine, std::format("workflow engine version {} is already registered", version)));
+  }
+  return {};
+}
+
+auto evaluator_registry::find(std::string_view engine_version) const -> std::optional<evaluator_registration> {
+  std::shared_lock lock(_mutex);
+  const auto       found = _registrations.find(std::string(engine_version));
+  if (found == _registrations.end()) {
+    return std::nullopt;
+  }
+  return found->second;
+}
+
+auto evaluator_registry::size() const -> std::size_t {
+  std::shared_lock lock(_mutex);
+  return _registrations.size();
+}
+
+workflow_worker::workflow_worker(store::workflow_repository& repository, store::activity_repository& activities,
+                                 evaluator_registry& registry, clock_source clock, identifier_source identifiers)
+    : _repository(std::addressof(repository)), _activities(std::addressof(activities)), _registry(std::addressof(registry)),
+      _clock(std::move(clock)), _identifiers(std::move(identifiers)), _runtime(std::make_shared<runtime_state>()) {
+}
+
+auto workflow_worker::create(store::workflow_repository& repository, store::activity_repository& activities,
+                             evaluator_registry& registry, clock_source clock, identifier_source identifiers)
+    -> std::expected<workflow_worker, error> {
+  if (!clock || !identifiers) {
+    return std::unexpected(error(error_code::invalid_configuration, "workflow worker requires a clock and ID source"));
+  }
+  return workflow_worker(repository, activities, registry, std::move(clock), std::move(identifiers));
+}
+
+auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
+  auto candidates = _repository->runnable_runs();
+  if (!candidates) {
+    return std::unexpected(error(error_code::store, std::string(candidates.error().message())));
+  }
+  for (auto& candidate : *candidates) {
+    auto definition = _repository->definition(candidate.definition_id_);
+    if (!definition) {
+      return std::unexpected(error(error_code::store, std::string(definition.error().message())));
+    }
+    if (!*definition) {
+      return std::unexpected(error(error_code::store, "runnable workflow definition is missing"));
+    }
+    auto registration = _registry->find((**definition).engine_version_);
+    if (!registration) {
+      continue;
+    }
+    auto history = _repository->events(candidate.id_);
+    if (!history) {
+      return std::unexpected(error(error_code::store, std::string(history.error().message())));
+    }
+    auto claimed = _repository->transition_run(store::run_transition{
+        .run_id_             = candidate.id_,
+        .expected_status_    = store::run_status::runnable,
+        .expected_sequence_  = candidate.last_event_sequence_,
+        .target_status_      = store::run_status::running,
+        .result_json_        = std::nullopt,
+        .error_json_         = std::nullopt,
+        .event_id_           = _identifiers(),
+        .event_type_         = "workflow.running",
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = candidate.root_run_id_,
+        .payload_json_       = R"json({"reason":"evaluator_dispatch","schema_version":1})json",
+        .created_at_         = _clock(),
+    });
+    if (!claimed) {
+      if (claimed.error().code() == store::error_code::conflict) {
+        continue;
+      }
+      return std::unexpected(error(error_code::store, std::string(claimed.error().message())));
+    }
+    auto state = std::make_shared<execution_state>(execution_state{
+        .definition_   = std::move(**definition),
+        .run_          = std::move(*claimed),
+        .history_      = std::move(*history),
+        .registration_ = std::move(*registration),
+        .active_       = _runtime->active_,
+    });
+    state->active_->fetch_add(1, std::memory_order_acq_rel);
+    if (!scope.spawn(execute(state))) {
+      state->active_->fetch_sub(1, std::memory_order_acq_rel);
+      return std::unexpected(error(error_code::scope_stopped, "workflow scope stopped before evaluator dispatch"));
+    }
+    return true;
+  }
+  return false;
+}
+
+auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::task<void> {
+  execution_completion completion(state->active_);
+  const auto           cancellation = co_await async::current_stop_token();
+  evaluation_result    result;
+  try {
+    result = co_await state->registration_.handler_(evaluation_context{
+        .definition_ = state->definition_,
+        .run_        = state->run_,
+        .history_    = state->history_,
+    });
+    result = validate_result(std::move(result));
+  } catch (const std::exception&) {
+    result = internal_failure();
+  } catch (...) {
+    result = internal_failure();
+  }
+  if (cancellation.stop_requested()) {
+    co_return;
+  }
+
+  if (result.status_ == evaluation_status::schedule_activity) {
+    const auto activity_id = _identifiers();
+    auto       scheduled   = _activities->schedule(store::schedule_activity_request{
+        .id_                         = activity_id,
+        .run_id_                     = state->run_.id_,
+        .command_key_                = result.activity_->command_key_,
+        .activity_type_              = result.activity_->activity_type_,
+        .effect_                     = result.activity_->effect_,
+        .idempotency_key_            = result.activity_->idempotency_key_,
+        .reconciliation_policy_json_ = result.activity_->reconciliation_policy_json_,
+        .late_result_policy_json_    = result.activity_->late_result_policy_json_,
+        .input_json_                 = result.activity_->input_json_,
+        .input_sha256_               = result.activity_->input_sha256_,
+        .retry_policy_json_          = result.activity_->retry_policy_json_,
+        .timeout_at_                 = result.activity_->timeout_at_,
+        .expected_run_status_        = store::run_status::running,
+        .expected_run_sequence_      = state->run_.last_event_sequence_,
+        .event_id_                   = _identifiers(),
+        .correlation_id_             = state->run_.root_run_id_,
+        .event_payload_json_         = std::format(R"json({{"activity_id":"{}","schema_version":1}})json", activity_id),
+        .created_at_                 = _clock(),
+    });
+    if (!scheduled) {
+      throw store_failure("schedule workflow activity command", scheduled.error());
+    }
+    co_return;
+  }
+
+  const auto completed    = result.status_ == evaluation_status::completed;
+  auto       transitioned = _repository->transition_run(store::run_transition{
+      .run_id_             = state->run_.id_,
+      .expected_status_    = store::run_status::running,
+      .expected_sequence_  = state->run_.last_event_sequence_,
+      .target_status_      = completed ? store::run_status::completed : store::run_status::failed,
+      .result_json_        = result.result_json_,
+      .error_json_         = result.error_json_,
+      .event_id_           = _identifiers(),
+      .event_type_         = completed ? "workflow.completed" : "workflow.failed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = state->run_.root_run_id_,
+      .payload_json_       = completed ? std::format(R"json({{"result":{},"schema_version":1}})json", *result.result_json_)
+                                       : std::format(R"json({{"error":{},"schema_version":1}})json", *result.error_json_),
+      .record_replay_      = true,
+      .created_at_         = _clock(),
+  });
+  if (!transitioned) {
+    throw store_failure("commit workflow evaluation", transitioned.error());
+  }
+}
+
+auto workflow_worker::active() const noexcept -> std::size_t {
+  return _runtime->active_->load(std::memory_order_acquire);
+}
+
+workflow_supervisor::workflow_supervisor(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
+    : _worker(std::addressof(worker)), _configuration(configuration), _work_scope(std::make_unique<async::task_scope>(executor)) {
+}
+
+auto workflow_supervisor::create(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
+    -> std::expected<workflow_supervisor, error> {
+  if (configuration.max_concurrency_ == 0 || configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
+    return std::unexpected(
+        error(error_code::invalid_configuration, "workflow supervisor requires positive concurrency and polling intervals"));
+  }
+  return workflow_supervisor(worker, configuration, executor);
+}
+
+auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
+  if (_started) {
+    co_return std::unexpected(error(error_code::invalid_configuration, "workflow supervisor can only run once"));
+  }
+  _started                 = true;
+  const auto cancellation  = co_await async::current_stop_token();
+  const auto stop_children = [this]() -> std::optional<error> {
+    _work_scope->request_stop();
+    auto result = _work_scope->join();
+    if (!result.failures_.empty()) {
+      return error(error_code::store, "a workflow evaluator child terminated with an observed exception");
+    }
+    return std::nullopt;
+  };
+
+  while (!cancellation.stop_requested()) {
+    if (!_work_scope->snapshot().failures_.empty()) {
+      auto child_error = stop_children();
+      co_return std::unexpected(std::move(*child_error));
+    }
+    while (_worker->active() < _configuration.max_concurrency_) {
+      auto dispatched = _worker->dispatch_one(*_work_scope);
+      if (!dispatched) {
+        stop_children();
+        co_return std::unexpected(std::move(dispatched.error()));
+      }
+      if (!*dispatched) {
+        break;
+      }
+    }
+    const auto waited = co_await async::sleep_for(_configuration.poll_interval_);
+    if (waited == async::wait_status::cancelled) {
+      break;
+    }
+  }
+  if (auto child_error = stop_children()) {
+    co_return std::unexpected(std::move(*child_error));
+  }
+  co_return std::expected<void, error>{};
+}
+
+} // namespace centurion::workflow

@@ -138,7 +138,8 @@ auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
 }
 
 auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
-                       centurion::store::run_status target = centurion::store::run_status::running) -> std::string {
+                       centurion::store::run_status target = centurion::store::run_status::running,
+                       std::string engine_version = "1", std::string source = "return daemon.run()\n") -> std::string {
   auto                                  database = open_database(path);
   centurion::store::workflow_repository workflows(database);
   REQUIRE(workflows
@@ -146,10 +147,10 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
                   .id_                    = "019c0000-0000-7000-8000-000000000101",
                   .name_                  = "daemon-recovery-tests",
                   .version_               = 1,
-                  .source_                = "return daemon.run()\n",
+                  .source_                = std::move(source),
                   .source_sha256_         = std::string(64, 'e'),
                   .lua_version_           = "5.4",
-                  .engine_version_        = "1",
+                  .engine_version_        = std::move(engine_version),
                   .capabilities_json_     = "{}",
                   .default_policy_json_   = "{}",
                   .origin_                = centurion::store::workflow_origin::builtin,
@@ -192,6 +193,9 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
       .created_at_         = daemon_time(2),
   });
   REQUIRE(runnable.has_value());
+  if (target == centurion::store::run_status::runnable) {
+    return run->id_;
+  }
   auto running = workflows.transition_run(centurion::store::run_transition{
       .run_id_             = run->id_,
       .expected_status_    = centurion::store::run_status::runnable,
@@ -342,6 +346,179 @@ TEST_CASE("daemon startup durably resumes an eligible interrupted workflow", "[d
   REQUIRE(events->size() == 2U);
   CHECK((*events)[0].event_type_ == "workflow.suspended");
   CHECK((*events)[1].event_type_ == "workflow.resumed");
+}
+
+TEST_CASE("one-pass daemon evaluates a compatible fake workflow exactly once", "[daemon][workflow][once]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+  const auto run_id = seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1");
+
+  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .max_workflow_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((executed.has_value() ? std::string_view{} : executed.error()));
+  REQUIRE(executed.has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  auto                                  run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  CHECK((**run).result_json_ == "{}");
+  CHECK((**run).last_event_sequence_ == 4U);
+
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::once,
+                                 })
+              .has_value());
+  auto unchanged = workflows.run(run_id);
+  REQUIRE(unchanged.has_value());
+  REQUIRE(unchanged->has_value());
+  CHECK((**unchanged).last_event_sequence_ == 4U);
+}
+
+TEST_CASE("fake workflow survives a durable activity boundary and replay", "[daemon][workflow][activity][replay]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+  const auto run_id =
+      seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1", "fake.echo(input)");
+
+  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .max_workflow_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((executed.has_value() ? std::string_view{} : executed.error()));
+  REQUIRE(executed.has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  centurion::store::activity_repository activities(database);
+  auto                                  run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  CHECK((**run).result_json_ == "{}");
+  CHECK((**run).last_event_sequence_ == 7U);
+  CHECK((**run).replay_count_ == 2U);
+  auto history = workflows.events(run_id);
+  REQUIRE(history.has_value());
+  REQUIRE(history->size() == 7U);
+  const auto scheduled = std::ranges::find_if(
+      *history, [](const centurion::store::workflow_event& event) { return event.event_type_ == "activity.scheduled"; });
+  REQUIRE(scheduled != history->end());
+  REQUIRE(scheduled->activity_id_.has_value());
+  CHECK(std::ranges::count(*history, "activity.scheduled", &centurion::store::workflow_event::event_type_) == 1);
+  CHECK(std::ranges::count(*history, "activity.completed", &centurion::store::workflow_event::event_type_) == 1);
+  auto attempts = activities.attempts(*scheduled->activity_id_);
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 1U);
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
+
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::once,
+                                 })
+              .has_value());
+  auto unchanged = workflows.events(run_id);
+  REQUIRE(unchanged.has_value());
+  CHECK(unchanged->size() == 7U);
+}
+
+TEST_CASE("daemon restart continues a fake workflow after its command commit", "[daemon][workflow][restart]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+  const auto run_id =
+      seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1", "fake.echo(input)");
+  const auto activity_id = std::string("019c0000-0000-7000-8000-000000000120");
+  {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    centurion::store::activity_repository activities(database);
+    auto                                  running = workflows.transition_run(centurion::store::run_transition{
+        .run_id_             = run_id,
+        .expected_status_    = centurion::store::run_status::runnable,
+        .expected_sequence_  = 2,
+        .target_status_      = centurion::store::run_status::running,
+        .result_json_        = std::nullopt,
+        .error_json_         = std::nullopt,
+        .event_id_           = "019c0000-0000-7000-8000-000000000113",
+        .event_type_         = "workflow.running",
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = run_id,
+        .payload_json_       = "{}",
+        .created_at_         = daemon_time(3),
+    });
+    REQUIRE(running.has_value());
+    auto scheduled = activities.schedule(centurion::store::schedule_activity_request{
+        .id_                         = activity_id,
+        .run_id_                     = run_id,
+        .command_key_                = "fake.echo",
+        .activity_type_              = "fake.echo",
+        .effect_                     = centurion::store::activity_effect::pure,
+        .idempotency_key_            = std::nullopt,
+        .reconciliation_policy_json_ = "{}",
+        .late_result_policy_json_    = "{}",
+        .input_json_                 = "{}",
+        .input_sha256_               = std::string(64, 'f'),
+        .retry_policy_json_          = R"json({"max_attempts":1})json",
+        .timeout_at_                 = std::nullopt,
+        .expected_run_status_        = centurion::store::run_status::running,
+        .expected_run_sequence_      = running->last_event_sequence_,
+        .event_id_                   = "019c0000-0000-7000-8000-000000000121",
+        .correlation_id_             = run_id,
+        .event_payload_json_         = "{}",
+        .created_at_                 = daemon_time(4),
+    });
+    REQUIRE(scheduled.has_value());
+  }
+
+  auto resumed = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .max_workflow_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((resumed.has_value() ? std::string_view{} : resumed.error()));
+  REQUIRE(resumed.has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  centurion::store::activity_repository activities(database);
+  auto                                  run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  CHECK((**run).last_event_sequence_ == 7U);
+  CHECK((**run).resume_count_ == 0U);
+  CHECK((**run).replay_count_ == 2U);
+  auto attempts = activities.attempts(activity_id);
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 1U);
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
 }
 
 TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[daemon][recovery][manual]") {

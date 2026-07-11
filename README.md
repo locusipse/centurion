@@ -10,6 +10,7 @@ around a core engine library shared by both.
 |----------------|--------------------------------------------------------------------|
 | `src/activity/` | `centurion::activity` — registry and durable coroutine workers    |
 | `src/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
+| `src/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
 | `src/engine/`  | `centurion::engine` — core engine module                            |
 | `src/store/`   | `centurion::store` — durable SQLite state                           |
 | `src/service/` | Embedded Protobuf application services                              |
@@ -46,7 +47,8 @@ Two bounded operational modes are useful for development and deployment:
 
 ```sh
 build/debug/bin/centuriond --database ./centurion.db --migrate-only
-build/debug/bin/centuriond --database ./centurion.db --once --max-activities 4
+build/debug/bin/centuriond --database ./centurion.db --once \
+  --max-workflows 1 --max-activities 4
 ```
 
 `--migrate-only` applies migrations without starting workers. `--once` recovers
@@ -55,8 +57,13 @@ due durable timers, drains the activities that are currently claimable within
 the configured concurrency bound, and exits. Recovery preserves paused and
 user-waiting runs and records suspension/resumption in workflow history. The
 only built-in activity handler in this initial runtime slice is the pure
-`fake.echo` test activity; workflow and provider handlers follow in later
-walking skeletons.
+`fake.echo` test activity. Definitions frozen with `engine_version = "fake-1"`
+use the built-in deterministic evaluator, which currently completes a run with
+its input as the result. A definition whose frozen source is exactly
+`fake.echo(input)` instead emits one durable `fake.echo` command, stops at the
+activity boundary, and completes from a fresh history replay after the activity
+result commits. Other engine versions remain runnable until a compatible
+evaluator—eventually the Lua runtime—is registered.
 
 ## Development services
 
@@ -159,3 +166,7 @@ tests cover startup migration, one-pass durable activity execution, and
 in-process cancellation of continuous mode. Recovery cases verify non-terminal
 run discovery, durable resume counts, automatic interruption recovery, and
 preservation of manual and user-waiting policy.
+Workflow-worker cases cover evaluator compatibility, durable claim/completion,
+atomic command scheduling, duplicate suppression, and recoverable structured
+shutdown. The daemon suite includes uninterrupted and post-command-restart
+multi-step workflow paths.

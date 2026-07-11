@@ -1,0 +1,241 @@
+export module centurion.workflow;
+
+import centurion.async;
+import centurion.store;
+import std;
+
+namespace centurion::workflow {
+
+/** @brief Stable failure classifications for workflow evaluation and supervision. */
+export enum class error_code {
+  invalid_configuration, /**< Required registry, timing, clock, or ID policy is invalid. */
+  duplicate_engine,      /**< An evaluator already owns the frozen engine version. */
+  invalid_registration,  /**< A registry entry lacks an engine version or handler. */
+  store,                 /**< Durable workflow access or transition failed. */
+  scope_stopped,         /**< The structured work scope rejected a child. */
+};
+
+/** @brief Classified workflow runtime error. */
+export class error {
+  error_code  _code;
+  std::string _message;
+
+public:
+  /**
+   * @brief Construct a classified workflow runtime error.
+   * @param code Stable error classification.
+   * @param message Human-readable diagnostic.
+   */
+  error(error_code code, std::string message);
+
+  /**
+   * @brief Return the stable error classification.
+   * @return Workflow runtime error code.
+   */
+  [[nodiscard]] auto code() const noexcept -> error_code;
+
+  /**
+   * @brief Return the human-readable diagnostic.
+   * @return Message owned by this error.
+   */
+  [[nodiscard]] auto message() const noexcept -> std::string_view;
+};
+
+/** @brief Terminal disposition returned by one workflow evaluation. */
+export enum class evaluation_status {
+  completed,         /**< Complete the durable run with result JSON. */
+  failed,            /**< Fail the durable run with structured error JSON. */
+  schedule_activity, /**< Atomically persist one new activity command and wait. */
+};
+
+/** @brief New durable activity command emitted by deterministic workflow evaluation. */
+export struct activity_command {
+  std::string                     command_key_;                /**< Stable replay identity within the run. */
+  std::string                     activity_type_;              /**< Registered activity implementation type. */
+  store::activity_effect          effect_;                     /**< External-effect safety contract. */
+  std::optional<std::string>      idempotency_key_;            /**< Optional external idempotency identity. */
+  std::string                     reconciliation_policy_json_; /**< Frozen reconciliation policy JSON. */
+  std::string                     late_result_policy_json_;    /**< Frozen late-result policy JSON. */
+  std::string                     input_json_;                 /**< Canonical activity input JSON. */
+  std::string                     input_sha256_;               /**< Lowercase canonical-input SHA-256. */
+  std::string                     retry_policy_json_;          /**< Frozen retry policy JSON. */
+  std::optional<store::timestamp> timeout_at_;                 /**< Optional overall activity deadline. */
+};
+
+/** @brief Evaluator result consumed by the durable workflow worker. */
+export struct evaluation_result {
+  evaluation_status               status_;      /**< Terminal or command disposition. */
+  std::optional<std::string>      result_json_; /**< Canonical completion result JSON. */
+  std::optional<std::string>      error_json_;  /**< Canonical structured failure JSON. */
+  std::optional<activity_command> activity_;    /**< New activity command when requested. */
+};
+
+/** @brief Frozen durable input supplied to a workflow evaluator. */
+export struct evaluation_context {
+  store::workflow_definition         definition_; /**< Immutable workflow definition version. */
+  store::workflow_run                run_;        /**< Claimed running projection. */
+  std::vector<store::workflow_event> history_;    /**< History preceding this evaluation attempt. */
+};
+
+/** @brief Coroutine handler for one compatible workflow engine version. */
+export using evaluator = std::function<async::task<evaluation_result>(evaluation_context)>;
+
+/** @brief Registry entry owning evaluation for one frozen engine version. */
+export struct evaluator_registration {
+  std::string engine_version_; /**< Exact workflow definition engine version. */
+  evaluator   handler_;        /**< Compatible deterministic evaluator. */
+};
+
+/** @brief In-process registry of workflow evaluators keyed by engine version. */
+export class evaluator_registry {
+  mutable std::shared_mutex                               _mutex;
+  std::unordered_map<std::string, evaluator_registration> _registrations;
+
+public:
+  /** @brief Construct an empty evaluator registry. */
+  evaluator_registry() = default;
+
+  /**
+   * @brief Register one immutable evaluator.
+   * @param registration Frozen engine version and evaluator handler.
+   * @return Success or a duplicate/invalid registration error.
+   */
+  auto register_evaluator(evaluator_registration registration) -> std::expected<void, error>;
+
+  /**
+   * @brief Find the evaluator compatible with an engine version.
+   * @param engine_version Exact frozen engine version.
+   * @return Registration copy, or empty when no compatible evaluator is loaded.
+   */
+  [[nodiscard]] auto find(std::string_view engine_version) const -> std::optional<evaluator_registration>;
+
+  /**
+   * @brief Return the registered evaluator count.
+   * @return Registry size.
+   */
+  [[nodiscard]] auto size() const -> std::size_t;
+};
+
+/** @brief UTC wall-clock source used for durable workflow timestamps. */
+export using clock_source = std::function<store::timestamp()>;
+
+/** @brief UUIDv7 source used for workflow lifecycle events. */
+export using identifier_source = std::function<std::string()>;
+
+/** @brief Claims runnable projections and owns their evaluator coroutines. */
+export class workflow_worker {
+  struct execution_state;
+  struct runtime_state;
+
+  store::workflow_repository*    _repository;
+  store::activity_repository*    _activities;
+  evaluator_registry*            _registry;
+  clock_source                   _clock;
+  identifier_source              _identifiers;
+  std::shared_ptr<runtime_state> _runtime;
+
+  workflow_worker(store::workflow_repository& repository, store::activity_repository& activities, evaluator_registry& registry,
+                  clock_source clock, identifier_source identifiers);
+
+  auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
+
+public:
+  /** @brief Workflow workers cannot be copied. */
+  workflow_worker(const workflow_worker&) = delete;
+
+  /** @brief Workflow workers cannot be copy-assigned. */
+  auto operator=(const workflow_worker&) -> workflow_worker& = delete;
+
+  /**
+   * @brief Move a configured worker.
+   * @param other Worker whose runtime ownership transfers.
+   */
+  workflow_worker(workflow_worker&& other) noexcept = default;
+
+  /**
+   * @brief Replace this worker with another configured worker.
+   * @param other Worker whose runtime ownership transfers.
+   * @return This worker after replacement.
+   */
+  auto operator=(workflow_worker&& other) noexcept -> workflow_worker& = default;
+
+  /**
+   * @brief Validate dependencies and construct a workflow worker.
+   * @param repository Durable workflow repository owned by the caller.
+   * @param activities Durable activity repository used for emitted commands.
+   * @param registry Evaluators owned by the caller.
+   * @param clock UTC timestamp source.
+   * @param identifiers UUIDv7 event identifier source.
+   * @return Configured worker or an invalid-configuration error.
+   */
+  [[nodiscard]] static auto create(store::workflow_repository& repository, store::activity_repository& activities,
+                                   evaluator_registry& registry, clock_source clock, identifier_source identifiers)
+      -> std::expected<workflow_worker, error>;
+
+  /**
+   * @brief Claim at most one compatible runnable run and spawn its evaluator.
+   * @param scope Structured owner that must outlive the dispatched child.
+   * @return `true` when a run was claimed, `false` when idle, or a dispatch error.
+   */
+  auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
+
+  /**
+   * @brief Return the number of workflow evaluations currently active.
+   * @return Current logical workflow concurrency.
+   */
+  [[nodiscard]] auto active() const noexcept -> std::size_t;
+};
+
+/** @brief Polling and admission policy for continuous workflow supervision. */
+export struct supervisor_config {
+  std::size_t               max_concurrency_; /**< Maximum simultaneous workflow evaluations. */
+  std::chrono::milliseconds poll_interval_;   /**< Delay between durable runnable scans. */
+};
+
+/** @brief Continuous bounded dispatcher for durable workflow evaluations. */
+export class workflow_supervisor {
+  workflow_worker*                   _worker;
+  supervisor_config                  _configuration;
+  std::unique_ptr<async::task_scope> _work_scope;
+  bool                               _started{};
+
+  workflow_supervisor(workflow_worker& worker, supervisor_config configuration, async::executor& executor);
+
+public:
+  /** @brief Workflow supervisors cannot be copied. */
+  workflow_supervisor(const workflow_supervisor&) = delete;
+
+  /** @brief Workflow supervisors cannot be copy-assigned. */
+  auto operator=(const workflow_supervisor&) -> workflow_supervisor& = delete;
+
+  /**
+   * @brief Move a supervisor before its run coroutine starts.
+   * @param other Supervisor whose ownership transfers.
+   */
+  workflow_supervisor(workflow_supervisor&& other) noexcept = default;
+
+  /**
+   * @brief Replace this supervisor before either run coroutine starts.
+   * @param other Supervisor whose ownership transfers.
+   * @return This supervisor after replacement.
+   */
+  auto operator=(workflow_supervisor&& other) noexcept -> workflow_supervisor& = default;
+
+  /**
+   * @brief Validate policy and create a continuous workflow supervisor.
+   * @param worker Configured durable workflow worker.
+   * @param configuration Concurrency bound and durable scan interval.
+   * @param executor Serialized executor owning the private work scope.
+   * @return Configured supervisor or an invalid-configuration error.
+   */
+  [[nodiscard]] static auto create(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
+      -> std::expected<workflow_supervisor, error>;
+
+  /**
+   * @brief Poll and dispatch until the owning task requests cancellation.
+   * @return Successful shutdown or a classified durable/child failure.
+   */
+  auto run() -> async::task<std::expected<void, error>>;
+};
+
+} // namespace centurion::workflow

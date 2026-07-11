@@ -9,6 +9,7 @@ import centurion.activity;
 import centurion.async;
 import centurion.protocol;
 import centurion.store;
+import centurion.workflow;
 import std;
 
 namespace centurion::daemon {
@@ -63,6 +64,41 @@ auto fake_echo(activity::activity_context context) -> async::task<activity::exec
       .error_message_ = {},
       .error_json_    = std::nullopt,
       .retry_after_   = std::nullopt,
+  };
+}
+
+auto fake_workflow(workflow::evaluation_context context) -> async::task<workflow::evaluation_result> {
+  co_await async::reschedule();
+  if (context.definition_.source_ == "fake.echo(input)") {
+    const auto completed = std::ranges::find_if(context.history_, [](const store::workflow_event& event) {
+      return event.event_type_ == "activity.completed" && event.command_key_ == "fake.echo";
+    });
+    if (completed == context.history_.end()) {
+      co_return workflow::evaluation_result{
+          .status_      = workflow::evaluation_status::schedule_activity,
+          .result_json_ = std::nullopt,
+          .error_json_  = std::nullopt,
+          .activity_ =
+              workflow::activity_command{
+                  .command_key_                = "fake.echo",
+                  .activity_type_              = "fake.echo",
+                  .effect_                     = store::activity_effect::pure,
+                  .idempotency_key_            = std::nullopt,
+                  .reconciliation_policy_json_ = "{}",
+                  .late_result_policy_json_    = "{}",
+                  .input_json_                 = context.run_.input_json_,
+                  .input_sha256_               = std::string(64, 'f'),
+                  .retry_policy_json_          = R"json({"max_attempts":1})json",
+                  .timeout_at_                 = std::nullopt,
+              },
+      };
+    }
+  }
+  co_return workflow::evaluation_result{
+      .status_      = workflow::evaluation_status::completed,
+      .result_json_ = context.run_.input_json_,
+      .error_json_  = std::nullopt,
+      .activity_    = std::nullopt,
   };
 }
 
@@ -146,6 +182,14 @@ auto run_supervisor(activity::activity_supervisor&                              
   *outcome = std::move(result);
 }
 
+auto run_supervisor(workflow::workflow_supervisor&                                       supervisor,
+                    std::shared_ptr<std::optional<std::expected<void, workflow::error>>> outcome,
+                    std::shared_ptr<std::mutex>                                          outcome_mutex) -> async::task<void> {
+  auto             result = co_await supervisor.run();
+  std::scoped_lock lock(*outcome_mutex);
+  *outcome = std::move(result);
+}
+
 auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std::string> {
   configuration   result{.database_path_ = "centurion.db"};
   const std::span arguments(argv, static_cast<std::size_t>(argc));
@@ -171,6 +215,17 @@ auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std:
         return std::unexpected("--max-activities requires a positive integer");
       }
       result.max_activity_concurrency_ = parsed;
+    } else if (argument == "--max-workflows") {
+      if (++index >= arguments.size()) {
+        return std::unexpected("--max-workflows requires a positive integer");
+      }
+      std::size_t parsed{};
+      const auto  text                   = std::string_view(arguments[index]);
+      const auto [end, conversion_error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+      if (conversion_error != std::errc{} || end != text.data() + text.size() || parsed == 0) {
+        return std::unexpected("--max-workflows requires a positive integer");
+      }
+      result.max_workflow_concurrency_ = parsed;
     } else {
       return std::unexpected(std::format("unknown argument {}", argument));
     }
@@ -182,8 +237,9 @@ auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std:
 
 auto run(configuration configuration) -> std::expected<void, std::string> {
   if (configuration.database_path_.empty() || configuration.max_activity_concurrency_ == 0 ||
+      configuration.max_workflow_concurrency_ == 0 ||
       configuration.activity_poll_interval_ <= std::chrono::milliseconds::zero()) {
-    return std::unexpected("daemon configuration has an invalid database path or activity policy");
+    return std::unexpected("daemon configuration has an invalid database path or supervisor policy");
   }
   auto database = store::database::open(store::options{.path_ = configuration.database_path_});
   if (!database) {
@@ -211,7 +267,21 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   spdlog::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} runnable, {} deferred", recovery->scanned_,
                recovery->interrupted_, recovery->resumed_, recovery->runnable_, recovery->deferred_);
 
-  store::activity_repository  activities(*database);
+  store::activity_repository   activities(*database);
+  workflow::evaluator_registry evaluators;
+  auto                         evaluator_registered = evaluators.register_evaluator(workflow::evaluator_registration{
+      .engine_version_ = "fake-1",
+      .handler_        = fake_workflow,
+  });
+  if (!evaluator_registered) {
+    return std::unexpected(std::string(evaluator_registered.error().message()));
+  }
+  auto workflow_worker =
+      workflow::workflow_worker::create(workflows, activities, evaluators, utc_now, [&identifiers] { return identifiers(); });
+  if (!workflow_worker) {
+    return std::unexpected(std::string(workflow_worker.error().message()));
+  }
+
   activity::activity_registry registry;
   auto                        registered = registry.register_activity(activity::activity_registration{
       .activity_type_ = "fake.echo",
@@ -241,23 +311,30 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     }
     async::task_scope work(executor);
     while (true) {
-      auto dispatched = worker->dispatch_one(work);
-      if (!dispatched) {
-        return std::unexpected(std::string(dispatched.error().message()));
+      auto workflow_dispatched = workflow_worker->dispatch_one(work);
+      if (!workflow_dispatched) {
+        return std::unexpected(std::string(workflow_dispatched.error().message()));
       }
-      if (!*dispatched) {
-        break;
+      auto activity_dispatched = worker->dispatch_one(work);
+      if (!activity_dispatched) {
+        return std::unexpected(std::string(activity_dispatched.error().message()));
       }
-      if (worker->active() >= configuration.max_activity_concurrency_) {
+      const auto saturated = workflow_worker->active() >= configuration.max_workflow_concurrency_ ||
+                             worker->active() >= configuration.max_activity_concurrency_;
+      if (saturated || (!*workflow_dispatched && !*activity_dispatched && work.active() != 0)) {
         auto joined = work.join();
         if (!joined.failures_.empty()) {
-          return std::unexpected("activity worker failed during one-pass execution");
+          return std::unexpected("workflow or activity worker failed during one-pass execution");
         }
+        continue;
+      }
+      if (!*workflow_dispatched && !*activity_dispatched) {
+        break;
       }
     }
     auto joined = work.join();
     if (!joined.failures_.empty()) {
-      return std::unexpected("activity worker failed during one-pass execution");
+      return std::unexpected("workflow or activity worker failed during one-pass execution");
     }
     return {};
   }
@@ -271,11 +348,27 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   if (!supervisor) {
     return std::unexpected(std::string(supervisor.error().message()));
   }
-  auto              outcome       = std::make_shared<std::optional<std::expected<void, activity::error>>>();
-  auto              outcome_mutex = std::make_shared<std::mutex>();
+  auto workflow_supervisor =
+      workflow::workflow_supervisor::create(*workflow_worker,
+                                            workflow::supervisor_config{
+                                                .max_concurrency_ = configuration.max_workflow_concurrency_,
+                                                .poll_interval_   = configuration.activity_poll_interval_,
+                                            },
+                                            executor);
+  if (!workflow_supervisor) {
+    return std::unexpected(std::string(workflow_supervisor.error().message()));
+  }
+  auto              activity_outcome = std::make_shared<std::optional<std::expected<void, activity::error>>>();
+  auto              workflow_outcome = std::make_shared<std::optional<std::expected<void, workflow::error>>>();
+  auto              outcome_mutex    = std::make_shared<std::mutex>();
   async::task_scope daemon_scope(executor);
-  if (!daemon_scope.spawn(run_supervisor(*supervisor, outcome, outcome_mutex))) {
+  if (!daemon_scope.spawn(run_supervisor(*supervisor, activity_outcome, outcome_mutex))) {
     return std::unexpected("daemon scope rejected the activity supervisor");
+  }
+  if (!daemon_scope.spawn(run_supervisor(*workflow_supervisor, workflow_outcome, outcome_mutex))) {
+    daemon_scope.request_stop();
+    daemon_scope.join();
+    return std::unexpected("daemon scope rejected the workflow supervisor");
   }
 
   shutdown_requested            = 0;
@@ -284,7 +377,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   while (shutdown_requested == 0 && !configuration.shutdown_token_.stop_requested()) {
     {
       std::scoped_lock lock(*outcome_mutex);
-      if (outcome->has_value()) {
+      if (activity_outcome->has_value() || workflow_outcome->has_value()) {
         break;
       }
     }
@@ -295,14 +388,17 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   daemon_scope.request_stop();
   auto joined = daemon_scope.join();
   if (!joined.failures_.empty()) {
-    return std::unexpected("daemon activity supervisor terminated with an exception");
+    return std::unexpected("a daemon supervisor terminated with an exception");
   }
   std::scoped_lock lock(*outcome_mutex);
-  if (!outcome->has_value()) {
-    return std::unexpected("daemon activity supervisor exited without an outcome");
+  if (!activity_outcome->has_value() || !workflow_outcome->has_value()) {
+    return std::unexpected("a daemon supervisor exited without an outcome");
   }
-  if (!outcome->value().has_value()) {
-    return std::unexpected(std::string(outcome->value().error().message()));
+  if (!activity_outcome->value().has_value()) {
+    return std::unexpected(std::string(activity_outcome->value().error().message()));
+  }
+  if (!workflow_outcome->value().has_value()) {
+    return std::unexpected(std::string(workflow_outcome->value().error().message()));
   }
   return {};
 }

@@ -893,6 +893,27 @@ from workflow_runs
 where status not in ('completed', 'failed', 'cancelled', 'nondeterministic');
 ```
 
+Normal evaluation admission selects runnable runs in stable order. The worker
+claims a selected row with the existing optimistic transition operation, so a
+concurrent or stale dispatcher cannot evaluate it twice:
+
+```sql
+select id, definition_id, last_event_sequence
+from workflow_runs
+where status = 'runnable'
+order by created_at, id;
+```
+
+An evaluator does not insert command rows directly. It returns a typed command
+decision containing the stable command key and frozen activity contract. The
+workflow worker validates that decision and invokes the activity repository's
+single scheduling transaction. Once committed, the run is
+`waiting_activity`; therefore a crash after commit cannot cause evaluation to
+emit a second command. Completion appends the result event and makes the run
+`runnable`, at which point a new evaluator instance replays the recorded
+command boundary. Scheduling a command and committing a terminal evaluator
+decision each increment `replay_count`; interrupted coroutine frames do not.
+
 Expired activity leases:
 
 ```sql

@@ -314,6 +314,7 @@ export struct run_transition {
   std::optional<std::string> causation_event_id_; /**< Direct causal event identifier. */
   std::string                correlation_id_;     /**< Cross-run correlation identifier. */
   std::string                payload_json_;       /**< Versioned event payload as JSON. */
+  bool                       record_replay_{};    /**< Increment the completed evaluation counter. */
   timestamp                  created_at_;         /**< Projection and event update time. */
 };
 
@@ -368,6 +369,12 @@ public:
    * @return Runs ordered by creation time and identifier, or a store error.
    */
   [[nodiscard]] auto non_terminal_runs() const -> std::expected<std::vector<workflow_run>, error>;
+
+  /**
+   * @brief List runnable workflow projections for deterministic worker admission.
+   * @return Runnable runs ordered by creation time and identifier, or a store error.
+   */
+  [[nodiscard]] auto runnable_runs() const -> std::expected<std::vector<workflow_run>, error>;
 
   /**
    * @brief Read committed run events after an exclusive sequence cursor.

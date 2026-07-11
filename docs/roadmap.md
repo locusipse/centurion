@@ -8,7 +8,8 @@ Draft execution sequence for the product described in
 model before adding expensive model-driven behavior.
 
 Implementation has satisfied the Phase 1 core exit gate and is now building
-the Phase 2 durable scheduler walking skeleton. The repository has versioned Protobuf
+the Phase 2 durable scheduler walking skeleton. The repository has versioned
+Protobuf
 run/workflow contracts, a configured SQLite connection and checked SQLx-style
 migration runner, and the first workflow-core migration with typed definition,
 run, transition, and event-history operations. A direct embedded Protobuf
@@ -33,11 +34,18 @@ the worker runtime, supports bounded one-pass execution, and handles process
 signals through structured cancellation and drain. Startup now scans
 non-terminal workflow projections, durably suspends interrupted evaluations,
 and resumes only runs whose frozen policy allows it, while preserving manual
-and user-waiting states. Broader query models, authenticated RPC request ledger,
-live event notification, platform I/O adapters, and the remaining fake-workflow
-recovery matrix remain before the later exit gates. Live-scope shutdown
-deliberately leaves in-flight claims for lease recovery rather than recording a
-false terminal failure.
+and user-waiting states. A bounded workflow supervisor now claims compatible
+runnable projections through explicit history transitions and drives the
+`fake-1` deterministic evaluator; unsupported frozen engine versions remain
+runnable, and shutdown leaves active evaluations recoverable. The evaluator
+decision boundary now supports durable activity commands, and the first
+multi-step fake workflow schedules `fake.echo`, stops, resumes through a fresh
+history replay, and completes both uninterrupted and after a daemon restart
+immediately following command commit. Broader query models, authenticated RPC
+request ledger, live event notification, platform I/O adapters, mismatch
+detection, and the remaining fake-workflow recovery matrix remain before the
+later exit gates. Live-scope shutdown deliberately leaves in-flight claims for
+lease recovery rather than recording a false terminal failure.
 
 ## Delivery principles
 

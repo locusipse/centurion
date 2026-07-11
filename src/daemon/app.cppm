@@ -16,13 +16,14 @@ export struct configuration {
   std::filesystem::path     database_path_;               /**< SQLite database path. */
   run_mode                  mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
   std::size_t               max_activity_concurrency_{4}; /**< Logical activity admission bound. */
+  std::size_t               max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
   std::chrono::milliseconds activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
   std::stop_token           shutdown_token_{};            /**< Optional embedded-lifecycle cancellation. */
 };
 
 /**
  * @brief Run the configured daemon lifecycle.
- * @param configuration Store, mode, and activity-supervisor policy.
+ * @param configuration Store, mode, and supervisor policies.
  * @return Success or a human-readable startup/runtime failure.
  */
 export auto run(configuration configuration) -> std::expected<void, std::string>;

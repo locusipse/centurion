@@ -18,7 +18,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_daemon_app
   PUBLIC centurion::activity centurion::async centurion::protocol
-         centurion::store
+         centurion::store centurion::workflow
   PRIVATE centurion::options centurion::warnings spdlog::spdlog)
 
 add_executable(centuriond main.cpp)

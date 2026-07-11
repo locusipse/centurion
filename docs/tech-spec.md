@@ -229,6 +229,33 @@ The supervisor:
 - applies run-level budgets and cancellation;
 - publishes committed progress events to clients.
 
+The implemented pre-Lua supervisor selects `runnable` projections in stable
+creation order and resolves an evaluator by the definition's frozen
+`engine_version`. A compatible worker atomically claims the projection through
+`runnable -> running` and `workflow.running`, supplies the evaluator with the
+frozen definition and pre-claim history, and commits its terminal result and
+event. Unsupported engine versions remain runnable without accumulating retry
+events. Evaluations live in a bounded structured scope; shutdown cancellation
+leaves an in-flight `running` projection for the startup recovery path instead
+of inventing a terminal result.
+
+The initial `fake-1` evaluator is deliberately narrow: it completes with the
+run input or, for the `fake.echo(input)` fixture, emits one pure activity
+command. Command disposition carries a stable command key, type, effect class,
+canonical input hash, and frozen retry/reconciliation policy. The worker passes
+that decision to the activity repository's atomic scheduling operation, which
+inserts the activity and event and moves the run to `waiting_activity` before
+dispatch. After completion moves the run back to `runnable`, a fresh evaluation
+observes `activity.completed` in history and completes. The evaluator coroutine
+never spans the durable wait. Each committed command or terminal evaluation
+increments the run's durable `replay_count`, so this two-evaluation fixture
+finishes with a count of two.
+
+This fixture exists to prove ownership, history, idempotency, and restart
+behavior. The Lua evaluator will register its compatible version through the
+same boundary and produce equivalent command decisions from sandboxed host
+calls.
+
 Only one supervisor instance owns a run at a time. The first implementation may
 use one daemon process and an in-process ownership map; database leases preserve
 the future option of multiple workers without claiming distributed scheduling.
