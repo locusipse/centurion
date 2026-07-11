@@ -9,21 +9,25 @@ model before adding expensive model-driven behavior.
 
 Implementation has satisfied the Phase 1 core exit gate and is now building
 the Phase 2 durable scheduler walking skeleton. The repository has versioned
-Protobuf
-run/workflow contracts, a configured SQLite connection and checked SQLx-style
+Protobuf run/workflow contracts, a configured SQLite connection and checked SQLx-style
 migration runner, and the first workflow-core migration with typed definition,
 run, transition, and event-history operations. A direct embedded Protobuf
-adapter provides durable `StartRun`, `GetRun`, and replay-only `WatchRun`
-semantics. The embedded service is now linked into `centuriond`: the daemon
+adapter provides durable `StartRun`, `GetRun`, replay-only `WatchRun`, and
+gap-free live following after an event cursor. Live following subscribes before
+its initial replay, delivers ordered committed tails until terminal state or
+cancellation, and falls back to configurable 250 ms SQLite polling when an
+in-process notifier is unavailable. The embedded service is linked into
+`centuriond`: the daemon
 ships a builtin `fake.echo` workflow definition and can start a run of it
 through `run_service::start_run` (the `--start` flag), perform initial
 `pending -> runnable` admission during recovery, and drain it to completion in
 one `--once` pass. This closes the first arrow of walking skeleton 1 — an
 embedded Protobuf request now produces a durable run that the supervisors
-execute to a terminal event stream, all in one process. Live `WatchRun`
-following and a socket transport remain; the terminal CLI is still a stub, and
-runs created against a running continuous daemon are not admitted until the next
-boot pending the in-process event notifier. Activity and attempt persistence now includes atomic sequential
+execute to a terminal event stream, all in one process. Socket transports and
+the terminal CLI remain. An in-process post-commit notifier now wakes live
+followers and workflow admission without waiting for the fallback poll interval,
+so runs created against a continuous daemon can be admitted immediately.
+Activity and attempt persistence now includes atomic sequential
 scheduling, conditional claims, heartbeats, dispatch tracking, lease-generation
 fencing, completion, and effect-aware expired-lease recovery. Retry/failure
 transitions now apply effect-class safety, persist restart-safe retry timers,
@@ -51,7 +55,7 @@ decision boundary now supports durable activity commands, and the first
 multi-step fake workflow schedules `fake.echo`, stops, resumes through a fresh
 history replay, and completes both uninterrupted and after a daemon restart
 immediately following command commit. Broader query models, authenticated RPC
-request ledger, live event notification, platform I/O adapters, and the
+request ledger, socket-backed event delivery, platform I/O adapters, and the
 remaining fake-workflow recovery matrix remain before the later exit gates.
 Ordered replay traces are now checked against immutable activity contracts, and
 any mismatch terminates the run as nondeterministic without a new effect.

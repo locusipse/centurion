@@ -21,7 +21,7 @@ export class run_notifier;
  * issued.
  */
 export class registration {
-  run_notifier* _notifier{};
+  run_notifier*   _notifier{};
   subscription_id _id{};
   bool            _is_run_subscription{};
   std::string     _run_id{};
@@ -134,14 +134,14 @@ export class run_notifier {
     std::shared_ptr<callback_guard> guard_;
   };
 
-  mutable std::mutex                                          _mutex;
-  std::condition_variable_any                                 _condition;
-  std::unordered_map<std::string, std::uint64_t>              _hwm;
-  std::unordered_map<std::string, int>                        _waiters;
-  std::vector<subscription>                                   _global;
-  std::unordered_map<std::string, std::vector<subscription>>  _per_run;
-  subscription_id                                             _next_id{1};
-  bool                                                        _quiesced{false};
+  mutable std::mutex                                         _mutex;
+  std::condition_variable_any                                _condition;
+  std::unordered_map<std::string, std::uint64_t>             _hwm;
+  std::unordered_map<std::string, int>                       _waiters;
+  std::vector<subscription>                                  _global;
+  std::unordered_map<std::string, std::vector<subscription>> _per_run;
+  subscription_id                                            _next_id{1};
+  bool                                                       _quiesced{false};
 
   friend class registration;
 
@@ -196,6 +196,18 @@ public:
    * Returns the new high-water mark when a qualifying hint is observed.
    * Returns an empty optional when the wait is cancelled (stop requested or
    * notifier quiesced).
+   *
+   * **Usage contract for followers:** Callers that implement a replay-then-wait
+   * loop MUST call subscribe_run() for the target run BEFORE performing the
+   * initial store replay, and MUST hold the returned registration for the
+   * entire follow session.  This establishes per-run HWM tracking before any
+   * publish() can fire, so a commit that arrives during or immediately after
+   * the initial replay updates the HWM entry and causes this method to return
+   * immediately on the next call, rather than blocking until the next
+   * independent hint.  Without the prior subscribe_run(), a publish that
+   * arrives while a global subscriber exists but no per-run interest is active
+   * does not create an HWM entry; a subsequent wait() call would block until
+   * the next hint even though the event is already committed.
    *
    * @param run_id         Run to wait on.
    * @param after_sequence Exclusive lower bound; wait until sequence > this.

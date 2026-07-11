@@ -6,8 +6,10 @@
 #include <google/protobuf/util/message_differencer.h>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <utility>
 
+import centurion.notify;
 import centurion.store;
 
 namespace centurion::service {
@@ -218,6 +220,14 @@ auto protobuf_event(const store::workflow_event& event) -> std::expected<::centu
     if (auto parsed = parse_json(event.payload_json_, *result.mutable_cancelled(), "parse workflow.cancelled payload"); !parsed) {
       return std::unexpected(std::move(parsed.error()));
     }
+  } else if (event.event_type_ == "workflow.nondeterministic") {
+    // workflow.nondeterministic has no dedicated Protobuf payload field; map it
+    // to the failed case with a synthesised error detail so followers can still
+    // deliver the event and callers can detect the terminal state.
+    ::centurion::v1::RunFailedEvent failed_event;
+    failed_event.mutable_error()->set_code(::centurion::v1::ERROR_CODE_INTERNAL);
+    failed_event.mutable_error()->set_message("nondeterministic: workflow command history mismatch");
+    *result.mutable_failed() = std::move(failed_event);
   } else if (event.event_type_ == "activity.scheduled") {
     if (auto parsed = parse_json(event.payload_json_, *result.mutable_activity_scheduled(), "parse activity.scheduled payload");
         !parsed) {
@@ -269,6 +279,17 @@ auto equivalent_start(const store::workflow_run& existing, const start_run_reque
   return ::google::protobuf::util::MessageDifferencer::Equivalent(stored_input, request.input());
 }
 
+/** @brief Return true when @p event_type is one of the four terminal run event types. */
+constexpr auto is_terminal_event(std::string_view event_type) noexcept -> bool {
+  return event_type == "workflow.completed" || event_type == "workflow.failed" || event_type == "workflow.cancelled" ||
+         event_type == "workflow.nondeterministic";
+}
+
+constexpr auto is_terminal_status(store::run_status status) noexcept -> bool {
+  return status == store::run_status::completed || status == store::run_status::failed ||
+         status == store::run_status::cancelled || status == store::run_status::nondeterministic;
+}
+
 } // namespace
 
 error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
@@ -289,8 +310,9 @@ auto error::detail() const -> error_detail {
   return result;
 }
 
-run_service::run_service(store::workflow_repository& repository, clock_source clock)
-    : _repository(std::addressof(repository)), _clock(std::move(clock)) {
+run_service::run_service(store::workflow_repository& repository, clock_source clock, notify::run_notifier* notifier,
+                         std::chrono::milliseconds poll_interval)
+    : _repository(std::addressof(repository)), _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval) {
   if (!_clock) {
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
   }
@@ -416,8 +438,17 @@ auto run_service::watch_run(const watch_run_request& request) const -> std::expe
     return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
   }
   if (!request.replay_only()) {
-    return std::unexpected(
-        error(error_code::failed_precondition, "live run following is not available before the event notifier"));
+    // Delegate to follow_run with a collecting sink.  Blocks until the run
+    // reaches a terminal state.  Documented as buffering; intended for
+    // short-lived runs.
+    std::vector<watch_run_response> collected;
+    std::stop_source                follow_stop;
+    auto                            followed =
+        follow_run(request, [&collected](const watch_run_response& r) { collected.push_back(r); }, follow_stop.get_token());
+    if (!followed) {
+      return std::unexpected(std::move(followed.error()));
+    }
+    return collected;
   }
   auto run = _repository->run(request.run_id());
   if (!run) {
@@ -442,6 +473,109 @@ auto run_service::watch_run(const watch_run_request& request) const -> std::expe
     *response.mutable_event() = std::move(*event);
   }
   return responses;
+}
+
+auto run_service::follow_run(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
+    -> std::expected<void, error> {
+  if (request.run_id().empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
+  }
+  if (!sink) {
+    return std::unexpected(error(error_code::invalid_argument, "event sink is required"));
+  }
+  if (_notifier == nullptr && _poll_interval <= std::chrono::milliseconds::zero()) {
+    return std::unexpected(error(error_code::invalid_argument, "poll interval must be positive"));
+  }
+  // Validate the run exists BEFORE any sink call (not_found/invalid_argument
+  // must be returned without invoking the sink — scenario 1506).
+  auto run_check = _repository->run(request.run_id());
+  if (!run_check) {
+    return std::unexpected(service_error(std::move(run_check.error())));
+  }
+  if (!*run_check) {
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  }
+
+  // Establish the per-run subscription BEFORE the initial store replay.
+  // This is load-bearing: a publish that arrives during or immediately after
+  // the initial replay updates the HWM while the subscription is active, so
+  // the subsequent wait() call returns immediately rather than blocking until
+  // the next independent hint.  See run_notifier::wait() Doxygen for the full
+  // usage contract.
+  std::optional<notify::registration> run_reg;
+  if (_notifier != nullptr) {
+    run_reg = _notifier->subscribe_run(request.run_id(), [](std::string_view, std::uint64_t) {});
+  }
+
+  std::uint64_t cursor = request.after_sequence();
+
+  while (true) {
+    if (stop.stop_requested()) {
+      return {};
+    }
+
+    auto stored_events = _repository->events(request.run_id(), cursor);
+    if (!stored_events) {
+      return std::unexpected(service_error(std::move(stored_events.error())));
+    }
+
+    for (const auto& stored_event : *stored_events) {
+      if (stop.stop_requested()) {
+        return {};
+      }
+      auto event_proto = protobuf_event(stored_event);
+      if (!event_proto) {
+        return std::unexpected(std::move(event_proto.error()));
+      }
+      watch_run_response response;
+      *response.mutable_event() = std::move(*event_proto);
+      sink(response);
+      cursor = stored_event.sequence_;
+      if (is_terminal_event(stored_event.event_type_)) {
+        return {};
+      }
+    }
+
+    if (stop.stop_requested()) {
+      return {};
+    }
+
+    // A caller may resume from a cursor that already includes the terminal
+    // event. In that case there is nothing to deliver and no future commit to
+    // wake a notifier or polling follower, so terminate from the projection.
+    auto current = _repository->run(request.run_id());
+    if (!current) {
+      return std::unexpected(service_error(std::move(current.error())));
+    }
+    if (!*current) {
+      return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+    }
+    if (is_terminal_status((**current).status_) && (**current).last_event_sequence_ <= cursor) {
+      return {};
+    }
+
+    if (_notifier != nullptr) {
+      // Hint-driven: block until a hint arrives for this run or stop is requested.
+      auto hint = _notifier->wait(request.run_id(), cursor, stop);
+      if (!hint.has_value()) {
+        // Stop requested or notifier quiesced — exit cleanly.
+        return {};
+      }
+    } else {
+      // Poll fallback: sleep for the configured interval in short chunks so
+      // that stop requests are honoured promptly without requiring a
+      // condition-variable / stop_callback setup.
+      auto remaining = _poll_interval;
+      while (remaining > std::chrono::milliseconds::zero() && !stop.stop_requested()) {
+        const auto chunk = std::min(remaining, std::chrono::milliseconds{5});
+        std::this_thread::sleep_for(chunk);
+        remaining -= chunk;
+      }
+      if (stop.stop_requested()) {
+        return {};
+      }
+    }
+  }
 }
 
 } // namespace centurion::service

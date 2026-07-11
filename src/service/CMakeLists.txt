@@ -20,4 +20,4 @@ target_sources(centurion_service PRIVATE run_service.cpp)
 target_link_libraries(
   centurion_service
   PUBLIC centurion_protocol_generated
-  PRIVATE centurion::options centurion::warnings centurion::store)
+  PRIVATE centurion::options centurion::warnings centurion::store centurion::notify)

@@ -6,7 +6,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_service_tests
-  PRIVATE centurion::service centurion::store centurion::options
+  PRIVATE centurion::service centurion::notify centurion::store centurion::options
           centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(

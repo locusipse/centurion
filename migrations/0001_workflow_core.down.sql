@@ -1,16 +1,18 @@
-DROP TRIGGER workflow_events_are_not_deleted;
-DROP TRIGGER workflow_events_are_not_updated;
-DROP TRIGGER workflow_events_advance_run_sequence;
-DROP TRIGGER workflow_events_require_next_sequence;
+-- Rolls back 0001_workflow_core.up.sql.
 
-DROP INDEX workflow_events_run_created_at_idx;
-DROP TABLE workflow_events;
+drop trigger workflow_events_are_not_deleted;
+drop trigger workflow_events_are_not_updated;
+drop trigger workflow_events_advance_run_sequence;
+drop trigger workflow_events_require_next_sequence;
 
-DROP INDEX workflow_runs_parent_created_at_idx;
-DROP INDEX workflow_runs_root_created_at_idx;
-DROP INDEX workflow_runs_status_updated_at_idx;
-DROP TABLE workflow_runs;
+drop index workflow_events_run_created_at_idx;
+drop table workflow_events;
 
-DROP TRIGGER workflow_definitions_are_not_deleted;
-DROP TRIGGER workflow_definitions_are_not_updated;
-DROP TABLE workflow_definitions;
+drop index workflow_runs_parent_created_at_idx;
+drop index workflow_runs_root_created_at_idx;
+drop index workflow_runs_status_updated_at_idx;
+drop table workflow_runs;
+
+drop trigger workflow_definitions_are_not_deleted;
+drop trigger workflow_definitions_are_not_updated;
+drop table workflow_definitions;

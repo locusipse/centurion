@@ -5,6 +5,7 @@
 #include <run_service.hpp>
 #include <utility>
 
+import centurion.notify;
 import centurion.store;
 
 // Plain (non-module) translation unit: it may freely `import centurion.store`

@@ -5,12 +5,17 @@
 #include <chrono>
 #include <expected>
 #include <functional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace centurion::store {
 class workflow_repository;
+}
+
+namespace centurion::notify {
+class run_notifier;
 }
 
 namespace centurion::service {
@@ -84,18 +89,30 @@ using timestamp = std::chrono::sys_time<std::chrono::milliseconds>;
 /** @brief Source of millisecond UTC timestamps used for durable service writes. */
 using clock_source = std::function<timestamp()>;
 
+/** @brief Sink callback for incremental event delivery in follow_run. */
+using event_sink = std::function<void(const watch_run_response&)>;
+
 /** @brief Embedded Protobuf adapter for durable workflow-run operations. */
 class run_service {
   store::workflow_repository* _repository;
   clock_source                _clock;
+  notify::run_notifier*       _notifier;
+  std::chrono::milliseconds   _poll_interval;
 
 public:
   /**
-   * @brief Attach the service to a repository and optional clock.
-   * @param repository Durable repository that must outlive this service.
-   * @param clock Timestamp source; an empty source uses the system clock.
+   * @brief Attach the service to a repository and optional follow configuration.
+   * @param repository    Durable repository that must outlive this service.
+   * @param clock         Timestamp source; an empty source uses the system clock.
+   * @param notifier      Optional in-process notifier for hint-driven following;
+   *                      nullptr selects poll-fallback mode for follow_run.
+   * @param poll_interval Interval between replay attempts when no notifier is
+   *                      attached; default 250 ms and required to be positive
+   *                      when follow_run uses polling. Has no effect when a
+   *                      notifier is supplied.
    */
-  explicit run_service(store::workflow_repository& repository, clock_source clock = {});
+  explicit run_service(store::workflow_repository& repository, clock_source clock = {}, notify::run_notifier* notifier = nullptr,
+                       std::chrono::milliseconds poll_interval = std::chrono::milliseconds{250});
 
   /**
    * @brief Idempotently create or recover a pending workflow run.
@@ -112,11 +129,49 @@ public:
   [[nodiscard]] auto get_run(const get_run_request& request) const -> std::expected<get_run_response, error>;
 
   /**
-   * @brief Replay committed events after an exclusive durable cursor.
-   * @param request Versioned replay request; live following is not yet supported.
+   * @brief Replay committed events after a cursor, or follow until terminal.
+   *
+   * When `replay_only` is true the call replays events after `after_sequence`
+   * and returns immediately.  When `replay_only` is false the call delegates
+   * to follow_run with an internal collecting sink and blocks until the run
+   * reaches a terminal state; the result contains the same ordered event
+   * sequence that follow_run would deliver incrementally.  Documented as
+   * buffering; intended for short-lived runs.
+   *
+   * @param request Versioned Protobuf request; includes run id, cursor, and
+   *                replay_only flag.
    * @return Ordered replay responses or a classified service failure.
    */
   [[nodiscard]] auto watch_run(const watch_run_request& request) const -> std::expected<std::vector<watch_run_response>, error>;
+
+  /**
+   * @brief Stream committed and live events to a sink until terminal state or cancellation.
+   *
+   * Validates the run (returning not_found or invalid_argument BEFORE any sink
+   * call), subscribes for per-run hints when a notifier is attached, replays
+   * committed events after `after_sequence`, delivers each to @p sink in
+   * strictly increasing sequence order, then waits for new commits (via notifier
+   * hint or poll interval) and replays the tail, repeating until a terminal
+   * event is delivered or @p stop is requested.  Returns success in both the
+   * terminal-exit and cancellation cases; returns an error only for validation
+   * or store failures.
+   *
+   * **One-connection-per-user:** when a supervisor is executing the same run on
+   * a concurrent connection, this service must be backed by its own separate
+   * database handle to the same file.  Sharing a connection with a concurrent
+   * writer is a data race.
+   *
+   * @param request Versioned Protobuf request; run_id and after_sequence are
+   *                used; replay_only is ignored.
+   * @param sink    Required callback invoked once per event in sequence order;
+   *                must not re-enter the service or store, and must be
+   *                non-blocking.
+   * @param stop    Cancellation token; the follow loop exits cleanly on stop request.
+   * @return Success after terminal delivery or cancellation, or a classified
+   *         service failure.
+   */
+  [[nodiscard]] auto follow_run(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
+      -> std::expected<void, error>;
 };
 
 } // namespace centurion::service

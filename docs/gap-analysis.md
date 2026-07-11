@@ -78,9 +78,11 @@ closed because the required ADRs ([adr/](adr/)) are not yet recorded:
   transaction-boundary fault injector, property tests, and fuzz targets do not.
 
 P1/P2 gaps are unstarted in code except GAP-013 (partial: `centurion.v1`
-error-detail model, pagination messages, and idempotent `StartRun` request
-ledger semantics exist in the embedded service, which is not yet wired into the
-daemon; live `WatchRun` following awaits the event notifier).
+error-detail and pagination messages, idempotent `StartRun`, embedded daemon
+ingress, and gap-free cursor-based live following now exist. The follow path
+uses in-process post-commit hints when available and a configurable SQLite poll
+fallback otherwise. Authenticated request-ledger coverage beyond `StartRun`,
+bounded streaming adapters, keepalives, and gRPC socket transports remain).
 
 ## P0 contracts
 
