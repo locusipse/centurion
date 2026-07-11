@@ -744,13 +744,13 @@ service WorkflowService {
 }
 
 service RunService {
-  rpc StartRun(StartRunRequest) returns (Run);
-  rpc GetRun(GetRunRequest) returns (Run);
+  rpc StartRun(StartRunRequest) returns (StartRunResponse);
+  rpc GetRun(GetRunRequest) returns (GetRunResponse);
   rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
-  rpc PauseRun(PauseRunRequest) returns (Run);
-  rpc ResumeRun(ResumeRunRequest) returns (Run);
-  rpc CancelRun(CancelRunRequest) returns (Run);
-  rpc WatchRun(WatchRunRequest) returns (stream RunEvent);
+  rpc PauseRun(PauseRunRequest) returns (PauseRunResponse);
+  rpc ResumeRun(ResumeRunRequest) returns (ResumeRunResponse);
+  rpc CancelRun(CancelRunRequest) returns (CancelRunResponse);
+  rpc WatchRun(WatchRunRequest) returns (stream WatchRunResponse);
 }
 
 service SessionService {
@@ -766,7 +766,7 @@ service InteractionService {
 }
 
 service HealthService {
-  rpc Check(HealthCheckRequest) returns (HealthCheckResponse);
+  rpc Check(CheckRequest) returns (CheckResponse);
 }
 ```
 

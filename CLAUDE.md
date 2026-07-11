@@ -44,7 +44,9 @@ dependencies.
    `CPMAddPackage` call, the comment in the top-level `CMakeLists.txt`, and the
    table in `README.md`.
 
-Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON).
+Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON),
+**Abseil 20250512.1** (Protocol Buffers support), and **Protocol Buffers 35.1**
+(service contracts and C++ generation).
 
 ## Build
 
@@ -98,8 +100,9 @@ arbitrary compilers, by design:
   `-stdlib=libc++ -nostdinc++ -isystem .../include/c++/v1` and link/rpath against
   `.../lib/c++`.
 - `import std;` is experimental in CMake: gated by
-  `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` (a per-release UUID, set before
-  `project()`) and opted in per target with the `CXX_MODULE_STD` property.
+  `CMAKE_EXPERIMENTAL_CXX_IMPORT_STD` (a per-release UUID selected for supported
+  CMake 4.3/4.4 versions before `project()`) and opted in per target with the
+  `CXX_MODULE_STD` property.
 - The std module manifest is pre-seeded in the preset
   (`CMAKE_CXX_STDLIB_MODULES_JSON`) because CMake's auto-probe
   (`clang -print-file-name=libc++.modules.json`) can't find it under Homebrew's

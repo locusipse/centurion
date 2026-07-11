@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package centurion.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option cc_enable_arenas = true;
+
+// WorkflowOrigin identifies how a frozen workflow definition entered Centurion.
+enum WorkflowOrigin {
+  WORKFLOW_ORIGIN_UNSPECIFIED = 0;
+  WORKFLOW_ORIGIN_BUILTIN = 1;
+  WORKFLOW_ORIGIN_FILE = 2;
+  WORKFLOW_ORIGIN_GENERATED = 3;
+  WORKFLOW_ORIGIN_IMPORTED = 4;
+}
+
+// WorkflowDefinition identifies one immutable, replayable Lua source version.
+message WorkflowDefinition {
+  string id = 1;
+  string name = 2;
+  uint64 version = 3;
+  string source_sha256 = 4;
+  WorkflowOrigin origin = 5;
+  string lua_version = 6;
+  string engine_version = 7;
+  google.protobuf.Timestamp created_at = 8;
+}

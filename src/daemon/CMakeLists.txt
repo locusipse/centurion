@@ -19,6 +19,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centuriond
   PRIVATE centurion::engine
+          centurion::protocol
           centurion::options
           centurion::warnings
           spdlog::spdlog

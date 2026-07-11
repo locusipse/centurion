@@ -41,3 +41,39 @@ CPMAddPackage(
   OPTIONS
     "SIMDJSON_DEVELOPER_MODE OFF"
     "BUILD_SHARED_LIBS OFF")
+
+# Abseil — support library required by Protocol Buffers.
+# https://github.com/abseil/abseil-cpp
+CPMAddPackage(
+  NAME abseil
+  VERSION 20250512.1
+  URL https://github.com/abseil/abseil-cpp/releases/download/20250512.1/abseil-cpp-20250512.1.tar.gz
+  URL_HASH SHA256=9b7a064305e9fd94d124ffa6cc358592eb42b5da588fb4e07d09254aa40086db
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "ABSL_BUILD_TESTING OFF"
+    "ABSL_ENABLE_INSTALL OFF"
+    "ABSL_PROPAGATE_CXX_STD ON"
+    "ABSL_USE_SYSTEM_INCLUDES ON")
+
+# Protocol Buffers — versioned service contracts and C++ code generation.
+# https://github.com/protocolbuffers/protobuf
+CPMAddPackage(
+  NAME protobuf
+  VERSION 35.1
+  URL https://github.com/protocolbuffers/protobuf/releases/download/v35.1/protobuf-35.1.tar.gz
+  URL_HASH SHA256=f0b6838e7522a8da96126d487068c959bc624926368f3024ac8fd03abd0a1ac4
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "protobuf_BUILD_TESTS OFF"
+    "protobuf_BUILD_CONFORMANCE OFF"
+    "protobuf_BUILD_EXAMPLES OFF"
+    "protobuf_BUILD_SHARED_LIBS OFF"
+    "protobuf_BUILD_PROTOBUF_BINARIES ON"
+    "protobuf_BUILD_PROTOC_BINARIES ON"
+    "protobuf_BUILD_LIBUPB ON"
+    "protobuf_INSTALL OFF"
+    "protobuf_LOCAL_DEPENDENCIES_ONLY ON"
+    "protobuf_WITH_ZLIB OFF")

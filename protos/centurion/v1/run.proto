@@ -1,0 +1,146 @@
+syntax = "proto3";
+
+package centurion.v1;
+
+import "centurion/v1/common.proto";
+import "centurion/v1/workflow.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+
+option cc_enable_arenas = true;
+
+// RunStatus is the durable lifecycle state of a workflow run.
+enum RunStatus {
+  RUN_STATUS_UNSPECIFIED = 0;
+  RUN_STATUS_PENDING = 1;
+  RUN_STATUS_RUNNABLE = 2;
+  RUN_STATUS_RUNNING = 3;
+  RUN_STATUS_WAITING_ACTIVITY = 4;
+  RUN_STATUS_WAITING_RETRY = 5;
+  RUN_STATUS_WAITING_USER = 6;
+  RUN_STATUS_PAUSED = 7;
+  RUN_STATUS_SUSPENDED = 8;
+  RUN_STATUS_COMPLETED = 9;
+  RUN_STATUS_FAILED = 10;
+  RUN_STATUS_CANCELLED = 11;
+  RUN_STATUS_NONDETERMINISTIC = 12;
+}
+
+// Run is the current durable projection of one workflow execution.
+message Run {
+  string id = 1;
+  WorkflowDefinition workflow = 2;
+  string parent_run_id = 3;
+  string root_run_id = 4;
+  RunStatus status = 5;
+  google.protobuf.Struct input = 6;
+  google.protobuf.Struct result = 7;
+  ErrorDetail error = 8;
+  bool auto_resume = 9;
+  uint64 last_event_sequence = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp started_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+  google.protobuf.Timestamp completed_at = 14;
+}
+
+// RunStartedEvent records the frozen workflow and input selected for a run.
+message RunStartedEvent {
+  WorkflowDefinition workflow = 1;
+  google.protobuf.Struct input = 2;
+}
+
+// RunStatusChangedEvent records an allowed durable state transition.
+message RunStatusChangedEvent {
+  RunStatus previous_status = 1;
+  RunStatus current_status = 2;
+  ErrorDetail reason = 3;
+}
+
+// RunCompletedEvent records a workflow's terminal successful result.
+message RunCompletedEvent {
+  google.protobuf.Struct result = 1;
+}
+
+// RunFailedEvent records a workflow's terminal classified failure.
+message RunFailedEvent {
+  ErrorDetail error = 1;
+}
+
+// RunCancelledEvent records why a workflow was cancelled.
+message RunCancelledEvent {
+  string reason = 1;
+}
+
+// RunEvent is an ordered event committed to one workflow run's history.
+message RunEvent {
+  string id = 1;
+  string run_id = 2;
+  uint64 sequence = 3;
+  string correlation_id = 4;
+  google.protobuf.Timestamp created_at = 5;
+
+  oneof payload {
+    RunStartedEvent started = 10;
+    RunStatusChangedEvent status_changed = 11;
+    RunCompletedEvent completed = 12;
+    RunFailedEvent failed = 13;
+    RunCancelledEvent cancelled = 14;
+  }
+}
+
+// StartRunRequest starts one run and is idempotent per request_id and principal.
+message StartRunRequest {
+  string request_id = 1;
+  string workflow_definition_id = 2;
+  google.protobuf.Struct input = 3;
+  optional bool auto_resume = 4;
+}
+
+// StartRunResponse contains the newly created or previously idempotent run.
+message StartRunResponse {
+  Run run = 1;
+}
+
+// GetRunRequest selects a run by its UUIDv7 identifier.
+message GetRunRequest {
+  string run_id = 1;
+}
+
+// GetRunResponse contains the selected run.
+message GetRunResponse {
+  Run run = 1;
+}
+
+// ListRunsRequest selects an ordered, filtered page of workflow runs.
+message ListRunsRequest {
+  PageRequest page = 1;
+  repeated RunStatus statuses = 2;
+  string root_run_id = 3;
+}
+
+// ListRunsResponse contains one ordered page of workflow runs.
+message ListRunsResponse {
+  repeated Run runs = 1;
+  PageInfo page = 2;
+}
+
+// WatchRunRequest replays events after a durable cursor and optionally follows.
+message WatchRunRequest {
+  string run_id = 1;
+  uint64 after_sequence = 2;
+  bool replay_only = 3;
+}
+
+// WatchRunResponse contains one committed event in sequence order.
+message WatchRunResponse {
+  RunEvent event = 1;
+}
+
+// RunService controls and observes durable workflow runs.
+service RunService {
+  rpc StartRun(StartRunRequest) returns (StartRunResponse);
+  rpc GetRun(GetRunRequest) returns (GetRunResponse);
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+  rpc WatchRun(WatchRunRequest) returns (stream WatchRunResponse);
+}

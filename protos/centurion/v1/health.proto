@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package centurion.v1;
+
+option cc_enable_arenas = true;
+
+// HealthStatus is the serving state of the requested service.
+enum HealthStatus {
+  HEALTH_STATUS_UNSPECIFIED = 0;
+  HEALTH_STATUS_SERVING = 1;
+  HEALTH_STATUS_NOT_SERVING = 2;
+  HEALTH_STATUS_DEGRADED = 3;
+}
+
+// CheckRequest selects a service; empty means the whole daemon.
+message CheckRequest {
+  string service = 1;
+}
+
+// CheckResponse reports daemon or service readiness.
+message CheckResponse {
+  HealthStatus status = 1;
+  string version = 2;
+  string message = 3;
+}
+
+// HealthService reports daemon and subsystem readiness.
+service HealthService {
+  rpc Check(CheckRequest) returns (CheckResponse);
+}

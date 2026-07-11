@@ -14,10 +14,20 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
 endif()
 
 # Enable experimental `import std;` support. This MUST be set before project()
-# enables the CXX language. The value is a per-release gate UUID — this one is
-# for CMake 4.3.x; bump it if a future CMake changes the gate (grep the cmake
-# binary for CxxImportStd). See the modules section below for details.
-set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+# enables the CXX language. The value is a per-release gate UUID (discoverable
+# by grepping the cmake binary for CxxImportStd), so select it for every CMake
+# minor release the project supports.
+if(CMAKE_VERSION VERSION_LESS 4.4)
+  set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD
+      "451f2fe2-a8a2-47c3-bc32-94786d8fc91b") # CMake 4.3.x
+elseif(CMAKE_VERSION VERSION_LESS 4.5)
+  set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD
+      "f35a9ac6-8463-4d38-8eec-5d6008153e7d") # CMake 4.4.x
+else()
+  message(
+    FATAL_ERROR
+      "Unsupported CMake ${CMAKE_VERSION}: update the CxxImportStd experimental UUID")
+endif()
 
 # ------------------------------------------------------------------------------
 # Project
@@ -192,8 +202,10 @@ endif()
 include("${_cpm_file}")
 
 # Third-party libraries are declared in cmake/dependencies.cmake. Current set:
-#   * spdlog   1.17.0 — logging        (https://github.com/gabime/spdlog)
-#   * simdjson 4.6.4  — JSON parsing   (https://github.com/simdjson/simdjson)
+#   * spdlog   1.17.0     — logging       (https://github.com/gabime/spdlog)
+#   * simdjson 4.6.4      — JSON parsing  (https://github.com/simdjson/simdjson)
+#   * Abseil   20250512.1 — Protobuf support (https://github.com/abseil/abseil-cpp)
+#   * Protobuf 35.1       — service contracts (https://github.com/protocolbuffers/protobuf)
 include(cmake/dependencies.cmake)
 
 # ------------------------------------------------------------------------------
@@ -201,6 +213,7 @@ include(cmake/dependencies.cmake)
 # ------------------------------------------------------------------------------
 # Core engine library — consumed by the daemon and CLI below, so it's always
 # built (not gated behind an option).
+add_subdirectory(src/protocol)
 add_subdirectory(src/engine)
 
 if(CENTURION_BUILD_DAEMON)

@@ -30,3 +30,16 @@ explicitly changes the generation policy.
 
 The first implementation slice should add only the common run, workflow, event,
 and health contracts required by the durable-kernel walking skeleton.
+
+## Validation
+
+Format, lint, and compile the complete module descriptor with Buf:
+
+```sh
+buf format -w
+buf lint
+buf build
+```
+
+CI should also run `buf breaking` against the repository's main branch once the
+initial contract is committed.
