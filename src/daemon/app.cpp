@@ -69,36 +69,40 @@ auto fake_echo(activity::activity_context context) -> async::task<activity::exec
 
 auto fake_workflow(workflow::evaluation_context context) -> async::task<workflow::evaluation_result> {
   co_await async::reschedule();
+  std::vector<workflow::activity_command> replayed_commands;
   if (context.definition_.source_ == "fake.echo(input)") {
+    auto command = workflow::activity_command{
+        .command_key_                = "fake.echo",
+        .activity_type_              = "fake.echo",
+        .effect_                     = store::activity_effect::pure,
+        .idempotency_key_            = std::nullopt,
+        .reconciliation_policy_json_ = "{}",
+        .late_result_policy_json_    = "{}",
+        .input_json_                 = context.run_.input_json_,
+        .input_sha256_               = std::string(64, 'f'),
+        .retry_policy_json_          = R"json({"max_attempts":1})json",
+        .timeout_at_                 = std::nullopt,
+    };
     const auto completed = std::ranges::find_if(context.history_, [](const store::workflow_event& event) {
       return event.event_type_ == "activity.completed" && event.command_key_ == "fake.echo";
     });
     if (completed == context.history_.end()) {
       co_return workflow::evaluation_result{
-          .status_      = workflow::evaluation_status::schedule_activity,
-          .result_json_ = std::nullopt,
-          .error_json_  = std::nullopt,
-          .activity_ =
-              workflow::activity_command{
-                  .command_key_                = "fake.echo",
-                  .activity_type_              = "fake.echo",
-                  .effect_                     = store::activity_effect::pure,
-                  .idempotency_key_            = std::nullopt,
-                  .reconciliation_policy_json_ = "{}",
-                  .late_result_policy_json_    = "{}",
-                  .input_json_                 = context.run_.input_json_,
-                  .input_sha256_               = std::string(64, 'f'),
-                  .retry_policy_json_          = R"json({"max_attempts":1})json",
-                  .timeout_at_                 = std::nullopt,
-              },
+          .status_            = workflow::evaluation_status::schedule_activity,
+          .result_json_       = std::nullopt,
+          .error_json_        = std::nullopt,
+          .replayed_commands_ = {},
+          .activity_          = std::move(command),
       };
     }
+    replayed_commands.push_back(std::move(command));
   }
   co_return workflow::evaluation_result{
-      .status_      = workflow::evaluation_status::completed,
-      .result_json_ = context.run_.input_json_,
-      .error_json_  = std::nullopt,
-      .activity_    = std::nullopt,
+      .status_            = workflow::evaluation_status::completed,
+      .result_json_       = context.run_.input_json_,
+      .error_json_        = std::nullopt,
+      .replayed_commands_ = std::move(replayed_commands),
+      .activity_          = std::nullopt,
   };
 }
 

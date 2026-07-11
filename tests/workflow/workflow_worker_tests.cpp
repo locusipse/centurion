@@ -119,10 +119,11 @@ auto successful_evaluator(std::shared_ptr<std::atomic_size_t> calls) -> centurio
     }
     co_await centurion::async::reschedule();
     co_return centurion::workflow::evaluation_result{
-        .status_      = centurion::workflow::evaluation_status::completed,
-        .result_json_ = context.run_.input_json_,
-        .error_json_  = std::nullopt,
-        .activity_    = std::nullopt,
+        .status_            = centurion::workflow::evaluation_status::completed,
+        .result_json_       = context.run_.input_json_,
+        .error_json_        = std::nullopt,
+        .replayed_commands_ = {},
+        .activity_          = std::nullopt,
     };
   };
 }
@@ -130,9 +131,10 @@ auto successful_evaluator(std::shared_ptr<std::atomic_size_t> calls) -> centurio
 auto scheduling_evaluator() -> centurion::workflow::evaluator {
   return [](centurion::workflow::evaluation_context context) -> centurion::async::task<centurion::workflow::evaluation_result> {
     co_return centurion::workflow::evaluation_result{
-        .status_      = centurion::workflow::evaluation_status::schedule_activity,
-        .result_json_ = std::nullopt,
-        .error_json_  = std::nullopt,
+        .status_            = centurion::workflow::evaluation_status::schedule_activity,
+        .result_json_       = std::nullopt,
+        .error_json_        = std::nullopt,
+        .replayed_commands_ = {},
         .activity_ =
             centurion::workflow::activity_command{
                 .command_key_                = "echo-once",
@@ -301,6 +303,127 @@ TEST_CASE("workflow evaluation atomically schedules one durable activity command
   CHECK(unchanged->size() == 4U);
 }
 
+TEST_CASE("workflow command mismatch becomes nondeterministic without a new effect", "[workflow][replay][mismatch]") {
+  workflow_workspace                    workspace;
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository repository(database);
+  centurion::store::activity_repository activities(database);
+  const auto                            run_id  = seed_runnable(repository);
+  auto                                  running = repository.transition_run(centurion::store::run_transition{
+      .run_id_             = run_id,
+      .expected_status_    = centurion::store::run_status::runnable,
+      .expected_sequence_  = 2,
+      .target_status_      = centurion::store::run_status::running,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = "019d0000-0000-7000-8000-000000000030",
+      .event_type_         = "workflow.running",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = run_id,
+      .payload_json_       = "{}",
+      .created_at_         = workflow_time(3),
+  });
+  REQUIRE(running.has_value());
+  const auto activity_id = std::string("019d0000-0000-7000-8000-000000000031");
+  REQUIRE(activities
+              .schedule(centurion::store::schedule_activity_request{
+                  .id_                         = activity_id,
+                  .run_id_                     = run_id,
+                  .command_key_                = "echo-once",
+                  .activity_type_              = "fake.echo",
+                  .effect_                     = centurion::store::activity_effect::pure,
+                  .idempotency_key_            = std::nullopt,
+                  .reconciliation_policy_json_ = "{}",
+                  .late_result_policy_json_    = "{}",
+                  .input_json_                 = R"json({"value":42})json",
+                  .input_sha256_               = std::string(64, 'a'),
+                  .retry_policy_json_          = R"json({"max_attempts":1})json",
+                  .timeout_at_                 = std::nullopt,
+                  .expected_run_status_        = centurion::store::run_status::running,
+                  .expected_run_sequence_      = running->last_event_sequence_,
+                  .event_id_                   = "019d0000-0000-7000-8000-000000000032",
+                  .correlation_id_             = run_id,
+                  .event_payload_json_         = "{}",
+                  .created_at_                 = workflow_time(4),
+              })
+              .has_value());
+  auto claim = activities.claim_next(centurion::store::claim_activity_request{
+      .worker_id_        = "workflow-replay-test",
+      .attempt_id_       = "019d0000-0000-7000-8000-000000000033",
+      .now_              = workflow_time(5),
+      .lease_expires_at_ = workflow_time(100),
+  });
+  REQUIRE(claim.has_value());
+  REQUIRE(claim->has_value());
+  REQUIRE(activities
+              .complete(centurion::store::complete_activity_request{
+                  .activity_id_        = activity_id,
+                  .attempt_id_         = (**claim).attempt_.id_,
+                  .worker_id_          = (**claim).attempt_.worker_id_,
+                  .lease_generation_   = (**claim).activity_.lease_generation_,
+                  .result_json_        = R"json({"value":42})json",
+                  .event_id_           = "019d0000-0000-7000-8000-000000000034",
+                  .correlation_id_     = run_id,
+                  .event_payload_json_ = "{}",
+                  .completed_at_       = workflow_time(6),
+              })
+              .has_value());
+
+  centurion::workflow::evaluator_registry registry;
+  REQUIRE(registry
+              .register_evaluator(centurion::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [](centurion::workflow::evaluation_context context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    co_return centurion::workflow::evaluation_result{
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = context.run_.input_json_,
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {centurion::workflow::activity_command{
+                            .command_key_                = "echo-once",
+                            .activity_type_              = "fake.echo",
+                            .effect_                     = centurion::store::activity_effect::pure,
+                            .idempotency_key_            = std::nullopt,
+                            .reconciliation_policy_json_ = "{}",
+                            .late_result_policy_json_    = "{}",
+                            .input_json_                 = context.run_.input_json_,
+                            .input_sha256_               = std::string(64, 'b'),
+                            .retry_policy_json_          = R"json({"max_attempts":1})json",
+                            .timeout_at_                 = std::nullopt,
+                        }},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+  centurion::async::manual_executor executor;
+  centurion::async::task_scope      scope(executor);
+  auto                              dispatched = worker->dispatch_one(scope);
+  REQUIRE(dispatched.has_value());
+  REQUIRE(*dispatched);
+  CHECK(scope.join().failures_.empty());
+
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::nondeterministic);
+  CHECK((**run).last_event_sequence_ == 7U);
+  CHECK((**run).replay_count_ == 2U);
+  auto history = repository.events(run_id);
+  REQUIRE(history.has_value());
+  CHECK(std::ranges::count(*history, "activity.scheduled", &centurion::store::workflow_event::event_type_) == 1);
+  CHECK(history->back().event_type_ == "workflow.nondeterministic");
+  auto attempts = activities.attempts(activity_id);
+  REQUIRE(attempts.has_value());
+  CHECK(attempts->size() == 1U);
+}
+
 TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverable", "[workflow][supervisor][shutdown]") {
   workflow_workspace                      workspace;
   auto                                    database = open_database(workspace.database_path());
@@ -315,10 +438,11 @@ TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverab
                       -> centurion::async::task<centurion::workflow::evaluation_result> {
                     co_await centurion::async::sleep_for(std::chrono::hours(1));
                     co_return centurion::workflow::evaluation_result{
-                        .status_      = centurion::workflow::evaluation_status::completed,
-                        .result_json_ = context.run_.input_json_,
-                        .error_json_  = std::nullopt,
-                        .activity_    = std::nullopt,
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = context.run_.input_json_,
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
                     };
                   },
               })

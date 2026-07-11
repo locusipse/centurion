@@ -168,5 +168,7 @@ run discovery, durable resume counts, automatic interruption recovery, and
 preservation of manual and user-waiting policy.
 Workflow-worker cases cover evaluator compatibility, durable claim/completion,
 atomic command scheduling, duplicate suppression, and recoverable structured
-shutdown. The daemon suite includes uninterrupted and post-command-restart
+shutdown. Replay cases compare the evaluator's ordered command trace against
+the immutable activity contract and reject mismatches without creating a new
+effect. The daemon suite includes uninterrupted and post-command-restart
 multi-step workflow paths.

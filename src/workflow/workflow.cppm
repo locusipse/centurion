@@ -64,10 +64,11 @@ export struct activity_command {
 
 /** @brief Evaluator result consumed by the durable workflow worker. */
 export struct evaluation_result {
-  evaluation_status               status_;      /**< Terminal or command disposition. */
-  std::optional<std::string>      result_json_; /**< Canonical completion result JSON. */
-  std::optional<std::string>      error_json_;  /**< Canonical structured failure JSON. */
-  std::optional<activity_command> activity_;    /**< New activity command when requested. */
+  evaluation_status               status_;            /**< Terminal or command disposition. */
+  std::optional<std::string>      result_json_;       /**< Canonical completion result JSON. */
+  std::optional<std::string>      error_json_;        /**< Canonical structured failure JSON. */
+  std::vector<activity_command>   replayed_commands_; /**< Commands consumed from durable history in order. */
+  std::optional<activity_command> activity_;          /**< New activity command when requested. */
 };
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */

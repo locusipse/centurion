@@ -256,6 +256,16 @@ behavior. The Lua evaluator will register its compatible version through the
 same boundary and produce equivalent command decisions from sandboxed host
 calls.
 
+Every evaluator result also carries the ordered activity commands consumed from
+history during that evaluation. Before accepting a new command or terminal
+decision, the worker compares this trace with every recorded
+`activity.scheduled` event and its immutable activity row. Matching covers the
+command key, activity type, effect class, idempotency key, canonical input and
+hash, retry/reconciliation/late-result policies, and timeout. A missing, extra,
+reordered, or changed command atomically transitions the claimed run to
+`nondeterministic`, appends `workflow.nondeterministic`, and schedules no new
+effect.
+
 Only one supervisor instance owns a run at a time. The first implementation may
 use one daemon process and an in-process ownership map; database leases preserve
 the future option of multiple workers without claiming distributed scheduling.

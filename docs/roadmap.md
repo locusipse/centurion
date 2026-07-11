@@ -42,10 +42,12 @@ decision boundary now supports durable activity commands, and the first
 multi-step fake workflow schedules `fake.echo`, stops, resumes through a fresh
 history replay, and completes both uninterrupted and after a daemon restart
 immediately following command commit. Broader query models, authenticated RPC
-request ledger, live event notification, platform I/O adapters, mismatch
-detection, and the remaining fake-workflow recovery matrix remain before the
-later exit gates. Live-scope shutdown deliberately leaves in-flight claims for
-lease recovery rather than recording a false terminal failure.
+request ledger, live event notification, platform I/O adapters, and the
+remaining fake-workflow recovery matrix remain before the later exit gates.
+Ordered replay traces are now checked against immutable activity contracts, and
+any mismatch terminates the run as nondeterministic without a new effect.
+Live-scope shutdown deliberately leaves in-flight claims for lease recovery
+rather than recording a false terminal failure.
 
 ## Delivery principles
 

@@ -914,6 +914,13 @@ emit a second command. Completion appends the result event and makes the run
 command boundary. Scheduling a command and committing a terminal evaluator
 decision each increment `replay_count`; interrupted coroutine frames do not.
 
+The replay trace is compared against both ordered `activity.scheduled` events
+and the referenced immutable activity projections. Event order establishes the
+command sequence; the activity row supplies the complete frozen effect
+contract. Any cardinality, ordering, identity, input, policy, effect-class, or
+timeout mismatch commits `workflow.nondeterministic` and a terminal
+`nondeterministic` run state without inserting another activity.
+
 Expired activity leases:
 
 ```sql

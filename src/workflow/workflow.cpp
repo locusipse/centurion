@@ -13,10 +13,11 @@ auto store_failure(std::string_view context, const store::error& failure) -> std
 
 auto internal_failure() -> evaluation_result {
   return evaluation_result{
-      .status_      = evaluation_status::failed,
-      .result_json_ = std::nullopt,
-      .error_json_  = R"json({"code":"internal","message":"workflow evaluator failed","retryable":false})json",
-      .activity_    = std::nullopt,
+      .status_            = evaluation_status::failed,
+      .result_json_       = std::nullopt,
+      .error_json_        = R"json({"code":"internal","message":"workflow evaluator failed","retryable":false})json",
+      .replayed_commands_ = {},
+      .activity_          = std::nullopt,
   };
 }
 
@@ -39,6 +40,47 @@ auto validate_result(evaluation_result result) -> evaluation_result {
     return result;
   }
   return internal_failure();
+}
+
+auto command_matches(const activity_command& command, const store::activity& recorded) -> bool {
+  return command.command_key_ == recorded.command_key_ && command.activity_type_ == recorded.activity_type_ &&
+         command.effect_ == recorded.effect_ && command.idempotency_key_ == recorded.idempotency_key_ &&
+         command.reconciliation_policy_json_ == recorded.reconciliation_policy_json_ &&
+         command.late_result_policy_json_ == recorded.late_result_policy_json_ && command.input_json_ == recorded.input_json_ &&
+         command.input_sha256_ == recorded.input_sha256_ && command.retry_policy_json_ == recorded.retry_policy_json_ &&
+         command.timeout_at_ == recorded.timeout_at_;
+}
+
+auto replay_matches(const evaluation_result& result, std::span<const store::workflow_event> history,
+                    store::activity_repository& activities) -> std::expected<bool, store::error> {
+  std::vector<const store::workflow_event*> recorded_commands;
+  for (const auto& event : history) {
+    if (event.event_type_ == "activity.scheduled") {
+      recorded_commands.push_back(std::addressof(event));
+    }
+  }
+  if (recorded_commands.size() != result.replayed_commands_.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < recorded_commands.size(); ++index) {
+    const auto* event = recorded_commands[index];
+    if (!event->activity_id_) {
+      return std::unexpected(
+          store::error(store::error_code::invalid_data, "activity.scheduled history event has no durable activity identity"));
+    }
+    auto recorded = activities.find(*event->activity_id_);
+    if (!recorded) {
+      return std::unexpected(std::move(recorded.error()));
+    }
+    if (!*recorded) {
+      return std::unexpected(
+          store::error(store::error_code::not_found, "activity.scheduled history references a missing activity"));
+    }
+    if (!command_matches(result.replayed_commands_[index], **recorded)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 class execution_completion {
@@ -198,6 +240,34 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     result = internal_failure();
   }
   if (cancellation.stop_requested()) {
+    co_return;
+  }
+
+  auto replay = replay_matches(result, state->history_, *_activities);
+  if (!replay) {
+    throw store_failure("validate workflow command replay", replay.error());
+  }
+  if (!*replay) {
+    auto nondeterministic = _repository->transition_run(store::run_transition{
+        .run_id_            = state->run_.id_,
+        .expected_status_   = store::run_status::running,
+        .expected_sequence_ = state->run_.last_event_sequence_,
+        .target_status_     = store::run_status::nondeterministic,
+        .result_json_       = std::nullopt,
+        .error_json_  = R"json({"code":"nondeterministic","message":"workflow command history mismatch","retryable":false})json",
+        .event_id_    = _identifiers(),
+        .event_type_  = "workflow.nondeterministic",
+        .command_key_ = std::nullopt,
+        .activity_id_ = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = state->run_.root_run_id_,
+        .payload_json_       = R"json({"reason":"command_history_mismatch","schema_version":1})json",
+        .record_replay_      = true,
+        .created_at_         = _clock(),
+    });
+    if (!nondeterministic) {
+      throw store_failure("commit workflow nondeterminism", nondeterministic.error());
+    }
     co_return;
   }
 
