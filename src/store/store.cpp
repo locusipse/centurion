@@ -1273,7 +1273,8 @@ auto migrator::source() const noexcept -> const std::filesystem::path& {
   return _impl == nullptr ? empty_path : _impl->source;
 }
 
-workflow_repository::workflow_repository(database& target) noexcept : _database(std::addressof(target)) {
+workflow_repository::workflow_repository(database& target, event_hook hook) noexcept
+    : _database(std::addressof(target)), _hook(std::move(hook)) {
 }
 
 auto workflow_repository::insert_definition(const workflow_definition& definition) -> std::expected<void, error> {
@@ -1516,6 +1517,14 @@ INSERT INTO workflow_runs (
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
   }
+  {
+    // Load a snapshot of the hook under the mutex so that clear_event_hook()
+    // on another thread cannot race with this read.  The invocation happens
+    // outside the mutex to keep it non-blocking for the caller.
+    event_hook snap;
+    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
+    if (snap) { snap(request.id_, 1U); }
+  }
 
   auto created = run(request.id_);
   if (!created) {
@@ -1650,6 +1659,11 @@ WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
   if (auto committed = execute_sql(connection, "COMMIT", "commit workflow run transition"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
+    if (snap) { snap(request.run_id_, request.expected_sequence_ + 1U); }
   }
 
   auto updated = run(request.run_id_);
@@ -1815,7 +1829,8 @@ ORDER BY sequence
   return records;
 }
 
-activity_repository::activity_repository(database& target) noexcept : _database(std::addressof(target)) {
+activity_repository::activity_repository(database& target, event_hook hook) noexcept
+    : _database(std::addressof(target)), _hook(std::move(hook)) {
 }
 
 auto activity_repository::find(std::string_view id) const -> std::expected<std::optional<activity>, error> {
@@ -2096,6 +2111,11 @@ WHERE id = ?2 AND status = 'running' AND last_event_sequence = ?3
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity scheduling"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
+    if (snap) { snap(request.run_id_, request.expected_run_sequence_ + 1U); }
   }
   auto scheduled = find(request.id_);
   if (!scheduled) {
@@ -2589,9 +2609,16 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
+  const auto completion_run_id  = std::string((**current).run_id_);
+  const auto completion_seq     = (**run).last_event_sequence_ + 1U;
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity completion"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
+    if (snap) { snap(completion_run_id, completion_seq); }
   }
   auto completed = find(request.activity_id_);
   if (!completed) {
@@ -2869,9 +2896,16 @@ WHERE id = ?3 AND status = 'waiting_activity' AND last_event_sequence = ?4
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
+  const auto failure_run_id = std::string((**current).run_id_);
+  const auto failure_seq    = (**run).last_event_sequence_ + 1U;
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity failure"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
+    if (snap) { snap(failure_run_id, failure_seq); }
   }
   auto failed = find(request.activity_id_);
   if (!failed) {
@@ -3049,9 +3083,16 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
+  const auto cancel_run_id = std::string((**current).run_id_);
+  const auto cancel_seq    = (**run).last_event_sequence_ + 1U;
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity cancellation"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
+  }
+  {
+    event_hook snap;
+    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
+    if (snap) { snap(cancel_run_id, cancel_seq); }
   }
   auto cancelled = find(request.activity_id_);
   if (!cancelled) {
@@ -3301,6 +3342,16 @@ WHERE id = ?2 AND status = 'running' AND lease_generation = ?3
     return std::unexpected(std::move(committed.error()));
   }
   return recovery;
+}
+
+auto workflow_repository::clear_event_hook() noexcept -> void {
+  std::scoped_lock lock(_hook_mutex);
+  _hook = {};
+}
+
+auto activity_repository::clear_event_hook() noexcept -> void {
+  std::scoped_lock lock(_hook_mutex);
+  _hook = {};
 }
 
 } // namespace centurion::store

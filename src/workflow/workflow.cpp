@@ -1,6 +1,11 @@
+module;
+
+#include <spdlog/spdlog.h>
+
 module centurion.workflow;
 
 import centurion.async;
+import centurion.notify;
 import centurion.store;
 import std;
 
@@ -223,6 +228,56 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
   return false;
 }
 
+auto workflow_worker::admit_one(const store::workflow_run& snapshot) -> std::expected<bool, error> {
+  auto result = _repository->transition_run(store::run_transition{
+      .run_id_             = snapshot.id_,
+      .expected_status_    = store::run_status::pending,
+      .expected_sequence_  = snapshot.last_event_sequence_,
+      .target_status_      = store::run_status::runnable,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = _identifiers(),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = snapshot.root_run_id_,
+      .payload_json_       = R"json({"reason":"continuous_admission","schema_version":1})json",
+      .created_at_         = _clock(),
+  });
+  if (!result) {
+    if (result.error().code() == store::error_code::conflict) {
+      // Racing admitter committed the transition first; conflict is not an
+      // error — return false so the caller can silently skip this run.
+      return false;
+    }
+    return std::unexpected(error(error_code::store, std::string(result.error().message())));
+  }
+  spdlog::info("supervisor admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
+  return true;
+}
+
+auto workflow_worker::admit_pending() -> std::expected<std::size_t, error> {
+  auto runs = _repository->non_terminal_runs();
+  if (!runs) {
+    return std::unexpected(error(error_code::store, std::string(runs.error().message())));
+  }
+  std::size_t admitted = 0;
+  for (auto& run : *runs) {
+    if (run.status_ != store::run_status::pending) {
+      continue;
+    }
+    auto result = admit_one(run);
+    if (!result) {
+      return std::unexpected(std::move(result.error()));
+    }
+    if (*result) {
+      ++admitted;
+    }
+  }
+  return admitted;
+}
+
 auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::task<void> {
   execution_completion completion(state->active_);
   const auto           cancellation = co_await async::current_stop_token();
@@ -360,19 +415,43 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
       auto child_error = stop_children();
       co_return std::unexpected(std::move(*child_error));
     }
-    while (_worker->active() < _configuration.max_concurrency_) {
-      auto dispatched = _worker->dispatch_one(*_work_scope);
-      if (!dispatched) {
+    // Subscribe to the notifier BEFORE the admit/dispatch store scan so that
+    // any commit that races the scan fires the wake callback and ensures the
+    // hint is not missed between the end of the scan and the start of the
+    // sleep.  Notifier callbacks wake this sleep by calling request_stop() on
+    // wake_source; the sleep's built-in stop callback then resumes the
+    // coroutine through the executor.  During daemon teardown this is safe
+    // because the notifier is quiesced first (making publishes no-ops so no
+    // new callback fires), and only then does daemon_scope.request_stop()
+    // cancel the sleep through the scope's own cancellation token; the
+    // executor is destroyed only after the scope joins.
+    {
+      auto              wake_source = std::make_shared<std::stop_source>();
+      std::stop_callback linked_cancel(cancellation, [ws = wake_source] { ws->request_stop(); });
+      notify::registration wake_reg;
+      if (_configuration.notifier_) {
+        wake_reg = _configuration.notifier_->subscribe([ws = wake_source](auto /*run_id*/, auto /*seq*/) {
+          ws->request_stop();
+        });
+      }
+      // Admit and dispatch while the subscription is live so no hint is missed.
+      auto admitted = _worker->admit_pending();
+      if (!admitted) {
         stop_children();
-        co_return std::unexpected(std::move(dispatched.error()));
+        co_return std::unexpected(std::move(admitted.error()));
       }
-      if (!*dispatched) {
-        break;
+      while (_worker->active() < _configuration.max_concurrency_) {
+        auto dispatched = _worker->dispatch_one(*_work_scope);
+        if (!dispatched) {
+          stop_children();
+          co_return std::unexpected(std::move(dispatched.error()));
+        }
+        if (!*dispatched) {
+          break;
+        }
       }
-    }
-    const auto waited = co_await async::sleep_for(_configuration.poll_interval_);
-    if (waited == async::wait_status::cancelled) {
-      break;
+      co_await async::sleep_for(_configuration.poll_interval_, wake_source->get_token());
+      // wake_reg and linked_cancel destruct here, unregistering both callbacks.
     }
   }
   if (auto child_error = stop_children()) {

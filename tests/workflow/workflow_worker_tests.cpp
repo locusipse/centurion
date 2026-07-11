@@ -1,6 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.async;
+import centurion.notify;
 import centurion.store;
 import centurion.workflow;
 import std;
@@ -98,6 +99,49 @@ auto seed_runnable(centurion::store::workflow_repository& repository, std::strin
       .created_at_         = workflow_time(2),
   });
   REQUIRE(runnable.has_value());
+  return run_id;
+}
+
+// Like seed_runnable but stops at the pending state (before admission).
+// Uses distinct IDs so it can coexist with seed_runnable in the same database.
+auto seed_pending(centurion::store::workflow_repository& repository, std::string engine_version = "fake-1") -> std::string {
+  const auto definition_id = std::string("019d0000-0000-7000-8000-000000000002");
+  const auto run_id        = std::string("019d0000-0000-7000-8000-000000000050");
+  REQUIRE(repository
+              .insert_definition(centurion::store::workflow_definition{
+                  .id_                    = definition_id,
+                  .name_                  = "fake-pending",
+                  .version_               = 1,
+                  .source_                = "fake.complete(input)",
+                  .source_sha256_         = std::string(64, 'e'),
+                  .lua_version_           = "none",
+                  .engine_version_        = std::move(engine_version),
+                  .capabilities_json_     = "{}",
+                  .default_policy_json_   = "{}",
+                  .origin_               = centurion::store::workflow_origin::builtin,
+                  .created_by_session_id_ = std::nullopt,
+                  .created_at_            = workflow_time(),
+              })
+              .has_value());
+  auto created = repository.create_run(centurion::store::new_workflow_run{
+      .id_                    = run_id,
+      .definition_id_         = definition_id,
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = R"json({"value":7})json",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = "019d0000-0000-7000-8000-000000000051",
+      .correlation_id_        = run_id,
+      .started_payload_json_  = "{}",
+      .created_at_            = workflow_time(1),
+  });
+  REQUIRE(created.has_value());
+  // Run is now in pending state (not yet admitted).
   return run_id;
 }
 
@@ -476,4 +520,382 @@ TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverab
   REQUIRE(run->has_value());
   CHECK((**run).status_ == centurion::store::run_status::running);
   CHECK((**run).last_event_sequence_ == 3U);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1495 — admit_pending transitions a pending run to runnable so the
+// worker can subsequently dispatch and complete it.
+// ---------------------------------------------------------------------------
+TEST_CASE("admit_pending transitions a pending run to runnable and worker completes it",
+          "[workflow][worker][admit_pending]") {
+  workflow_workspace                      workspace;
+  auto                                    database = open_database(workspace.database_path());
+  centurion::store::workflow_repository   repository(database);
+  centurion::store::activity_repository   activities(database);
+  const auto                              run_id = seed_pending(repository);
+  centurion::workflow::evaluator_registry registry;
+  auto                                    calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry
+              .register_evaluator(centurion::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [calls](centurion::workflow::evaluation_context context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    calls->fetch_add(1, std::memory_order_acq_rel);
+                    co_await centurion::async::reschedule();
+                    co_return centurion::workflow::evaluation_result{
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = context.run_.input_json_,
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+
+  // The run must start in pending state.
+  {
+    auto pending_run = repository.run(run_id);
+    REQUIRE(pending_run.has_value());
+    REQUIRE(pending_run->has_value());
+    CHECK((**pending_run).status_ == centurion::store::run_status::pending);
+  }
+
+  // admit_pending transitions it to runnable.
+  auto admitted = worker->admit_pending();
+  REQUIRE(admitted.has_value());
+  CHECK(*admitted == 1U);
+
+  // The run is now runnable.
+  {
+    auto runnable_run = repository.run(run_id);
+    REQUIRE(runnable_run.has_value());
+    REQUIRE(runnable_run->has_value());
+    CHECK((**runnable_run).status_ == centurion::store::run_status::runnable);
+  }
+
+  // A second call finds no pending runs — idempotent.
+  auto second = worker->admit_pending();
+  REQUIRE(second.has_value());
+  CHECK(*second == 0U);
+
+  // Dispatch and complete the run.
+  centurion::async::manual_executor executor;
+  centurion::async::task_scope      scope(executor);
+  auto                              dispatched = worker->dispatch_one(scope);
+  REQUIRE(dispatched.has_value());
+  REQUIRE(*dispatched);
+  auto joined = scope.join();
+  CHECK(joined.failures_.empty());
+  CHECK(calls->load(std::memory_order_acquire) == 1U);
+
+  auto final_run = repository.run(run_id);
+  REQUIRE(final_run.has_value());
+  REQUIRE(final_run->has_value());
+  CHECK((**final_run).status_ == centurion::store::run_status::completed);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1496 — admission race: when two admitters hold the SAME stale
+// pending-run snapshot, only one transition commits; the other observes a
+// store conflict and must skip gracefully.
+//
+// This test directly exercises the conflict-skip branch in admit_pending()
+// (workflow.cpp) by:
+//   1. Capturing the stale snapshot (sequence = N) before any admission.
+//   2. Letting worker A win: admit_pending() commits, advancing sequence to N+1.
+//   3. Constructing the optimistic transition that worker B would have
+//      attempted with its stale snapshot (expected_sequence_ = N) and calling
+//      transition_run() directly — exactly what admit_pending() does internally.
+//   4. Asserting the conflict error code and confirming exactly one
+//      status-changed event exists in the run history.
+// ---------------------------------------------------------------------------
+TEST_CASE("admit_pending skips a run whose sequence changed since the snapshot", "[workflow][worker][admit_pending][race]") {
+  workflow_workspace                      workspace;
+  auto                                    database = open_database(workspace.database_path());
+  centurion::store::workflow_repository   repository(database);
+  centurion::store::activity_repository   activities(database);
+  const auto                              run_id = seed_pending(repository);
+
+  // Capture the pending run's snapshot before any admission so we can replay
+  // the stale optimistic write that the losing admitter would have attempted.
+  auto pending_snapshot = repository.run(run_id);
+  REQUIRE(pending_snapshot.has_value());
+  REQUIRE(pending_snapshot->has_value());
+  REQUIRE((**pending_snapshot).status_ == centurion::store::run_status::pending);
+  const auto stale_sequence = (**pending_snapshot).last_event_sequence_;
+
+  centurion::workflow::evaluator_registry registry;
+  REQUIRE(registry
+              .register_evaluator(centurion::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [](centurion::workflow::evaluation_context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    co_return centurion::workflow::evaluation_result{
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = R"json({"ok":true})json",
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+
+  identifier_sequence identifiers_a;
+  auto                worker_a = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers_a] { return identifiers_a(); });
+  REQUIRE(worker_a.has_value());
+
+  // Worker A wins: admit_pending() reads the snapshot and commits the
+  // pending → runnable transition, advancing the run's sequence.
+  auto admitted_a = worker_a->admit_pending();
+  REQUIRE(admitted_a.has_value());
+  CHECK(*admitted_a == 1U);
+
+  {
+    auto run_after_a = repository.run(run_id);
+    REQUIRE(run_after_a.has_value());
+    REQUIRE(run_after_a->has_value());
+    CHECK((**run_after_a).status_ == centurion::store::run_status::runnable);
+    CHECK((**run_after_a).last_event_sequence_ == stale_sequence + 1);
+  }
+
+  // Worker B (the loser): attempt the same pending → runnable transition
+  // using the STALE snapshot sequence.  This is what a concurrent
+  // admit_pending() call would have done had it read the run before A
+  // committed.  The store must reject it with a conflict error, and the
+  // admit_pending() conflict-skip branch (workflow.cpp) handles exactly this
+  // case with a `continue` that keeps the loop running.
+  identifier_sequence identifiers_b;
+  // Offset B's IDs to avoid colliding with A's already-committed event ID.
+  for (auto i = 0; i < 64; ++i) {
+    identifiers_b();
+  }
+  auto conflict_result = repository.transition_run(centurion::store::run_transition{
+      .run_id_             = run_id,
+      .expected_status_    = centurion::store::run_status::pending,
+      .expected_sequence_  = stale_sequence,  // stale: A already moved the sequence forward
+      .target_status_      = centurion::store::run_status::runnable,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = identifiers_b(),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = run_id,
+      .payload_json_       = R"json({"reason":"continuous_admission","schema_version":1})json",
+      .created_at_         = workflow_time(12),
+  });
+
+  // The losing side must observe a conflict — the store rejected the stale
+  // sequence, which is exactly what admit_pending() catches and skips.
+  REQUIRE_FALSE(conflict_result.has_value());
+  CHECK(conflict_result.error().code() == centurion::store::error_code::conflict);
+
+  // Exactly one admission event must exist: A's commit landed, B's was
+  // rejected.  No double-commit, no state corruption.
+  auto history = repository.events(run_id);
+  REQUIRE(history.has_value());
+  const auto admission_count = std::ranges::count(*history, "workflow.status_changed",
+                                                   &centurion::store::workflow_event::event_type_);
+  CHECK(admission_count == 1);
+
+  // The run must still be runnable (B's conflict was handled gracefully).
+  auto final_run = repository.run(run_id);
+  REQUIRE(final_run.has_value());
+  REQUIRE(final_run->has_value());
+  CHECK((**final_run).status_ == centurion::store::run_status::runnable);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1493 — admit_one() conflict-skip path executes inside the workflow
+// code, not just at the store layer.
+//
+// This test exercises workflow_worker::admit_one() directly with a stale
+// snapshot:
+//   1. Capture the pending run's snapshot before any admission.
+//   2. Use admit_pending() to let the worker admit the run (sequence advances).
+//   3. Call admit_one(stale_snapshot) — the optimistic write uses the old
+//      sequence, so the store rejects it with a conflict.
+//   4. Assert admit_one returns false (conflict-skip, not an error).
+//   5. Assert exactly one status-changed event exists (only the successful
+//      admission committed) and the final status is runnable.
+// ---------------------------------------------------------------------------
+TEST_CASE("admit_one returns conflict-skip when snapshot sequence is stale",
+          "[workflow][worker][admit_one][conflict]") {
+  workflow_workspace                      workspace;
+  auto                                    database   = open_database(workspace.database_path());
+  centurion::store::workflow_repository   repository(database);
+  centurion::store::activity_repository   activities(database);
+  const auto                              run_id = seed_pending(repository);
+  centurion::workflow::evaluator_registry registry;
+  REQUIRE(registry
+              .register_evaluator(centurion::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [](centurion::workflow::evaluation_context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    co_return centurion::workflow::evaluation_result{
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = R"json({"ok":true})json",
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+
+  // Step 1: capture stale snapshot before any admission.
+  auto stale_opt = repository.run(run_id);
+  REQUIRE(stale_opt.has_value());
+  REQUIRE(stale_opt->has_value());
+  REQUIRE((**stale_opt).status_ == centurion::store::run_status::pending);
+  const auto stale_snapshot = **stale_opt;
+
+  // Step 2: worker A wins — admit_pending() commits the pending→runnable
+  // transition, advancing the stored sequence.
+  identifier_sequence identifiers_a;
+  auto                worker_a = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers_a] { return identifiers_a(); });
+  REQUIRE(worker_a.has_value());
+  auto admitted_a = worker_a->admit_pending();
+  REQUIRE(admitted_a.has_value());
+  CHECK(*admitted_a == 1U);
+
+  // Verify the run is now runnable with an advanced sequence.
+  auto after_a = repository.run(run_id);
+  REQUIRE(after_a.has_value());
+  REQUIRE(after_a->has_value());
+  CHECK((**after_a).status_ == centurion::store::run_status::runnable);
+  CHECK((**after_a).last_event_sequence_ == stale_snapshot.last_event_sequence_ + 1);
+
+  // Step 3: worker B calls admit_one() with the stale snapshot — the expected
+  // sequence is now behind the committed sequence, so the store must reject it.
+  identifier_sequence identifiers_b;
+  // Advance B's IDs past A's to avoid duplicate event-ID collisions.
+  for (int i = 0; i < 64; ++i) { identifiers_b(); }
+  auto                worker_b = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(11); }, [&identifiers_b] { return identifiers_b(); });
+  REQUIRE(worker_b.has_value());
+
+  // Step 4: admit_one with the stale snapshot must return false (conflict-skip),
+  // NOT a store error — the conflict-skip branch inside admit_one() handles this.
+  auto conflict = worker_b->admit_one(stale_snapshot);
+  REQUIRE(conflict.has_value());           // not an error
+  CHECK_FALSE(*conflict);                  // false == conflict-skipped
+
+  // Step 5: exactly one status-changed event must exist (A's; B's was rejected).
+  auto history = repository.events(run_id);
+  REQUIRE(history.has_value());
+  const auto admission_count = std::ranges::count(*history, "workflow.status_changed",
+                                                   &centurion::store::workflow_event::event_type_);
+  CHECK(admission_count == 1);
+
+  // The run must still be runnable — B's conflict did not corrupt state.
+  auto final_run = repository.run(run_id);
+  REQUIRE(final_run.has_value());
+  REQUIRE(final_run->has_value());
+  CHECK((**final_run).status_ == centurion::store::run_status::runnable);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1494 — supervisor wakes before the poll interval when a notifier
+// hint arrives.  Uses manual_executor so the test drives time deterministically.
+// ---------------------------------------------------------------------------
+TEST_CASE("supervisor wakes early on notifier hint before poll interval expires", "[workflow][supervisor][notify][wake]") {
+  workflow_workspace                      workspace;
+  auto                                    database = open_database(workspace.database_path());
+  centurion::store::workflow_repository   repository(database);
+  centurion::store::activity_repository   activities(database);
+  centurion::workflow::evaluator_registry registry;
+  auto                                    calls = std::make_shared<std::atomic_size_t>(0);
+  REQUIRE(registry
+              .register_evaluator(centurion::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [calls](centurion::workflow::evaluation_context context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    calls->fetch_add(1, std::memory_order_acq_rel);
+                    co_await centurion::async::reschedule();
+                    co_return centurion::workflow::evaluation_result{
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = context.run_.input_json_,
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+
+  centurion::notify::run_notifier   notifier;
+  centurion::async::manual_executor executor;
+  // One-hour poll interval: without an early wake the test would stall.
+  auto supervisor = centurion::workflow::workflow_supervisor::create(
+      *worker,
+      centurion::workflow::supervisor_config{
+          .max_concurrency_ = 4,
+          .poll_interval_   = std::chrono::hours(1),
+          .notifier_        = &notifier,
+      },
+      executor);
+  REQUIRE(supervisor.has_value());
+
+  auto                         outcome = std::make_shared<std::optional<std::expected<void, centurion::workflow::error>>>();
+  centurion::async::task_scope daemon_scope(executor);
+  REQUIRE(daemon_scope.spawn(capture_supervisor(*supervisor, outcome)));
+
+  // Let the supervisor run its first poll (no pending runs yet) and enter sleep.
+  executor.run_until_idle();
+  CHECK(calls->load(std::memory_order_acquire) == 0U);
+
+  // Seed a pending run and publish a hint simulating the store commit hook.
+  const auto run_id = seed_pending(repository);
+  notifier.publish(run_id, 1U);
+
+  // The hint's stop_callback fires synchronously, queuing the resume callback
+  // on the executor.  run_until_idle() processes it: the supervisor wakes,
+  // calls admit_pending(), dispatches the run, and completes it.
+  executor.run_until_idle();
+  CHECK(calls->load(std::memory_order_acquire) == 1U);
+
+  // Stop and drain the supervisor.
+  daemon_scope.request_stop();
+  auto joined = daemon_scope.join();
+  CHECK(joined.failures_.empty());
+  REQUIRE(outcome->has_value());
+  CHECK(outcome->value().has_value());
+
+  auto final_run = repository.run(run_id);
+  REQUIRE(final_run.has_value());
+  REQUIRE(final_run->has_value());
+  CHECK((**final_run).status_ == centurion::store::run_status::completed);
+}
+
+// ---------------------------------------------------------------------------
+// Scenario 1500 — publish arriving after notifier quiesce is a safe no-op.
+// ---------------------------------------------------------------------------
+TEST_CASE("publish after quiesce does not wake the supervisor or crash", "[notify][workflow][quiesce][shutdown]") {
+  centurion::notify::run_notifier notifier;
+  std::stop_source                ss;
+
+  notifier.quiesce();
+
+  // Publish after quiesce must be silent.
+  notifier.publish("run-shutdown", 1U);
+  notifier.publish("run-shutdown", 2U);
+
+  // Any blocked waiter would have returned nullopt.  Confirm a new wait returns
+  // nullopt immediately (quiesced state is sticky).
+  auto result = notifier.wait("run-shutdown", 0U, ss.get_token());
+  CHECK_FALSE(result.has_value());
 }

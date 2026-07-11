@@ -46,6 +46,17 @@ The database URL must select SQLite when invoking SQLx CLI.
 - Sequence gaps, checksum mismatches, missing pairs, and a missing applied file
   are errors.
 - Both directions must be exercised by migration tests.
+- SQL uses the repository-root `.sqlfluff` policy: SQLite syntax, lowercase
+  keywords and names, two-space indentation, and a 130-column maximum.
+- End-of-line comments align within their statement. Prefer standalone `--`
+  comments for schema intent, invariants, rollback constraints, or non-obvious
+  SQLite behavior; do not narrate self-explanatory SQL.
+
+Lint every migration from the repository root:
+
+```sh
+sqlfluff lint migrations/
+```
 
 SQLx-compatible migration metadata lives in the tool-owned `_sqlx_migrations`
 table and records applied version, description, SHA-384 checksum, success, and

@@ -13,5 +13,5 @@ set_target_properties(centurion_workflow PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(
   centurion_workflow
-  PUBLIC centurion::async centurion::store
-  PRIVATE centurion::options centurion::warnings)
+  PUBLIC centurion::async centurion::notify centurion::store
+  PRIVATE centurion::options centurion::warnings spdlog::spdlog)

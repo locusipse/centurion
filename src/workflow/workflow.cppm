@@ -1,6 +1,7 @@
 export module centurion.workflow;
 
 import centurion.async;
+import centurion.notify;
 import centurion.store;
 import std;
 
@@ -181,6 +182,37 @@ public:
   auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
 
   /**
+   * @brief Attempt to admit one pending run from a given projection snapshot.
+   *
+   * Optimistically transitions the run from the observed pending state to
+   * runnable using the sequence number recorded in @p snapshot.  Returns
+   * @c true when the transition committed, @c false when the store rejected
+   * the attempt with a conflict (the run's sequence or status changed under
+   * this caller — a racing admitter already committed the transition), and
+   * @c std::unexpected when a non-conflict store error occurs.
+   *
+   * `admit_pending()` calls this method for each pending run it discovers.
+   * It is also callable directly in tests to exercise the conflict-skip path
+   * with a deterministically stale snapshot.
+   *
+   * @param snapshot  Projection of a pending run, possibly stale.
+   * @return @c true on commit, @c false on conflict-skip, or a store error.
+   */
+  auto admit_one(const store::workflow_run& snapshot) -> std::expected<bool, error>;
+
+  /**
+   * @brief Attempt to admit all pending runs to runnable, logging each success.
+   *
+   * Scans non-terminal runs for those in `pending` status and optimistically
+   * transitions each to `runnable` via admit_one().  Conflict errors (racing
+   * admitters) are silently skipped so that exactly one admitter commits each
+   * transition.
+   *
+   * @return Count of newly admitted runs, or a store error.
+   */
+  auto admit_pending() -> std::expected<std::size_t, error>;
+
+  /**
    * @brief Return the number of workflow evaluations currently active.
    * @return Current logical workflow concurrency.
    */
@@ -189,8 +221,9 @@ public:
 
 /** @brief Polling and admission policy for continuous workflow supervision. */
 export struct supervisor_config {
-  std::size_t               max_concurrency_; /**< Maximum simultaneous workflow evaluations. */
-  std::chrono::milliseconds poll_interval_;   /**< Delay between durable runnable scans. */
+  std::size_t               max_concurrency_;  /**< Maximum simultaneous workflow evaluations. */
+  std::chrono::milliseconds poll_interval_;    /**< Delay between durable runnable scans. */
+  notify::run_notifier*     notifier_{nullptr}; /**< Optional notifier for early wake; null disables early wake. */
 };
 
 /** @brief Continuous bounded dispatcher for durable workflow evaluations. */

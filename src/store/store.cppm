@@ -318,16 +318,30 @@ export struct run_transition {
   timestamp                  created_at_;         /**< Projection and event update time. */
 };
 
+/**
+ * @brief Post-commit callback invoked after a successful event append.
+ *
+ * Called synchronously on the committing thread immediately after a
+ * transaction that appended run events commits successfully.  Must be
+ * non-blocking and must never re-enter the store.
+ *
+ * @note @p run_id is valid only for the duration of the call.
+ */
+export using event_hook = std::function<void(std::string_view run_id, std::uint64_t sequence)>;
+
 /** @brief Typed access to workflow definitions, run projections, and history. */
 export class workflow_repository {
-  database* _database;
+  database*          _database;
+  mutable std::mutex _hook_mutex;
+  event_hook         _hook;
 
 public:
   /**
    * @brief Attach a repository to an open database handle.
    * @param target Database that must outlive this repository.
+   * @param hook   Optional post-commit callback; invoked after each successful event append.
    */
-  explicit workflow_repository(database& target) noexcept;
+  explicit workflow_repository(database& target, event_hook hook = {}) noexcept;
 
   /**
    * @brief Persist one immutable workflow definition.
@@ -384,6 +398,20 @@ public:
    */
   [[nodiscard]] auto events(std::string_view run_id, std::uint64_t after_sequence = 0) const
       -> std::expected<std::vector<workflow_event>, error>;
+
+  /**
+   * @brief Detach the post-commit event hook.
+   *
+   * After this call returns, no new hook invocations will begin.  Any
+   * invocation already in progress on another thread holds the internal
+   * hook mutex for its snapshot copy; once it releases the mutex the hook
+   * is no longer reachable from that thread.  Thread-safe with respect to
+   * concurrent write operations: a per-repository mutex serialises the
+   * snapshot copy in each commit path against this detach call, so this
+   * is safe to call while commits are in flight on other threads.
+   * Intended for use during shutdown before quiescing the notifier.
+   */
+  auto clear_event_hook() noexcept -> void;
 };
 
 /** @brief External-effect safety class governing activity recovery. */
@@ -591,14 +619,17 @@ export struct activity_recovery {
 
 /** @brief Typed durable scheduler operations for activities and attempts. */
 export class activity_repository {
-  database* _database;
+  database*          _database;
+  mutable std::mutex _hook_mutex;
+  event_hook         _hook;
 
 public:
   /**
    * @brief Attach an activity repository to an open database.
    * @param target Database that must outlive this repository.
+   * @param hook   Optional post-commit callback; invoked after each successful event append.
    */
-  explicit activity_repository(database& target) noexcept;
+  explicit activity_repository(database& target, event_hook hook = {}) noexcept;
 
   /**
    * @brief Atomically schedule an activity, event, and waiting run projection.
@@ -683,6 +714,20 @@ public:
    * @return Ordered timers or a classified error.
    */
   [[nodiscard]] auto timers(std::string_view activity_id) const -> std::expected<std::vector<durable_timer>, error>;
+
+  /**
+   * @brief Detach the post-commit event hook.
+   *
+   * After this call returns, no new hook invocations will begin.  Any
+   * invocation already in progress on another thread holds the internal
+   * hook mutex for its snapshot copy; once it releases the mutex the hook
+   * is no longer reachable from that thread.  Thread-safe with respect to
+   * concurrent write operations: a per-repository mutex serialises the
+   * snapshot copy in each commit path against this detach call, so this
+   * is safe to call while commits are in flight on other threads.
+   * Intended for use during shutdown before quiescing the notifier.
+   */
+  auto clear_event_hook() noexcept -> void;
 };
 
 } // namespace centurion::store

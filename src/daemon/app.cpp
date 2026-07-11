@@ -10,6 +10,7 @@ module centurion.daemon;
 import centurion.activity;
 import centurion.async;
 import centurion.lua;
+import centurion.notify;
 import centurion.protocol;
 import centurion.store;
 import centurion.workflow;
@@ -335,7 +336,14 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     return {};
   }
 
-  store::workflow_repository workflows(*database);
+  // The notifier is the hub for post-commit event hints. All writes that
+  // append run events flow through these two repositories; attaching the hook
+  // here gives the notifier a single authoritative point per commit.
+  notify::run_notifier notifier;
+  auto                 make_hook = [&notifier](std::string_view run_id_sv, std::uint64_t seq) {
+    notifier.publish(run_id_sv, seq);
+  };
+  store::workflow_repository workflows(*database, make_hook);
   uuid_v7_source             identifiers;
   if (auto ensured = ensure_builtin_definition(workflows); !ensured) {
     return std::unexpected(std::format("ensure builtin workflow definition: {}", ensured.error().message()));
@@ -365,7 +373,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
                recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
                recovery->deferred_);
 
-  store::activity_repository   activities(*database);
+  store::activity_repository   activities(*database, make_hook);
   workflow::evaluator_registry evaluators;
   auto                         evaluator_registered = evaluators.register_evaluator(workflow::evaluator_registration{
       .engine_version_ = "fake-1",
@@ -460,6 +468,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
                                             workflow::supervisor_config{
                                                 .max_concurrency_ = configuration.max_workflow_concurrency_,
                                                 .poll_interval_   = configuration.activity_poll_interval_,
+                                                .notifier_        = &notifier,
                                             },
                                             executor);
   if (!workflow_supervisor) {
@@ -492,8 +501,21 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   }
   std::signal(SIGINT, previous_interrupt);
   std::signal(SIGTERM, previous_terminate);
+  // Shutdown ordering (spec §Concurrency and lifecycle):
+  // (1) Detach the store event hooks so that any commit that races shutdown
+  //     does not invoke publish() on an already-quiesced notifier.
+  workflows.clear_event_hook();
+  activities.clear_event_hook();
+  // (2) Quiesce the notifier so all blocked wait() callers are woken and
+  //     future publish() calls are silently dropped.
+  notifier.quiesce();
+  // (3) Request stop and join supervisor scopes. The supervisor's private
+  //     wake source is linked to the scope's cancellation token; cancelling
+  //     the scope wakes the sleep without posting to the executor.
   daemon_scope.request_stop();
   auto joined = daemon_scope.join();
+  // (3) RAII destroys executor (joining its thread), then activities, workflows,
+  //     notifier, and database in reverse declaration order.
   if (!joined.failures_.empty()) {
     return std::unexpected("a daemon supervisor terminated with an exception");
   }
