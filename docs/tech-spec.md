@@ -2,14 +2,20 @@
 
 ## Status and scope
 
-Draft architecture for the durable Lua workflow and agent runtime. The current
-codebase does not yet implement these subsystems. This specification defines the
-target boundaries and invariants so they can be implemented incrementally.
+Draft architecture for the durable Lua workflow and agent runtime. This
+specification defines the target boundaries and invariants so they can be
+implemented incrementally. The durable kernel subsystems (`centurion.store`,
+`centurion.async`, the activity and workflow workers/supervisors, and the
+daemon lifecycle) are implemented; paragraphs beginning "The implemented …"
+describe the current slice of each subsystem. The agent, model, context,
+skills, tools, and RPC-transport subsystems remain design only.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
 accepted adversarial worklist and closure criteria are tracked in
-[gap-analysis.md](gap-analysis.md).
+[gap-analysis.md](gap-analysis.md). Architecture decisions are recorded in
+[adr/](adr/); decisions predating that directory are being captured
+retroactively per its backlog.
 
 ## Architectural principle
 

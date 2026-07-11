@@ -4,6 +4,53 @@ Workflow agent runner — the daemon (`centuriond`) plus a terminal CLI
 (`centurion`). C++23, built with CMake. Project modules and executables live
 under `src/`; shared CMake machinery lives in `cmake/`.
 
+## Context routing table
+
+Find the area you're touching and read that source of truth first; treat it as
+authoritative for its column.
+
+| If the work is about…                                      | Read first                                   |
+|------------------------------------------------------------|----------------------------------------------|
+| Product intent, goals, user journeys, success criteria      | [docs/product-spec.md](docs/product-spec.md) |
+| Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
+| SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |
+| Delivery sequence, current implementation status, exit gates| [docs/roadmap.md](docs/roadmap.md)           |
+| Accepted design-gap worklist (GAP-001…019) and closure      | [docs/gap-analysis.md](docs/gap-analysis.md) |
+| Recorded architecture decisions                             | [docs/adr/](docs/adr/)                       |
+| C++ style, modules, naming, documentation policy            | [docs/style_guide.md](docs/style_guide.md)   |
+| Migration authoring and runner rules                        | [migrations/README.md](migrations/README.md) |
+| Wire contract (`centurion.v1` Protobuf)                     | [protos/README.md](protos/README.md) + `protos/centurion/v1/` |
+| Dev model-provider stack (CLIProxyAPI)                      | `compose.yaml`, `dev/cliproxyapi/`, README   |
+
+Routing rules:
+
+- A change that alters an architectural contract (durability, replay, state
+  machines, public API, wire compatibility, concurrency topology, security
+  boundaries) needs an ADR first — see below.
+- Schema changes update `docs/data-model.md` and add a reversible migration
+  pair in the same change.
+- When implementation status changes materially, update the status paragraphs
+  in `docs/roadmap.md` (and the register in `docs/gap-analysis.md` if a gap's
+  closure criteria are affected) in the same commit.
+
+## Architecture decision records (ADRs)
+
+Significant architecture decisions are recorded as ADRs under **`docs/adr/`**,
+following the conventions in [docs/adr/README.md](docs/adr/README.md):
+
+- One decision per file, named `NNNN-short-slug.md` with a monotonically
+  increasing number. Statuses: `proposed`, `accepted`, `superseded by NNNN`.
+- **When an ADR is required:** anything that changes the durability/replay
+  model, the SQLite schema's architectural invariants, the `centurion.v1` wire
+  contract, the coroutine/executor/store concurrency topology, the Lua host
+  surface or sandbox policy, security/authorization boundaries, or adds a
+  dependency outside the established vendoring convention.
+- Closing a P0 gap in `docs/gap-analysis.md` requires an accepted ADR; link it
+  from the gap register.
+- Accepted ADRs are immutable — write a new ADR that supersedes the old one
+  rather than editing history.
+- Keep the index in `docs/adr/README.md` current when adding an ADR.
+
 ## C++ conventions
 
 All C++ style rules live in **[docs/style_guide.md](docs/style_guide.md)** —

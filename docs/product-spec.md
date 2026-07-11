@@ -4,8 +4,13 @@
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness. It is not a description of the current
-implementation, which presently contains only the initial engine, daemon, and
-CLI skeletons.
+implementation. As of 2026-07-11 the durable kernel exists — SQLite store and
+checked migrations, coroutine runtime, durable activity and workflow workers
+with lease-fenced recovery, daemon lifecycle with startup auto-resume, and a
+minimal sandboxed Lua evaluator — while everything model-facing (agent runtime,
+model routing, prompts, skills, tools, context) and the client surface (CLI
+commands, RPC transport) remain unimplemented. The authoritative status lives
+in [roadmap.md](roadmap.md).
 
 ## Product summary
 

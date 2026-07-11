@@ -48,6 +48,40 @@ than optimistic retry.
 | GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
 | GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
 
+## Implementation status snapshot (2026-07-11)
+
+Design-level closure (contract present in the specs above) is distinct from
+implementation. Where the P0 contracts stand in code today; none is formally
+closed because the required ADRs ([adr/](adr/)) are not yet recorded:
+
+- **GAP-001** — largest implemented share: effect classes, lease generations,
+  dispatch-state tracking, effect-aware expired-lease recovery, and
+  cancellation fencing are in migrations 0002/0003 and `centurion.store`, with
+  fault tests. Missing: the reconciler mechanism itself — activities parked in
+  `reconciliation_required` have no path out — and the crash matrix does not
+  yet cover every persistence boundary.
+- **GAP-002** — semantics are normative in the tech spec; in code only
+  single-activity commands and nondeterminism detection exist. Children,
+  parallelism, signals, timers-as-commands, and ceilings are unimplemented.
+- **GAP-003** — design only. No integration outbox schema or Planar adapter.
+- **GAP-004** — interim topology implemented (one serialized `thread_executor`,
+  store access funneled through it, structured scopes, drain-on-shutdown), but
+  it deviates from the specified writer-queue design, the single-connection
+  store is not internally synchronized, and no queue-saturation observability
+  exists. The topology ADR should either adopt or replace the interim design.
+- **GAP-005** — design only. No tool runtime exists.
+- **GAP-006** — schema carries continuation lineage (`continued_from_run_id`,
+  `history_generation`, `replay_count`) and lineage invariants are tested;
+  `continue_as_new` behavior itself is unimplemented.
+- **GAP-015** — deterministic foundations exist (manual executor with virtual
+  time, injected clocks and UUIDv7 sources, real-DB crash/restart tests). The
+  transaction-boundary fault injector, property tests, and fuzz targets do not.
+
+P1/P2 gaps are unstarted in code except GAP-013 (partial: `centurion.v1`
+error-detail model, pagination messages, and idempotent `StartRun` request
+ledger semantics exist in the embedded service, which is not yet wired into the
+daemon; live `WatchRun` following awaits the event notifier).
+
 ## P0 contracts
 
 ### GAP-001 — Activity effects and reconciliation

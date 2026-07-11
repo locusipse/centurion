@@ -1,0 +1,76 @@
+# Architecture decision records
+
+This directory records the architecture decisions that shape Centurion. An ADR
+captures one decision: the context that forced it, the decision itself, the
+alternatives rejected, and the consequences accepted. ADRs exist so a future
+reader can distinguish "deliberate contract" from "incidental implementation."
+
+## Conventions
+
+- **Naming:** `NNNN-short-slug.md`, zero-padded, monotonically increasing.
+  Numbers are never reused.
+- **Status:** `proposed` → `accepted`, or `superseded by NNNN`. An accepted ADR
+  is immutable; to change a decision, write a new ADR that supersedes it and
+  update both files' status lines.
+- **When required:** changes to the durability/replay model, SQLite schema
+  architectural invariants, the `centurion.v1` wire contract, the
+  coroutine/executor/store concurrency topology, the Lua host surface or
+  sandbox policy, security/authorization boundaries, or dependency additions
+  outside the vendoring convention.
+- **Gap closure:** closing a P0 gap in [../gap-analysis.md](../gap-analysis.md)
+  requires an accepted ADR linked from the gap register.
+- **Index:** add every new ADR to the index below in the same commit.
+
+## Template
+
+```markdown
+# NNNN — Title
+
+- Status: proposed | accepted | superseded by NNNN
+- Date: YYYY-MM-DD
+
+## Context
+
+What forces this decision; constraints; the problem being solved.
+
+## Decision
+
+The decision, stated actively and specifically.
+
+## Alternatives considered
+
+What was rejected and why.
+
+## Consequences
+
+What becomes easier, what becomes harder, what is now a commitment.
+```
+
+## Index
+
+_No ADRs recorded yet._
+
+## Retroactive backlog
+
+Phase 0 of [../roadmap.md](../roadmap.md) called for ADRs that predate this
+directory. The decisions were made and are recorded informally in the
+tech-spec/roadmap status prose; they should be captured here retroactively,
+highest-leverage first:
+
+1. Deterministic replay rather than Lua-stack serialization.
+2. SQLite as the authoritative local state store (WAL, single daemon,
+   UUIDv7 text IDs, epoch-millisecond timestamps).
+3. Activities as the sole side-effect boundary, with effect classes and
+   effect-aware lease recovery.
+4. Frozen workflow source and engine-version compatibility keys
+   (`fake-1`, `lua-5.5`).
+5. Standard C++23 coroutines with project-owned structured concurrency
+   (`centurion.async`) and a serialized `thread_executor`; store access
+   serialized through one executor (interim topology pending the writer-queue
+   decision — GAP-004).
+6. Protobuf as the canonical service contract; gRPC as the intended socket
+   transport; embedded in-process adapter first.
+7. SQLx-compatible checked migration runner built into `centurion.store`.
+8. CLIProxyAPI versus Centurion retry/failover responsibility split.
+9. Lua release and compatibility policy (track latest stable line; frozen
+   source, not bytecode, as the compatibility artifact).

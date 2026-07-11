@@ -13,8 +13,10 @@ Protobuf
 run/workflow contracts, a configured SQLite connection and checked SQLx-style
 migration runner, and the first workflow-core migration with typed definition,
 run, transition, and event-history operations. A direct embedded Protobuf
-adapter now provides durable `StartRun`, `GetRun`, and replay-only `WatchRun`
-semantics. Activity and attempt persistence now includes atomic sequential
+adapter provides durable `StartRun`, `GetRun`, and replay-only `WatchRun`
+semantics; it is implemented and tested but not yet linked into `centuriond`,
+so the daemon currently has no run-creation ingress — wiring the embedded
+service into the daemon is the first remaining walking-skeleton-1 step. Activity and attempt persistence now includes atomic sequential
 scheduling, conditional claims, heartbeats, dispatch tracking, lease-generation
 fencing, completion, and effect-aware expired-lease recovery. Retry/failure
 transitions now apply effect-class safety, persist restart-safe retry timers,
@@ -52,8 +54,17 @@ rather than recording a false terminal failure.
 Lua 5.5.0 is now pinned and vendored. The first `lua-5.5` evaluator loads only
 frozen source into a fresh state, exposes no standard libraries, enforces memory
 and instruction ceilings, validates JSON completion, and runs through the
-durable daemon supervisor. Durable Lua activity host calls and replay are the
-next Phase 3 slice.
+durable daemon supervisor. Its host surface is `workflow.complete` only: it
+cannot yet read run input or history or emit durable activity commands, so the
+replay machinery is currently exercised only by the built-in `fake-1`
+evaluator. Durable Lua activity host calls and replay are the next Phase 3
+slice.
+
+Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
+that directory are listed there as a retroactive backlog. The `centurion.engine`
+facade module remains an unwired stub (used only by the stub CLI) pending the
+composition-root decision — the daemon currently composes store, workers, and
+supervisors directly.
 
 ## Delivery principles
 

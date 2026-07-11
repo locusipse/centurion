@@ -6,6 +6,15 @@ Draft logical schema for Centurion's SQLite database. Names and columns may
 change during implementation, but the entity boundaries, provenance, and
 transaction invariants are architectural requirements.
 
+Implemented so far (see `migrations/`): `workflow_definitions`,
+`workflow_runs`, and `workflow_events` (0001); `activities` and
+`activity_attempts` (0002); `durable_timers` (0003) — with the immutability
+triggers, sequence enforcement, lease/generation fields, and indexes described
+below. All other domains (signals, agent sessions, model attempts/turns/usage,
+prompts, messages, skills, context, tools, workspaces, integration sagas,
+interactions, RPC ledger/audit, configuration, budgets, logs, schedules) are
+design only.
+
 ## Scope
 
 SQLite stores all orchestration state and audit data:
