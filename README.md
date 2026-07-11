@@ -10,6 +10,8 @@ around a core engine library shared by both.
 |----------------|--------------------------------------------------------------------|
 | `src/activity/` | `centurion::activity` — registry and durable coroutine workers    |
 | `src/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
+| `src/http/`    | Bounded libuv/libcurl transport and incremental SSE framing       |
+| `src/model/`   | Provider-neutral failures and OpenAI chat normalization           |
 | `src/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
 | `src/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator            |
 | `src/engine/`  | `centurion::engine` — core engine module                            |

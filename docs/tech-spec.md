@@ -681,6 +681,24 @@ for both layers to avoid multiplicative retry storms.
 
 ### Failure classification
 
+`centurion.model` implements the provider-neutral facts beneath this policy.
+It maps HTTP and in-stream OpenAI-compatible errors into stable authentication,
+permission, rate-limit, quota, unavailable, missing-model, context, safety,
+invalid-contract, transport, cancellation, and deadline classes. Provider type,
+code, and message fields are bounded; only integer delta-seconds
+`Retry-After`—the form emitted by the selected CLIProxyAPI adapter—becomes retry
+metadata. Recovery hints describe the default shape below but never spend a
+budget or choose a route themselves.
+
+`centurion.model.openai_chat` is the first endpoint adapter. It incrementally
+normalizes chat-completion SSE events, enforces stable response identity,
+accumulates bounded text and adapter-labelled reasoning summaries, reconstructs
+fragmented function calls by index, validates complete tool arguments as JSON
+objects, records optional token usage, and requires both a supported finish
+reason and `[DONE]`. Malformed, oversized, conflicting, post-terminal, and
+incomplete streams fail closed. Reasoning summaries are excluded from portable
+checkpoints.
+
 | Classification | Default action |
 |---|---|
 | Short rate limit with `Retry-After` | Durable wait, then retry preferred model |

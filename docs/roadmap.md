@@ -323,6 +323,12 @@ on recorded results, survives restarts, and completes through replay.
 Add model connectivity and deterministic role-profile routing independently of
 the full agent/tool loop.
 
+The transport foundation, SSE framer, provider-neutral failure classifier, and
+OpenAI chat stream normalizer are implemented. The normalizer covers bounded
+text, usage, finish reasons, in-stream errors, and fragmented tool calls. Model
+discovery, request construction, capability routing, durability, and retry or
+failover execution remain open.
+
 ### Deliverables
 
 - OpenAI-compatible CLIProxyAPI client using the Centurion development endpoint.
