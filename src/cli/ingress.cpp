@@ -89,6 +89,49 @@ auto migrate_only_hint(const std::filesystem::path& database_path) -> std::strin
   return std::format("run `centuriond --migrate-only --database {}` first", database_path.string());
 }
 
+/** @brief Serialize a Protobuf message to canonical single-line JSON with proto field names preserved. */
+template <typename Message>
+auto serialize_json(const Message& message) -> std::optional<std::string> {
+  ::google::protobuf::util::JsonPrintOptions options;
+  options.preserve_proto_field_names = true;
+  std::string json;
+  if (const auto status = ::google::protobuf::util::MessageToJsonString(message, &json, options); !status.ok()) {
+    return std::nullopt;
+  }
+  return json;
+}
+
+/** @brief Stable event-type discriminator string for one committed RunEvent (mirrors store event_type_ values). */
+auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::string_view {
+  switch (event.payload_case()) {
+  case ::centurion::v1::RunEvent::kStarted:
+    return "workflow.started";
+  case ::centurion::v1::RunEvent::kStatusChanged:
+    return "workflow.status_changed";
+  case ::centurion::v1::RunEvent::kCompleted:
+    return "workflow.completed";
+  case ::centurion::v1::RunEvent::kFailed:
+    return "workflow.failed";
+  case ::centurion::v1::RunEvent::kCancelled:
+    return "workflow.cancelled";
+  case ::centurion::v1::RunEvent::kActivityScheduled:
+    return "activity.scheduled";
+  case ::centurion::v1::RunEvent::kActivityCompleted:
+    return "activity.completed";
+  case ::centurion::v1::RunEvent::kActivityRetryScheduled:
+    return "activity.retry_scheduled";
+  case ::centurion::v1::RunEvent::kActivityFailed:
+    return "activity.failed";
+  case ::centurion::v1::RunEvent::kActivityReconciliationRequired:
+    return "activity.reconciliation_required";
+  case ::centurion::v1::RunEvent::kActivityCancelled:
+    return "activity.cancelled";
+  case ::centurion::v1::RunEvent::PAYLOAD_NOT_SET:
+    return "unknown";
+  }
+  return "unknown";
+}
+
 } // namespace
 
 auto check_database_ready(const std::filesystem::path& database_path) -> std::expected<void, ingress_error> {
@@ -162,6 +205,120 @@ auto start_run(const start_run_input& input) -> std::expected<start_run_outcome,
       .status_              = ::centurion::v1::RunStatus_Name(started->run().status()),
       .last_event_sequence_ = started->run().last_event_sequence(),
   };
+}
+
+auto show_run(const show_run_input& input) -> std::expected<show_run_outcome, ingress_error> {
+  if (auto ready = check_database_ready(input.database_path_); !ready) {
+    return std::unexpected(std::move(ready.error()));
+  }
+
+  auto database = store::database::open(store::options{.path_ = input.database_path_, .create_ = false});
+  if (!database) {
+    return std::unexpected(ingress_error{
+        .code_    = ingress_error_code::failed_precondition,
+        .message_ = std::format("cannot open database at {}: {}", input.database_path_.string(), database.error().message()),
+    });
+  }
+  store::workflow_repository workflows(*database);
+  service::run_service       service(workflows);
+
+  service::get_run_request request;
+  request.set_run_id(input.run_id_);
+  auto got = service.get_run(request);
+  if (!got) {
+    return std::unexpected(ingress_error{
+        .code_    = classify(got.error().code()),
+        .message_ = std::string(got.error().message()),
+    });
+  }
+
+  const auto& run = got->run();
+  auto        input_json = serialize_json(run.input());
+  if (!input_json) {
+    return std::unexpected(ingress_error{
+        .code_    = ingress_error_code::internal,
+        .message_ = "serialize run input to JSON failed",
+    });
+  }
+
+  show_run_outcome outcome{
+      .run_id_              = run.id(),
+      .status_              = ::centurion::v1::RunStatus_Name(run.status()),
+      .input_json_          = std::move(*input_json),
+      .result_json_         = std::nullopt,
+      .error_json_          = std::nullopt,
+      .last_event_sequence_ = run.last_event_sequence(),
+  };
+
+  if (run.has_result()) {
+    auto result_json = serialize_json(run.result());
+    if (!result_json) {
+      return std::unexpected(ingress_error{
+          .code_    = ingress_error_code::internal,
+          .message_ = "serialize run result to JSON failed",
+      });
+    }
+    outcome.result_json_ = std::move(*result_json);
+  }
+  if (run.has_error()) {
+    auto error_json = serialize_json(run.error());
+    if (!error_json) {
+      return std::unexpected(ingress_error{
+          .code_    = ingress_error_code::internal,
+          .message_ = "serialize run error to JSON failed",
+      });
+    }
+    outcome.error_json_ = std::move(*error_json);
+  }
+
+  return outcome;
+}
+
+auto watch_run(const watch_run_input& input, const watch_run_line_sink& sink, std::stop_token stop)
+    -> std::expected<void, ingress_error> {
+  if (auto ready = check_database_ready(input.database_path_); !ready) {
+    return std::unexpected(std::move(ready.error()));
+  }
+
+  auto database = store::database::open(store::options{.path_ = input.database_path_, .create_ = false});
+  if (!database) {
+    return std::unexpected(ingress_error{
+        .code_    = ingress_error_code::failed_precondition,
+        .message_ = std::format("cannot open database at {}: {}", input.database_path_.string(), database.error().message()),
+    });
+  }
+  store::workflow_repository workflows(*database);
+  // No in-process notifier is attached: the CLI opens its own connection
+  // against a database that may be shared with a separately running daemon,
+  // so follow_run falls back to polling at input.poll_interval_ (tech spec
+  // "Concepts / Follow"; Q795: 250 ms default, flag-overridable).
+  service::run_service service(workflows, service::clock_source{}, nullptr, input.poll_interval_);
+
+  service::watch_run_request request;
+  request.set_run_id(input.run_id_);
+  request.set_after_sequence(input.after_sequence_);
+  request.set_replay_only(false);
+
+  auto followed = service.follow_run(
+      request,
+      [&sink](const service::watch_run_response& response) {
+        const auto& event = response.event();
+        watch_run_line line{
+            .sequence_     = event.sequence(),
+            .event_type_   = std::string(event_type_name(event)),
+            .payload_json_ = serialize_json(event).value_or(std::string{}),
+        };
+        sink(line);
+      },
+      std::move(stop));
+
+  if (!followed) {
+    return std::unexpected(ingress_error{
+        .code_    = classify(followed.error().code()),
+        .message_ = std::string(followed.error().message()),
+    });
+  }
+  return {};
 }
 
 } // namespace centurion::cli

@@ -18,8 +18,9 @@ export struct show_run_flags {
 
 /** @brief Flags specific to `run watch`. */
 export struct watch_run_flags {
-  std::string                  run_id_{}; /**< Positional `<run-id>` to follow. */
-  std::optional<std::uint64_t> after_{};  /**< `--after <sequence>`; exclusive replay cursor. */
+  std::string                  run_id_{};            /**< Positional `<run-id>` to follow. */
+  std::optional<std::uint64_t> after_{};             /**< `--after <sequence>`; exclusive replay cursor. */
+  std::optional<std::uint64_t> poll_interval_ms_{};  /**< `--poll-interval-ms <ms>`; overrides the 250 ms poll-fallback default (Q795). */
 };
 
 /** @brief Selected `run` subcommand. */
@@ -48,10 +49,12 @@ export auto parse_arguments(std::span<const std::string_view> arguments) -> std:
 /**
  * @brief Execute a parsed command against the embedded service.
  *
- * `run show` and `run watch` are dispatch-only stubs in this slice: once the
- * database precondition is confirmed they report "not implemented" rather
- * than performing their documented behavior (tasks cli-run-show,
- * cli-run-watch).
+ * `run show` prints the committed status, input, result/error, and last event
+ * sequence for a run.  `run watch` streams one line per committed event from
+ * an optional `--after` cursor until the terminal event (task cli-run-show,
+ * task cli-run-watch); a SIGINT delivered while `run watch` is in flight
+ * requests the follow loop's stop source so Ctrl-C exits promptly and
+ * cleanly, returning exit code 0.
  *
  * @param command Parsed subcommand and flags.
  * @param out     Stream receiving normal command output (run id, status, etc).
@@ -61,6 +64,18 @@ export auto parse_arguments(std::span<const std::string_view> arguments) -> std:
  *         4 conflict, 5 failed-precondition).
  */
 export auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& err) -> int;
+
+/**
+ * @brief Request the currently in-flight `run watch` follow loop to stop.
+ *
+ * This is exactly the effect a delivered SIGINT produces during `run watch`
+ * (a signal-safe flag set, observed by a short-interval watcher so the follow
+ * loop's stop token is requested promptly). Tests simulate SIGINT by calling
+ * this directly instead of raising a real signal in-process. A call while no
+ * `run watch` dispatch is in flight has no observable effect: each `run
+ * watch` invocation clears the flag before it begins following.
+ */
+export auto request_watch_stop() -> void;
 
 /**
  * @brief Parse and dispatch one argument list, without touching process argv.

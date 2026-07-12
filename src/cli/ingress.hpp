@@ -1,9 +1,12 @@
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 // This header is deliberately free of Protocol Buffer and `centurion.store`
@@ -74,5 +77,69 @@ auto check_database_ready(const std::filesystem::path& database_path) -> std::ex
  * @return Durable start outcome, or a classified ingress_error.
  */
 auto start_run(const start_run_input& input) -> std::expected<start_run_outcome, ingress_error>;
+
+/** @brief Parameters for showing the committed state of a workflow run. */
+struct show_run_input {
+  std::filesystem::path database_path_; /**< Path to a daemon-initialized SQLite database. */
+  std::string            run_id_;         /**< Identifier of the run to inspect. */
+};
+
+/** @brief Durable snapshot of one workflow run printed by `run show`. */
+struct show_run_outcome {
+  std::string                run_id_;              /**< Run identifier. */
+  std::string                status_;              /**< Human-readable durable status name. */
+  std::string                input_json_;           /**< Canonical JSON of the run's input. */
+  std::optional<std::string> result_json_;         /**< Canonical JSON of the terminal result, when present. */
+  std::optional<std::string> error_json_;          /**< Canonical JSON of the terminal error, when present. */
+  std::uint64_t               last_event_sequence_; /**< Latest committed history sequence. */
+};
+
+/**
+ * @brief Retrieve the committed status, input, result/error, and last event
+ * sequence for one run (task cli-run-show).
+ * @param input Database path and run id.
+ * @return Durable snapshot, or a classified ingress_error (not_found when the
+ *         run id does not exist).
+ */
+auto show_run(const show_run_input& input) -> std::expected<show_run_outcome, ingress_error>;
+
+/** @brief One committed run event formatted for `run watch`'s line-oriented output. */
+struct watch_run_line {
+  std::uint64_t sequence_;     /**< Committed event sequence. */
+  std::string    event_type_;   /**< Stable event discriminator, e.g. "workflow.completed". */
+  std::string    payload_json_; /**< Canonical JSON of the full event. */
+};
+
+/** @brief Sink invoked once per committed event, in strictly increasing sequence order. */
+using watch_run_line_sink = std::function<void(const watch_run_line&)>;
+
+/** @brief Parameters for following a workflow run's committed events. */
+struct watch_run_input {
+  std::filesystem::path     database_path_;                                  /**< Path to a daemon-initialized SQLite database. */
+  std::string                run_id_;                                          /**< Identifier of the run to follow. */
+  std::uint64_t              after_sequence_{};                                /**< Exclusive replay cursor. */
+  std::chrono::milliseconds poll_interval_{std::chrono::milliseconds{250}}; /**< Poll-fallback interval (Q795: default 250 ms). */
+};
+
+/**
+ * @brief Stream committed events for one run to @p sink until terminal or
+ * stopped (task cli-run-watch).
+ *
+ * Opens its own database connection (one-connection-per-user; see the tech
+ * spec's Concurrency and lifecycle section) and follows with no in-process
+ * notifier attached, so live delivery uses the SQLite poll-fallback path at
+ * @p watch_run_input::poll_interval_.  Validates the run exists before any
+ * sink call; returns success both when the terminal event is delivered and
+ * when @p stop is requested (Decision 658: live following composes cursor
+ * replay; sequence defines order).
+ *
+ * @param input Database path, run id, cursor, and poll interval.
+ * @param sink  Invoked once per event, in sequence order.
+ * @param stop  Cancellation token; a stop request drains promptly and exits cleanly.
+ * @return Success, or a classified ingress_error (not_found before any delivery
+ *         when the run id does not exist).
+ */
+auto watch_run(const watch_run_input& input, const watch_run_line_sink& sink, std::stop_token stop)
+    -> std::expected<void, ingress_error>;
 
 } // namespace centurion::cli

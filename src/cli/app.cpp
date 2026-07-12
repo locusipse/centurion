@@ -2,6 +2,8 @@ module;
 
 #include "ingress.hpp"
 
+#include <csignal>
+
 module centurion.cli;
 
 import std;
@@ -37,7 +39,24 @@ auto parse_sequence(std::string_view text) -> std::optional<std::uint64_t> {
   return value;
 }
 
+// SIGINT handling for `run watch` (Decision: "SIGINT during watch: request
+// the follow stop source, drain promptly, exit cleanly"). Mirrors the daemon's
+// `handle_shutdown_signal` convention (src/daemon/app.cpp): the OS handler only
+// sets a signal-safe flag; a short-interval watcher thread observes the flag
+// and requests the follow loop's std::stop_source. `request_watch_stop()`
+// (exported) performs exactly the flag-set the handler performs, so tests can
+// simulate SIGINT without raising a real signal in-process.
+volatile std::sig_atomic_t watch_interrupt_requested = 0;
+
+extern "C" auto handle_watch_interrupt(int) -> void {
+  watch_interrupt_requested = 1;
+}
+
 } // namespace
+
+auto request_watch_stop() -> void {
+  watch_interrupt_requested = 1;
+}
 
 auto parse_arguments(std::span<const std::string_view> arguments) -> std::expected<parsed_command, std::string> {
   if (arguments.empty() || arguments.front() != "run") {
@@ -93,6 +112,15 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
         return std::unexpected(std::format("--after requires a non-negative integer, got '{}'", arguments[index]));
       }
       result.watch_.after_ = *parsed;
+    } else if (result.command_ == subcommand::run_watch && argument == "--poll-interval-ms") {
+      if (++index >= arguments.size()) {
+        return std::unexpected("--poll-interval-ms requires a positive integer");
+      }
+      const auto parsed = parse_sequence(arguments[index]);
+      if (!parsed || *parsed == 0) {
+        return std::unexpected(std::format("--poll-interval-ms requires a positive integer, got '{}'", arguments[index]));
+      }
+      result.watch_.poll_interval_ms_ = *parsed;
     } else if (argument.starts_with("--")) {
       return std::unexpected(std::format("unknown flag '{}' for run {}", argument, verb));
     } else {
@@ -139,24 +167,71 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     return 0;
   }
   case subcommand::run_show: {
-    if (auto ready = check_database_ready(command.database_path_); !ready) {
-      err << ready.error().message_ << '\n';
-      return exit_code_for(ready.error().code_);
+    auto outcome = show_run(show_run_input{
+        .database_path_ = command.database_path_,
+        .run_id_         = command.show_.run_id_,
+    });
+    if (!outcome) {
+      err << outcome.error().message_ << '\n';
+      return exit_code_for(outcome.error().code_);
     }
-    // task:cli-run-show implements this body; the dispatch skeleton only
-    // guarantees the precondition check and a clear diagnostic here.
-    err << "run show is not implemented yet\n";
-    return 1;
+    out << "run_id: " << outcome->run_id_ << '\n';
+    out << "status: " << outcome->status_ << '\n';
+    out << "input: " << outcome->input_json_ << '\n';
+    if (outcome->result_json_) {
+      out << "result: " << *outcome->result_json_ << '\n';
+    }
+    if (outcome->error_json_) {
+      out << "error: " << *outcome->error_json_ << '\n';
+    }
+    out << "last_event_sequence: " << outcome->last_event_sequence_ << '\n';
+    return 0;
   }
   case subcommand::run_watch: {
-    if (auto ready = check_database_ready(command.database_path_); !ready) {
-      err << ready.error().message_ << '\n';
-      return exit_code_for(ready.error().code_);
+    // Reset the signal-safe flag before this invocation starts following, so
+    // a prior request_watch_stop() call (real SIGINT or a test simulating
+    // one) cannot leak into an unrelated later `run watch` invocation.
+    watch_interrupt_requested = 0;
+
+    // The watcher thread bridges the signal-safe flag into follow_run's
+    // std::stop_token: it polls at a short, fixed interval (independent of
+    // --poll-interval-ms) so Ctrl-C stays responsive even when the follow
+    // loop's own poll interval is configured long.
+    std::stop_source follow_stop;
+    std::jthread      interrupt_watcher([&follow_stop](std::stop_token watcher_stop) {
+      while (!watcher_stop.stop_requested()) {
+        if (watch_interrupt_requested != 0) {
+          follow_stop.request_stop();
+          return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    });
+    const auto previous_handler = std::signal(SIGINT, handle_watch_interrupt);
+
+    const auto poll_interval = command.watch_.poll_interval_ms_
+                                   ? std::chrono::milliseconds(*command.watch_.poll_interval_ms_)
+                                   : std::chrono::milliseconds{250};
+    auto outcome = watch_run(
+        watch_run_input{
+            .database_path_ = command.database_path_,
+            .run_id_         = command.watch_.run_id_,
+            .after_sequence_ = command.watch_.after_.value_or(0),
+            .poll_interval_  = poll_interval,
+        },
+        [&out](const watch_run_line& line) { out << line.sequence_ << ' ' << line.event_type_ << ' ' << line.payload_json_ << '\n'; },
+        follow_stop.get_token());
+
+    std::signal(SIGINT, previous_handler);
+
+    if (!outcome) {
+      err << outcome.error().message_ << '\n';
+      return exit_code_for(outcome.error().code_);
     }
-    // task:cli-run-watch implements this body; the dispatch skeleton only
-    // guarantees the precondition check and a clear diagnostic here.
-    err << "run watch is not implemented yet\n";
-    return 1;
+    // Success covers both the terminal-exit and stop-requested (SIGINT)
+    // paths (Decision 658 / the SIGINT contract): watch_run does not
+    // distinguish them, so a clean stop exits 0 here.
+    return 0;
   }
   }
   std::unreachable();
