@@ -15,6 +15,15 @@
 // named-module translation unit. The implementation (ingress.cpp) is a plain
 // (non-module) translation unit that owns the Protobuf and store boundary,
 // the same pattern `centurion::daemon` uses for its ingress.{hpp,cpp}.
+//
+// `service::error_code` is forward-declared below (never defined here): a
+// scoped enum's underlying type defaults to `int`, so a bare forward
+// declaration is enough to name it in a signature without pulling in
+// `run_service.hpp` (and, transitively, generated Protobuf headers) into
+// this header or into the `centurion.cli` module unit that includes it.
+namespace centurion::service {
+enum class error_code;
+}
 
 namespace centurion::cli {
 
@@ -40,6 +49,64 @@ struct ingress_error {
   ingress_error_code code_;    /**< Stable bucket used for exit-code mapping. */
   std::string        message_; /**< Human-readable diagnostic naming the fix, when known. */
 };
+
+/**
+ * @brief Map an ingress-classified failure to the documented CLI exit-code contract.
+ *
+ * The single, canonical `ingress_error_code` -> process-exit-code table
+ * (Decision 659). Every CLI error path funnels through one of the two
+ * `exit_code_for` overloads in this header before returning from `dispatch`
+ * or `run_arguments` (src/cli/app.cpp) — there is no second table anywhere
+ * else in the CLI.
+ *
+ * | `ingress_error_code`  | exit code | meaning                                   |
+ * |------------------------|:---------:|--------------------------------------------|
+ * | `invalid_argument`     | 2         | usage/parse failure or invalid request content |
+ * | `not_found`            | 3         | a requested durable entity does not exist |
+ * | `conflict`             | 4         | idempotency or optimistic expectations conflict |
+ * | `failed_precondition`  | 5         | database missing or not initialized       |
+ * | `internal`             | 1         | unclassified/internal failure             |
+ *
+ * @param code Ingress-level error classification.
+ * @return Documented process exit code in `[1,5]`; never `0`.
+ */
+auto exit_code_for(ingress_error_code code) noexcept -> int;
+
+/**
+ * @brief Map a service-layer error code to the documented CLI exit-code contract.
+ *
+ * Composes `classify(service::error_code) -> ingress_error_code` (ingress.cpp)
+ * with `exit_code_for(ingress_error_code)` above, so the full chain from a
+ * `centurion::service::error_code` to a process exit code has exactly one
+ * documented, exhaustive mapping function. Every `service::error_code`
+ * member is covered by a `switch` with no `default:` case, so adding a new
+ * member without updating both `classify` and this table fails the build
+ * under `-Wswitch -Werror` (see `docs/style_guide.md`) — enforcement is
+ * exercised directly by an exhaustive unit test (`tests/cli/`).
+ *
+ * | `service::error_code` member | bucket                | exit code |
+ * |-------------------------------|------------------------|:---------:|
+ * | `invalid_argument`            | `invalid_argument`     | 2         |
+ * | `not_found`                   | `not_found`             | 3         |
+ * | `already_exists`              | `conflict`              | 4         |
+ * | `conflict`                    | `conflict`              | 4         |
+ * | `failed_precondition`         | `failed_precondition`   | 5         |
+ * | `internal`                    | `internal`              | 1         |
+ *
+ * The CLI additionally synthesizes two ingress-only failures that never
+ * originate from a `service::error_code`: `failed_precondition` (exit 5) for
+ * a missing/uninitialized database, produced by `check_database_ready()`
+ * before any service call, and `invalid_argument` (exit 2) for malformed
+ * `--input` JSON and for usage/parse failures in `parse_arguments()` /
+ * `run_arguments()` (src/cli/app.cpp). Both reuse the same
+ * `exit_code_for(ingress_error_code)` table above, so the documented
+ * contract (0 success, 1 internal, 2 invalid argument/usage, 3 not-found, 4
+ * conflict, 5 failed-precondition) has exactly one numeric source of truth.
+ *
+ * @param code Service-layer error classification.
+ * @return Documented process exit code in `[1,5]`; never `0`.
+ */
+auto exit_code_for(service::error_code code) noexcept -> int;
 
 /**
  * @brief Parameters for starting a workflow run through the embedded service.

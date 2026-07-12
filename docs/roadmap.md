@@ -24,10 +24,17 @@ through `run_service::start_run` (the `--start` flag), perform initial
 one `--once` pass. This closes the first arrow of walking skeleton 1 — an
 embedded Protobuf request now produces a durable run that the supervisors
 execute to a terminal event stream, all in one process. The terminal CLI now
-ships `centurion run start`, which creates a run through the embedded service
-against a daemon-initialized database and prints the run id and durable status;
-`run show` and `run watch` are dispatch-only stubs pending their implementation
-tasks. Socket transports remain. An in-process post-commit notifier now wakes live
+ships all three `run` subcommands against the embedded service: `run start`
+creates a run against a daemon-initialized database and prints the run id and
+durable status; `run show` prints committed status, input, result/error, and
+last event sequence; `run watch` streams committed events line-by-line from an
+optional `--after` cursor, live-following through in-process notifier hints or
+a poll fallback until a terminal event or a clean SIGINT-driven stop. CLI
+errors are mapped to a documented exit-code contract (0 success, 1 internal, 2
+invalid argument/usage, 3 not-found, 4 conflict, 5 failed-precondition — the
+last naming the `centuriond --migrate-only` remedy for a missing or
+uninitialized database) via a single exhaustive mapping function covering
+every `service::error_code` member. Socket transports remain. An in-process post-commit notifier now wakes live
 followers and workflow admission without waiting for the fallback poll interval,
 so runs created against a continuous daemon can be admitted immediately.
 Activity and attempt persistence now includes atomic sequential
@@ -107,9 +114,11 @@ establishes the Linux toolchain that CI will reuse.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`
-facade module remains an unwired stub (used only by the stub CLI) pending the
-composition-root decision — the daemon currently composes store, workers, and
-supervisors directly.
+facade module remains an unwired stub pending the composition-root decision —
+it is currently unused: the daemon composes store, workers, and supervisors
+directly, and the CLI composes `run_service` with its own store connection
+directly (no in-process notifier; `run watch` falls back to polling), bypassing
+the facade entirely.
 
 ## Delivery principles
 

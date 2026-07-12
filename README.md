@@ -75,6 +75,74 @@ recorded results in command order and the worker rejects any contract mismatch
 as nondeterministic before scheduling another effect. Other engine versions
 remain runnable until a compatible evaluator is registered.
 
+## CLI
+
+The `centurion` terminal client opens a daemon-initialized SQLite database
+directly (`create_=false`) and drives the embedded `run_service` for three
+`run` subcommands: `start`, `show`, and `watch`. It never creates or migrates
+a database; against a missing or unmigrated one every subcommand prints a
+diagnostic naming `centuriond --migrate-only` and exits 5 (see Exit codes,
+below) without creating or modifying anything.
+
+```sh
+build/debug/bin/centurion run start --database ./centurion.db --input '{"goal":"demo"}'
+# 019f53e9-f887-7e80-a4a6-293b20427fd4 RUN_STATUS_PENDING
+```
+
+`run start` resolves the built-in `fake.echo` definition by default and
+accepts `--definition <id>` to target any other registered definition,
+`--input <json>` (a canonical JSON object, defaults to `{}`), and
+`--request-id <uuidv7>` to re-issue idempotently (the same request id always
+returns the same run; re-issuing it with different `--input` exits 4).
+
+```sh
+build/debug/bin/centurion run show --database ./centurion.db 019f53e9-f887-7e80-a4a6-293b20427fd4
+# run_id: 019f53e9-f887-7e80-a4a6-293b20427fd4
+# status: RUN_STATUS_COMPLETED
+# input: {"goal":"demo"}
+# result: {"goal":"demo"}
+# last_event_sequence: 7
+```
+
+`run show` prints the run's committed status, input, result or error (when
+terminal), and last committed event sequence.
+
+```sh
+build/debug/bin/centurion run watch --database ./centurion.db 019f53e9-f887-7e80-a4a6-293b20427fd4 \
+  [--after <sequence>] [--poll-interval-ms <ms>]
+```
+
+`run watch` streams one line per committed event, in strictly increasing
+sequence order, shaped `<sequence> <event-type> <json>`, for example:
+
+```
+2 workflow.status_changed {"id":"019f53ea-0815-...","run_id":"019f53e9-f887-...","sequence":"2","correlation_id":"019f53e9-f887-...","created_at":"2026-07-12T01:21:14.261Z","status_changed":{}}
+```
+
+`--after <sequence>` resumes from an exclusive cursor — useful to pick up
+losslessly after a prior `run watch` exits (including via Ctrl-C). Without a
+notifier attached to the CLI's own database connection (the common case,
+since `centurion` and `centuriond` are separate processes), following falls
+back to polling; `--poll-interval-ms` overrides its 250 ms default. `run
+watch` follows until the run reaches a terminal event or a SIGINT is
+delivered, and exits 0 in both cases; `run show`/`run watch` on an unknown
+run id exit 3.
+
+### Exit codes
+
+Every CLI error path — service failures, the failed-precondition database
+check, and usage/parse failures — maps through one documented, exhaustive
+function (`centurion::cli::exit_code_for`, `src/cli/ingress.hpp`) onto:
+
+| Code | Meaning                                             |
+|:----:|------------------------------------------------------|
+| 0    | Success                                               |
+| 1    | Internal/unclassified failure                         |
+| 2    | Invalid argument or usage                             |
+| 3    | Not found                                             |
+| 4    | Conflict or already-exists                            |
+| 5    | Failed precondition (database missing/uninitialized) |
+
 ## Development services
 
 The development stack runs

@@ -1,3 +1,6 @@
+#include "ingress.hpp"
+#include "run_service.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.cli;
@@ -182,6 +185,30 @@ auto advance_run_to_completed(const std::filesystem::path& database_path, std::s
 }
 
 } // namespace
+
+// Unit (tests/cli/): error->exit-code mapping over every service::error_code
+// value (test-spec artifact 458, "Test surface allocation"). Table-driven
+// and exhaustive by name, over centurion::cli::exit_code_for(service::error_code)
+// (src/cli/ingress.hpp): the single documented mapping function for the full
+// chain from a service-layer error code to the CLI's exit-code contract.
+// Enum growth is caught at compile time too (the underlying switch in
+// ingress.cpp has no `default:` case, so a new service::error_code member
+// fails the build under -Wswitch -Werror); this test additionally pins the
+// exact documented bucket/exit-code value for every existing member, which
+// the compile-time exhaustiveness check alone does not guarantee (a new or
+// re-pointed case could still compile while mapping to the wrong exit code).
+TEST_CASE("service error code to exit code mapping is exhaustive and matches the documented contract",
+          "[cli][exit-code][unit]") {
+  using centurion::cli::exit_code_for;
+  using centurion::service::error_code;
+
+  CHECK(exit_code_for(error_code::invalid_argument) == 2);
+  CHECK(exit_code_for(error_code::not_found) == 3);
+  CHECK(exit_code_for(error_code::already_exists) == 4);
+  CHECK(exit_code_for(error_code::conflict) == 4);
+  CHECK(exit_code_for(error_code::failed_precondition) == 5);
+  CHECK(exit_code_for(error_code::internal) == 1);
+}
 
 TEST_CASE("dispatch rejects an unknown subcommand with the usage exit code", "[cli][dispatch]") {
   std::string out;

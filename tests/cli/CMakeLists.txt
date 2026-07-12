@@ -8,8 +8,8 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_cli_tests
-  PRIVATE centurion::cli_app centurion::store centurion::options
-          centurion::warnings Catch2::Catch2WithMain
+  PRIVATE centurion::cli_app centurion::service centurion::store
+          centurion::options centurion::warnings Catch2::Catch2WithMain
           centurion_catch2_compat)
 
 catch_discover_tests(

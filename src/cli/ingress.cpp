@@ -67,7 +67,17 @@ auto generate_request_id() -> std::string {
                       bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
 }
 
-/** @brief Map the service error taxonomy onto the CLI's exit-code buckets (Decision 659). */
+/**
+ * @brief Map the service error taxonomy onto the CLI's exit-code buckets (Decision 659).
+ *
+ * First stage of the two-stage mapping documented in full on
+ * `exit_code_for(service::error_code)` (ingress.hpp); this stage alone is
+ * exhaustive over `service::error_code` (no `default:` case, so a new member
+ * fails the build under `-Wswitch -Werror`) and is reused by both
+ * `exit_code_for(service::error_code)` below and every service call site in
+ * this file that needs the intermediate `ingress_error_code` bucket to build
+ * an `ingress_error`.
+ */
 auto classify(service::error_code code) noexcept -> ingress_error_code {
   switch (code) {
   case service::error_code::invalid_argument:
@@ -82,7 +92,7 @@ auto classify(service::error_code code) noexcept -> ingress_error_code {
   case service::error_code::internal:
     return ingress_error_code::internal;
   }
-  return ingress_error_code::internal;
+  std::unreachable();
 }
 
 auto migrate_only_hint(const std::filesystem::path& database_path) -> std::string {
@@ -133,6 +143,26 @@ auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::string_view
 }
 
 } // namespace
+
+auto exit_code_for(ingress_error_code code) noexcept -> int {
+  switch (code) {
+  case ingress_error_code::invalid_argument:
+    return 2;
+  case ingress_error_code::not_found:
+    return 3;
+  case ingress_error_code::conflict:
+    return 4;
+  case ingress_error_code::failed_precondition:
+    return 5;
+  case ingress_error_code::internal:
+    return 1;
+  }
+  std::unreachable();
+}
+
+auto exit_code_for(service::error_code code) noexcept -> int {
+  return exit_code_for(classify(code));
+}
 
 auto check_database_ready(const std::filesystem::path& database_path) -> std::expected<void, ingress_error> {
   if (!std::filesystem::exists(database_path)) {

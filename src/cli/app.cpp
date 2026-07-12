@@ -13,22 +13,12 @@ namespace {
 
 constexpr std::string_view usage_line = "usage: centurion run <start|show|watch> --database <path> [flags]";
 
-/** @brief Map an ingress_error_code onto the documented CLI exit-code contract (Decision 659). */
-auto exit_code_for(ingress_error_code code) noexcept -> int {
-  switch (code) {
-  case ingress_error_code::invalid_argument:
-    return 2;
-  case ingress_error_code::not_found:
-    return 3;
-  case ingress_error_code::conflict:
-    return 4;
-  case ingress_error_code::failed_precondition:
-    return 5;
-  case ingress_error_code::internal:
-    return 1;
-  }
-  return 1;
-}
+// The int-valued exit-code mapping lives in ingress.{hpp,cpp} as the
+// exported, documented `exit_code_for(ingress_error_code)` /
+// `exit_code_for(service::error_code)` overloads (Decision 659) — the single
+// canonical table for the CLI exit-code contract. Every error path in this
+// file, including the usage/parse failures below, funnels through that one
+// table rather than hardcoding an exit code locally.
 
 auto parse_sequence(std::string_view text) -> std::optional<std::uint64_t> {
   std::uint64_t value{};
@@ -241,7 +231,7 @@ auto run_arguments(std::span<const std::string_view> arguments, std::ostream& ou
   auto parsed = parse_arguments(arguments);
   if (!parsed) {
     err << parsed.error() << '\n';
-    return 2;
+    return exit_code_for(ingress_error_code::invalid_argument);
   }
   return dispatch(*parsed, out, err);
 }
