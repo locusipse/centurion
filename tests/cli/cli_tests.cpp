@@ -9,14 +9,6 @@ import std;
 
 namespace {
 
-// The builtin `fake.echo` definition id `run start` defaults to (kept in
-// sync by hand with src/daemon/app.cpp and src/cli/ingress.cpp; see task
-// 5002 for the `centuriond --migrate-only` seeding gap discovered while
-// writing these tests).
-constexpr std::string_view builtin_definition_id     = "00000000-0000-7000-8000-0000000000f1";
-constexpr std::string_view builtin_definition_source = "fake.echo(input)";
-constexpr std::string_view builtin_definition_sha256 = "b14a1f3918e9c9ce468abdcd6d1e8423068b1ae79f54d4f3587a03c6da93ce6d";
-
 class cli_workspace {
   std::filesystem::path _path;
 
@@ -65,20 +57,7 @@ auto initialize_database(const std::filesystem::path& path) -> void {
   REQUIRE(applied.has_value());
 
   centurion::store::workflow_repository workflows(*connection);
-  auto                                  inserted = workflows.insert_definition(centurion::store::workflow_definition{
-      .id_                    = std::string(builtin_definition_id),
-      .name_                  = "builtin.fake-echo",
-      .version_               = 1,
-      .source_                = std::string(builtin_definition_source),
-      .source_sha256_         = std::string(builtin_definition_sha256),
-      .lua_version_           = "none",
-      .engine_version_        = "fake-1",
-      .capabilities_json_     = "{}",
-      .default_policy_json_   = "{}",
-      .origin_                = centurion::store::workflow_origin::builtin,
-      .created_by_session_id_ = std::nullopt,
-      .created_at_            = seed_time(),
-  });
+  auto inserted = centurion::store::ensure_builtin_workflow_definition(workflows, seed_time());
   INFO((inserted.has_value() ? std::string_view{} : inserted.error().message()));
   REQUIRE(inserted.has_value());
 }
@@ -274,7 +253,7 @@ TEST_CASE("run start against a daemon-initialized database prints the run id and
   REQUIRE(stored.has_value());
   REQUIRE(stored->has_value());
   CHECK((**stored).id_ == run_id);
-  CHECK((**stored).definition_id_ == builtin_definition_id);
+  CHECK((**stored).definition_id_ == centurion::store::builtin_workflow_definition_id);
 }
 
 TEST_CASE("run start re-issued with the same request id is idempotent", "[cli][run-start][idempotent]") {

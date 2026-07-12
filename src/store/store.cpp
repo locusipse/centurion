@@ -3354,4 +3354,55 @@ auto activity_repository::clear_event_hook() noexcept -> void {
   _hook = {};
 }
 
+auto ensure_builtin_workflow_definition(workflow_repository& workflows, timestamp created_at) -> std::expected<void, error> {
+  auto existing = workflows.definition(builtin_workflow_definition_id);
+  if (!existing) {
+    return std::unexpected(std::move(existing.error()));
+  }
+  if (*existing) {
+    return {};
+  }
+  return workflows.insert_definition(workflow_definition{
+      .id_                    = std::string(builtin_workflow_definition_id),
+      .name_                  = std::string(builtin_workflow_definition_name),
+      .version_               = 1,
+      .source_                = std::string(builtin_workflow_definition_source),
+      .source_sha256_         = std::string(builtin_workflow_definition_sha256),
+      .lua_version_           = "none",
+      .engine_version_        = std::string(builtin_workflow_definition_engine_version),
+      .capabilities_json_     = "{}",
+      .default_policy_json_   = "{}",
+      .origin_                = workflow_origin::builtin,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = created_at,
+  });
+}
+
+uuid_v7_source::uuid_v7_source() : _random(std::random_device{}()) {
+}
+
+auto uuid_v7_source::operator()() -> std::string {
+  std::array<std::uint8_t, 16> bytes{};
+  const auto                   milliseconds = static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+  std::scoped_lock lock(_mutex);
+  for (auto index = 0U; index < 6U; ++index) {
+    const auto shift = static_cast<unsigned>((5U - index) * 8U);
+    bytes[index]      = static_cast<std::uint8_t>((milliseconds >> shift) & 0xffU);
+  }
+  const auto first_random  = _random();
+  const auto second_random = _random();
+  bytes[6]                 = static_cast<std::uint8_t>(0x70U | ((first_random >> 56U) & 0x0fU));
+  bytes[7]                 = static_cast<std::uint8_t>((first_random >> 48U) & 0xffU);
+  bytes[8]                 = static_cast<std::uint8_t>(0x80U | ((first_random >> 40U) & 0x3fU));
+  for (auto index = 9U; index < 16U; ++index) {
+    const auto shift = static_cast<unsigned>((15U - index) * 8U);
+    bytes[index]      = static_cast<std::uint8_t>((second_random >> shift) & 0xffU);
+  }
+  return std::format("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-"
+                     "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+                     bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
+                     bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+}
+
 } // namespace centurion::store

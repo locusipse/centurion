@@ -140,7 +140,16 @@ auto message_json(const Message& message) -> std::expected<std::string, error> {
 template <typename Message>
 auto parse_json(std::string_view json, Message& message, std::string_view context) -> std::expected<void, error> {
   ::google::protobuf::util::JsonParseOptions options;
-  const auto                                 status = ::google::protobuf::util::JsonStringToMessage(json, &message, options);
+  // Durable event payloads are allowed to evolve their own envelope fields
+  // (data-model.md: "An event payload includes a schema version when its
+  // shape can evolve") independently of the v1 Protobuf message shape they
+  // are read into. A stored field the current v1 schema does not know about
+  // (for example "schema_version") is not a wire-contract violation — it is
+  // exactly the durable-payload evolution the data model documents — so the
+  // reader tolerates it rather than failing. This is a tolerant-reader fix,
+  // not a wire change: the v1 Protobuf schemas in protos/ are untouched.
+  options.ignore_unknown_fields = true;
+  const auto status             = ::google::protobuf::util::JsonStringToMessage(json, &message, options);
   if (!status.ok()) {
     return std::unexpected(error(error_code::internal, std::format("{}: {}", context, status.message())));
   }
@@ -208,6 +217,20 @@ auto protobuf_event(const store::workflow_event& event) -> std::expected<::centu
         !parsed) {
       return std::unexpected(std::move(parsed.error()));
     }
+  } else if (event.event_type_ == "workflow.running") {
+    // workflow.running (workflow_worker::dispatch_one's runnable -> running
+    // evaluator claim) always represents that exact transition, enforced by
+    // transition_run's expected_status_ check at commit time. Its durable
+    // payload carries a free-text "reason" string, which does not match
+    // RunStatusChangedEvent's structured ErrorDetail reason field (a type
+    // mismatch parse_json's ignore_unknown_fields tolerance cannot paper
+    // over), so the transition is synthesised directly from the known state
+    // machine invariant instead of parsed, mirroring the
+    // workflow.nondeterministic case below.
+    ::centurion::v1::RunStatusChangedEvent status_changed;
+    status_changed.set_previous_status(::centurion::v1::RUN_STATUS_RUNNABLE);
+    status_changed.set_current_status(::centurion::v1::RUN_STATUS_RUNNING);
+    *result.mutable_status_changed() = std::move(status_changed);
   } else if (event.event_type_ == "workflow.completed") {
     if (auto parsed = parse_json(event.payload_json_, *result.mutable_completed(), "parse workflow.completed payload"); !parsed) {
       return std::unexpected(std::move(parsed.error()));

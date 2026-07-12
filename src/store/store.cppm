@@ -416,6 +416,53 @@ public:
   auto clear_event_hook() noexcept -> void;
 };
 
+/**
+ * @brief Stable identity of the builtin `fake.echo` workflow definition every
+ * daemon-initialized database seeds (product spec artifact 455, decision 661:
+ * "a daemon-initialized database is a CLI precondition").
+ *
+ * Single shared home for identifiers that previously had hand-synchronized
+ * copies in `src/daemon/app.cpp`, `src/cli/ingress.cpp`, and their test
+ * fixtures.
+ */
+export constexpr std::string_view builtin_workflow_definition_id       = "00000000-0000-7000-8000-0000000000f1";
+export constexpr std::string_view builtin_workflow_definition_name     = "builtin.fake-echo";
+export constexpr std::string_view builtin_workflow_definition_source   = "fake.echo(input)";
+export constexpr std::string_view builtin_workflow_definition_sha256   = "b14a1f3918e9c9ce468abdcd6d1e8423068b1ae79f54d4f3587a03c6da93ce6d";
+export constexpr std::string_view builtin_workflow_definition_engine_version = "fake-1";
+
+/**
+ * @brief Idempotently seed the builtin `fake.echo` workflow definition.
+ * @param workflows  Repository to seed; a pre-existing definition is left untouched.
+ * @param created_at Creation timestamp recorded only when the definition does not yet exist.
+ * @return Success (including the already-seeded case) or a classified store error.
+ */
+export auto ensure_builtin_workflow_definition(workflow_repository& workflows, timestamp created_at)
+    -> std::expected<void, error>;
+
+/**
+ * @brief Thread-safe generator of UUIDv7 identifiers.
+ *
+ * Shared bit-layout for every identifier producer in the process: 48-bit
+ * millisecond timestamp, version nibble, 12 random bits, variant bits, and 62
+ * further random bits. Previously duplicated between `src/daemon/app.cpp`'s
+ * `uuid_v7_source` lambda and `src/cli/ingress.cpp`'s `generate_request_id()`.
+ */
+export class uuid_v7_source {
+  std::mutex      _mutex;
+  std::mt19937_64 _random;
+
+public:
+  /** @brief Seed the generator from `std::random_device`. */
+  uuid_v7_source();
+
+  /**
+   * @brief Generate one fresh UUIDv7 identifier.
+   * @return Lowercase hyphenated UUID text.
+   */
+  auto operator()() -> std::string;
+};
+
 /** @brief External-effect safety class governing activity recovery. */
 export enum class activity_effect {
   pure,         /**< No external effect; always safe to execute again. */

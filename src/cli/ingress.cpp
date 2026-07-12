@@ -1,10 +1,7 @@
 #include "ingress.hpp"
 
-#include <array>
-#include <chrono>
 #include <format>
 #include <google/protobuf/util/json_util.h>
-#include <random>
 #include <run_service.hpp>
 #include <utility>
 
@@ -27,44 +24,15 @@ import centurion.store;
 namespace centurion::cli {
 namespace {
 
-// The builtin `fake.echo` workflow ships with the daemon (see
-// `ensure_builtin_definition` in src/daemon/app.cpp) so `run start` always
-// has a definition to default to. There is currently no shared module that
-// owns builtin-definition identity, so this literal is intentionally kept in
-// sync with `src/daemon/app.cpp`'s `builtin_definition_id` by hand; see task
-// 5002 for tracking a `centuriond --migrate-only` gap discovered alongside
-// this duplication.
-constexpr std::string_view builtin_definition_id = "00000000-0000-7000-8000-0000000000f1";
+// The builtin `fake.echo` workflow definition's identity and the UUIDv7
+// bit-layout are shared with `src/daemon/app.cpp` (and both modules' test
+// fixtures) via `centurion::store::builtin_workflow_definition_id` and
+// `centurion::store::uuid_v7_source` — see task 5002.
 
-// The UUIDv7 bit-layout (48-bit ms timestamp, version nibble, 12 random bits,
-// variant bits, 62 random bits) is duplicated from `src/daemon/app.cpp`'s
-// `uuid_v7_source` lambda. There is currently no shared module that owns this
-// layout; see task 5002 for deduplication into a shared module alongside the
-// builtin-definition id.
 /** @brief Generate a fresh UUIDv7 request id when the operator did not supply one. */
 auto generate_request_id() -> std::string {
-  std::array<std::uint8_t, 16> bytes{};
-  const auto                   milliseconds = static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-  for (auto index = 0U; index < 6U; ++index) {
-    const auto shift = static_cast<unsigned>((5U - index) * 8U);
-    bytes[index]      = static_cast<std::uint8_t>((milliseconds >> shift) & 0xffU);
-  }
-  std::random_device random_seed;
-  std::mt19937_64     random(random_seed());
-  const auto          first_random  = random();
-  const auto          second_random = random();
-  bytes[6]                          = static_cast<std::uint8_t>(0x70U | ((first_random >> 56U) & 0x0fU));
-  bytes[7]                          = static_cast<std::uint8_t>((first_random >> 48U) & 0xffU);
-  bytes[8]                          = static_cast<std::uint8_t>(0x80U | ((first_random >> 40U) & 0x3fU));
-  for (auto index = 9U; index < 16U; ++index) {
-    const auto shift = static_cast<unsigned>((15U - index) * 8U);
-    bytes[index]      = static_cast<std::uint8_t>((second_random >> shift) & 0xffU);
-  }
-  return std::format("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-"
-                      "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                      bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
-                      bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+  store::uuid_v7_source identifiers;
+  return identifiers();
 }
 
 /**
@@ -213,7 +181,7 @@ auto start_run(const start_run_input& input) -> std::expected<start_run_outcome,
 
   service::start_run_request request;
   request.set_request_id(input.request_id_.value_or(generate_request_id()));
-  request.set_workflow_definition_id(input.definition_id_.value_or(std::string(builtin_definition_id)));
+  request.set_workflow_definition_id(input.definition_id_.value_or(std::string(store::builtin_workflow_definition_id)));
   request.set_auto_resume(true);
   if (const auto parsed = ::google::protobuf::util::JsonStringToMessage(input.input_json_, request.mutable_input()); !parsed.ok()) {
     return std::unexpected(ingress_error{

@@ -25,70 +25,13 @@ extern "C" auto handle_shutdown_signal(int) -> void {
   shutdown_requested = 1;
 }
 
-class uuid_v7_source {
-  std::mutex      _mutex;
-  std::mt19937_64 _random{std::random_device{}()};
-
-public:
-  auto operator()() -> std::string {
-    std::array<std::uint8_t, 16> bytes{};
-    const auto                   milliseconds = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-    std::scoped_lock lock(_mutex);
-    for (auto index = 0U; index < 6U; ++index) {
-      const auto shift = static_cast<unsigned>((5U - index) * 8U);
-      bytes[index]     = static_cast<std::uint8_t>((milliseconds >> shift) & 0xffU);
-    }
-    const auto first_random  = _random();
-    const auto second_random = _random();
-    bytes[6]                 = static_cast<std::uint8_t>(0x70U | ((first_random >> 56U) & 0x0fU));
-    bytes[7]                 = static_cast<std::uint8_t>((first_random >> 48U) & 0xffU);
-    bytes[8]                 = static_cast<std::uint8_t>(0x80U | ((first_random >> 40U) & 0x3fU));
-    for (auto index = 9U; index < 16U; ++index) {
-      const auto shift = static_cast<unsigned>((15U - index) * 8U);
-      bytes[index]     = static_cast<std::uint8_t>((second_random >> shift) & 0xffU);
-    }
-    return std::format("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-"
-                       "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-                       bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8], bytes[9],
-                       bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
-  }
-};
+// The UUIDv7 generator and the builtin `fake.echo` workflow definition's
+// identity are shared with `src/cli/ingress.cpp` (and both modules' test
+// fixtures) via `centurion::store::uuid_v7_source` and
+// `centurion::store::ensure_builtin_workflow_definition` — see task 5002.
 
 auto utc_now() -> store::timestamp {
   return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-}
-
-// The builtin `fake.echo` workflow ships with the daemon so the embedded
-// service always has a definition to start. Its source is the frozen fixture
-// the `fake-1` evaluator recognizes; the digest is the real SHA-256 of that
-// source.
-constexpr std::string_view builtin_definition_id     = "00000000-0000-7000-8000-0000000000f1";
-constexpr std::string_view builtin_definition_source = "fake.echo(input)";
-constexpr std::string_view builtin_definition_sha256 = "b14a1f3918e9c9ce468abdcd6d1e8423068b1ae79f54d4f3587a03c6da93ce6d";
-
-auto ensure_builtin_definition(store::workflow_repository& workflows) -> std::expected<void, store::error> {
-  auto existing = workflows.definition(builtin_definition_id);
-  if (!existing) {
-    return std::unexpected(std::move(existing.error()));
-  }
-  if (*existing) {
-    return {};
-  }
-  return workflows.insert_definition(store::workflow_definition{
-      .id_                    = std::string(builtin_definition_id),
-      .name_                  = "builtin.fake-echo",
-      .version_               = 1,
-      .source_                = std::string(builtin_definition_source),
-      .source_sha256_         = std::string(builtin_definition_sha256),
-      .lua_version_           = "none",
-      .engine_version_        = "fake-1",
-      .capabilities_json_     = "{}",
-      .default_policy_json_   = "{}",
-      .origin_                = store::workflow_origin::builtin,
-      .created_by_session_id_ = std::nullopt,
-      .created_at_            = utc_now(),
-  });
 }
 
 auto fake_echo(activity::activity_context context) -> async::task<activity::execution_result> {
@@ -151,7 +94,7 @@ struct recovery_summary {
   std::size_t deferred_{};
 };
 
-auto recover_workflows(store::workflow_repository& workflows, uuid_v7_source& identifiers)
+auto recover_workflows(store::workflow_repository& workflows, store::uuid_v7_source& identifiers)
     -> std::expected<recovery_summary, store::error> {
   auto runs = workflows.non_terminal_runs();
   if (!runs) {
@@ -332,9 +275,6 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     return std::unexpected(std::string(migrated.error().message()));
   }
   spdlog::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
-  if (configuration.mode_ == run_mode::migrate_only) {
-    return {};
-  }
 
   // The notifier is the hub for post-commit event hints. All writes that
   // append run events flow through these two repositories; attaching the hook
@@ -344,9 +284,17 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     notifier.publish(run_id_sv, seq);
   };
   store::workflow_repository workflows(*database, make_hook);
-  uuid_v7_source             identifiers;
-  if (auto ensured = ensure_builtin_definition(workflows); !ensured) {
+  store::uuid_v7_source      identifiers;
+  // Seeding the builtin definition is part of database initialization, not a
+  // continuous-mode-only concern: decision 661 documents `centuriond
+  // --migrate-only` as also seeding it, so this call must run before the
+  // migrate-only early return below (task 5002).
+  if (auto ensured = store::ensure_builtin_workflow_definition(workflows, utc_now()); !ensured) {
     return std::unexpected(std::format("ensure builtin workflow definition: {}", ensured.error().message()));
+  }
+
+  if (configuration.mode_ == run_mode::migrate_only) {
+    return {};
   }
 
   if (configuration.start_run_) {
@@ -354,7 +302,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     auto       started    = start_run_embedded(start_run_input{
         .database_path = configuration.database_path_,
         .request_id    = request_id,
-        .definition_id = std::string(builtin_definition_id),
+        .definition_id = std::string(store::builtin_workflow_definition_id),
         .input_json    = configuration.start_input_json_,
         .auto_resume   = true,
     });

@@ -1,6 +1,15 @@
+#include "run_service.hpp"
+
 #include <catch2/catch_test_macros.hpp>
 
+// import centurion.notify is required for module-attached symbol mangling:
+// run_service::run_service() takes a `notify::run_notifier*` parameter, and
+// without importing the module that owns the type, the mangled name in this
+// TU does not match the compiled symbol in libcenturion_service.a (same
+// pattern documented in src/cli/ingress.cpp). This import is NOT unused;
+// removing it causes a linker error.
 import centurion.daemon;
+import centurion.notify;
 import centurion.store;
 import std;
 
@@ -741,4 +750,110 @@ TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[
     CHECK((**run).status_ == centurion::store::run_status::waiting_user);
     CHECK((**run).last_event_sequence_ == 4U);
   }
+}
+
+TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start needs no manual seeding", "[daemon][migration][ingress]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  auto definition = workflows.definition(centurion::store::builtin_workflow_definition_id);
+  REQUIRE(definition.has_value());
+  REQUIRE(definition->has_value());
+  CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
+
+  // The documented CLI precondition (product spec artifact 455, decision
+  // 661): a daemon-initialized database via `--migrate-only` alone -- no
+  // additional daemon run, no manual fixture seeding -- must let `run start`
+  // resolve the builtin default definition.
+  centurion::service::run_service    service(workflows);
+  centurion::service::start_run_request request;
+  request.set_request_id("019c0000-0000-7000-8000-0000000000c1");
+  request.set_workflow_definition_id(std::string(centurion::store::builtin_workflow_definition_id));
+  request.set_auto_resume(true);
+  auto started = service.start_run(request);
+  INFO((started.has_value() ? std::string_view{} : std::string(started.error().message())));
+  REQUIRE(started.has_value());
+  CHECK(started->run().workflow().id() == centurion::store::builtin_workflow_definition_id);
+}
+
+TEST_CASE("one-pass daemon run round-trips every real committed event through watch_run and follow_run",
+         "[daemon][service][follow][once]") {
+  daemon_workspace  workspace;
+  const std::string request_id = "01990000-0000-7000-8000-0000000000b1";
+
+  auto started = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_          = workspace.database_path(),
+      .mode_                   = centurion::daemon::run_mode::once,
+      .activity_poll_interval_ = std::chrono::milliseconds(1),
+      .start_run_              = true,
+      .start_input_json_       = R"json({"goal":"watch real events"})json",
+      .start_request_id_       = request_id,
+  });
+  INFO((started.has_value() ? std::string_view{} : started.error()));
+  REQUIRE(started.has_value());
+
+  auto                                   database = open_database(workspace.database_path());
+  centurion::store::workflow_repository  workflows(database);
+  auto                                   run       = workflows.run(request_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  const auto run_id = (**run).id_;
+
+  // Every event type a real --once run commits (including 'workflow.running'
+  // and payloads carrying the durable 'schema_version' envelope field, see
+  // data-model.md's event payload rules) must round-trip through the same
+  // converter watch_run/follow_run/CLI 'run watch' use. This closes the
+  // synthetic-payload gap tasks 5005 and 5006 identified: the CLI/service
+  // suites previously only exercised hand-written proto-clean payloads via
+  // transition_run()/commit_status_changed(), never the real supervisor's
+  // event shapes.
+  centurion::service::run_service       service(workflows);
+  centurion::service::watch_run_request request;
+  request.set_run_id(run_id);
+  request.set_after_sequence(0);
+  request.set_replay_only(true);
+  auto replayed = service.watch_run(request);
+  INFO((replayed.has_value() ? std::string_view{} : std::string(replayed.error().message())));
+  REQUIRE(replayed.has_value());
+  REQUIRE_FALSE(replayed->empty());
+
+  const auto has_case = [&replayed](::centurion::v1::RunEvent::PayloadCase expected) {
+    return std::ranges::any_of(*replayed, [expected](const auto& response) { return response.event().payload_case() == expected; });
+  };
+  CHECK(has_case(::centurion::v1::RunEvent::kStarted));
+  CHECK(has_case(::centurion::v1::RunEvent::kStatusChanged));
+  CHECK(has_case(::centurion::v1::RunEvent::kActivityScheduled));
+  CHECK(has_case(::centurion::v1::RunEvent::kActivityCompleted));
+  CHECK(has_case(::centurion::v1::RunEvent::kCompleted));
+  CHECK(replayed->back().event().payload_case() == ::centurion::v1::RunEvent::kCompleted);
+
+  // Live follow (the mechanism 'centurion run watch' drives) over the full
+  // history must also round-trip every event and return once terminal.
+  std::vector<std::uint64_t> followed_sequences;
+  std::stop_source           stop;
+  auto                       followed = service.follow_run(
+      request, [&followed_sequences](const auto& response) { followed_sequences.push_back(response.event().sequence()); },
+      stop.get_token());
+  INFO((followed.has_value() ? std::string_view{} : std::string(followed.error().message())));
+  REQUIRE(followed.has_value());
+  REQUIRE(followed_sequences.size() == replayed->size());
+
+  // watch_run's live mode (replay_only=false, the collecting convenience CLI
+  // 'run watch' uses for short-lived runs) must deliver the identical
+  // sequence for an already-terminal run.
+  centurion::service::watch_run_request live_request;
+  live_request.set_run_id(run_id);
+  live_request.set_after_sequence(0);
+  live_request.set_replay_only(false);
+  auto live = service.watch_run(live_request);
+  INFO((live.has_value() ? std::string_view{} : std::string(live.error().message())));
+  REQUIRE(live.has_value());
+  REQUIRE(live->size() == replayed->size());
 }

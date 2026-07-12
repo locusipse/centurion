@@ -8,9 +8,9 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_daemon_tests
-  PRIVATE centurion::daemon_app centurion::store centurion::options
-          centurion::warnings Catch2::Catch2WithMain
-          centurion_catch2_compat)
+  PRIVATE centurion::daemon_app centurion::service centurion::notify
+          centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_daemon_tests
