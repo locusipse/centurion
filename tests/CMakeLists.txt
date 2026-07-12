@@ -26,6 +26,7 @@ set_tests_properties(
   PROPERTIES LABELS "model;fake;contract"
              ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
+add_subdirectory(config)
 add_subdirectory(store)
 add_subdirectory(service)
 add_subdirectory(async)

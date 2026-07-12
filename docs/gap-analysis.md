@@ -84,7 +84,19 @@ error-detail and pagination messages, idempotent `StartRun`, embedded daemon
 ingress, and gap-free cursor-based live following now exist. The follow path
 uses in-process post-commit hints when available and a configurable SQLite poll
 fallback otherwise. Authenticated request-ledger coverage beyond `StartRun`,
-bounded streaming adapters, keepalives, and gRPC socket transports remain).
+bounded streaming adapters, keepalives, and gRPC socket transports remain) and
+GAP-011/GAP-019 (partial, pulled forward by ADR-0003's containerized dev-stack
+slice: the `~/.centurion/` configuration/credential-directory layout, its
+loopback-endpoint-port precedence resolver — built-in default < config file <
+`CENTURION_PORT`, the concrete three-tier subset of the general GAP-011 order
+this slice defines — and the daemon-owned SQLite named volume are implemented
+in `centurion.config`/`compose.yaml`, with a policy assertion that the
+database is never bind-mounted. Still open: the "system"/"project"
+configuration tiers of the general GAP-011 order have no defined path;
+nothing yet reads `~/.centurion/config` or writes `~/.centurion/token` at
+runtime — that wiring is the M4 loopback-TCP-transport slice; and the rest of
+GAP-019's deployment/upgrade lifecycle — drain, upgrade negotiation, rollback —
+remains undesigned).
 
 ## P0 contracts
 
@@ -390,13 +402,18 @@ Define configuration/data directories, service-manager integration, graceful
 drain, schema and protocol compatibility checks, backup-before-upgrade, rollback
 limits, certificate rotation, and operator recovery runbooks.
 
-The first packaging slice is planned as the containerized development stack
+The first packaging slice is underway as the containerized development stack
 ([ADR-0003](adr/0003-containerized-dev-stack-topology.md), proposed): a Linux
-container build of `centuriond` in `compose.yaml`, the host-built CLI over a
-loopback TCP transport slice, the database in a named volume, and
-`~/.centurion/` as the host configuration/credential directory — pulling the
-configuration- and data-directory layout decision forward from this gap and
-GAP-011.
+container build of `centuriond` joins `compose.yaml` (landed), the database
+lives in a daemon-owned named volume with a policy assertion that it is never
+bind-mounted (landed), `~/.centurion/` is defined as the host
+configuration/credential directory and bind-mounted read-write into the
+container (landed), and its loopback-endpoint-port discovery mechanism —
+built-in default < config file < environment, pulling the configuration
+precedence decision forward from this gap and GAP-011 — is implemented and
+shared between the daemon and CLI (landed). The host-built CLI reaching the
+daemon over a loopback TCP transport slice, and the daemon actually reading
+`~/.centurion/config`/writing `~/.centurion/token` at runtime, remain M4 work.
 
 ## Walking-skeleton delivery plan
 

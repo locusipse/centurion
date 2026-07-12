@@ -182,6 +182,58 @@ CLIPROXYAPI_IMAGE=eceasy/cli-proxy-api:latest \
 CLIPROXYAPI_PORT=28317 docker compose up -d
 ```
 
+### Configuration and credentials (`~/.centurion/`)
+
+`~/.centurion/` is the host-side configuration and credential directory
+(ADR-0003; GAP-011/GAP-019), implemented by the `centurion::config` module
+(`src/config/`, shared by the daemon and the CLI so both link one definition
+of the layout and the discovery mechanism). It is a public surface that stays
+compatible thereafter, and holds two files:
+
+| Path                    | Contents                                                                 | Written by |
+|--------------------------|---------------------------------------------------------------------------|------------|
+| `~/.centurion/config`    | A JSON object of settings. Currently just `{"port": <1-65535>}`, overriding the well-known default loopback port. Absent → built-in defaults apply; malformed JSON or an out-of-range value is a hard error, never a silent fallback. | The operator (optional) |
+| `~/.centurion/token`     | The daemon's loopback bearer token: 64 lowercase hex characters, owner-only (`0600`) permissions. | The daemon, generated on first use if absent (question 814) |
+
+A native `centurion`/`centuriond` run creates `~/.centurion/` itself with
+owner-only (`0700`) permissions the first time it needs it. When only the
+containerized daemon is used, create the directory once by hand first —
+Compose does not create bind-mount sources:
+
+```sh
+mkdir -p ~/.centurion && chmod 700 ~/.centurion
+```
+
+**Endpoint discovery.** The daemon's loopback TCP port (consumed starting in
+M4's transport slice) resolves in this precedence order, each level
+overriding the last: the well-known built-in default (`47932`) < the `port`
+value in `~/.centurion/config` < the `CENTURION_PORT` environment variable.
+This is the GAP-011 precedence order (`built-in < system < user < project <
+invocation`) narrowed to the three concrete tiers this slice defines —
+`~/.centurion/config` is the "user" tier; no "system" or "project" tier is
+defined for Centurion configuration yet.
+
+**Containerized daemon.** `compose.yaml` bind-mounts `~/.centurion/`
+read-write into the `centuriond` container's `/root/.centurion` (the
+container runs as root, so `$HOME` there is `/root`), so editing a file on
+the host is immediately visible inside the container —
+`scripts/check-config-bind-mount.sh` proves this end to end, including after
+a container restart. Read-write, not read-only, because the daemon is the
+party that writes the token file. Nothing inside `centuriond` reads
+`~/.centurion/config` or writes `~/.centurion/token` yet; that wiring lands
+with the M4 loopback TCP transport, which is the first consumer of both
+files.
+
+**Durable data access.** The SQLite database lives only in the daemon-owned
+`centuriond-db` named Docker volume — never a host bind mount, because WAL
+shared-memory coordination does not survive Docker Desktop's virtiofs
+boundary (ADR-0003). `scripts/check-compose-db-not-bind-mounted.sh` asserts
+this against `compose.yaml` so a regression is caught instead of silently
+shipped. There is no supported host file path to the live database: host
+access to durable run history goes only through the `centurion.v1` service
+API. Dedicated backup/export commands are future GAP-014 work and do not
+exist yet.
+
 ## Design documents
 
 The planned durable Lua workflow and agent harness is described in:
@@ -256,3 +308,14 @@ multi-step workflow paths.
 Lua sandbox cases cover JSON completion, unavailable OS capabilities,
 instruction and memory ceilings, invalid results, and daemon execution of a
 persisted Lua definition.
+Config cases cover `~/.centurion/` layout resolution (from an explicit
+directory and from `$HOME`), owner-only directory/token permissions and
+idempotent creation, config-file precedence (absent file → built-in defaults,
+valid/malformed/out-of-range values), and endpoint-port precedence across the
+built-in default, config file, and `CENTURION_PORT` environment override,
+each level overriding the last. The compose-level bind-mount and
+named-volume guarantees are verified separately by
+`scripts/check-config-bind-mount.sh` and
+`scripts/check-compose-db-not-bind-mounted.sh` (see "Configuration and
+credentials" above), since they require a running Docker stack rather than
+CTest.

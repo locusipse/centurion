@@ -102,15 +102,25 @@ failure classifier and the OpenAI chat stream normalizer; model discovery,
 request construction, capability routing, and the durable model activity come
 next.
 
-After the terminal CLI ships, the next planned slice is the containerized
-development stack proposed in
-[adr/0003](adr/0003-containerized-dev-stack-topology.md): a Linux container
-build of `centuriond` joins CLIProxyAPI in `compose.yaml`, the host-built CLI
-reaches it over a minimal loopback TCP slice of the service transport, the
-SQLite database lives in a named volume, and `~/.centurion/` becomes the
-host-side configuration and credential directory. This pulls the
-GAP-011/GAP-019 configuration- and data-directory layout decision forward and
-establishes the Linux toolchain that CI will reuse.
+After the terminal CLI shipped, the containerized development stack proposed
+in [adr/0003](adr/0003-containerized-dev-stack-topology.md) is now underway. A
+Linux container build of `centuriond` joins CLIProxyAPI in `compose.yaml`,
+established the Linux toolchain CI will reuse (`docs/toolchain-parity.md`),
+and boots against a daemon-owned SQLite named volume (`centuriond-db`) that a
+policy assertion (`scripts/check-compose-db-not-bind-mounted.sh`) confirms is
+never bind-mounted to the host. `~/.centurion/` is now the defined host-side
+configuration and credential directory (`src/config`'s `centurion.config`
+module): a JSON `config` file and a daemon-written loopback bearer-token
+file, bind-mounted read-write into the container
+(`scripts/check-config-bind-mount.sh` proves host edits are visible live),
+and the well-known default loopback port with `~/.centurion/config`/
+`CENTURION_PORT` overrides is resolved by one mechanism shared by the daemon
+and CLI. This pulls the GAP-011/GAP-019 configuration- and data-directory
+layout decision forward, narrowed to the concrete tiers this slice defines
+(the general "system"/"project" precedence tiers remain unspecified). The
+host CLI reaching the daemon over a minimal loopback TCP slice of the service
+transport, and the daemon actually consuming `~/.centurion/config`/writing
+`~/.centurion/token` at runtime, are the next (M4) slice.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

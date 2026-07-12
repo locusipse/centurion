@@ -41,6 +41,21 @@ services:
       # bind-mounted to the host. See docker/centuriond.Dockerfile's runtime
       # stage for the mount point and src/daemon's default --database path.
       - centuriond-db:/var/lib/centuriond
+      # Host configuration/credential directory (ADR-0003; GAP-011/GAP-019
+      # layout, src/config's centurion::config module). Bind-mounted
+      # read-write, not read-only: the daemon generates and writes the
+      # loopback bearer-token file here if absent and reads it on startup
+      # (question 814), so the container needs write access to the host
+      # directory, not just read access to a host-authored config file. Host
+      # edits to ~/.centurion/config are visible to the container the moment
+      # they're written (proven by scripts/check-config-bind-mount.sh); the
+      # daemon itself doesn't read config or write a token yet, since nothing
+      # consumes either until the M4 loopback TCP transport lands. The
+      # runtime stage runs as root (debian:trixie-slim's default user), so
+      # $HOME there is /root — the mount target below must match it. Compose
+      # does not create bind-mount sources, so the host directory must exist
+      # before `docker compose up`: `mkdir -p ~/.centurion`.
+      - ${HOME}/.centurion:/root/.centurion
 
 volumes:
   cli-proxy-api-auth:
