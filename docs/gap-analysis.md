@@ -51,8 +51,9 @@ than optimistic retry.
 ## Implementation status snapshot (2026-07-11)
 
 Design-level closure (contract present in the specs above) is distinct from
-implementation. Where the P0 contracts stand in code today; none is formally
-closed because the required ADRs ([adr/](adr/)) are not yet recorded:
+implementation. Where the P0 contracts stand in code today; only GAP-004's
+decision portion is closed (ADR-0002) — the remaining P0 ADRs ([adr/](adr/))
+are not yet recorded:
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -64,11 +65,12 @@ closed because the required ADRs ([adr/](adr/)) are not yet recorded:
   single-activity commands and nondeterminism detection exist. Children,
   parallelism, signals, timers-as-commands, and ceilings are unimplemented.
 - **GAP-003** — design only. No integration outbox schema or Planar adapter.
-- **GAP-004** — interim topology implemented (one serialized `thread_executor`,
-  store access funneled through it, structured scopes, drain-on-shutdown), but
-  it deviates from the specified writer-queue design, the single-connection
-  store is not internally synchronized, and no queue-saturation observability
-  exists. The topology ADR should either adopt or replace the interim design.
+- **GAP-004** — decision closed by ADR-0002 (libuv loop thread, libcurl
+  multi-socket HTTP, serialized SQLite writer, bounded blocking pool). The
+  bounded libuv executor and streaming HTTP transport are implemented; store
+  access still runs on the interim serialized `thread_executor`, the
+  single-connection store is not internally synchronized, and the writer and
+  blocking queues plus queue-saturation observability remain unimplemented.
 - **GAP-005** — design only. No tool runtime exists.
 - **GAP-006** — schema carries continuation lineage (`continued_from_run_id`,
   `history_generation`, `replay_count`) and lineage invariants are tested;
@@ -387,6 +389,14 @@ model-health, and failover signals support remote operations and alerting.
 Define configuration/data directories, service-manager integration, graceful
 drain, schema and protocol compatibility checks, backup-before-upgrade, rollback
 limits, certificate rotation, and operator recovery runbooks.
+
+The first packaging slice is planned as the containerized development stack
+([ADR-0003](adr/0003-containerized-dev-stack-topology.md), proposed): a Linux
+container build of `centuriond` in `compose.yaml`, the host-built CLI over a
+loopback TCP transport slice, the database in a named volume, and
+`~/.centurion/` as the host configuration/credential directory — pulling the
+configuration- and data-directory layout decision forward from this gap and
+GAP-011.
 
 ## Walking-skeleton delivery plan
 

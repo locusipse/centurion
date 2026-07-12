@@ -87,7 +87,20 @@ underway: the bounded executor, aggregate HTTP transport, and coroutine-consumed
 streaming transport run against the scripted fake. Stream buffers enforce byte
 capacity with curl pause/resume backpressure. The bounded incremental SSE
 framer is implemented and tested across every two-chunk split. Provider JSON
-decoding, outcome classification, and the durable model activity come next.
+decoding and outcome classification are implemented in the provider-neutral
+failure classifier and the OpenAI chat stream normalizer; model discovery,
+request construction, capability routing, and the durable model activity come
+next.
+
+After the terminal CLI ships, the next planned slice is the containerized
+development stack proposed in
+[adr/0003](adr/0003-containerized-dev-stack-topology.md): a Linux container
+build of `centuriond` joins CLIProxyAPI in `compose.yaml`, the host-built CLI
+reaches it over a minimal loopback TCP slice of the service transport, the
+SQLite database lives in a named volume, and `~/.centurion/` becomes the
+host-side configuration and credential directory. This pulls the
+GAP-011/GAP-019 configuration- and data-directory layout decision forward and
+establishes the Linux toolchain that CI will reuse.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

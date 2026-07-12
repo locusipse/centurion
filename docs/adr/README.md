@@ -50,6 +50,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 
 - [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md)
 - [0002 — libuv and libcurl runtime topology](0002-libuv-libcurl-runtime-topology.md)
+- [0003 — Containerized development-stack topology](0003-containerized-dev-stack-topology.md)
 
 ## Retroactive backlog
 
@@ -67,8 +68,9 @@ highest-leverage first:
    (`fake-1`, `lua-5.5`).
 5. Standard C++23 coroutines with project-owned structured concurrency
    (`centurion.async`) and a serialized `thread_executor`; store access
-   serialized through one executor (interim topology pending the writer-queue
-   decision — GAP-004).
+   serialized through one executor (the writer-queue decision is now recorded
+   in 0002; the interim single-executor store remains until it is
+   implemented — GAP-004).
 6. Protobuf as the canonical service contract; gRPC as the intended socket
    transport; embedded in-process adapter first.
 7. SQLx-compatible checked migration runner built into `centurion.store`.
