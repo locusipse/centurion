@@ -246,6 +246,135 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
   return run->id_;
 }
 
+// Seed a definition + run left in `pending` status with no admission
+// transition applied. Reaching `runnable` for this run therefore requires a
+// real supervisor admission path (workflow_worker::admit_one via the
+// continuous supervisor's admit_pending, or recover_workflows's fresh-run
+// admission) to run against the database, not test-fixture scaffolding.
+auto seed_pending_fake_run(const std::filesystem::path& path, std::string engine_version = "fake-1",
+                           std::string source = "return daemon.run()\n") -> std::string {
+  auto                                  database = open_database(path);
+  centurion::store::workflow_repository workflows(database);
+  REQUIRE(workflows
+              .insert_definition(centurion::store::workflow_definition{
+                  .id_                    = "019c0000-0000-7000-8000-000000000201",
+                  .name_                  = "daemon-continuous-tests",
+                  .version_               = 1,
+                  .source_                = std::move(source),
+                  .source_sha256_         = std::string(64, 'a'),
+                  .lua_version_           = "5.5",
+                  .engine_version_        = std::move(engine_version),
+                  .capabilities_json_     = "{}",
+                  .default_policy_json_   = "{}",
+                  .origin_                = centurion::store::workflow_origin::builtin,
+                  .created_by_session_id_ = std::nullopt,
+                  .created_at_            = daemon_time(),
+              })
+              .has_value());
+  auto run = workflows.create_run(centurion::store::new_workflow_run{
+      .id_                    = "019c0000-0000-7000-8000-000000000210",
+      .definition_id_         = "019c0000-0000-7000-8000-000000000201",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = "019c0000-0000-7000-8000-000000000211",
+      .correlation_id_        = "019c0000-0000-7000-8000-000000000210",
+      .started_payload_json_  = "{}",
+      .created_at_            = daemon_time(1),
+  });
+  REQUIRE(run.has_value());
+  return run->id_;
+}
+
+// Seed a definition + run left `running` (simulating a daemon that was killed
+// mid-evaluation), using the real 'workflow.status_changed' / 'workflow.running'
+// event types and payload shapes admit_one/dispatch_one actually write --
+// deliberately NOT reusing seed_recovery_run's pre-existing 'workflow.runnable'
+// event type, which run_service's converter has never mapped (a distinct,
+// out-of-scope defect from this task's 'workflow.status_changed'/
+// 'workflow.suspended'/'workflow.resumed' fixes) and would break watch_run for
+// an unrelated reason before recovery is even exercised.
+auto seed_running_fake_run(const std::filesystem::path& path, bool auto_resume, std::string engine_version = "fake-1",
+                           std::string source = "return daemon.run()\n") -> std::string {
+  auto                                  database = open_database(path);
+  centurion::store::workflow_repository workflows(database);
+  REQUIRE(workflows
+              .insert_definition(centurion::store::workflow_definition{
+                  .id_                    = "019c0000-0000-7000-8000-000000000301",
+                  .name_                  = "daemon-recovery-round-trip-tests",
+                  .version_               = 1,
+                  .source_                = std::move(source),
+                  .source_sha256_         = std::string(64, 'b'),
+                  .lua_version_           = "5.5",
+                  .engine_version_        = std::move(engine_version),
+                  .capabilities_json_     = "{}",
+                  .default_policy_json_   = "{}",
+                  .origin_                = centurion::store::workflow_origin::builtin,
+                  .created_by_session_id_ = std::nullopt,
+                  .created_at_            = daemon_time(),
+              })
+              .has_value());
+  auto run = workflows.create_run(centurion::store::new_workflow_run{
+      .id_                    = "019c0000-0000-7000-8000-000000000310",
+      .definition_id_         = "019c0000-0000-7000-8000-000000000301",
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = auto_resume,
+      .event_id_              = "019c0000-0000-7000-8000-000000000311",
+      .correlation_id_        = "019c0000-0000-7000-8000-000000000310",
+      .started_payload_json_  = "{}",
+      .created_at_            = daemon_time(1),
+  });
+  REQUIRE(run.has_value());
+  auto runnable = workflows.transition_run(centurion::store::run_transition{
+      .run_id_             = run->id_,
+      .expected_status_    = centurion::store::run_status::pending,
+      .expected_sequence_  = 1,
+      .target_status_      = centurion::store::run_status::runnable,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = "019c0000-0000-7000-8000-000000000312",
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = run->id_,
+      .payload_json_       = "{}",
+      .created_at_         = daemon_time(2),
+  });
+  REQUIRE(runnable.has_value());
+  auto running = workflows.transition_run(centurion::store::run_transition{
+      .run_id_             = run->id_,
+      .expected_status_    = centurion::store::run_status::runnable,
+      .expected_sequence_  = 2,
+      .target_status_      = centurion::store::run_status::running,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = "019c0000-0000-7000-8000-000000000313",
+      .event_type_         = "workflow.running",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = run->id_,
+      .payload_json_       = R"json({"reason":"evaluator_dispatch","schema_version":1})json",
+      .created_at_         = daemon_time(3),
+  });
+  REQUIRE(running.has_value());
+  return run->id_;
+}
+
 } // namespace
 
 TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[daemon][migration]") {
@@ -856,4 +985,207 @@ TEST_CASE("one-pass daemon run round-trips every real committed event through wa
   INFO((live.has_value() ? std::string_view{} : std::string(live.error().message())));
   REQUIRE(live.has_value());
   REQUIRE(live->size() == replayed->size());
+}
+
+TEST_CASE("continuous daemon admits a pending run through the supervisor's admission path and every event round-trips",
+         "[daemon][service][follow][continuous]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto              result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .max_workflow_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  // Give the daemon time to clear its one-shot startup recover_workflows scan
+  // (recover_workflows runs exactly once, before the supervisor loop begins)
+  // on the empty run set before seeding. The run is created in `pending`
+  // AFTER that scan has already observed zero non-terminal runs, so the only
+  // path that can ever move it to `runnable` is the CONTINUOUS supervisor's
+  // repeating admit_pending -> admit_one loop (workflow.cpp), committing the
+  // real 'workflow.status_changed' event with the
+  // {"reason":"continuous_admission",...} payload this task exists to fix.
+  // (The --once path never calls admit_one at all -- it relies solely on
+  // recover_workflows's proto-clean '{}' admission payload -- so only true
+  // continuous mode exercises this writer; seeding before daemon startup
+  // would let recover_workflows's one-shot scan admit the run instead and
+  // silently miss the defect this test targets.)
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const auto run_id = seed_pending_fake_run(workspace.database_path());
+
+  const auto deadline          = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  auto       reached_completed = false;
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto                                   database = open_database(workspace.database_path());
+    centurion::store::workflow_repository  workflows(database);
+    auto                                   run = workflows.run(run_id);
+    if (run.has_value() && run->has_value() && (**run).status_ == centurion::store::run_status::completed) {
+      reached_completed = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(reached_completed);
+
+  {
+    std::scoped_lock lock(outcome_mutex);
+    REQUIRE(outcome.has_value());
+    INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+    CHECK(outcome->has_value());
+  }
+
+  // Every event the continuous supervisor really committed (including the
+  // admit_one 'workflow.status_changed' admission this task fixes) must
+  // round-trip through the same converter watch_run/follow_run/CLI 'run
+  // watch' use.
+  auto                                   database = open_database(workspace.database_path());
+  centurion::store::workflow_repository  workflows(database);
+
+  // Directly confirm the raw durable event is admit_one's continuous-admission
+  // payload (not recover_workflows's proto-clean '{}' admission payload) --
+  // an independent, timing-immune check that this test truly exercises the
+  // writer this task fixes, regardless of the startup grace period above.
+  auto raw_events = workflows.events(run_id, 0);
+  REQUIRE(raw_events.has_value());
+  const auto raw_admission = std::ranges::find_if(
+      *raw_events, [](const auto& event) { return event.event_type_ == "workflow.status_changed"; });
+  REQUIRE(raw_admission != raw_events->end());
+  CHECK(raw_admission->payload_json_ == R"json({"reason":"continuous_admission","schema_version":1})json");
+
+  centurion::service::run_service        service(workflows, {}, nullptr, std::chrono::milliseconds(5));
+  centurion::service::watch_run_request  request;
+  request.set_run_id(run_id);
+  request.set_after_sequence(0);
+  request.set_replay_only(true);
+  auto replayed = service.watch_run(request);
+  INFO((replayed.has_value() ? std::string_view{} : std::string(replayed.error().message())));
+  REQUIRE(replayed.has_value());
+  REQUIRE_FALSE(replayed->empty());
+
+  const auto has_case = [&replayed](::centurion::v1::RunEvent::PayloadCase expected) {
+    return std::ranges::any_of(*replayed, [expected](const auto& response) { return response.event().payload_case() == expected; });
+  };
+  CHECK(has_case(::centurion::v1::RunEvent::kStarted));
+  CHECK(has_case(::centurion::v1::RunEvent::kStatusChanged));
+  CHECK(has_case(::centurion::v1::RunEvent::kCompleted));
+  CHECK(replayed->back().event().payload_case() == ::centurion::v1::RunEvent::kCompleted);
+
+  // The first status_changed event is the continuous-admission pending ->
+  // runnable transition; the fix synthesises it rather than parsing the
+  // type-mismatched payload, so assert the synthesised transition is exact.
+  const auto admitted = std::ranges::find_if(
+      *replayed, [](const auto& response) { return response.event().payload_case() == ::centurion::v1::RunEvent::kStatusChanged; });
+  REQUIRE(admitted != replayed->end());
+  CHECK(admitted->event().status_changed().previous_status() == ::centurion::v1::RUN_STATUS_PENDING);
+  CHECK(admitted->event().status_changed().current_status() == ::centurion::v1::RUN_STATUS_RUNNABLE);
+
+  // Live follow (the mechanism 'centurion run watch' drives) over the full
+  // history must also round-trip every event and return once terminal.
+  std::vector<std::uint64_t> followed_sequences;
+  std::stop_source           stop;
+  auto                       followed = service.follow_run(
+      request, [&followed_sequences](const auto& response) { followed_sequences.push_back(response.event().sequence()); },
+      stop.get_token());
+  INFO((followed.has_value() ? std::string_view{} : std::string(followed.error().message())));
+  REQUIRE(followed.has_value());
+  REQUIRE(followed_sequences.size() == replayed->size());
+
+  centurion::service::watch_run_request live_request;
+  live_request.set_run_id(run_id);
+  live_request.set_after_sequence(0);
+  live_request.set_replay_only(false);
+  auto live = service.watch_run(live_request);
+  INFO((live.has_value() ? std::string_view{} : std::string(live.error().message())));
+  REQUIRE(live.has_value());
+  REQUIRE(live->size() == replayed->size());
+}
+
+TEST_CASE("daemon-restart recovery's suspended/resumed events round-trip through watch_run and follow_run",
+         "[daemon][service][follow][recovery]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+  // Left `running` (interrupted mid-evaluation) with auto_resume=true and a
+  // 'fake-1' engine version (the always-registered evaluator, see
+  // app.cpp:fake_workflow) so the one-pass drain below can actually evaluate
+  // and complete the run once recovery makes it runnable again. An actual
+  // daemon restart's recover_workflows (daemon/app.cpp) drives the seeded run
+  // through running -> suspended -> runnable, committing the real
+  // 'workflow.suspended'/'workflow.resumed' events this task maps.
+  const auto run_id = seed_running_fake_run(workspace.database_path(), true);
+
+  auto recovered = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+  });
+  INFO((recovered.has_value() ? std::string_view{} : recovered.error()));
+  REQUIRE(recovered.has_value());
+
+  auto                                   database = open_database(workspace.database_path());
+  centurion::store::workflow_repository  workflows(database);
+  auto                                   run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  // Recovery (suspend, resume, admit) plus the same pass's dispatch drain the
+  // run to a terminal state, since its default source completes in a single
+  // evaluation once running.
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+
+  centurion::service::run_service       service(workflows, {}, nullptr, std::chrono::milliseconds(5));
+  centurion::service::watch_run_request request;
+  request.set_run_id(run_id);
+  request.set_after_sequence(0);
+  request.set_replay_only(true);
+  auto replayed = service.watch_run(request);
+  INFO((replayed.has_value() ? std::string_view{} : std::string(replayed.error().message())));
+  REQUIRE(replayed.has_value());
+  REQUIRE_FALSE(replayed->empty());
+
+  const auto suspended = std::ranges::find_if(*replayed, [](const auto& response) {
+    return response.event().payload_case() == ::centurion::v1::RunEvent::kStatusChanged &&
+           response.event().status_changed().current_status() == ::centurion::v1::RUN_STATUS_SUSPENDED;
+  });
+  REQUIRE(suspended != replayed->end());
+  CHECK(suspended->event().status_changed().previous_status() == ::centurion::v1::RUN_STATUS_RUNNING);
+
+  const auto resumed = std::ranges::find_if(*replayed, [](const auto& response) {
+    return response.event().payload_case() == ::centurion::v1::RunEvent::kStatusChanged &&
+           response.event().status_changed().previous_status() == ::centurion::v1::RUN_STATUS_SUSPENDED;
+  });
+  REQUIRE(resumed != replayed->end());
+  CHECK(resumed->event().status_changed().current_status() == ::centurion::v1::RUN_STATUS_RUNNABLE);
+  // suspended must precede resumed in commit order.
+  CHECK(suspended->event().sequence() < resumed->event().sequence());
+
+  // Live follow over the full (now-terminal) history must also round-trip
+  // every event, matching the replay-only path.
+  std::vector<std::uint64_t> followed_sequences;
+  std::stop_source           stop;
+  auto                       followed = service.follow_run(
+      request, [&followed_sequences](const auto& response) { followed_sequences.push_back(response.event().sequence()); },
+      stop.get_token());
+  INFO((followed.has_value() ? std::string_view{} : std::string(followed.error().message())));
+  REQUIRE(followed.has_value());
+  REQUIRE(followed_sequences.size() == replayed->size());
 }

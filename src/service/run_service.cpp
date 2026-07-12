@@ -213,10 +213,22 @@ auto protobuf_event(const store::workflow_event& event) -> std::expected<::centu
       return std::unexpected(std::move(parsed.error()));
     }
   } else if (event.event_type_ == "workflow.status_changed") {
-    if (auto parsed = parse_json(event.payload_json_, *result.mutable_status_changed(), "parse workflow.status_changed payload");
-        !parsed) {
-      return std::unexpected(std::move(parsed.error()));
-    }
+    // workflow.status_changed has exactly two real writers: admit_one's
+    // continuous-supervisor admission (workflow.cpp, expected_status_ =
+    // pending) and recover_workflows's fresh-run admission (daemon/app.cpp,
+    // also expected_status_ = pending). Both commit only the pending ->
+    // runnable transition, enforced by transition_run's expected_status_
+    // check at commit time, so the previous/current status is provably
+    // unique from the event type alone. The continuous-admission payload
+    // additionally carries a free-text "reason" string that does not match
+    // RunStatusChangedEvent's structured ErrorDetail reason field (the same
+    // type mismatch parse_json's ignore_unknown_fields tolerance cannot
+    // paper over as workflow.running below), so this is synthesised
+    // directly rather than parsed.
+    ::centurion::v1::RunStatusChangedEvent status_changed;
+    status_changed.set_previous_status(::centurion::v1::RUN_STATUS_PENDING);
+    status_changed.set_current_status(::centurion::v1::RUN_STATUS_RUNNABLE);
+    *result.mutable_status_changed() = std::move(status_changed);
   } else if (event.event_type_ == "workflow.running") {
     // workflow.running (workflow_worker::dispatch_one's runnable -> running
     // evaluator claim) always represents that exact transition, enforced by
@@ -230,6 +242,32 @@ auto protobuf_event(const store::workflow_event& event) -> std::expected<::centu
     ::centurion::v1::RunStatusChangedEvent status_changed;
     status_changed.set_previous_status(::centurion::v1::RUN_STATUS_RUNNABLE);
     status_changed.set_current_status(::centurion::v1::RUN_STATUS_RUNNING);
+    *result.mutable_status_changed() = std::move(status_changed);
+  } else if (event.event_type_ == "workflow.suspended") {
+    // workflow.suspended has exactly one real writer: recover_workflows's
+    // interrupted-run detection (daemon/app.cpp), which only ever transitions
+    // running -> suspended (expected_status_ = running, target_status_ =
+    // suspended, enforced by transition_run at commit time), so the
+    // transition is provably unique from the event type alone. Its durable
+    // payload carries a free-text "reason" string (same shape as
+    // workflow.status_changed's continuous-admission payload above), which
+    // does not match RunStatusChangedEvent's structured ErrorDetail reason
+    // field, so this is synthesised directly rather than parsed.
+    ::centurion::v1::RunStatusChangedEvent status_changed;
+    status_changed.set_previous_status(::centurion::v1::RUN_STATUS_RUNNING);
+    status_changed.set_current_status(::centurion::v1::RUN_STATUS_SUSPENDED);
+    *result.mutable_status_changed() = std::move(status_changed);
+  } else if (event.event_type_ == "workflow.resumed") {
+    // workflow.resumed has exactly one real writer: recover_workflows's
+    // auto-resume step (daemon/app.cpp), which only ever transitions
+    // suspended -> runnable (expected_status_ = suspended, target_status_ =
+    // runnable, enforced by transition_run at commit time), so the
+    // transition is provably unique from the event type alone. Same
+    // free-text "reason" payload shape as workflow.suspended above, so this
+    // is synthesised directly rather than parsed.
+    ::centurion::v1::RunStatusChangedEvent status_changed;
+    status_changed.set_previous_status(::centurion::v1::RUN_STATUS_SUSPENDED);
+    status_changed.set_current_status(::centurion::v1::RUN_STATUS_RUNNABLE);
     *result.mutable_status_changed() = std::move(status_changed);
   } else if (event.event_type_ == "workflow.completed") {
     if (auto parsed = parse_json(event.payload_json_, *result.mutable_completed(), "parse workflow.completed payload"); !parsed) {
