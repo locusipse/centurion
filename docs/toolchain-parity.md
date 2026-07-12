@@ -6,9 +6,10 @@ Accepted for M1 of [ADR-0003](adr/0003-containerized-dev-stack-topology.md)
 (containerized dev-stack topology). Covers the `toolchain` stage of
 [`docker/centuriond.Dockerfile`](../docker/centuriond.Dockerfile) and the
 `linux-container` CMake preset in
-[`CMakePresets.json`](../CMakePresets.json). It does not cover the M2 runtime
-stage (tracked separately; see "What the runtime stage needs" below for the
-handoff this document leaves for that work).
+[`CMakePresets.json`](../CMakePresets.json). The M2 runtime stage (the
+`runtime` stage of the same Dockerfile) has landed and consumed the handoff
+this document left for it; see "What the runtime stage needs" below, now
+marked done.
 
 ## Why this exists
 
@@ -181,22 +182,31 @@ Homebrew formulae vs. a hypothetical separate CI script). Any CI-specific
 toolchain work should extend `docker/centuriond.Dockerfile`'s `toolchain`
 stage rather than fork it.
 
-## What the runtime stage needs (notes for M2)
+## What the runtime stage needs (M2 — done)
 
-The M2 runtime stage is out of scope here, but it consumes this stage's
-output, so recording the handoff:
+The M2 runtime stage (`docker/centuriond.Dockerfile`'s `runtime` stage) has
+landed and consumed this handoff:
 
 - The `centuriond` binary lands at `build/linux-container/bin/centuriond`
   inside the `build` stage (`COPY --from=build
   /src/build/linux-container/bin/centuriond ...`).
 - It is dynamically linked against `libc++.so.1`/`libc++abi.so.1` resolved
   from the pinned LLVM 22 apt snapshot (see `ldd` output during this stage's
-  validation). The runtime stage must carry a matching libc++ runtime — the
-  simplest correct approach is copying the resolved `.so` files (or
-  installing the unversioned `libc++1`/`libc++abi1` runtime packages, which
-  apt's alternatives system points at the same LLVM 22 build as long as no
-  other LLVM version's runtime package is installed) from the `toolchain`
-  stage rather than re-deriving the pin independently.
-- Do not assume glibc/libc++ ABI compatibility across a different base image
-  in the runtime stage; verify with `ldd`/`docker run ... --help`-equivalent
-  smoke test the same way this stage's validation did.
+  validation). The runtime stage carries a matching libc++ runtime by copying
+  the resolved `.so` files from the `build` stage (glob-matched under
+  `/usr/lib/*-linux-gnu/`, landed in the runtime image's own
+  `TARGETARCH`-mapped multiarch directory) rather than apt-installing
+  `libc++1`/`libc++abi1` independently — one source of truth for the LLVM 22
+  pin. `libgcc-s1`/`libc6` (the binary's other two shared deps per `ldd`) are
+  already present in `debian:trixie-slim`.
+- ABI compatibility across the different base image was verified with `ldd`
+  inside the runtime image (no missing shared objects) and a `centuriond`
+  process boot under `docker compose up` (see the `daemon-container-boot`
+  gate evidence).
+- One item the original handoff note didn't anticipate: `centuriond` reads
+  its migrations from a **compile-time filesystem path**
+  (`CENTURION_MIGRATIONS` = `${PROJECT_SOURCE_DIR}/migrations` =
+  `/src/migrations` for the `linux-container` preset), not an embedded
+  resource — `store::migrator::load` lists `.sql` files from that directory
+  at startup. The runtime stage also copies `migrations/` from `build` to the
+  same `/src/migrations` path so migration application works unmodified.

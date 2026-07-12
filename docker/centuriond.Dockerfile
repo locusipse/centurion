@@ -8,13 +8,11 @@
 #   docs/toolchain-parity.md for the exact version pins and drift policy.
 # Stage "build": configures and builds `centuriond` against the committed
 #   `vendor/` tree with no network access at configure/build time.
-#
-# M2 appends the minimal runtime stage on top of `build` (per
-# ADR-0003 and artifact 468 "Runtime stage"), e.g.:
-#   FROM debian:trixie-slim@<digest> AS runtime
-#   COPY --from=build /src/build/linux-container/bin/centuriond /usr/local/bin/centuriond
-#   # + the matching libc++ shared runtime packages (see docs/toolchain-parity.md
-#   #   "What the runtime stage needs").
+# Stage "runtime": minimal `debian-slim` image (per ADR-0003 and artifact 468
+#   "Runtime stage") carrying only the built `centuriond` binary, the matching
+#   libc++ shared runtime it links against, and the `migrations/` directory at
+#   the path the binary was compiled to read it from. See docs/toolchain-parity.md
+#   "What the runtime stage needs" for the handoff this stage consumes.
 #
 # Configuring is hermetic because vendor/ is committed: CPM_SOURCE_CACHE
 # (set in the top-level CMakeLists.txt) resolves every dependency declared in
@@ -138,5 +136,64 @@ RUN --network=none cmake --preset linux-container
 RUN --network=none cmake --build --preset linux-container
 
 # centuriond lands at build/linux-container/bin/centuriond (the shared
-# CMAKE_RUNTIME_OUTPUT_DIRECTORY set in the top-level CMakeLists.txt). M2's
-# runtime stage copies it, and the matching libc++ shared runtime, from here.
+# CMAKE_RUNTIME_OUTPUT_DIRECTORY set in the top-level CMakeLists.txt). The
+# runtime stage below copies it, and the matching libc++ shared runtime, from
+# here.
+
+# ------------------------------------------------------------------------------
+# Stage: runtime
+#
+# Minimal `debian-slim` image carrying only what `centuriond` needs to run:
+#
+#   - the binary itself;
+#   - the matching libc++ shared runtime it links against. `libc++.so.1` /
+#     `libc++abi.so.1` are copied as the resolved `.so` files from `build`
+#     rather than apt-installed independently in this stage, so there is one
+#     source of truth for the pinned LLVM ${LLVM_MAJOR} build (the `toolchain`
+#     stage's `ARG` block) instead of re-deriving the pin a second way — see
+#     docs/toolchain-parity.md "What the runtime stage needs". `libgcc-s1` and
+#     `libc6` (the binary's other two non-libc++ shared deps per `ldd`) are
+#     already present in `debian:trixie-slim`.
+#   - the `migrations/` directory, at the exact path `centuriond` was compiled
+#     to read it from. `CENTURION_MIGRATIONS` (src/daemon/CMakeLists.txt) is a
+#     compile-time `${PROJECT_SOURCE_DIR}/migrations` path, not an embedded
+#     resource; for this image `PROJECT_SOURCE_DIR` is `/src` (the `build`
+#     stage's `WORKDIR`), so migrations must land at `/src/migrations` here
+#     too or `centuriond --migrate-only`/startup migration application fails
+#     to find them.
+#
+# `TARGETARCH` (amd64/arm64) is mapped to the Debian multiarch triplet the
+# same way the toolchain stage's CMake/Ninja download logic does, because the
+# libc++ `.so`s copied from `build` land under that stage's single
+# (single-platform) `<arch>-linux-gnu` directory, matched by glob without
+# needing to know the triplet at COPY time.
+# ------------------------------------------------------------------------------
+FROM debian:trixie-slim@${DEBIAN_DIGEST} AS runtime
+ARG TARGETARCH
+
+COPY --from=build \
+     /usr/lib/*-linux-gnu/libc++.so.1 /usr/lib/*-linux-gnu/libc++.so.1.0 \
+     /usr/lib/*-linux-gnu/libc++abi.so.1 /usr/lib/*-linux-gnu/libc++abi.so.1.0 \
+     /tmp/libcxx-runtime/
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+      amd64) triplet=x86_64-linux-gnu ;; \
+      arm64) triplet=aarch64-linux-gnu ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p "/usr/lib/${triplet}"; \
+    mv /tmp/libcxx-runtime/* "/usr/lib/${triplet}/"; \
+    rmdir /tmp/libcxx-runtime; \
+    ldconfig
+
+COPY --from=build /src/build/linux-container/bin/centuriond /usr/local/bin/centuriond
+COPY --from=build /src/migrations /src/migrations
+
+# The daemon-owned SQLite database lives in a Docker named volume mounted at
+# this path by compose.yaml (ADR-0003: never bind-mounted to the host); this
+# stage only ensures the mount point exists so a fresh named volume attaches
+# cleanly.
+RUN mkdir -p /var/lib/centuriond
+
+ENTRYPOINT ["/usr/local/bin/centuriond"]
+CMD ["--database", "/var/lib/centuriond/centurion.db"]

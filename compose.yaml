@@ -7,8 +7,14 @@ services:
     pull_policy: missing
     restart: unless-stopped
     ports:
-      # API consumed by a host-built centuriond. Host port 18317 avoids
-      # Pensum's CLIProxyAPI development port (8317).
+      # Host port 18317, consumed by a host-run/embedded centuriond over
+      # numeric loopback (ADR-0002's default transport); avoids Pensum's
+      # CLIProxyAPI development port (8317). The containerized `centuriond`
+      # service below does not use this host mapping — inside compose it
+      # reaches CLIProxyAPI by Compose service hostname over the internal
+      # network instead, once the explicitly configured trusted-hostname
+      # profile lands (M5; not yet implemented). Until then the containerized
+      # daemon has no configured path to CLIProxyAPI.
       - "127.0.0.1:${CLIPROXYAPI_PORT:-18317}:8317"
       # OAuth callback ports used by the supported provider login flows.
       - "127.0.0.1:8085:8085"
@@ -21,6 +27,22 @@ services:
       - cli-proxy-api-auth:/root/.cli-proxy-api
       - cli-proxy-api-logs:/CLIProxyAPI/logs
 
+  centuriond:
+    container_name: centuriond
+    build:
+      context: .
+      dockerfile: docker/centuriond.Dockerfile
+      target: runtime
+    restart: unless-stopped
+    depends_on:
+      - centurion-cli-proxy-api
+    volumes:
+      # Daemon-owned named volume (ADR-0003): the SQLite database is never
+      # bind-mounted to the host. See docker/centuriond.Dockerfile's runtime
+      # stage for the mount point and src/daemon's default --database path.
+      - centuriond-db:/var/lib/centuriond
+
 volumes:
   cli-proxy-api-auth:
   cli-proxy-api-logs:
+  centuriond-db:
