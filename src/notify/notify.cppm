@@ -66,6 +66,11 @@ public:
  * appended events.  Must be non-blocking and must never re-enter the store.
  *
  * @note @p run_id is valid only for the duration of the call.
+ * @note This callback should not throw to signal failure.  If it does,
+ *       run_notifier::publish() catches and discards the exception — see its
+ *       "Exception containment" contract — so throwing is never observed by
+ *       the caller of publish() and carries no delivery guarantee beyond
+ *       "this invocation did not complete normally."
  */
 export using hint_callback = std::function<void(std::string_view run_id, std::uint64_t sequence)>;
 
@@ -125,7 +130,11 @@ struct callback_guard {
  * callback completes before returning.  Two publishers whose callbacks each
  * destroy the other's in-flight registration would therefore deadlock.
  * Callbacks must not destroy other registrations that may be concurrently
- * in-flight.
+ * in-flight.  A callback that throws is contained by publish() — the
+ * exception never reaches the caller of publish() and never prevents a
+ * later subscriber in the same publish() call from being invoked or from
+ * having its in-flight count correctly decremented; see publish() for the
+ * full exception contract.
  */
 export class run_notifier {
   struct subscription {
@@ -164,6 +173,21 @@ public:
    * Updates the high-water mark for @p run_id when @p sequence exceeds the
    * stored value, fires all matching subscriber callbacks synchronously on the
    * calling thread, and wakes blocked waiters.  Does nothing when quiesced.
+   *
+   * **Exception containment:** if a subscriber callback throws, publish()
+   * catches and discards the exception (both `std::exception` and
+   * non-standard throws) before continuing to the next matching subscriber.
+   * This is a deliberate contain-not-propagate choice, consistent with how
+   * other user-supplied callback surfaces in this codebase are handled (see
+   * `activity_worker::execute`): a misbehaving subscriber must not (a) stop
+   * other subscribers or waiters from observing the hint, (b) leave its own
+   * or any later subscription's in-flight invocation count permanently
+   * incremented — which would wedge that subscription's registration
+   * destructor and any wait() caller — or (c) propagate out of publish() into
+   * its caller.  The daemon invokes publish() directly from the store's
+   * post-commit hook with no exception handling of its own, so a propagating
+   * exception here would corrupt that commit path; nothing observes that a
+   * callback threw.
    *
    * @param run_id   Owning run identifier.
    * @param sequence Last committed event sequence for the run.

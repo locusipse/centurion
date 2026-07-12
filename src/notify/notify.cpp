@@ -163,6 +163,20 @@ auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> v
   // Fire callbacks outside the lock — they must be non-blocking.
   // RAII guards ensure tl_active_guard is restored and count_ is
   // decremented even if a callback throws.
+  //
+  // Exception containment (see publish() Doxygen): each invocation is
+  // wrapped in try/catch(...) that discards the exception.  Without this,
+  // an exception from item N's callback would unwind straight out of this
+  // loop, skipping the count_scope construction — and therefore the
+  // in-flight decrement — for every item after N in to_invoke.  Those later
+  // subscriptions would be permanently stranded with count_ > 0, wedging
+  // their registration destructor (remove_global()/remove_run()) and any
+  // wait() caller forever.  Catching per-invocation instead guarantees every
+  // to_invoke entry runs its count_scope exactly once, keeps delivering
+  // hints to the remaining subscribers regardless of an earlier failure, and
+  // ensures publish() itself never throws into its caller (notably the
+  // store's post-commit hook, which invokes it with no exception handling of
+  // its own).
   for (auto& item : to_invoke) {
     // Restore the thread-local active guard on scope exit so that
     // self-unsubscribe detection in remove_global() / remove_run() is
@@ -175,7 +189,8 @@ auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> v
     tl_active_guard = item.guard_.get();
 
     // Decrement in-flight count and wake any waiting destructor on scope
-    // exit, guaranteeing cleanup even if the callback throws.
+    // exit, guaranteeing cleanup whether the callback returns normally or
+    // throws (contained below).
     struct count_scope {
       std::shared_ptr<callback_guard> guard;
       ~count_scope() noexcept {
@@ -187,7 +202,13 @@ auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> v
       }
     } count_guard{item.guard_};
 
-    item.callback_(run_id, sequence);
+    try {
+      item.callback_(run_id, sequence);
+    } catch (...) {
+      // Contained and discarded — see publish()'s "Exception containment"
+      // contract in notify.cppm.  Delivery continues to the next entry in
+      // to_invoke.
+    }
   }
 }
 
