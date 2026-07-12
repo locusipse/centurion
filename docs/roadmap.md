@@ -23,8 +23,11 @@ through `run_service::start_run` (the `--start` flag), perform initial
 `pending -> runnable` admission during recovery, and drain it to completion in
 one `--once` pass. This closes the first arrow of walking skeleton 1 — an
 embedded Protobuf request now produces a durable run that the supervisors
-execute to a terminal event stream, all in one process. Socket transports and
-the terminal CLI remain. An in-process post-commit notifier now wakes live
+execute to a terminal event stream, all in one process. The terminal CLI now
+ships `centurion run start`, which creates a run through the embedded service
+against a daemon-initialized database and prints the run id and durable status;
+`run show` and `run watch` are dispatch-only stubs pending their implementation
+tasks. Socket transports remain. An in-process post-commit notifier now wakes live
 followers and workflow admission without waiting for the fallback poll interval,
 so runs created against a continuous daemon can be admitted immediately.
 Activity and attempt persistence now includes atomic sequential

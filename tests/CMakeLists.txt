@@ -39,3 +39,7 @@ add_subdirectory(lua)
 if(TARGET centurion_daemon_app)
   add_subdirectory(daemon)
 endif()
+
+if(TARGET centurion_cli_app)
+  add_subdirectory(cli)
+endif()

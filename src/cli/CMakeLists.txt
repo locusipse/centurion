@@ -1,28 +1,38 @@
 # ------------------------------------------------------------------------------
 # centurion — the terminal client / CLI
 # ------------------------------------------------------------------------------
-add_executable(centurion-cli)
+add_library(centurion_cli_app STATIC)
+add_library(centurion::cli_app ALIAS centurion_cli_app)
 
 target_sources(
-  centurion-cli
-  PRIVATE main.cpp
-  PRIVATE FILE_SET CXX_MODULES FILES app.cppm)
-
-# Per-target include root, so sources can #include relative to src/cli.
-target_include_directories(centurion-cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  centurion_cli_app
+  PRIVATE app.cpp ingress.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES app.cppm)
 
 # Opt this target into `import std;` (experimental gate set in the top-level
 # CMakeLists.txt). Scoped here rather than globally so third-party libs aren't
 # forced to consume the std module.
-set_target_properties(centurion-cli PROPERTIES CXX_MODULE_STD ON)
+set_target_properties(centurion_cli_app PROPERTIES CXX_MODULE_STD ON)
+
+# ingress.cpp is a plain (non-module) translation unit that bridges to the
+# embedded Protobuf service; it must not consume the std module.
+set_source_files_properties(ingress.cpp PROPERTIES CXX_MODULE_STD OFF)
+
+target_link_libraries(
+  centurion_cli_app
+  PRIVATE centurion::service
+          centurion::store
+          centurion::notify
+          centurion::options
+          centurion::warnings)
+
+add_executable(centurion-cli main.cpp)
 
 target_link_libraries(
   centurion-cli
-  PRIVATE centurion::engine
+  PRIVATE centurion::cli_app
           centurion::options
-          centurion::warnings
-          spdlog::spdlog
-          simdjson::simdjson)
+          centurion::warnings)
 
 # The binary is invoked as `centurion`, the project is also `centurion`,
 # so name the target distinctly but ship the friendly command name.
