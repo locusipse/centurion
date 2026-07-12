@@ -223,15 +223,15 @@ public:
    *
    * **Usage contract for followers:** Callers that implement a replay-then-wait
    * loop MUST call subscribe_run() for the target run BEFORE performing the
-   * initial store replay, and MUST hold the returned registration for the
-   * entire follow session.  This establishes per-run HWM tracking before any
-   * publish() can fire, so a commit that arrives during or immediately after
-   * the initial replay updates the HWM entry and causes this method to return
-   * immediately on the next call, rather than blocking until the next
-   * independent hint.  Without the prior subscribe_run(), a publish that
-   * arrives while a global subscriber exists but no per-run interest is active
-   * does not create an HWM entry; a subsequent wait() call would block until
-   * the next hint even though the event is already committed.
+   * initial store replay and hold the returned registration across the entire
+   * replay and wait session. This establishes per-run HWM tracking before any
+   * publish() can fire; a commit that arrives during or immediately after the
+   * replay updates the HWM and causes this method to return immediately on the
+   * next call, rather than blocking.  Without the prior subscribe_run() held
+   * across replay, a pre-wait hint can be lost under the high-water-mark
+   * boundary: if no per-run subscription exists when publish() fires, the HWM
+   * entry is not created and wait() blocks until the next independent hint,
+   * even though the event was already committed.
    *
    * @param run_id         Run to wait on.
    * @param after_sequence Exclusive lower bound; wait until sequence > this.
@@ -253,10 +253,12 @@ public:
   /**
    * @brief Return the number of runs currently tracked in the high-water-mark table.
    *
-   * A run is tracked only while there is at least one active wait() call or
-   * one subscribe_run() subscription for it.  Global subscribe() subscriptions
-   * do not cause a run to be tracked.  Primarily for use in tests to assert
-   * the bounded-memory property of the HWM table.
+   * A run is tracked when there is at least one active wait() call or one
+   * subscribe_run() subscription for it, or when no subscribers of any kind
+   * are registered (in which case the HWM entry serves as the only delivery
+   * channel for a subsequent wait() call).  Global subscribe() subscriptions
+   * alone do not cause a run to be tracked.  Primarily for use in tests to
+   * assert the bounded-memory property of the HWM table.
    *
    * @return Number of entries currently in the internal high-water-mark table.
    */

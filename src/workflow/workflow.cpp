@@ -427,11 +427,12 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
     // hint is not missed between the end of the scan and the start of the
     // sleep.  Notifier callbacks wake this sleep by calling request_stop() on
     // wake_source; the sleep's built-in stop callback then resumes the
-    // coroutine through the executor.  During daemon teardown this is safe
-    // because the notifier is quiesced first (making publishes no-ops so no
-    // new callback fires), and only then does daemon_scope.request_stop()
-    // cancel the sleep through the scope's own cancellation token; the
-    // executor is destroyed only after the scope joins.
+    // coroutine through the executor.  Shutdown safety is ensured by the
+    // registration destructor (which waits for in-flight invocations to
+    // complete when wake_reg is destroyed at the end of this block) followed
+    // by executor shutdown (which joins _work_scope before destroying the
+    // executor); the notifier quiesce helps by preventing new publishes but
+    // is not the primary safety mechanism.
     {
       auto              wake_source = std::make_shared<std::stop_source>();
       std::stop_callback linked_cancel(cancellation, [ws = wake_source] { ws->request_stop(); });

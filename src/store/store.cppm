@@ -402,13 +402,15 @@ public:
   /**
    * @brief Detach the post-commit event hook.
    *
-   * After this call returns, no new hook invocations will begin.  Any
-   * invocation already in progress on another thread holds the internal
-   * hook mutex for its snapshot copy; once it releases the mutex the hook
-   * is no longer reachable from that thread.  Thread-safe with respect to
-   * concurrent write operations: a per-repository mutex serialises the
-   * snapshot copy in each commit path against this detach call, so this
-   * is safe to call while commits are in flight on other threads.
+   * Prevents new invocations from starting: after this call returns, threads
+   * that do not already hold a snapshot of the hook will not begin invoking it.
+   * However, this call does NOT wait for in-flight invocations to complete.
+   * Any thread that snapshotted the hook before clear_event_hook was called may
+   * still invoke it after this returns.
+   *
+   * Thread-safe with respect to concurrent write operations: a per-repository
+   * mutex serialises the snapshot copy in each commit path against this detach
+   * call, so this is safe to call while commits are in flight on other threads.
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
@@ -718,13 +720,15 @@ public:
   /**
    * @brief Detach the post-commit event hook.
    *
-   * After this call returns, no new hook invocations will begin.  Any
-   * invocation already in progress on another thread holds the internal
-   * hook mutex for its snapshot copy; once it releases the mutex the hook
-   * is no longer reachable from that thread.  Thread-safe with respect to
-   * concurrent write operations: a per-repository mutex serialises the
-   * snapshot copy in each commit path against this detach call, so this
-   * is safe to call while commits are in flight on other threads.
+   * Prevents new invocations from starting: after this call returns, threads
+   * that do not already hold a snapshot of the hook will not begin invoking it.
+   * However, this call does NOT wait for in-flight invocations to complete.
+   * Any thread that snapshotted the hook before clear_event_hook was called may
+   * still invoke it after this returns.
+   *
+   * Thread-safe with respect to concurrent write operations: a per-repository
+   * mutex serialises the snapshot copy in each commit path against this detach
+   * call, so this is safe to call while commits are in flight on other threads.
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
