@@ -49,6 +49,34 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
+    },
+    {
+      "name": "linux-container-base",
+      "hidden": true,
+      "displayName": "Base (Linux container, LLVM clang pinned)",
+      "description": "Shared settings for the Linux container toolchain stage (docker/centuriond.Dockerfile): apt.llvm.org LLVM 22 clang + libc++, Ninja, out-of-source build. Mirrors the Homebrew `base` preset at the same pinned import-std language level; paths reflect the Debian package layout instead of Homebrew's. See docs/toolchain-parity.md.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "/usr/bin/clang-22",
+        "CMAKE_CXX_COMPILER": "/usr/bin/clang++-22",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_CXX_FLAGS": "-stdlib=libc++",
+        "CMAKE_EXE_LINKER_FLAGS": "-stdlib=libc++",
+        "CMAKE_CXX_STDLIB_MODULES_JSON": "/usr/lib/llvm-22/lib/libc++.modules.json"
+      }
+    },
+    {
+      "name": "linux-container",
+      "inherits": "linux-container-base",
+      "displayName": "Linux container (parity with host debug preset)",
+      "description": "Used by docker/centuriond.Dockerfile's build stage to configure and build centuriond, hermetically, against the committed vendor/ tree. CLI and tests are excluded from this preset; they are not part of the M1 daemon-image scope.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CENTURION_WARNINGS_AS_ERRORS": "ON",
+        "CENTURION_BUILD_CLI": "OFF",
+        "BUILD_TESTING": "OFF"
+      }
     }
   ],
   "buildPresets": [
@@ -63,6 +91,10 @@
     {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "linux-container",
+      "configurePreset": "linux-container"
     }
   ],
   "testPresets": [

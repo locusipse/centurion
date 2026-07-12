@@ -1,0 +1,56 @@
+# Docker build-context ignore for the multi-stage centuriond image
+# (docker/centuriond.Dockerfile).
+#
+# Keep this narrow and additive to the source-of-truth .gitignore: exclude
+# host build output and VCS/editor metadata that the container build never
+# needs. `vendor/` is intentionally NOT excluded — it is the committed CPM
+# source cache that makes the container's configure step hermetic (no
+# network fetch); see cmake/dependencies.cmake and CLAUDE.md.
+
+# Git metadata — never needed inside the build context.
+.git
+.gitignore
+
+# Host build trees (out-of-source; can be multiple GB and are irrelevant to
+# a from-scratch container build).
+build/
+Build/
+build-*/
+
+# In-source CMake output dirs and generated files (guarded against at
+# configure time, but keep them out of the context regardless).
+/bin/
+/lib/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+CMakeUserPresets.json
+_deps/
+build.ninja
+rules.ninja
+.ninja_deps
+.ninja_log
+Testing/
+
+# Editor / tooling caches, not part of the build.
+.cache/
+.vscode/
+.idea/
+
+# Compiled artifacts that should never be copied in (defense in depth; the
+# committed vendor/ archives are sources, not build output).
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dwo
+*.log
+*.tmp
+*.bak
+*.swp
+
+# Local dev-stack state unrelated to the daemon image build.
+dev/cliproxyapi/*.local.yaml

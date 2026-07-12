@@ -21,6 +21,7 @@ authoritative for its column.
 | Migration authoring and runner rules                        | [migrations/README.md](migrations/README.md) |
 | Wire contract (`centurion.v1` Protobuf)                     | [protos/README.md](protos/README.md) + `protos/centurion/v1/` |
 | Dev model-provider stack (CLIProxyAPI)                      | `compose.yaml`, `dev/cliproxyapi/`, README   |
+| Linux container toolchain, host/container version parity    | [docs/toolchain-parity.md](docs/toolchain-parity.md) + `docker/centuriond.Dockerfile` |
 
 Routing rules:
 
