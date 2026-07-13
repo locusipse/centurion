@@ -244,11 +244,76 @@ TEST_CASE("ensure_bearer_token reads back an existing daemon-written token verba
   std::filesystem::create_directories(home.path());
   const auto layout = centurion::config::resolve_paths(home.path());
   REQUIRE(layout.has_value());
-  write_file(layout->token_, "preexisting-token-value\n");
+  const std::string preexisting(64, 'a');
+  write_file(layout->token_, preexisting + "\n");
+  std::error_code permission_error;
+  std::filesystem::permissions(layout->token_, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace, permission_error);
+  REQUIRE_FALSE(permission_error);
 
   const auto token = centurion::config::ensure_bearer_token(*layout);
   REQUIRE(token.has_value());
-  CHECK(*token == "preexisting-token-value");
+  CHECK(*token == preexisting);
+}
+
+TEST_CASE("ensure_bearer_token rejects an existing token that is not a 64-character lowercase hex string",
+          "[config][bearer-token][error]") {
+  const temporary_directory home("config-token-bad-format");
+  std::filesystem::create_directories(home.path());
+  const auto layout = centurion::config::resolve_paths(home.path());
+  REQUIRE(layout.has_value());
+  write_file(layout->token_, "preexisting-token-value\n");
+  std::error_code permission_error;
+  std::filesystem::permissions(layout->token_, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace, permission_error);
+  REQUIRE_FALSE(permission_error);
+
+  const auto token = centurion::config::ensure_bearer_token(*layout);
+  REQUIRE_FALSE(token.has_value());
+  CHECK(token.error().code() == centurion::config::error_code::invalid_configuration);
+}
+
+TEST_CASE("ensure_bearer_token rejects an existing token with the wrong length even if all hex characters",
+          "[config][bearer-token][error]") {
+  const temporary_directory home("config-token-short-hex");
+  std::filesystem::create_directories(home.path());
+  const auto layout = centurion::config::resolve_paths(home.path());
+  REQUIRE(layout.has_value());
+  write_file(layout->token_, std::string(32, 'f'));
+  std::error_code permission_error;
+  std::filesystem::permissions(layout->token_, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace, permission_error);
+  REQUIRE_FALSE(permission_error);
+
+  const auto token = centurion::config::ensure_bearer_token(*layout);
+  REQUIRE_FALSE(token.has_value());
+  CHECK(token.error().code() == centurion::config::error_code::invalid_configuration);
+}
+
+TEST_CASE("ensure_bearer_token repairs a group/other-readable existing token instead of leaving it exposed",
+          "[config][bearer-token][security]") {
+  const temporary_directory home("config-token-loose-perms");
+  std::filesystem::create_directories(home.path());
+  const auto layout = centurion::config::resolve_paths(home.path());
+  REQUIRE(layout.has_value());
+  const std::string preexisting(64, 'b');
+  write_file(layout->token_, preexisting);
+  std::error_code permission_error;
+  std::filesystem::permissions(layout->token_,
+                               std::filesystem::perms::owner_read | std::filesystem::perms::owner_write |
+                                   std::filesystem::perms::group_read | std::filesystem::perms::others_read,
+                               std::filesystem::perm_options::replace, permission_error);
+  REQUIRE_FALSE(permission_error);
+
+  const auto token = centurion::config::ensure_bearer_token(*layout);
+  REQUIRE(token.has_value());
+  CHECK(*token == preexisting);
+
+  const auto permissions = std::filesystem::status(layout->token_).permissions();
+  CHECK((permissions & std::filesystem::perms::owner_read) == std::filesystem::perms::owner_read);
+  CHECK((permissions & std::filesystem::perms::owner_write) == std::filesystem::perms::owner_write);
+  CHECK((permissions & std::filesystem::perms::group_all) == std::filesystem::perms::none);
+  CHECK((permissions & std::filesystem::perms::others_all) == std::filesystem::perms::none);
 }
 
 TEST_CASE("ensure_bearer_token rejects an empty existing token file instead of silently regenerating it",

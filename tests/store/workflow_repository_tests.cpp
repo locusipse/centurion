@@ -121,11 +121,17 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 3U);
+  CHECK(*applied == 4U);
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
   CHECK(*repeated == 0U);
+
+  auto reverted_four = migrations->revert(connection);
+  INFO((reverted_four.has_value() ? std::string_view{} : reverted_four.error().message()));
+  REQUIRE(reverted_four.has_value());
+  REQUIRE(reverted_four->has_value());
+  CHECK(**reverted_four == 4);
 
   auto reverted_three = migrations->revert(connection);
   INFO((reverted_three.has_value() ? std::string_view{} : reverted_three.error().message()));
@@ -148,7 +154,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 3U);
+  CHECK(*reapplied == 4U);
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {
@@ -183,6 +189,111 @@ TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][
   auto invalid                = repository.insert_definition(invalid_hash);
   REQUIRE_FALSE(invalid.has_value());
   CHECK(invalid.error().code() == error_code::invalid_data);
+}
+
+TEST_CASE("authenticated ledger compares the complete operation identity tuple", "[store][workflow][ledger]") {
+  repository_workspace workspace("ledger-operation-conflict");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+
+  const auto identity = centurion::store::rpc_request_identity{
+      .principal_      = "centurion:test:principal",
+      .request_id_     = "01980000-0000-7000-8000-000000000099",
+      .api_version_    = "centurion.v1",
+      .service_        = "centurion.v1.RunService",
+      .method_         = "StartRun",
+      .request_sha256_ = std::string(64, 'a'),
+  };
+  auto created = repository.create_run(sample_run(), identity);
+  REQUIRE(created.has_value());
+
+  auto conflicting_identity    = identity;
+  conflicting_identity.method_ = "CancelRun";
+  auto conflict                = repository.create_run(sample_run(), conflicting_identity);
+  REQUIRE_FALSE(conflict.has_value());
+  CHECK(conflict.error().code() == centurion::store::error_code::conflict);
+
+  auto replayed = repository.create_run(sample_run(), identity);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->id_ == created->id_);
+  auto events = repository.events(created->id_);
+  REQUIRE(events.has_value());
+  CHECK(events->size() == 1U);
+}
+
+TEST_CASE("authenticated ledger isolates one request id by principal", "[store][workflow][ledger][principal]") {
+  repository_workspace workspace("ledger-principal-isolation");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+
+  auto identity = centurion::store::rpc_request_identity{
+      .principal_      = "centurion:test:alice",
+      .request_id_     = "01980000-0000-7000-8000-000000000097",
+      .api_version_    = "centurion.v1",
+      .service_        = "centurion.v1.RunService",
+      .method_         = "StartRun",
+      .request_sha256_ = std::string(64, 'c'),
+  };
+  auto alice_request      = sample_run("01980000-0000-7000-8000-000000000020");
+  alice_request.event_id_ = "01980000-0000-7000-8000-000000000021";
+  auto alice              = repository.create_run(alice_request, identity);
+  REQUIRE(alice.has_value());
+
+  identity.principal_         = "centurion:test:bob";
+  auto bob_request            = sample_run("01980000-0000-7000-8000-000000000022");
+  bob_request.event_id_       = "01980000-0000-7000-8000-000000000023";
+  bob_request.correlation_id_ = bob_request.id_;
+  auto bob                    = repository.create_run(bob_request, identity);
+  REQUIRE(bob.has_value());
+  CHECK(alice->id_ != bob->id_);
+
+  auto alice_events = repository.events(alice->id_);
+  auto bob_events   = repository.events(bob->id_);
+  REQUIRE(alice_events.has_value());
+  REQUIRE(bob_events.has_value());
+  CHECK(alice_events->size() == 1U);
+  CHECK(bob_events->size() == 1U);
+}
+
+TEST_CASE("RPC run creation rolls back ledger and domain mutation together", "[store][workflow][ledger][transaction]") {
+  repository_workspace workspace("ledger-atomic-rollback");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(repository.insert_definition(sample_definition()).has_value());
+
+  const auto identity = centurion::store::rpc_request_identity{
+      .principal_      = "centurion:test:rollback",
+      .request_id_     = "01980000-0000-7000-8000-000000000098",
+      .api_version_    = "centurion.v1",
+      .service_        = "centurion.v1.RunService",
+      .method_         = "StartRun",
+      .request_sha256_ = std::string(64, 'b'),
+  };
+  auto request = sample_run(identity.request_id_);
+  auto failed  = repository.create_run(
+      request, identity, [](const centurion::store::workflow_definition&) -> std::expected<std::string, centurion::store::error> {
+        return std::unexpected(centurion::store::error(centurion::store::error_code::invalid_data, "injected payload failure"));
+      });
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == centurion::store::error_code::invalid_data);
+  auto absent = repository.run(request.id_);
+  REQUIRE(absent.has_value());
+  CHECK_FALSE(absent->has_value());
+
+  auto retried = repository.create_run(
+      request, identity, [](const centurion::store::workflow_definition&) -> std::expected<std::string, centurion::store::error> {
+        return R"json({"schema_version":1})json";
+      });
+  REQUIRE(retried.has_value());
+  CHECK(retried->id_ == request.id_);
+  auto events = repository.events(request.id_);
+  REQUIRE(events.has_value());
+  CHECK(events->size() == 1U);
 }
 
 TEST_CASE("run creation and event history survive database reopen", "[store][workflow][recovery]") {

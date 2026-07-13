@@ -58,6 +58,9 @@ Lint every migration from the repository root:
 sqlfluff lint migrations/
 ```
 
+At runtime, `centuriond --migrations <directory>` selects the directory to
+load. When omitted, host and test builds use this source-tree directory; the
+container image passes its packaged `/usr/share/centuriond/migrations` path.
 SQLx-compatible migration metadata lives in the tool-owned `_sqlx_migrations`
 table and records applied version, description, SHA-384 checksum, success, and
 execution time. The daemon's built-in `centurion.store` runner owns startup
@@ -79,3 +82,6 @@ indexes required for ready-work and expired-lease scans.
 `0003_durable_timers` adds restart-safe activity retry timers, a due-work index,
 one-pending-timer enforcement per activity, and immutable fired/cancelled timer
 outcomes.
+
+`0004_rpc_requests` adds the durable authenticated request ledger, with one
+idempotency namespace per opaque principal and normalized terminal outcomes.

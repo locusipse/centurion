@@ -254,6 +254,44 @@ TEST_CASE("HTTP transport rejects non-loopback endpoints before dispatch", "[htt
   CHECK(result.error().code_ == centurion::http::error_code::invalid_request);
 }
 
+TEST_CASE("HTTP transport resolves only explicitly trusted hostnames", "[http][policy][hostname]") {
+  fake_server                   server("models_and_stream.json");
+  centurion::async::io_executor executor;
+  centurion::http::client       trusted_client(executor, centurion::http::trusted_hostname_profile{.hostnames_ = {"localhost"}});
+
+  auto trusted_url = std::string(server.base_url());
+  trusted_url.replace(trusted_url.find("127.0.0.1"), std::string_view("127.0.0.1").size(), "localhost");
+  auto trusted = run_fetch(trusted_client, executor,
+                           centurion::http::request{.method_  = centurion::http::method::get,
+                                                    .url_     = std::format("{}/models", trusted_url),
+                                                    .headers_ = {{.name_ = "Authorization", .value_ = "Bearer test-key"}},
+                                                    .body_    = ""});
+  REQUIRE(trusted.has_value());
+  CHECK(trusted->status_ == 200);
+
+  centurion::http::client default_client(executor);
+  auto                    untrusted = run_fetch(
+      default_client, executor,
+      centurion::http::request{
+          .method_ = centurion::http::method::get, .url_ = std::format("{}/models", trusted_url), .headers_ = {}, .body_ = ""});
+  REQUIRE_FALSE(untrusted.has_value());
+  CHECK(untrusted.error().code_ == centurion::http::error_code::invalid_request);
+}
+
+TEST_CASE("HTTP hostname trust is exact and never inferred from private naming", "[http][policy][hostname]") {
+  centurion::async::io_executor executor;
+  centurion::http::client client(executor, centurion::http::trusted_hostname_profile{.hostnames_ = {"centurion-cli-proxy-api"}});
+
+  for (const auto url :
+       {"http://private.internal/v1/models", "http://10.0.0.8/v1/models", "http://centurion-cli-proxy-api.example/v1/models"}) {
+    auto result =
+        run_fetch(client, executor,
+                  centurion::http::request{.method_ = centurion::http::method::get, .url_ = url, .headers_ = {}, .body_ = ""});
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code_ == centurion::http::error_code::invalid_request);
+  }
+}
+
 TEST_CASE("HTTP transport enforces response body and header limits", "[http][limits]") {
   fake_server                   server("models_and_stream.json");
   centurion::async::io_executor executor;

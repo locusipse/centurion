@@ -1,0 +1,117 @@
+{
+  "version": 2,
+  "algo": "xxh64",
+  "root": "545c26638bc24a55",
+  "generated_at": "",
+  "entries": {
+    "README.md": {
+      "doc_hash": "568ae9afb368ed1b",
+      "sources": {
+        "dev/cliproxyapi/": "6f63c491a9479a6f",
+        "scripts/compose.sh": "11d3cf68b3ad92eb"
+      },
+      "sources_hash": "4ef56a8794912218",
+      "entry_hash": "bd43dc61e45afe23"
+    },
+    "docs/adr/0003-containerized-dev-stack-topology.md": {
+      "doc_hash": "adc3490b1949db7d",
+      "sources": {
+        "compose.yaml": "b70401755c335d34"
+      },
+      "sources_hash": "d3c38e68e6fc265a",
+      "entry_hash": "28050c61dddffd7e"
+    },
+    "docs/adr/0004-container-namespace-bind.md": {
+      "doc_hash": "1b26682d7169c794",
+      "sources": {
+        "src/service/tcp_listener.cpp": "57ea1cc4d6ca3023"
+      },
+      "sources_hash": "7d496321d3804fea",
+      "entry_hash": "6f21b1d1bf7347ae"
+    },
+    "docs/adr/0005-durable-authenticated-request-ledger.md": {
+      "doc_hash": "89f510ae5cf677b6",
+      "sources": {
+        "src/service/run_service.cpp": "0399c0693cabdd18"
+      },
+      "sources_hash": "6d32cd255e4be3b7",
+      "entry_hash": "e9efd807e44a4c18"
+    },
+    "docs/adr/0006-container-runtime-identity.md": {
+      "doc_hash": "d5d21a7579ec0b35",
+      "sources": {
+        "docker/centuriond-entrypoint.sh": "41c738402047c788"
+      },
+      "sources_hash": "ed2bb310842f94a3",
+      "entry_hash": "41164ed703358eb3"
+    },
+    "docs/data-model.md": {
+      "doc_hash": "57abcc266543bcf5",
+      "sources": {
+        "src/store/": "5b5379eb099fa168"
+      },
+      "sources_hash": "8ba27cc0455e9a32",
+      "entry_hash": "92f4ccf182280335"
+    },
+    "docs/roadmap.md": {
+      "doc_hash": "ce5bacb9fa75d596",
+      "sources": {
+        "tests/": "7fb920b4767052f0"
+      },
+      "sources_hash": "5198f11a36df8c93",
+      "entry_hash": "01572952d9ced78b"
+    },
+    "docs/tech-spec.md": {
+      "doc_hash": "ed37215bed845e60",
+      "sources": {
+        "src/async/": "e5adf3f180edaf08",
+        "src/cli/": "15d46834c026003e",
+        "src/config/": "a1986f91be7205b3",
+        "src/daemon/": "ec8cf0e3e5f2f990",
+        "src/http/": "78929844f9d98dd7",
+        "src/service/CMakeLists.txt": "51cc682c948f2828",
+        "src/service/run_service.hpp": "6b13bc958b102377",
+        "src/service/tcp_listener.hpp": "582da574a76b268b"
+      },
+      "sources_hash": "372dffc7d15b20f0",
+      "entry_hash": "30f099b759bea419"
+    },
+    "docs/toolchain-parity.md": {
+      "doc_hash": "230a10c2c1122b6d",
+      "sources": {
+        "docker/centuriond.Dockerfile": "01142f9f05961355",
+        "scripts/check-compose-db-not-bind-mounted.sh": "6695d396d235ff9b",
+        "scripts/check-compose-platform-identity.sh": "60737185bf44ea29",
+        "scripts/check-compose-port-override.sh": "29803d984724e5e5",
+        "scripts/check-config-bind-mount.sh": "8383500f7ed874f1",
+        "scripts/check-container-identity-guards.sh": "494d46456b88c26b",
+        "scripts/check-container-runtime-identity.sh": "b85874cc6a291635",
+        "scripts/check-linux-cli-output-path.sh": "5203acb8c6a8c39b",
+        "scripts/check-linux-cli-platform-gate.sh": "f7b30558a2b356c7",
+        "scripts/check-runtime-missing-libcxx.sh": "181bb88a165b67a9",
+        "scripts/check-toolchain-parity.sh": "77d53d28b031f098",
+        "scripts/install-container-cli.sh": "870517c8c7714425"
+      },
+      "sources_hash": "6e7666f51eccb066",
+      "entry_hash": "a56d566b1d04f623"
+    },
+    "migrations/README.md": {
+      "doc_hash": "e67f2c286ffa1b1e",
+      "sources": {
+        "migrations/0001_workflow_core.down.sql": "7814998e8e8c9147",
+        "migrations/0001_workflow_core.up.sql": "bafd05a5ef227b91",
+        "migrations/0002_activities.down.sql": "703a9666e21fa93a",
+        "migrations/0002_activities.up.sql": "e4ba952217f37442",
+        "migrations/0003_durable_timers.down.sql": "f64767b22fa2fab3",
+        "migrations/0003_durable_timers.up.sql": "e3f935f89263ab9f",
+        "migrations/0004_rpc_requests.down.sql": "6ea65c506b8734c8",
+        "migrations/0004_rpc_requests.up.sql": "e2339eb31504e3a5"
+      },
+      "sources_hash": "28264b6e20908c6d",
+      "entry_hash": "486dde239edae911"
+    }
+  },
+  "nodoc": {
+    "vendor/": "914d8470a660e396"
+  }
+}

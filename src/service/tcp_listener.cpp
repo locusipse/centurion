@@ -1,0 +1,543 @@
+#include "tcp_listener.hpp"
+
+#include "run_service.hpp"
+
+#include <arpa/inet.h>
+#include <array>
+#include <atomic>
+#include <centurion/v1/common.pb.h>
+#include <centurion/v1/run.pb.h>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <future>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <netinet/in.h>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <uv.h>
+#include <vector>
+
+import centurion.async;
+import centurion.notify;
+import centurion.store;
+
+// A frame is a five-byte header followed by a payload. Request tags are
+// 1=StartRun, 2=GetRun, 3=WatchRun. Response tags are 1=message, 2=end,
+// 3=error. Every request payload begins with the 64-byte bearer token. Socket
+// readiness and handle lifetime stay on the daemon's existing libuv loop;
+// synchronous service/store calls run only on its bounded blocking executor.
+
+namespace centurion::service {
+namespace {
+
+constexpr std::size_t  frame_header_size = 5;
+constexpr std::size_t  token_prefix_size = 64;
+constexpr std::uint8_t method_start_run  = 1;
+constexpr std::uint8_t method_get_run    = 2;
+constexpr std::uint8_t method_watch_run  = 3;
+constexpr std::uint8_t frame_message     = 1;
+constexpr std::uint8_t frame_end         = 2;
+constexpr std::uint8_t frame_error       = 3;
+
+auto decode_length(const unsigned char* header) -> std::uint32_t {
+  return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
+         (static_cast<std::uint32_t>(header[3]) << 8U) | static_cast<std::uint32_t>(header[4]);
+}
+
+auto encode_frame(std::uint8_t kind, std::string_view payload) -> std::string {
+  std::string result(frame_header_size + payload.size(), '\0');
+  result[0]       = static_cast<char>(kind);
+  const auto size = static_cast<std::uint32_t>(payload.size());
+  result[1]       = static_cast<char>((size >> 24U) & 0xFFU);
+  result[2]       = static_cast<char>((size >> 16U) & 0xFFU);
+  result[3]       = static_cast<char>((size >> 8U) & 0xFFU);
+  result[4]       = static_cast<char>(size & 0xFFU);
+  std::ranges::copy(payload, result.begin() + static_cast<std::ptrdiff_t>(frame_header_size));
+  return result;
+}
+
+auto encode_error(const error& failure) -> std::string {
+  std::string payload;
+  if (!failure.detail().SerializeToString(&payload)) {
+    return {};
+  }
+  return encode_frame(frame_error, payload);
+}
+
+auto encode_error(error_code code, std::string message) -> std::string {
+  return encode_error(error(code, std::move(message)));
+}
+
+template <typename Message>
+auto encode_message(const Message& message) -> std::string {
+  std::string payload;
+  if (!message.SerializeToString(&payload)) {
+    return {};
+  }
+  return encode_frame(frame_message, payload);
+}
+
+auto constant_time_equal(std::string_view left, std::string_view right) noexcept -> bool {
+  if (left.size() != right.size()) {
+    return false;
+  }
+  unsigned char accumulator = 0;
+  for (std::size_t index = 0; index < left.size(); ++index) {
+    accumulator |= static_cast<unsigned char>(left[index]) ^ static_cast<unsigned char>(right[index]);
+  }
+  return accumulator == 0;
+}
+
+auto is_valid_token_format(std::string_view token) -> bool {
+  if (token.size() != token_prefix_size) {
+    return false;
+  }
+  return std::ranges::all_of(
+      token, [](char character) { return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f'); });
+}
+
+auto authenticate_frame(std::string_view expected_token, std::string_view payload) -> std::expected<std::string_view, error> {
+  if (payload.size() < token_prefix_size) {
+    return std::unexpected(error(error_code::invalid_argument, "missing or truncated bearer token"));
+  }
+  if (!constant_time_equal(payload.substr(0, token_prefix_size), expected_token)) {
+    return std::unexpected(error(error_code::invalid_argument, "invalid bearer token"));
+  }
+  return payload.substr(token_prefix_size);
+}
+
+} // namespace
+
+struct tcp_listener::impl {
+  struct connection;
+
+  struct write_request {
+    uv_write_t  request_{};
+    std::string bytes_;
+    connection* connection_{};
+  };
+
+  struct connection {
+    uv_tcp_t                handle_{};
+    impl*                   owner_{};
+    std::vector<char>       input_;
+    std::deque<std::string> pending_output_;
+    std::stop_source        stop_;
+    bool                    busy_{};
+    bool                    writing_{};
+    bool                    closing_{};
+    bool                    handle_closed_{};
+
+    explicit connection(impl* owner) : owner_(owner) {
+      handle_.data = this;
+    }
+  };
+
+  config                                 configuration_;
+  uv_tcp_t                               listener_{};
+  std::uint16_t                          port_{};
+  bool                                   loopback_only_{true};
+  std::atomic_bool                       stopping_{false};
+  std::mutex                             drain_mutex_;
+  std::condition_variable                drained_;
+  std::size_t                            active_jobs_{};
+  std::list<std::unique_ptr<connection>> connections_;
+  bool                                   listener_initialized_{};
+  bool                                   listener_closed_{};
+
+  explicit impl(config configuration) : configuration_(std::move(configuration)) {
+    listener_.data = this;
+  }
+
+  static auto allocate(uv_handle_t*, std::size_t suggested, uv_buf_t* buffer) -> void {
+    auto* bytes = new char[std::max<std::size_t>(suggested, 4096U)];
+    *buffer     = uv_buf_init(bytes, static_cast<unsigned int>(std::max<std::size_t>(suggested, 4096U)));
+  }
+
+  static auto on_read(uv_stream_t* stream, ssize_t count, const uv_buf_t* buffer) -> void {
+    auto* entry = static_cast<connection*>(stream->data);
+    if (count > 0) {
+      entry->input_.insert(entry->input_.end(), buffer->base, buffer->base + count);
+    }
+    delete[] buffer->base;
+    if (count < 0) {
+      entry->owner_->close_connection(*entry);
+      return;
+    }
+    if (count > 0) {
+      entry->owner_->consume(*entry);
+    }
+  }
+
+  static auto on_connection_closed(uv_handle_t* handle) -> void {
+    auto* entry           = static_cast<connection*>(handle->data);
+    auto* owner           = entry->owner_;
+    entry->handle_closed_ = true;
+    if (!entry->busy_) {
+      std::erase_if(owner->connections_, [entry](const auto& candidate) { return candidate.get() == entry; });
+    }
+    owner->notify_if_drained();
+  }
+
+  static auto on_listener_closed(uv_handle_t* handle) -> void {
+    auto* owner             = static_cast<impl*>(handle->data);
+    owner->listener_closed_ = true;
+    owner->notify_if_drained();
+  }
+
+  static auto on_written(uv_write_t* request, int status) -> void {
+    auto* write = reinterpret_cast<write_request*>(request);
+    auto* entry = write->connection_;
+    delete write;
+    if (entry->closing_) {
+      return;
+    }
+    entry->writing_ = false;
+    if (status < 0) {
+      entry->owner_->close_connection(*entry);
+      return;
+    }
+    entry->owner_->start_write(*entry);
+  }
+
+  static auto on_accept(uv_stream_t* listener, int status) -> void {
+    auto* owner = static_cast<impl*>(listener->data);
+    if (status < 0 || owner->stopping_.load(std::memory_order_acquire)) {
+      return;
+    }
+    auto entry = std::make_unique<connection>(owner);
+    if (uv_tcp_init(listener->loop, std::addressof(entry->handle_)) != 0) {
+      return;
+    }
+    entry->handle_.data = entry.get();
+    if (uv_accept(listener, reinterpret_cast<uv_stream_t*>(std::addressof(entry->handle_))) != 0) {
+      uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(entry->handle_)),
+               [](uv_handle_t* handle) { delete static_cast<connection*>(handle->data); });
+      static_cast<void>(entry.release());
+      return;
+    }
+    auto* raw = entry.get();
+    owner->connections_.push_back(std::move(entry));
+    if (uv_read_start(reinterpret_cast<uv_stream_t*>(std::addressof(raw->handle_)), allocate, on_read) != 0) {
+      owner->close_connection(*raw);
+    }
+  }
+
+  auto initialize_on_loop() -> std::expected<void, std::string> {
+    auto* loop   = static_cast<uv_loop_t*>(configuration_.io_executor_->native_loop_handle());
+    auto  status = uv_tcp_init(loop, std::addressof(listener_));
+    if (status != 0) {
+      return std::unexpected(std::string("loopback listener uv_tcp_init() failed: ") + uv_strerror(status));
+    }
+    listener_initialized_ = true;
+    listener_.data        = this;
+    sockaddr_in address{};
+    uv_ip4_addr(configuration_.bind_all_interfaces_ ? "0.0.0.0" : "127.0.0.1", configuration_.port_, &address);
+    status = uv_tcp_bind(std::addressof(listener_), reinterpret_cast<const sockaddr*>(std::addressof(address)), 0);
+    if (status == 0) {
+      status = uv_listen(reinterpret_cast<uv_stream_t*>(std::addressof(listener_)), SOMAXCONN, on_accept);
+    }
+    if (status != 0) {
+      uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(listener_)), on_listener_closed);
+      return std::unexpected(std::string("loopback listener bind/listen failed: ") + uv_strerror(status));
+    }
+    sockaddr_storage bound{};
+    int              length = sizeof(bound);
+    status = uv_tcp_getsockname(std::addressof(listener_), reinterpret_cast<sockaddr*>(std::addressof(bound)), &length);
+    if (status != 0) {
+      uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(listener_)), on_listener_closed);
+      return std::unexpected(std::string("loopback listener getsockname() failed: ") + uv_strerror(status));
+    }
+    const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(std::addressof(bound));
+    port_            = ntohs(ipv4->sin_port);
+    loopback_only_   = ipv4->sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+    return {};
+  }
+
+  auto consume(connection& entry) -> void {
+    if (entry.busy_ || entry.closing_) {
+      return;
+    }
+    if (entry.input_.size() < frame_header_size) {
+      return;
+    }
+    const auto length = decode_length(reinterpret_cast<const unsigned char*>(entry.input_.data()));
+    if (length > configuration_.max_frame_bytes_) {
+      queue_output(entry, encode_error(error_code::invalid_argument, "frame exceeds the maximum accepted size"), true);
+      return;
+    }
+    const auto total = frame_header_size + static_cast<std::size_t>(length);
+    if (entry.input_.size() < total) {
+      return;
+    }
+    const auto  method = static_cast<std::uint8_t>(entry.input_[0]);
+    std::string payload(entry.input_.begin() + static_cast<std::ptrdiff_t>(frame_header_size),
+                        entry.input_.begin() + static_cast<std::ptrdiff_t>(total));
+    entry.input_.erase(entry.input_.begin(), entry.input_.begin() + static_cast<std::ptrdiff_t>(total));
+    auto authenticated = authenticate_frame(configuration_.expected_token_, payload);
+    if (!authenticated) {
+      queue_output(entry, encode_error(authenticated.error()), true);
+      return;
+    }
+    std::string request(*authenticated);
+    entry.busy_ = true;
+    // A live WatchRun must keep its loop-owned read watcher active while the
+    // blocking follower waits, so EOF/reset cancels it without a helper
+    // thread. Unary calls pause reads until their completion returns.
+    if (method != method_watch_run) {
+      uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
+    }
+    ++active_jobs_;
+    auto*      executor = method == method_start_run ? static_cast<async::executor*>(configuration_.writer_executor_)
+                                                     : static_cast<async::executor*>(configuration_.blocking_executor_);
+    const auto admitted =
+        executor->try_post([this, entry_ptr = std::addressof(entry), method, request = std::move(request)]() mutable {
+          dispatch(*entry_ptr, method, std::move(request));
+        });
+    if (admitted != async::schedule_status::accepted) {
+      --active_jobs_;
+      entry.busy_ = false;
+      queue_output(entry, encode_error(error_code::internal, "loopback service admission saturated"), true);
+    }
+  }
+
+  auto dispatch(connection& entry, std::uint8_t method, std::string request_bytes) -> void {
+    std::vector<std::string> output;
+    bool                     close_after = false;
+    auto database = store::database::open(store::options{.path_ = configuration_.database_path_, .create_ = false});
+    if (!database) {
+      output.push_back(encode_error(error_code::internal, std::string(database.error().message())));
+      close_after = true;
+    } else {
+      auto*             notifier = configuration_.notifier_;
+      store::event_hook hook;
+      if (notifier != nullptr) {
+        hook = [notifier](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
+      }
+      store::workflow_repository repository(*database, std::move(hook));
+      run_service                service(repository, {}, notifier, configuration_.poll_interval_);
+      if (method == method_start_run) {
+        start_run_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = service.start_run(request, loopback_token_principal(configuration_.expected_token_)); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_get_run) {
+        get_run_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = service.get_run(request); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_watch_run) {
+        watch_run_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (request.replay_only()) {
+          if (auto result = service.watch_run(request); !result) {
+            output.push_back(encode_error(result.error()));
+          } else {
+            for (const auto& response : *result) {
+              output.push_back(encode_message(response));
+            }
+            output.push_back(encode_frame(frame_end, {}));
+          }
+        } else {
+          const auto sink = [this, entry_ptr = std::addressof(entry)](const watch_run_response& response) {
+            post_output(*entry_ptr, encode_message(response), false);
+          };
+          if (auto result = service.follow_run(request, sink, entry.stop_.get_token()); !result) {
+            output.push_back(encode_error(result.error()));
+          } else if (!entry.stop_.stop_requested()) {
+            output.push_back(encode_frame(frame_end, {}));
+          }
+          close_after = true;
+        }
+      } else {
+        output.push_back(encode_error(error_code::invalid_argument, "unknown method tag"));
+        close_after = true;
+      }
+    }
+    auto completion = [this, entry_ptr = std::addressof(entry), output = std::move(output), close_after]() mutable {
+      --active_jobs_;
+      entry_ptr->busy_ = false;
+      if (!entry_ptr->closing_) {
+        for (auto& frame : output) {
+          queue_output(*entry_ptr, std::move(frame), false);
+        }
+        if (close_after) {
+          entry_ptr->stop_.request_stop();
+        } else {
+          uv_read_start(reinterpret_cast<uv_stream_t*>(std::addressof(entry_ptr->handle_)), allocate, on_read);
+          consume(*entry_ptr);
+        }
+      } else if (entry_ptr->handle_closed_) {
+        std::erase_if(connections_, [entry_ptr](const auto& candidate) { return candidate.get() == entry_ptr; });
+      }
+      notify_if_drained();
+    };
+    configuration_.io_executor_->post(std::move(completion));
+  }
+
+  auto post_output(connection& entry, std::string bytes, bool close_after) -> void {
+    auto work = [this, entry_ptr = std::addressof(entry), bytes = std::move(bytes), close_after]() mutable {
+      if (!entry_ptr->closing_) {
+        queue_output(*entry_ptr, std::move(bytes), close_after);
+      }
+    };
+    if (configuration_.io_executor_->try_post(std::move(work)) != async::schedule_status::accepted) {
+      entry.stop_.request_stop();
+    }
+  }
+
+  auto queue_output(connection& entry, std::string bytes, bool close_after) -> void {
+    if (!bytes.empty()) {
+      entry.pending_output_.push_back(std::move(bytes));
+    }
+    if (close_after) {
+      entry.stop_.request_stop();
+    }
+    start_write(entry);
+  }
+
+  auto start_write(connection& entry) -> void {
+    if (entry.writing_ || entry.closing_) {
+      return;
+    }
+    if (entry.pending_output_.empty()) {
+      if (entry.stop_.stop_requested()) {
+        close_connection(entry);
+      }
+      return;
+    }
+    auto* write        = new write_request;
+    write->bytes_      = std::move(entry.pending_output_.front());
+    write->connection_ = std::addressof(entry);
+    entry.pending_output_.pop_front();
+    uv_buf_t buffer   = uv_buf_init(write->bytes_.data(), static_cast<unsigned int>(write->bytes_.size()));
+    entry.writing_    = true;
+    const auto status = uv_write(std::addressof(write->request_), reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)),
+                                 &buffer, 1, on_written);
+    if (status != 0) {
+      entry.writing_ = false;
+      delete write;
+      close_connection(entry);
+    }
+  }
+
+  auto close_connection(connection& entry) -> void {
+    if (entry.closing_) {
+      return;
+    }
+    entry.closing_ = true;
+    entry.stop_.request_stop();
+    uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
+    uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(entry.handle_)), on_connection_closed);
+  }
+
+  auto stop_on_loop() -> void {
+    if (listener_initialized_ && !uv_is_closing(reinterpret_cast<uv_handle_t*>(std::addressof(listener_)))) {
+      uv_close(reinterpret_cast<uv_handle_t*>(std::addressof(listener_)), on_listener_closed);
+    }
+    for (const auto& entry : connections_) {
+      close_connection(*entry);
+    }
+    notify_if_drained();
+  }
+
+  auto notify_if_drained() -> void {
+    if (stopping_.load(std::memory_order_acquire) && listener_closed_ && connections_.empty() && active_jobs_ == 0U) {
+      std::scoped_lock lock(drain_mutex_);
+      drained_.notify_all();
+    }
+  }
+
+  auto shutdown() noexcept -> void {
+    if (stopping_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    configuration_.io_executor_->post([this] { stop_on_loop(); });
+    std::unique_lock lock(drain_mutex_);
+    drained_.wait(lock, [this] { return listener_closed_ && connections_.empty() && active_jobs_ == 0U; });
+  }
+
+  auto drain_initialization_failure() noexcept -> void {
+    if (!listener_initialized_) {
+      return;
+    }
+    // initialize_on_loop already scheduled uv_close. Do not enqueue the
+    // normal stop callback here: the close callback could satisfy the wait
+    // before that queued callback ran, leaving the queued callback dangling.
+    stopping_.store(true, std::memory_order_release);
+    std::unique_lock lock(drain_mutex_);
+    drained_.wait(lock, [this] { return listener_closed_; });
+  }
+};
+
+auto tcp_listener::create(config configuration) -> std::expected<std::unique_ptr<tcp_listener>, std::string> {
+  if (configuration.database_path_.empty()) {
+    return std::unexpected(std::string("loopback listener requires a database path"));
+  }
+  if (configuration.notifier_ == nullptr && configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
+    return std::unexpected(std::string("loopback listener requires a notifier or a positive poll interval"));
+  }
+  if (!is_valid_token_format(configuration.expected_token_)) {
+    return std::unexpected(std::string("loopback listener requires a 64-character lowercase hex bearer token"));
+  }
+  if (configuration.io_executor_ == nullptr || configuration.blocking_executor_ == nullptr ||
+      configuration.writer_executor_ == nullptr) {
+    return std::unexpected(std::string("loopback listener requires daemon-owned I/O, writer, and blocking executors"));
+  }
+  auto       state    = std::make_unique<impl>(std::move(configuration));
+  auto       ready    = std::make_shared<std::promise<std::expected<void, std::string>>>();
+  auto       future   = ready->get_future();
+  auto*      raw      = state.get();
+  const auto admitted = raw->configuration_.io_executor_->try_post([raw, ready] { ready->set_value(raw->initialize_on_loop()); });
+  if (admitted != async::schedule_status::accepted) {
+    return std::unexpected(std::string("loopback listener I/O admission failed"));
+  }
+  auto initialized = future.get();
+  if (!initialized) {
+    // uv_close is asynchronous: bind/listen/getsockname failures leave the
+    // listener handle referring to this impl until on_listener_closed runs.
+    // Drain that callback before `state` is destroyed on the error return.
+    state->drain_initialization_failure();
+    return std::unexpected(std::move(initialized.error()));
+  }
+  return std::unique_ptr<tcp_listener>(new tcp_listener(std::move(state)));
+}
+
+tcp_listener::tcp_listener(std::unique_ptr<impl> implementation) noexcept : _impl(std::move(implementation)) {
+}
+
+tcp_listener::~tcp_listener() {
+  if (_impl) {
+    _impl->shutdown();
+  }
+}
+
+auto tcp_listener::port() const noexcept -> std::uint16_t {
+  return _impl->port_;
+}
+
+auto tcp_listener::loopback_only() const noexcept -> bool {
+  return _impl->loopback_only_;
+}
+
+auto tcp_listener::shutdown() noexcept -> void {
+  _impl->shutdown();
+}
+
+} // namespace centurion::service

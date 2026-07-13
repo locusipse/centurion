@@ -8,11 +8,11 @@ transaction invariants are architectural requirements.
 
 Implemented so far (see `migrations/`): `workflow_definitions`,
 `workflow_runs`, and `workflow_events` (0001); `activities` and
-`activity_attempts` (0002); `durable_timers` (0003) — with the immutability
-triggers, sequence enforcement, lease/generation fields, and indexes described
-below. All other domains (signals, agent sessions, model attempts/turns/usage,
+`activity_attempts` (0002); `durable_timers` (0003); and the authenticated
+`rpc_requests` ledger (0004) — with the immutability triggers, sequence
+enforcement, lease/generation fields, and indexes described below. All other domains (signals, agent sessions, model attempts/turns/usage,
 prompts, messages, skills, context, tools, workspaces, integration sagas,
-interactions, RPC ledger/audit, configuration, budgets, logs, schedules) are
+interactions, RPC audit, configuration, budgets, logs, schedules) are
 design only.
 
 ## Scope
@@ -68,6 +68,9 @@ Additional rules:
   adapters convert at the service boundary.
 - Store sortable UUIDv7 identifiers as canonical lowercase text. Identifier
   generation belongs above the repository; do not mix text and blob forms.
+- Canonical request hashing recursively sorts Protobuf `Struct` object keys,
+  preserves list order and typed scalar values, and excludes map insertion
+  order from semantic identity.
 - Validate JSON before insertion and use `check(json_valid(...))` where useful.
 - Keep write transactions short and never span model, tool, Git, process, or
   network execution.
@@ -709,7 +712,7 @@ specifically requires preserving an unknown payload.
 
 | Column | Meaning |
 |---|---|
-| `id` | Internal request record identifier |
+| `id` | Internal integer request record identifier |
 | `request_id` | Client-generated idempotency identifier |
 | `principal` | Authenticated embedded, local, or remote principal |
 | `api_version` | Protobuf package/API version |
@@ -722,7 +725,25 @@ specifically requires preserving an unknown payload.
 | `created_at`, `completed_at` | Timing |
 
 Unique `(principal, request_id)`. An identical retry returns the prior durable
-result. A different request hash using the same key is rejected.
+result. A different API version, service, method, or request hash using the same
+key is rejected. For the current unary `StartRun` operation, insertion of the
+ledger decision, workflow run, initial event, and normalized completed outcome
+(`response_type = centurion.v1.StartRunResponse`, `response_ref = run id`) is
+one `begin immediate` transaction on the serialized SQLite writer path. A
+matching replay reads that durable run reference without applying the mutation.
+The request ID is not reused as a workflow-run or event identifier: the service
+generates independent canonical UUIDv7 domain IDs, allowing different
+principals to use the same idempotency key without colliding in domain tables.
+Canonical validation, definition-lookup, and redacted repository failures are
+stored as terminal `failed` rows on that same serialized writer path; matching
+retries reconstruct the stored error and do not repeat definition lookup or
+domain mutation. Malformed and non-canonical request UUIDs are included in
+those durable deterministic failures. `google.protobuf.Struct` inputs containing
+`NaN`, positive infinity, or negative infinity at any nesting depth are likewise
+deterministic `invalid_argument` failures: the semantic request hash is computed
+without Protobuf JSON conversion, one failed ledger row commits, and no run or
+event row is created. Read-only inspection and event replay use scoped read
+connections and never decide ledger admission.
 
 #### `rpc_audit_entries`
 

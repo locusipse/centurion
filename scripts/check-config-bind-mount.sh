@@ -30,7 +30,7 @@ fi
 host_centurion_dir="${HOME}/.centurion"
 mkdir -p "$host_centurion_dir"
 probe_file="$host_centurion_dir/.compose-bind-mount-probe"
-container_probe_file="/root/.centurion/.compose-bind-mount-probe"
+container_probe_file="/home/centurion/.centurion/.compose-bind-mount-probe"
 
 first_value="probe-$$-$(date +%s)"
 second_value="${first_value}-updated"
@@ -43,12 +43,12 @@ trap cleanup EXIT
 cd "$repo_root"
 
 echo "== starting centuriond (and its dependency) =="
-docker compose up -d centuriond
+scripts/compose.sh up -d centuriond
 
 echo "$first_value" >"$probe_file"
 
 echo "== checking the host-written probe is visible in the running container =="
-observed=$(docker compose exec -T centuriond cat "$container_probe_file")
+observed=$(scripts/compose.sh exec -T centuriond cat "$container_probe_file")
 if [[ "$observed" != "$first_value" ]]; then
   echo "MISMATCH: expected '$first_value' inside the container, got '$observed'" >&2
   exit 1
@@ -57,11 +57,11 @@ echo "OK: host-written value visible in container: $observed"
 
 echo "== editing the host file and restarting the container =="
 echo "$second_value" >"$probe_file"
-docker compose restart centuriond >/dev/null
+scripts/compose.sh restart centuriond >/dev/null
 
 observed_after_edit=""
 for _ in $(seq 1 20); do
-  if observed_after_edit=$(docker compose exec -T centuriond cat "$container_probe_file" 2>/dev/null); then
+  if observed_after_edit=$(scripts/compose.sh exec -T centuriond cat "$container_probe_file" 2>/dev/null); then
     break
   fi
   sleep 0.5

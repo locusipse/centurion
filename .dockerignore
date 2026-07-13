@@ -40,7 +40,10 @@ Testing/
 .idea/
 
 # Compiled artifacts that should never be copied in (defense in depth; the
-# committed vendor/ archives are sources, not build output).
+# committed vendor/ archives are sources, not build output). These globs also
+# apply beneath vendor/: if a dependency ever requires committed binary
+# artifacts, review this list and add a narrow negation for that subtree rather
+# than allowing the files to disappear from the Docker build context silently.
 *.o
 *.a
 *.so

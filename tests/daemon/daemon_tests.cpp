@@ -1,6 +1,12 @@
 #include "run_service.hpp"
+#include "tcp_listener.hpp"
 
+#include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
+#include <netinet/in.h>
+#include <sqlite3.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 // import centurion.notify is required for module-attached symbol mangling:
 // run_service::run_service() takes a `notify::run_notifier*` parameter, and
@@ -47,6 +53,24 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   INFO((database.has_value() ? std::string_view{} : database.error().message()));
   REQUIRE(database.has_value());
   return std::move(*database);
+}
+
+auto ledger_run_id(const std::filesystem::path& path, std::string_view request_id,
+                   std::string_view principal = centurion::service::run_service::embedded_principal) -> std::string {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(connection, "SELECT response_ref FROM rpc_requests WHERE principal = ?1 AND request_id = ?2", -1,
+                             &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(query, 1, principal.data(), static_cast<int>(principal.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(query, 2, request_id.data(), static_cast<int>(request_id.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(query, 0));
+  REQUIRE(text != nullptr);
+  std::string result(text);
+  sqlite3_finalize(query);
+  sqlite3_close(connection);
+  return result;
 }
 
 auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
@@ -395,6 +419,22 @@ TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[dae
   CHECK(std::ranges::all_of(*status, &centurion::store::migration_status::applied_));
 }
 
+TEST_CASE("daemon loads migrations from an explicit relocated directory", "[daemon][migration]") {
+  daemon_workspace workspace;
+  const auto       relocated = workspace.database_path().parent_path() / "packaged-migrations";
+  std::filesystem::copy(CENTURION_MIGRATIONS, relocated, std::filesystem::copy_options::recursive);
+
+  auto result = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_   = workspace.database_path(),
+      .migrations_path_ = relocated,
+      .mode_            = centurion::daemon::run_mode::migrate_only,
+  });
+
+  INFO((result.has_value() ? std::string_view{} : std::string_view(result.error())));
+  REQUIRE(result.has_value());
+  REQUIRE(std::filesystem::exists(workspace.database_path()));
+}
+
 TEST_CASE("continuous daemon honors embedded cancellation and drains cleanly", "[daemon][shutdown]") {
   daemon_workspace                                workspace;
   std::mutex                                      outcome_mutex;
@@ -472,7 +512,8 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   auto                                  database = open_database(workspace.database_path());
   centurion::store::workflow_repository workflows(database);
 
-  auto run = workflows.run(request_id);
+  const auto run_id = ledger_run_id(workspace.database_path(), request_id);
+  auto       run    = workflows.run(run_id);
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((**run).status_ == centurion::store::run_status::completed);
@@ -487,7 +528,7 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   CHECK((**definition).engine_version_ == "fake-1");
 
   // History proves the full request -> admit -> schedule -> complete loop.
-  auto events = workflows.events(request_id);
+  auto events = workflows.events(run_id);
   REQUIRE(events.has_value());
   const auto has_event = [&events](std::string_view type) {
     return std::ranges::any_of(*events, [type](const auto& event) { return event.event_type_ == type; });
@@ -512,7 +553,7 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   REQUIRE(repeated.has_value());
   auto                                  replayed_events = open_database(workspace.database_path());
   centurion::store::workflow_repository replayed_repository(replayed_events);
-  auto                                  after = replayed_repository.events(request_id);
+  auto                                  after = replayed_repository.events(run_id);
   REQUIRE(after.has_value());
   CHECK(after->size() == committed_events);
 }
@@ -881,7 +922,8 @@ TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[
   }
 }
 
-TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start needs no manual seeding", "[daemon][migration][ingress]") {
+TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start needs no manual seeding",
+          "[daemon][migration][ingress]") {
   daemon_workspace workspace;
   REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
                                      .database_path_ = workspace.database_path(),
@@ -891,7 +933,7 @@ TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start n
 
   auto                                  database = open_database(workspace.database_path());
   centurion::store::workflow_repository workflows(database);
-  auto definition = workflows.definition(centurion::store::builtin_workflow_definition_id);
+  auto                                  definition = workflows.definition(centurion::store::builtin_workflow_definition_id);
   REQUIRE(definition.has_value());
   REQUIRE(definition->has_value());
   CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
@@ -900,7 +942,7 @@ TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start n
   // 661): a daemon-initialized database via `--migrate-only` alone -- no
   // additional daemon run, no manual fixture seeding -- must let `run start`
   // resolve the builtin default definition.
-  centurion::service::run_service    service(workflows);
+  centurion::service::run_service       service(workflows);
   centurion::service::start_run_request request;
   request.set_request_id("019c0000-0000-7000-8000-0000000000c1");
   request.set_workflow_definition_id(std::string(centurion::store::builtin_workflow_definition_id));
@@ -912,7 +954,7 @@ TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start n
 }
 
 TEST_CASE("one-pass daemon run round-trips every real committed event through watch_run and follow_run",
-         "[daemon][service][follow][once]") {
+          "[daemon][service][follow][once]") {
   daemon_workspace  workspace;
   const std::string request_id = "01990000-0000-7000-8000-0000000000b1";
 
@@ -927,13 +969,14 @@ TEST_CASE("one-pass daemon run round-trips every real committed event through wa
   INFO((started.has_value() ? std::string_view{} : started.error()));
   REQUIRE(started.has_value());
 
-  auto                                   database = open_database(workspace.database_path());
-  centurion::store::workflow_repository  workflows(database);
-  auto                                   run       = workflows.run(request_id);
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  const auto                            run_id = ledger_run_id(workspace.database_path(), request_id);
+  auto                                  run    = workflows.run(run_id);
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   CHECK((**run).status_ == centurion::store::run_status::completed);
-  const auto run_id = (**run).id_;
+  CHECK((**run).id_ == run_id);
 
   // Every event type a real --once run commits (including 'workflow.running'
   // and payloads carrying the durable 'schema_version' envelope field, see
@@ -954,7 +997,8 @@ TEST_CASE("one-pass daemon run round-trips every real committed event through wa
   REQUIRE_FALSE(replayed->empty());
 
   const auto has_case = [&replayed](::centurion::v1::RunEvent::PayloadCase expected) {
-    return std::ranges::any_of(*replayed, [expected](const auto& response) { return response.event().payload_case() == expected; });
+    return std::ranges::any_of(*replayed,
+                               [expected](const auto& response) { return response.event().payload_case() == expected; });
   };
   CHECK(has_case(::centurion::v1::RunEvent::kStarted));
   CHECK(has_case(::centurion::v1::RunEvent::kStatusChanged));
@@ -988,7 +1032,7 @@ TEST_CASE("one-pass daemon run round-trips every real committed event through wa
 }
 
 TEST_CASE("continuous daemon admits a pending run through the supervisor's admission path and every event round-trips",
-         "[daemon][service][follow][continuous]") {
+          "[daemon][service][follow][continuous]") {
   daemon_workspace workspace;
   REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
                                      .database_path_ = workspace.database_path(),
@@ -999,7 +1043,7 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    auto              result = centurion::daemon::run(centurion::daemon::configuration{
+    auto             result = centurion::daemon::run(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -1030,9 +1074,9 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
   const auto deadline          = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   auto       reached_completed = false;
   while (std::chrono::steady_clock::now() < deadline) {
-    auto                                   database = open_database(workspace.database_path());
-    centurion::store::workflow_repository  workflows(database);
-    auto                                   run = workflows.run(run_id);
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    auto                                  run = workflows.run(run_id);
     if (run.has_value() && run->has_value() && (**run).status_ == centurion::store::run_status::completed) {
       reached_completed = true;
       break;
@@ -1054,8 +1098,8 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
   // admit_one 'workflow.status_changed' admission this task fixes) must
   // round-trip through the same converter watch_run/follow_run/CLI 'run
   // watch' use.
-  auto                                   database = open_database(workspace.database_path());
-  centurion::store::workflow_repository  workflows(database);
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
 
   // Directly confirm the raw durable event is admit_one's continuous-admission
   // payload (not recover_workflows's proto-clean '{}' admission payload) --
@@ -1063,13 +1107,13 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
   // writer this task fixes, regardless of the startup grace period above.
   auto raw_events = workflows.events(run_id, 0);
   REQUIRE(raw_events.has_value());
-  const auto raw_admission = std::ranges::find_if(
-      *raw_events, [](const auto& event) { return event.event_type_ == "workflow.status_changed"; });
+  const auto raw_admission =
+      std::ranges::find_if(*raw_events, [](const auto& event) { return event.event_type_ == "workflow.status_changed"; });
   REQUIRE(raw_admission != raw_events->end());
   CHECK(raw_admission->payload_json_ == R"json({"reason":"continuous_admission","schema_version":1})json");
 
-  centurion::service::run_service        service(workflows, {}, nullptr, std::chrono::milliseconds(5));
-  centurion::service::watch_run_request  request;
+  centurion::service::run_service       service(workflows, {}, nullptr, std::chrono::milliseconds(5));
+  centurion::service::watch_run_request request;
   request.set_run_id(run_id);
   request.set_after_sequence(0);
   request.set_replay_only(true);
@@ -1079,7 +1123,8 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
   REQUIRE_FALSE(replayed->empty());
 
   const auto has_case = [&replayed](::centurion::v1::RunEvent::PayloadCase expected) {
-    return std::ranges::any_of(*replayed, [expected](const auto& response) { return response.event().payload_case() == expected; });
+    return std::ranges::any_of(*replayed,
+                               [expected](const auto& response) { return response.event().payload_case() == expected; });
   };
   CHECK(has_case(::centurion::v1::RunEvent::kStarted));
   CHECK(has_case(::centurion::v1::RunEvent::kStatusChanged));
@@ -1089,8 +1134,9 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
   // The first status_changed event is the continuous-admission pending ->
   // runnable transition; the fix synthesises it rather than parsing the
   // type-mismatched payload, so assert the synthesised transition is exact.
-  const auto admitted = std::ranges::find_if(
-      *replayed, [](const auto& response) { return response.event().payload_case() == ::centurion::v1::RunEvent::kStatusChanged; });
+  const auto admitted = std::ranges::find_if(*replayed, [](const auto& response) {
+    return response.event().payload_case() == ::centurion::v1::RunEvent::kStatusChanged;
+  });
   REQUIRE(admitted != replayed->end());
   CHECK(admitted->event().status_changed().previous_status() == ::centurion::v1::RUN_STATUS_PENDING);
   CHECK(admitted->event().status_changed().current_status() == ::centurion::v1::RUN_STATUS_RUNNABLE);
@@ -1117,7 +1163,7 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
 }
 
 TEST_CASE("daemon-restart recovery's suspended/resumed events round-trip through watch_run and follow_run",
-         "[daemon][service][follow][recovery]") {
+          "[daemon][service][follow][recovery]") {
   daemon_workspace workspace;
   REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
                                      .database_path_ = workspace.database_path(),
@@ -1142,9 +1188,9 @@ TEST_CASE("daemon-restart recovery's suspended/resumed events round-trip through
   INFO((recovered.has_value() ? std::string_view{} : recovered.error()));
   REQUIRE(recovered.has_value());
 
-  auto                                   database = open_database(workspace.database_path());
-  centurion::store::workflow_repository  workflows(database);
-  auto                                   run = workflows.run(run_id);
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  auto                                  run = workflows.run(run_id);
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
   // Recovery (suspend, resume, admit) plus the same pass's dispatch drain the
@@ -1188,4 +1234,258 @@ TEST_CASE("daemon-restart recovery's suspended/resumed events round-trip through
   INFO((followed.has_value() ? std::string_view{} : std::string(followed.error().message())));
   REQUIRE(followed.has_value());
   REQUIRE(followed_sequences.size() == replayed->size());
+}
+
+// ---------------------------------------------------------------------------
+// Loopback TCP transport, end-to-end against a live continuous daemon.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Minimal client for the tech-spec 468 framing (5-byte header: tag +
+// big-endian uint32 length, then a serialized centurion.v1 message). Written
+// from the wire contract, independent of the daemon's encoder.
+constexpr std::uint8_t tcp_method_start_run = 1;
+constexpr std::uint8_t tcp_method_watch_run = 3;
+constexpr std::uint8_t tcp_frame_message    = 1;
+constexpr std::uint8_t tcp_frame_end        = 2;
+
+// Fixed 64-character hex bearer token these tests configure the daemon's
+// listener with directly (`configuration::listener_token_`), so they never
+// touch a real `~/.centurion/token` (task 4992). Every request frame's
+// payload is `[64-byte hex token][serialized centurion.v1 request]`.
+constexpr std::string_view tcp_test_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+static_assert(tcp_test_token.size() == 64);
+
+auto tcp_connect(std::uint16_t port) -> int {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+      return -1;
+    }
+    ::sockaddr_in address{};
+    address.sin_family      = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port        = htons(port);
+    if (::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0) {
+      ::timeval timeout{.tv_sec = 5, .tv_usec = 0};
+      ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+      return fd;
+    }
+    ::close(fd);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return -1;
+}
+
+auto tcp_send(int fd, std::uint8_t method, const std::string& payload) -> bool {
+  // Every request frame's payload is [64-byte hex bearer token][serialized
+  // centurion.v1 request] (task 4992); these end-to-end tests configure the
+  // daemon's listener with `tcp_test_token` and present it here on every call.
+  std::string tokened_payload(tcp_test_token);
+  tokened_payload += payload;
+  std::array<unsigned char, 5> header{};
+  header[0]         = method;
+  const auto length = static_cast<std::uint32_t>(tokened_payload.size());
+  header[1]         = static_cast<unsigned char>((length >> 24) & 0xFFU);
+  header[2]         = static_cast<unsigned char>((length >> 16) & 0xFFU);
+  header[3]         = static_cast<unsigned char>((length >> 8) & 0xFFU);
+  header[4]         = static_cast<unsigned char>(length & 0xFFU);
+  std::string frame(reinterpret_cast<const char*>(header.data()), header.size());
+  frame += tokened_payload;
+  std::size_t sent = 0;
+  while (sent < frame.size()) {
+    const auto written = ::send(fd, frame.data() + sent, frame.size() - sent, 0);
+    if (written <= 0) {
+      return false;
+    }
+    sent += static_cast<std::size_t>(written);
+  }
+  return true;
+}
+
+struct tcp_frame {
+  std::uint8_t kind_{};
+  std::string  payload_;
+};
+
+auto tcp_read(int fd) -> std::optional<tcp_frame> {
+  std::array<unsigned char, 5> header{};
+  std::size_t                  got = 0;
+  while (got < header.size()) {
+    const auto read = ::recv(fd, header.data() + got, header.size() - got, 0);
+    if (read <= 0) {
+      return std::nullopt;
+    }
+    got += static_cast<std::size_t>(read);
+  }
+  const auto  length = (static_cast<std::uint32_t>(header[1]) << 24) | (static_cast<std::uint32_t>(header[2]) << 16) |
+                       (static_cast<std::uint32_t>(header[3]) << 8) | static_cast<std::uint32_t>(header[4]);
+  tcp_frame   frame{.kind_ = header[0], .payload_ = std::string(length, '\0')};
+  std::size_t body = 0;
+  while (body < length) {
+    const auto read = ::recv(fd, frame.payload_.data() + body, length - body, 0);
+    if (read <= 0) {
+      return std::nullopt;
+    }
+    body += static_cast<std::size_t>(read);
+  }
+  return frame;
+}
+
+} // namespace
+
+TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a terminal event", "[daemon][tcp][integration]") {
+  daemon_workspace workspace;
+  // A migrate-only pass seeds the schema and the builtin definition so a
+  // TCP StartRun against the running daemon finds its workflow.
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+
+  constexpr std::uint16_t                         test_port = 47971;
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = test_port,
+        .listener_token_           = std::string(tcp_test_token),
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  const int fd = tcp_connect(test_port);
+  REQUIRE(fd >= 0);
+
+  // StartRun the builtin workflow over TCP.
+  ::centurion::v1::StartRunRequest start;
+  start.set_request_id("019c1000-0000-7000-8000-000000000abc");
+  start.set_workflow_definition_id(std::string(centurion::store::builtin_workflow_definition_id));
+  start.set_auto_resume(true);
+  std::string start_encoded;
+  REQUIRE(start.SerializeToString(&start_encoded));
+  REQUIRE(tcp_send(fd, tcp_method_start_run, start_encoded));
+
+  auto start_message = tcp_read(fd);
+  REQUIRE(start_message.has_value());
+  REQUIRE(start_message->kind_ == tcp_frame_message);
+  ::centurion::v1::StartRunResponse start_response;
+  REQUIRE(start_response.ParseFromString(start_message->payload_));
+  const auto run_id = start_response.run().id();
+  CHECK(run_id != start.request_id());
+  auto start_end = tcp_read(fd);
+  REQUIRE(start_end.has_value());
+  CHECK(start_end->kind_ == tcp_frame_end);
+
+  // Live-follow the same run over TCP. The daemon's own supervisors admit and
+  // execute the builtin fake.echo workflow, and the in-process notifier wakes
+  // this follower until the terminal event is delivered.
+  ::centurion::v1::WatchRunRequest watch;
+  watch.set_run_id(run_id);
+  watch.set_after_sequence(0);
+  watch.set_replay_only(false);
+  std::string watch_encoded;
+  REQUIRE(watch.SerializeToString(&watch_encoded));
+  REQUIRE(tcp_send(fd, tcp_method_watch_run, watch_encoded));
+
+  bool saw_completed = false;
+  while (true) {
+    auto frame = tcp_read(fd);
+    REQUIRE(frame.has_value());
+    if (frame->kind_ == tcp_frame_end) {
+      break;
+    }
+    REQUIRE(frame->kind_ == tcp_frame_message);
+    ::centurion::v1::WatchRunResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    if (response.event().has_completed()) {
+      saw_completed = true;
+    }
+  }
+  CHECK(saw_completed);
+
+  ::close(fd);
+  daemon.request_stop();
+  daemon.join();
+
+  std::scoped_lock lock(outcome_mutex);
+  REQUIRE(outcome.has_value());
+  INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+  CHECK(outcome->has_value());
+}
+
+TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower", "[daemon][tcp][shutdown]") {
+  daemon_workspace workspace;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+
+  constexpr std::uint16_t                         test_port = 47972;
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = test_port,
+        .listener_token_           = std::string(tcp_test_token),
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  const int fd = tcp_connect(test_port);
+  REQUIRE(fd >= 0);
+
+  // Start a run and begin following it over TCP, then ask the daemon to stop
+  // while the connection is live. Whether the follower is mid-stream or has
+  // looped back into a blocking read, listener shutdown must drain the
+  // connection and the daemon must exit cleanly. (The deterministically
+  // notifier-blocked case is covered by the service-level unit test.)
+  ::centurion::v1::StartRunRequest start;
+  start.set_request_id("019c2000-0000-7000-8000-000000000def");
+  start.set_workflow_definition_id(std::string(centurion::store::builtin_workflow_definition_id));
+  start.set_auto_resume(true);
+  std::string start_encoded;
+  REQUIRE(start.SerializeToString(&start_encoded));
+  REQUIRE(tcp_send(fd, tcp_method_start_run, start_encoded));
+  auto started = tcp_read(fd);
+  REQUIRE(started.has_value());
+  ::centurion::v1::StartRunResponse start_response;
+  REQUIRE(start_response.ParseFromString(started->payload_));
+  static_cast<void>(tcp_read(fd)); // start end frame
+
+  ::centurion::v1::WatchRunRequest watch;
+  watch.set_run_id(start_response.run().id());
+  watch.set_after_sequence(0);
+  watch.set_replay_only(false);
+  std::string watch_encoded;
+  REQUIRE(watch.SerializeToString(&watch_encoded));
+  REQUIRE(tcp_send(fd, tcp_method_watch_run, watch_encoded));
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  daemon.request_stop();
+  daemon.join(); // must return: listener shutdown drains the blocked follower
+
+  ::close(fd);
+  std::scoped_lock lock(outcome_mutex);
+  REQUIRE(outcome.has_value());
+  INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+  CHECK(outcome->has_value());
 }

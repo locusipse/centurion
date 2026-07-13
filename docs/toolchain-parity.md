@@ -25,18 +25,19 @@ means today, how to verify it holds, and what to do when it stops holding.
 
 | Component | Host (macOS, Homebrew)                         | Container (Linux, `docker/centuriond.Dockerfile`)                              | Parity |
 |-----------|-------------------------------------------------|----------------------------------------------------------------------------------|--------|
-| Clang/LLVM | `/opt/homebrew/opt/llvm` — Homebrew formula `llvm` | apt.llvm.org `llvm-toolchain-trixie-22` (pinned codename+major, not the rolling `llvm-toolchain-trixie` alias) | **Exact**: both resolve to `22.1.8` as of this writing |
+| Clang/LLVM | `/opt/homebrew/opt/llvm` — Homebrew formula `llvm` | apt.llvm.org `llvm-toolchain-trixie-22` (pinned codename+major, not the rolling `llvm-toolchain-trixie` alias) | **Major**: both use LLVM 22; package patch revisions may move independently |
 | CMake | Homebrew formula `cmake`                          | Kitware official release tarball, `cmake-${CMAKE_VERSION}-linux-{x86_64,aarch64}.tar.gz`, SHA-256 verified | **Exact**: both `4.4.0` as of this writing |
 | Ninja | Homebrew formula `ninja`                          | Upstream GitHub release binary (`ninja-linux[-aarch64].zip`), SHA-256 verified | **Exact**: both `1.13.2` as of this writing |
 | Base OS | macOS (host)                                      | `debian:trixie-slim`, pinned by image digest in the Dockerfile's `DEBIAN_DIGEST` ARG | N/A — different OS by design; see ADR-0003 |
 
-Both the host and the container acquire Clang/CMake/Ninja from pinned,
-integrity-checked sources rather than a rolling "latest" channel — the same
-spirit as the `vendor/` CPM convention in CLAUDE.md, extended to the
-toolchain itself. The container's pins live in the `ARG` block at the top of
-`docker/centuriond.Dockerfile` (`LLVM_MAJOR`, `CMAKE_VERSION`,
-`NINJA_VERSION`); that block is the single source of truth this document and
-`scripts/check-toolchain-parity.sh` both read from.
+CMake and Ninja come from exact, integrity-checked release artifacts. LLVM is
+pinned to apt.llvm.org's Debian-codename-and-major repository, which prevents a
+major-version jump but can receive newer LLVM 22 package revisions; the host
+parity assertion therefore checks the LLVM major only. The container's pins
+live in the `ARG` block at the top of `docker/centuriond.Dockerfile`
+(`LLVM_MAJOR`, `CMAKE_VERSION`, `NINJA_VERSION`); that block is the single
+source of truth this document and `scripts/check-toolchain-parity.sh` both read
+from.
 
 ## Compiler invocation: where the flags differ, and why
 
@@ -147,10 +148,9 @@ diverging into "works on my machine" builds.
 
 ## Drift policy
 
-When the host toolchain moves (a Homebrew formula bump) or the container
-toolchain needs to move (a new LLVM/CMake/Ninja release, a Debian point
-release), keep both sides pinned and re-synchronized rather than letting one
-drift ahead:
+When the host LLVM major moves (a Homebrew formula bump), or the container's
+CMake/Ninja pins or Debian base need to move, keep the declared parity level
+re-synchronized rather than letting one side silently drift:
 
 1. Update the moving side's pin: either `brew upgrade` (host) or the `ARG`
    block in `docker/centuriond.Dockerfile` plus the corresponding SHA-256
@@ -182,6 +182,47 @@ Homebrew formulae vs. a hypothetical separate CI script). Any CI-specific
 toolchain work should extend `docker/centuriond.Dockerfile`'s `toolchain`
 stage rather than fork it.
 
+The path-scoped `container-amd64.yml` workflow builds the Dockerfile's
+`runtime` target for `linux/amd64`. This exercises the amd64 CMake/Ninja
+download branches and SHA-256 pins, the offline daemon configure/build, and the
+runtime assembly before that architecture is relied on by a consumer. Its
+BuildKit cache is shared under an amd64-specific scope to keep repeat CI cost
+bounded without mixing architecture-specific layers.
+
+## Host CLI delivery boundary
+
+The `cli-build` and `cli-artifact` stages compile and export `centurion` only
+for Linux hosts. `scripts/install-container-cli.sh` gates on `uname -s` before
+invoking the opt-in `linux-cli` Compose profile, maps the artifact directory,
+and runs the exporter as the invoking uid/gid so it cannot leave a root-owned
+or unreadable binary. The wrapper canonicalizes the output to an absolute path
+(resolving an override relative to the caller's working directory) and anchors
+Compose to the repository root. The bundle includes the matching
+libc++/libc++abi shared runtime beside an origin-relative ELF runpath. The
+daemon-only `build` and `runtime` stages are unchanged.
+
+macOS never consumes that Linux binary. It builds `centurion-cli` natively with
+the existing Homebrew LLVM/libc++ `debug` (or `release`) preset. The negative
+gate is asserted by `scripts/check-linux-cli-platform-gate.sh`.
+
+## Runtime identity boundary
+
+Accepted ADR-0006 makes `scripts/compose.sh` the supported daemon-stack
+launcher. Native Linux maps the invoking non-root UID/GID so a daemon-created
+owner-only token remains readable by the host CLI. Docker Desktop for Mac uses
+the image's fixed unprivileged identity because macOS account IDs are not Linux
+VM filesystem ownership. In both cases a bounded root entrypoint initializes
+only the daemon-owned database volume (and, when safe, one legacy root-owned
+token), then irreversibly drops privileges before executing the daemon or its
+healthcheck. The configuration bind is never recursively re-owned.
+
+The launcher also resolves the public endpoint precedence (default
+`47932` < `~/.centurion/config` < `CENTURION_PORT`) with a real JSON decoder
+before Compose interpolation. That result is the host-loopback publication;
+ADR-0004 keeps the daemon listener, healthcheck, and Docker target fixed at
+`47932` inside the container namespace. Python 3 is required by this bounded
+launcher step, and invalid or duplicate port values fail before Docker runs.
+
 ## What the runtime stage needs (M2 — done)
 
 The M2 runtime stage (`docker/centuriond.Dockerfile`'s `runtime` stage) has
@@ -191,9 +232,10 @@ landed and consumed this handoff:
   inside the `build` stage (`COPY --from=build
   /src/build/linux-container/bin/centuriond ...`).
 - It is dynamically linked against `libc++.so.1`/`libc++abi.so.1` resolved
-  from the pinned LLVM 22 apt snapshot (see `ldd` output during this stage's
-  validation). The runtime stage carries a matching libc++ runtime by copying
-  the resolved `.so` files from the `build` stage (glob-matched under
+  from the LLVM 22 packages selected by the major-qualified apt.llvm.org
+  repository (package revisions may advance; see `ldd` output during this
+  stage's validation). The runtime stage carries a matching libc++ runtime by
+  copying the resolved `.so` files from the `build` stage (glob-matched under
   `/usr/lib/*-linux-gnu/`, landed in the runtime image's own
   `TARGETARCH`-mapped multiarch directory) rather than apt-installing
   `libc++1`/`libc++abi1` independently — one source of truth for the LLVM 22
@@ -203,10 +245,13 @@ landed and consumed this handoff:
   inside the runtime image (no missing shared objects) and a `centuriond`
   process boot under `docker compose up` (see the `daemon-container-boot`
   gate evidence).
-- One item the original handoff note didn't anticipate: `centuriond` reads
-  its migrations from a **compile-time filesystem path**
-  (`CENTURION_MIGRATIONS` = `${PROJECT_SOURCE_DIR}/migrations` =
-  `/src/migrations` for the `linux-container` preset), not an embedded
-  resource — `store::migrator::load` lists `.sql` files from that directory
-  at startup. The runtime stage also copies `migrations/` from `build` to the
-  same `/src/migrations` path so migration application works unmodified.
+- `centuriond` reads migrations from a filesystem directory because
+  `store::migrator::load` validates the paired `.sql` files at startup. Host
+  and test builds retain `${PROJECT_SOURCE_DIR}/migrations` as their default;
+  the runtime image copies the files to
+  `/usr/share/centuriond/migrations` and selects that relocatable packaging
+  path with `--migrations`. No `/src` build-workspace tree is shipped.
+- The `runtime-missing-libcxx` negative fixture intentionally omits the copied
+  libc++ runtime. CI runs it and requires a non-zero dynamic-loader failure
+  that names `libc++.so.1`, keeping missing-runtime failures observable and
+  diagnosable.

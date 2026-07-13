@@ -46,6 +46,11 @@ and stops its structured worker scope on `SIGINT`, `SIGTERM`, or an injected
 build/debug/bin/centuriond --database ./centurion.db
 ```
 
+The daemon reads migrations from the source tree by default. Packaged layouts
+can relocate them with `--migrations <directory>`; an explicit flag takes the
+place of that build-time default without changing migration ordering or
+checksum validation.
+
 Two bounded operational modes are useful for development and deployment:
 
 ```sh
@@ -150,36 +155,65 @@ The development stack runs
 provider for `centuriond`:
 
 ```sh
-docker compose up -d
-docker compose logs -f centurion-cli-proxy-api
+scripts/compose.sh up -d
+scripts/compose.sh logs -f centurion-cli-proxy-api
 ```
 
 The API is available to the host-built daemon at `http://127.0.0.1:18317/v1`;
 this host port is distinct from Pensum's CLIProxyAPI development port, `8317`.
 Use the development API key `centurion-dev`. The daemon does not consume this
-endpoint yet; these are the values to use when its provider configuration is
-added. A container added to this Compose project can instead use
-`http://centurion-cli-proxy-api:8317/v1`.
+endpoint through the host mapping when containerized. In Compose, `centuriond`
+instead uses `http://centurion-cli-proxy-api:8317/v1` and explicitly lists only
+that service name in its trusted HTTP-hostname profile. Native/default
+transports remain numeric-loopback-only and perform no DNS resolution.
 
 Authenticate the proxy with whichever upstream provider is needed. For Codex:
 
 ```sh
-docker compose exec centurion-cli-proxy-api \
+scripts/compose.sh exec centurion-cli-proxy-api \
   /CLIProxyAPI/CLIProxyAPI -no-browser --codex-login
 ```
 
 The command prints a URL to finish the OAuth flow. Claude and Antigravity use
 the same command with `--claude-login` and `--antigravity-login`, respectively.
 Credentials and logs live in named Docker volumes, so they survive stopping the
-stack with `docker compose down` and never enter the repository. To also delete
-that local state, run `docker compose down -v`.
+stack with `scripts/compose.sh down` and never enter the repository. To also
+delete that local state, run `scripts/compose.sh down -v`.
+
+### Host CLI: Linux container artifact vs. macOS native build
+
+The container toolchain produces a Linux executable. On a Linux host, export it
+through the opt-in mapped artifact directory with:
+
+```sh
+scripts/install-container-cli.sh
+```
+
+By default the bundle is written to `build/linux-cli` under the repository.
+Set `CENTURION_LINUX_CLI_OUTPUT` to choose another output directory; relative
+paths are resolved from the caller's working directory. The export container
+runs with the invoking user's uid and gid, so the resulting `centurion` and
+its adjacent pinned `lib/` runtime are host-owned and executable. Keep them
+together when relocating the artifact. The wrapper
+rejects non-Linux hosts before invoking Docker; do not copy or execute this
+Linux artifact on macOS.
+
+On macOS, keep using the pinned Homebrew LLVM/libc++ native build:
+
+```sh
+cmake --preset debug
+cmake --build --preset debug --target centurion-cli
+```
+
+The `linux-cli` Compose profile is export plumbing, not part of the default
+daemon stack and not the primary CLI UX inside a container.
 
 The image defaults to the pinned `v7.2.65` release. Override the image or host
 port when needed:
 
 ```sh
 CLIPROXYAPI_IMAGE=eceasy/cli-proxy-api:latest \
-CLIPROXYAPI_PORT=28317 docker compose up -d
+CLIPROXYAPI_PORT=28317 scripts/compose.sh up -d
 ```
 
 ### Configuration and credentials (`~/.centurion/`)
@@ -196,9 +230,9 @@ compatible thereafter, and holds two files:
 | `~/.centurion/token`     | The daemon's loopback bearer token: 64 lowercase hex characters, owner-only (`0600`) permissions. | The daemon, generated on first use if absent (question 814) |
 
 A native `centurion`/`centuriond` run creates `~/.centurion/` itself with
-owner-only (`0700`) permissions the first time it needs it. When only the
-containerized daemon is used, create the directory once by hand first —
-Compose does not create bind-mount sources:
+owner-only (`0700`) permissions the first time it needs it. For the
+containerized daemon, `scripts/compose.sh` creates it before Compose resolves
+the bind mount:
 
 ```sh
 mkdir -p ~/.centurion && chmod 700 ~/.centurion
@@ -213,16 +247,41 @@ invocation`) narrowed to the three concrete tiers this slice defines —
 `~/.centurion/config` is the "user" tier; no "system" or "project" tier is
 defined for Centurion configuration yet.
 
+For the Compose stack, `scripts/compose.sh` validates that same JSON and
+precedence before invoking Docker. The resolved value is the host-loopback
+published port and therefore the endpoint discovered by the host CLI. Per
+ADR-0004, the daemon listener, in-container healthcheck, and Docker target
+remain fixed at `47932` inside the container namespace; Docker translates the
+resolved host port to that target. This keeps a non-default config-file port
+fully functional without asking Compose to parse JSON. Ambiguous duplicate
+`"port"` keys and invalid values fail before Docker is invoked. The launcher
+uses Python 3's JSON decoder; `python3` is therefore a launcher prerequisite.
+After changing the config-file port, run `scripts/compose.sh up -d centuriond`
+to recreate the published-port rule before invoking the host CLI.
+
 **Containerized daemon.** `compose.yaml` bind-mounts `~/.centurion/`
-read-write into the `centuriond` container's `/root/.centurion` (the
-container runs as root, so `$HOME` there is `/root`), so editing a file on
-the host is immediately visible inside the container —
-`scripts/check-config-bind-mount.sh` proves this end to end, including after
-a container restart. Read-write, not read-only, because the daemon is the
-party that writes the token file. Nothing inside `centuriond` reads
-`~/.centurion/config` or writes `~/.centurion/token` yet; that wiring lands
-with the M4 loopback TCP transport, which is the first consumer of both
-files.
+read-write at `/home/centurion/.centurion`. Use `scripts/compose.sh` for daemon
+stack operations. On Linux it supplies the invoking user's numeric UID/GID;
+the entrypoint performs bounded named-volume initialization and then runs the
+daemon and healthcheck without root privileges. A daemon-created `0600` token
+therefore remains readable by the same host user. On macOS, Docker Desktop
+virtualizes bind ownership, so the launcher uses a fixed unprivileged Linux
+identity instead of treating macOS account IDs as Linux ownership.
+
+The entrypoint can narrowly repair a valid legacy root-owned `0600` token. It
+rejects symlinks, unsafe token modes, unexpected database-volume files, and
+other ownership mismatches with a host-side repair diagnostic rather than
+recursively changing the bind mount. Direct `docker compose up` is unsupported
+for the daemon unless the three `CENTURION_HOST_*` identity variables are
+supplied correctly; Compose cannot portably derive them. A direct invocation
+using a non-default endpoint must also supply the already-resolved
+`CENTURION_PUBLISHED_PORT`; `CENTURION_PORT` remains the public precedence input
+used by the supported launcher and native CLI/daemon. See accepted ADR-0006.
+`scripts/check-config-bind-mount.sh` proves live edits and restart visibility;
+`scripts/check-container-runtime-identity.sh` covers the non-root process,
+token, healthcheck, and database-volume restart contract; and
+`scripts/check-compose-port-override.sh` proves a non-default config port with
+real authenticated host-CLI `StartRun`/`GetRun` traffic.
 
 **Durable data access.** The SQLite database lives only in the daemon-owned
 `centuriond-db` named Docker volume — never a host bind mount, because WAL
@@ -315,7 +374,8 @@ valid/malformed/out-of-range values), and endpoint-port precedence across the
 built-in default, config file, and `CENTURION_PORT` environment override,
 each level overriding the last. The compose-level bind-mount and
 named-volume guarantees are verified separately by
-`scripts/check-config-bind-mount.sh` and
+`scripts/check-config-bind-mount.sh`, `scripts/check-container-runtime-identity.sh`,
+`scripts/check-compose-port-override.sh`, and
 `scripts/check-compose-db-not-bind-mounted.sh` (see "Configuration and
 credentials" above), since they require a running Docker stack rather than
 CTest.

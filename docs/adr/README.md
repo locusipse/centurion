@@ -48,9 +48,12 @@ What becomes easier, what becomes harder, what is now a commitment.
 
 ## Index
 
-- [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md)
-- [0002 — libuv and libcurl runtime topology](0002-libuv-libcurl-runtime-topology.md)
-- [0003 — Containerized development-stack topology](0003-containerized-dev-stack-topology.md)
+- [0001 — Versioned Lua durable-activity host](0001-versioned-lua-activity-host.md) (accepted)
+- [0002 — libuv and libcurl runtime topology](0002-libuv-libcurl-runtime-topology.md) (accepted)
+- [0003 — Containerized development-stack topology](0003-containerized-dev-stack-topology.md) (accepted)
+- [0004 — Container-namespace bind for the loopback TCP listener](0004-container-namespace-bind.md) (accepted)
+- [0005 — Durable authenticated request ledger](0005-durable-authenticated-request-ledger.md) (accepted)
+- [0006 — Host-mapped container runtime identity](0006-container-runtime-identity.md) (accepted)
 
 ## Retroactive backlog
 

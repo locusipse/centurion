@@ -317,6 +317,71 @@ TEST_CASE("libuv executor reports saturation without leaking rejected tasks", "[
   queued_completed.wait();
 }
 
+TEST_CASE("blocking executor bounds admission and drains accepted work", "[async][executor][blocking][saturation]") {
+  std::latch entered(1);
+  std::latch release(1);
+  std::latch drained(1);
+  {
+    centurion::async::blocking_executor executor(centurion::async::blocking_executor_config{
+        .worker_count_   = 1,
+        .queue_capacity_ = 1,
+    });
+    REQUIRE(executor.try_post([&] {
+      entered.count_down();
+      release.wait();
+    }) == centurion::async::schedule_status::accepted);
+    entered.wait();
+    REQUIRE(executor.try_post([&] { drained.count_down(); }) == centurion::async::schedule_status::accepted);
+    CHECK(executor.try_post([] {}) == centurion::async::schedule_status::saturated);
+    CHECK(executor.pending() == 1U);
+    release.count_down();
+  }
+  CHECK(drained.try_wait());
+}
+
+TEST_CASE("blocking executor preserves FIFO admission on a fixed worker", "[async][executor][blocking][fifo]") {
+  std::latch                   entered(1);
+  std::latch                   release(1);
+  std::latch                   completed(3);
+  std::mutex                   observations_mutex;
+  std::vector<int>             order;
+  std::vector<std::thread::id> threads;
+
+  {
+    centurion::async::blocking_executor executor(centurion::async::blocking_executor_config{
+        .worker_count_   = 1,
+        .queue_capacity_ = 3,
+    });
+    REQUIRE(executor.try_post([&] {
+      entered.count_down();
+      release.wait();
+      std::scoped_lock lock(observations_mutex);
+      order.push_back(1);
+      threads.push_back(std::this_thread::get_id());
+      completed.count_down();
+    }) == centurion::async::schedule_status::accepted);
+    entered.wait();
+    REQUIRE(executor.try_post([&] {
+      std::scoped_lock lock(observations_mutex);
+      order.push_back(2);
+      threads.push_back(std::this_thread::get_id());
+      completed.count_down();
+    }) == centurion::async::schedule_status::accepted);
+    REQUIRE(executor.try_post([&] {
+      std::scoped_lock lock(observations_mutex);
+      order.push_back(3);
+      threads.push_back(std::this_thread::get_id());
+      completed.count_down();
+    }) == centurion::async::schedule_status::accepted);
+    release.count_down();
+  }
+
+  REQUIRE(completed.try_wait());
+  CHECK(order == std::vector{1, 2, 3});
+  REQUIRE(threads.size() == 3U);
+  CHECK(std::ranges::all_of(threads, [&threads](std::thread::id thread) { return thread == threads.front(); }));
+}
+
 TEST_CASE("libuv executor resumes and cancels timers through structured scopes", "[async][executor][libuv][timer]") {
   SECTION("elapsed") {
     centurion::async::io_executor  executor;

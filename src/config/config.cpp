@@ -26,6 +26,22 @@ auto generate_token() -> std::string {
   return token;
 }
 
+/** @brief Number of hex characters `generate_token()` produces and `ensure_bearer_token` requires on read. */
+constexpr std::size_t token_length = 64;
+
+/**
+ * @brief Check that @p token is exactly `token_length` lowercase hex characters.
+ * @param token Candidate token text (already trimmed of trailing newlines).
+ * @return True when the format matches what `generate_token()` produces.
+ */
+auto is_valid_token_format(std::string_view token) -> bool {
+  if (token.size() != token_length) {
+    return false;
+  }
+  return std::ranges::all_of(
+      token, [](char character) { return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f'); });
+}
+
 /**
  * @brief Parse a port value, requiring the full string to be a valid TCP port (1-65535).
  * @param text Candidate port text.
@@ -180,6 +196,30 @@ auto ensure_bearer_token(const paths& layout) -> std::expected<std::string, erro
   }
 
   if (token_exists) {
+    // Repair-on-read: a group/other-readable bearer token file is credential
+    // exposure (an existing token may have been copied, restored from a
+    // looser-permission backup, or hand-edited by an operator). Rather than
+    // fail the daemon/CLI outright on every drifted permission bit — which
+    // would turn a cosmetic `chmod` mistake into an operational outage — this
+    // silently tightens the file back to owner-only on every read, mirroring
+    // `ensure_directory`'s unconditional permission enforcement above.
+    std::error_code permission_error;
+    const auto      status = std::filesystem::status(layout.token_, permission_error);
+    if (permission_error) {
+      return std::unexpected(error(
+          error_code::io, std::format("failed to stat token file {}: {}", layout.token_.string(), permission_error.message())));
+    }
+    const auto permissions = status.permissions();
+    if ((permissions & (std::filesystem::perms::group_all | std::filesystem::perms::others_all)) !=
+        std::filesystem::perms::none) {
+      std::filesystem::permissions(layout.token_, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                   std::filesystem::perm_options::replace, permission_error);
+      if (permission_error) {
+        return std::unexpected(error(error_code::io, std::format("failed to repair permissions on token file {}: {}",
+                                                                 layout.token_.string(), permission_error.message())));
+      }
+    }
+
     std::ifstream stream(layout.token_, std::ios::binary);
     if (!stream) {
       return std::unexpected(error(error_code::io, std::format("failed to open token file {}", layout.token_.string())));
@@ -191,6 +231,11 @@ auto ensure_bearer_token(const paths& layout) -> std::expected<std::string, erro
     if (token.empty()) {
       return std::unexpected(
           error(error_code::invalid_configuration, std::format("token file {} is empty", layout.token_.string())));
+    }
+    if (!is_valid_token_format(token)) {
+      return std::unexpected(error(error_code::invalid_configuration,
+                                   std::format("token file {} does not contain a {}-character lowercase hex token",
+                                               layout.token_.string(), token_length)));
     }
     return token;
   }

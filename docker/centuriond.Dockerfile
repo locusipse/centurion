@@ -11,7 +11,7 @@
 # Stage "runtime": minimal `debian-slim` image (per ADR-0003 and artifact 468
 #   "Runtime stage") carrying only the built `centuriond` binary, the matching
 #   libc++ shared runtime it links against, and the `migrations/` directory at
-#   the path the binary was compiled to read it from. See docs/toolchain-parity.md
+#   a conventional runtime data path. See docs/toolchain-parity.md
 #   "What the runtime stage needs" for the handoff this stage consumes.
 #
 # Configuring is hermetic because vendor/ is committed: CPM_SOURCE_CACHE
@@ -27,9 +27,9 @@ ARG NINJA_VERSION=1.13.2
 # ------------------------------------------------------------------------------
 # Stage: toolchain
 #
-# Pins, in order: the base image (by digest), LLVM/clang/libc++ (by exact
-# apt.llvm.org package version, matching the Homebrew clang the host build
-# pins — see docs/toolchain-parity.md), CMake, and Ninja (both by exact
+# Pins, in order: the base image (by digest), LLVM/clang/libc++ (by the
+# apt.llvm.org Debian-codename-and-major repository, matching the Homebrew
+# clang major — see docs/toolchain-parity.md), CMake, and Ninja (both by exact
 # upstream release + SHA-256, matching the host's installed versions). Ninja
 # is required (not Make) because C++ module dependency scanning needs it —
 # see CLAUDE.md "Modules / `import std;` toolchain notes".
@@ -46,7 +46,7 @@ ARG TARGETARCH
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# LLVM clang + libc++, pinned to an exact apt.llvm.org snapshot for
+# LLVM clang + libc++, pinned to apt.llvm.org's major-qualified repository for
 # llvm-toolchain-trixie-${LLVM_MAJOR} (not the rolling "llvm-toolchain-trixie"
 # alias, which tracks Debian's own default and would drift). binutils
 # (ar/ranlib, needed by this project's static libraries) and libc6-dev (libc
@@ -135,6 +135,34 @@ COPY . .
 RUN --network=none cmake --preset linux-container
 RUN --network=none cmake --build --preset linux-container
 
+# Build the host-facing CLI as a separate artifact. The daemon build above and
+# its runtime image stay unchanged; this stage only exists for the opt-in Linux
+# export profile in compose.yaml.
+FROM toolchain AS cli-build
+
+WORKDIR /src
+COPY . .
+
+RUN --network=none cmake --preset linux-container \
+      -B build/linux-container-cli \
+      -DCENTURION_BUILD_CLI=ON \
+      -DCENTURION_BUILD_DAEMON=OFF \
+      '-DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -Wl,-rpath,$ORIGIN/lib'
+RUN --network=none cmake --build build/linux-container-cli --target centurion-cli
+
+# Export-only image. Compose runs it as the invoking Linux user's uid/gid, so
+# the mapped artifact is executable and host-owned rather than a root output.
+FROM debian:trixie-slim@${DEBIAN_DIGEST} AS cli-artifact
+
+COPY --from=cli-build /src/build/linux-container-cli/bin/centurion /opt/centurion/centurion
+COPY --from=cli-build \
+     /usr/lib/*-linux-gnu/libc++.so.1 /usr/lib/*-linux-gnu/libc++.so.1.0 \
+     /usr/lib/*-linux-gnu/libc++abi.so.1 /usr/lib/*-linux-gnu/libc++abi.so.1.0 \
+     /opt/centurion/lib/
+
+ENTRYPOINT ["/bin/sh", "-eu", "-c"]
+CMD ["mkdir -p /output/lib; install -m 0755 /opt/centurion/centurion /output/centurion; cp -P /opt/centurion/lib/* /output/lib/"]
+
 # centuriond lands at build/linux-container/bin/centuriond (the shared
 # CMAKE_RUNTIME_OUTPUT_DIRECTORY set in the top-level CMakeLists.txt). The
 # runtime stage below copies it, and the matching libc++ shared runtime, from
@@ -154,13 +182,9 @@ RUN --network=none cmake --build --preset linux-container
 #     docs/toolchain-parity.md "What the runtime stage needs". `libgcc-s1` and
 #     `libc6` (the binary's other two non-libc++ shared deps per `ldd`) are
 #     already present in `debian:trixie-slim`.
-#   - the `migrations/` directory, at the exact path `centuriond` was compiled
-#     to read it from. `CENTURION_MIGRATIONS` (src/daemon/CMakeLists.txt) is a
-#     compile-time `${PROJECT_SOURCE_DIR}/migrations` path, not an embedded
-#     resource; for this image `PROJECT_SOURCE_DIR` is `/src` (the `build`
-#     stage's `WORKDIR`), so migrations must land at `/src/migrations` here
-#     too or `centuriond --migrate-only`/startup migration application fails
-#     to find them.
+#   - the `migrations/` directory at `/usr/share/centuriond/migrations`.
+#     The image selects it through the daemon's explicit `--migrations` flag;
+#     the source-tree compile-time default remains available to host builds.
 #
 # `TARGETARCH` (amd64/arm64) is mapped to the Debian multiarch triplet the
 # same way the toolchain stage's CMake/Ninja download logic does, because the
@@ -170,6 +194,10 @@ RUN --network=none cmake --build --preset linux-container
 # ------------------------------------------------------------------------------
 FROM debian:trixie-slim@${DEBIAN_DIGEST} AS runtime
 ARG TARGETARCH
+
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends util-linux \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build \
      /usr/lib/*-linux-gnu/libc++.so.1 /usr/lib/*-linux-gnu/libc++.so.1.0 \
@@ -187,13 +215,35 @@ RUN set -eu; \
     ldconfig
 
 COPY --from=build /src/build/linux-container/bin/centuriond /usr/local/bin/centuriond
-COPY --from=build /src/migrations /src/migrations
+COPY --from=build /src/migrations /usr/share/centuriond/migrations
+COPY docker/centuriond-entrypoint.sh /usr/local/bin/centuriond-entrypoint
 
 # The daemon-owned SQLite database lives in a Docker named volume mounted at
 # this path by compose.yaml (ADR-0003: never bind-mounted to the host); this
 # stage only ensures the mount point exists so a fresh named volume attaches
 # cleanly.
-RUN mkdir -p /var/lib/centuriond
+RUN mkdir -p /home/centurion/.centurion /var/lib/centuriond \
+    && chmod 0700 /home/centurion/.centurion /var/lib/centuriond \
+    && chmod 0755 /usr/local/bin/centuriond-entrypoint
 
+ENV HOME=/home/centurion
+
+# Loopback TCP transport slice of centurion.v1 (ADR-0003/ADR-0004, tech-spec
+# 468). The daemon binds 127.0.0.1 in this namespace by default, or every
+# interface in this namespace when compose sets the container-only
+# CENTURION_CONTAINER_BIND=1 opt-in (ADR-0004); this EXPOSE documents the
+# fixed in-container target port from ADR-0004. The supported launcher may
+# publish a different config-resolved host port to this target; EXPOSE remains
+# image metadata. See compose.yaml's port/healthcheck comments.
+EXPOSE 47932
+
+ENTRYPOINT ["/usr/local/bin/centuriond-entrypoint"]
+CMD ["--database", "/var/lib/centuriond/centurion.db", "--migrations", "/usr/share/centuriond/migrations"]
+
+# Negative test fixture: deliberately omit libc++/libc++abi. Running this
+# stage must fail in the dynamic loader with a diagnostic naming libc++.so.1.
+FROM debian:trixie-slim@${DEBIAN_DIGEST} AS runtime-missing-libcxx
+COPY --from=build /src/build/linux-container/bin/centuriond /usr/local/bin/centuriond
+COPY --from=build /src/migrations /usr/share/centuriond/migrations
 ENTRYPOINT ["/usr/local/bin/centuriond"]
-CMD ["--database", "/var/lib/centuriond/centurion.db"]
+CMD ["--database", "/tmp/centurion.db", "--migrations", "/usr/share/centuriond/migrations", "--migrate-only"]

@@ -26,9 +26,39 @@ auto lower(std::string value) -> std::string {
   return value;
 }
 
-auto validate(const request& value) -> std::optional<error> {
+auto url_hostname(std::string_view url) -> std::optional<std::string> {
+  constexpr auto scheme = std::string_view{"http://"};
+  if (!url.starts_with(scheme)) {
+    return std::nullopt;
+  }
+  const auto authority_end = url.find('/', scheme.size());
+  const auto authority     = url.substr(scheme.size(), authority_end - scheme.size());
+  if (authority.empty() || authority.front() == '[' || authority.find('@') != std::string_view::npos) {
+    return std::nullopt;
+  }
+  const auto colon = authority.find(':');
+  const auto host  = authority.substr(0, colon);
+  if (host.empty() || (colon != std::string_view::npos && authority.find(':', colon + 1U) != std::string_view::npos)) {
+    return std::nullopt;
+  }
+  if (!std::ranges::all_of(
+          host, [](unsigned char character) { return std::isalnum(character) != 0 || character == '.' || character == '-'; }) ||
+      std::ranges::none_of(host, [](unsigned char character) { return std::isalpha(character) != 0; })) {
+    return std::nullopt;
+  }
+  return lower(std::string(host));
+}
+
+auto validate(const request& value, const trusted_hostname_profile& profile) -> std::optional<error> {
   if (!is_loopback_url(value.url_)) {
-    return error{.code_ = error_code::invalid_request, .message_ = "initial HTTP transport requires a numeric loopback URL"};
+    const auto hostname = url_hostname(value.url_);
+    const auto trusted  = hostname && std::ranges::any_of(profile.hostnames_, [&hostname](const std::string& candidate) {
+                           return lower(candidate) == *hostname;
+                          });
+    if (!trusted) {
+      return error{.code_    = error_code::invalid_request,
+                   .message_ = "HTTP transport requires numeric loopback or an explicitly trusted hostname"};
+    }
   }
   if (value.timeout_ <= std::chrono::milliseconds::zero() || value.max_response_bytes_ == 0U || value.max_header_bytes_ == 0U) {
     return error{.code_ = error_code::invalid_request, .message_ = "HTTP request limits must be positive"};
@@ -204,7 +234,10 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
   std::unordered_set<socket_watch*>                    watches_;
   bool                                                 shutting_down_{};
 
-  explicit runtime(async::io_executor& executor) : executor_(std::addressof(executor)) {
+  trusted_hostname_profile profile_;
+
+  explicit runtime(async::io_executor& executor, trusted_hostname_profile profile)
+      : executor_(std::addressof(executor)), profile_(std::move(profile)) {
   }
 
   auto initialize() -> std::optional<std::string> {
@@ -345,7 +378,7 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
   }
 
   auto configure(const std::shared_ptr<transfer>& state) -> std::optional<error> {
-    if (auto invalid = validate(state->request_)) {
+    if (auto invalid = validate(state->request_, profile_)) {
       return invalid;
     }
     if (state->stream_ && (state->stream_->buffer_capacity_ < static_cast<std::size_t>(CURL_MAX_WRITE_SIZE) ||
@@ -705,7 +738,8 @@ auto stream_response::metrics() const noexcept -> stream_metrics {
   };
 }
 
-client::client(async::io_executor& executor) : _runtime(std::make_shared<runtime>(executor)) {
+client::client(async::io_executor& executor, trusted_hostname_profile profile)
+    : _runtime(std::make_shared<runtime>(executor, std::move(profile))) {
   std::mutex                 mutex;
   std::condition_variable    ready;
   bool                       initialized{};

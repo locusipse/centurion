@@ -1,6 +1,6 @@
 # 0003 — Containerized development-stack topology
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-07-11
 
 ## Context

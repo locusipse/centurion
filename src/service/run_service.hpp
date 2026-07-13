@@ -92,6 +92,13 @@ using clock_source = std::function<timestamp()>;
 /** @brief Sink callback for incremental event delivery in follow_run. */
 using event_sink = std::function<void(const watch_run_response&)>;
 
+/**
+ * @brief Derive the non-secret opaque ledger principal for an authenticated loopback token.
+ * @param validated_token Bearer token already validated by the transport adapter.
+ * @return Stable principal containing no recoverable credential material.
+ */
+[[nodiscard]] auto loopback_token_principal(std::string_view validated_token) -> std::string;
+
 /** @brief Embedded Protobuf adapter for durable workflow-run operations. */
 class run_service {
   store::workflow_repository* _repository;
@@ -100,6 +107,8 @@ class run_service {
   std::chrono::milliseconds   _poll_interval;
 
 public:
+  /** @brief Stable principal used by the trusted in-process embedded adapter. */
+  static constexpr std::string_view embedded_principal = "centurion:embedded:local";
   /**
    * @brief Attach the service to a repository and optional follow configuration.
    * @param repository    Durable repository that must outlive this service.
@@ -117,9 +126,11 @@ public:
   /**
    * @brief Idempotently create or recover a pending workflow run.
    * @param request Versioned Protobuf start request with a UUIDv7 request ID.
+   * @param principal Stable authenticated identity that scopes the request ID.
    * @return Started run response or a classified service failure.
    */
-  auto start_run(const start_run_request& request) -> std::expected<start_run_response, error>;
+  auto start_run(const start_run_request& request, std::string_view principal = embedded_principal)
+      -> std::expected<start_run_response, error>;
 
   /**
    * @brief Retrieve the current durable projection of one workflow run.
