@@ -217,7 +217,7 @@ auto seed_recovery_run(const std::filesystem::path& path, bool auto_resume,
       .result_json_        = std::nullopt,
       .error_json_         = std::nullopt,
       .event_id_           = "019c0000-0000-7000-8000-000000000112",
-      .event_type_         = "workflow.runnable",
+      .event_type_         = "workflow.status_changed",
       .command_key_        = std::nullopt,
       .activity_id_        = std::nullopt,
       .causation_event_id_ = std::nullopt,
@@ -318,12 +318,7 @@ auto seed_pending_fake_run(const std::filesystem::path& path, std::string engine
 
 // Seed a definition + run left `running` (simulating a daemon that was killed
 // mid-evaluation), using the real 'workflow.status_changed' / 'workflow.running'
-// event types and payload shapes admit_one/dispatch_one actually write --
-// deliberately NOT reusing seed_recovery_run's pre-existing 'workflow.runnable'
-// event type, which run_service's converter has never mapped (a distinct,
-// out-of-scope defect from this task's 'workflow.status_changed'/
-// 'workflow.suspended'/'workflow.resumed' fixes) and would break watch_run for
-// an unrelated reason before recovery is even exercised.
+// event types and payload shapes admit_one/dispatch_one actually write.
 auto seed_running_fake_run(const std::filesystem::path& path, bool auto_resume, std::string engine_version = "fake-1",
                            std::string source = "return daemon.run()\n") -> std::string {
   auto                                  database = open_database(path);
