@@ -22,7 +22,7 @@ namespace centurion::daemon {
  */
 struct start_run_input {
   std::filesystem::path database_path;     /**< Path to the migrated SQLite database. */
-  std::string           request_id;        /**< UUIDv7 idempotency key; also the run identifier. */
+  std::string           request_id;        /**< Principal-scoped UUIDv7 idempotency key. */
   std::string           definition_id;     /**< Identifier of an existing workflow definition. */
   std::string           input_json{"{}"};  /**< Canonical JSON object supplied as workflow input. */
   bool                  auto_resume{true}; /**< Whether startup recovery may resume the run. */

@@ -69,6 +69,11 @@ export struct stream_metrics {
   std::size_t pause_count_;         /**< Number of times curl delivery paused for capacity. */
 };
 
+/** @brief Explicit opt-in policy for DNS names trusted on a local Compose network. */
+export struct trusted_hostname_profile {
+  std::vector<std::string> hostnames_; /**< Exact, case-insensitive DNS names the client may resolve over HTTP. */
+};
+
 /** @brief Move-only handle for one bounded incremental HTTP response body. */
 export class stream_response {
   std::shared_ptr<void> _state;
@@ -132,9 +137,10 @@ public:
   /**
    * @brief Attach one libcurl multi handle to an I/O executor.
    * @param executor Loop executor that owns all curl and libuv handles.
+   * @param profile Explicit trusted-hostname policy for local Compose HTTP.
    * @throws std::runtime_error When libcurl or loop integration initialization fails.
    */
-  explicit client(async::io_executor& executor);
+  explicit client(async::io_executor& executor, trusted_hostname_profile profile = {});
 
   /** @brief Cancel active transfers and retire loop-owned transport handles. */
   ~client();

@@ -240,6 +240,25 @@ export struct workflow_definition {
   timestamp                  created_at_;            /**< Definition creation time. */
 };
 
+/** @brief Authenticated operation identity admitted with a domain mutation. */
+export struct rpc_request_identity {
+  std::string principal_;      /**< Stable opaque authenticated principal; never a credential secret. */
+  std::string request_id_;     /**< Client idempotency identifier within the principal namespace. */
+  std::string api_version_;    /**< Versioned application API package. */
+  std::string service_;        /**< Fully qualified application service. */
+  std::string method_;         /**< Mutating method name. */
+  std::string request_sha256_; /**< Canonical semantic request SHA-256. */
+};
+
+/** @brief Stable redacted terminal failure reconstructed from the RPC ledger. */
+export struct rpc_failure_outcome {
+  std::string error_code_;    /**< Canonical application error code. */
+  std::string error_message_; /**< Redacted client-safe message. */
+};
+
+/** @brief Non-suspending builder for the first event payload of an RPC-created run. */
+export using started_payload_factory = std::function<std::expected<std::string, error>(const workflow_definition& definition)>;
+
 /** @brief Input for atomically creating a run and its first history event. */
 export struct new_workflow_run {
   std::string                id_;                    /**< New run identifier. */
@@ -329,19 +348,24 @@ export struct run_transition {
  */
 export using event_hook = std::function<void(std::string_view run_id, std::uint64_t sequence)>;
 
+/** @brief Observation hook invoked whenever a workflow definition lookup is performed. */
+export using definition_lookup_hook = std::function<void()>;
+
 /** @brief Typed access to workflow definitions, run projections, and history. */
 export class workflow_repository {
-  database*          _database;
-  mutable std::mutex _hook_mutex;
-  event_hook         _hook;
+  database*              _database;
+  mutable std::mutex     _hook_mutex;
+  event_hook             _hook;
+  definition_lookup_hook _definition_lookup_hook;
 
 public:
   /**
    * @brief Attach a repository to an open database handle.
    * @param target Database that must outlive this repository.
    * @param hook   Optional post-commit callback; invoked after each successful event append.
+   * @param definition_hook Optional observation callback invoked for each definition lookup.
    */
-  explicit workflow_repository(database& target, event_hook hook = {}) noexcept;
+  explicit workflow_repository(database& target, event_hook hook = {}, definition_lookup_hook definition_hook = {}) noexcept;
 
   /**
    * @brief Persist one immutable workflow definition.
@@ -360,9 +384,17 @@ public:
   /**
    * @brief Atomically create a pending run and its `workflow.started` event.
    * @param request Frozen run input and initial event metadata.
+   * @param rpc_request Optional authenticated RPC identity whose replay decision
+   *                    and terminal outcome share this transaction.
+   * @param payload_factory Optional non-suspending payload builder invoked after
+   *                        definition validation while the transaction is held.
+   * @param deterministic_failure Optional canonical validation failure to commit
+   *                              instead of creating domain rows.
    * @return Created projection or a classified store error.
    */
-  auto create_run(const new_workflow_run& request) -> std::expected<workflow_run, error>;
+  auto create_run(const new_workflow_run& request, std::optional<rpc_request_identity> rpc_request = std::nullopt,
+                  started_payload_factory            payload_factory       = {},
+                  std::optional<rpc_failure_outcome> deterministic_failure = std::nullopt) -> std::expected<workflow_run, error>;
 
   /**
    * @brief Atomically transition a run and append the corresponding event.
@@ -425,10 +457,11 @@ public:
  * copies in `src/daemon/app.cpp`, `src/cli/ingress.cpp`, and their test
  * fixtures.
  */
-export constexpr std::string_view builtin_workflow_definition_id       = "00000000-0000-7000-8000-0000000000f1";
-export constexpr std::string_view builtin_workflow_definition_name     = "builtin.fake-echo";
-export constexpr std::string_view builtin_workflow_definition_source   = "fake.echo(input)";
-export constexpr std::string_view builtin_workflow_definition_sha256   = "b14a1f3918e9c9ce468abdcd6d1e8423068b1ae79f54d4f3587a03c6da93ce6d";
+export constexpr std::string_view builtin_workflow_definition_id     = "00000000-0000-7000-8000-0000000000f1";
+export constexpr std::string_view builtin_workflow_definition_name   = "builtin.fake-echo";
+export constexpr std::string_view builtin_workflow_definition_source = "fake.echo(input)";
+export constexpr std::string_view builtin_workflow_definition_sha256 =
+    "b14a1f3918e9c9ce468abdcd6d1e8423068b1ae79f54d4f3587a03c6da93ce6d";
 export constexpr std::string_view builtin_workflow_definition_engine_version = "fake-1";
 
 /**

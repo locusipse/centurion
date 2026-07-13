@@ -224,6 +224,76 @@ auto thread_executor::run(std::stop_token token) -> void {
   }
 }
 
+blocking_executor::blocking_executor(blocking_executor_config configuration) : _queue_capacity_(configuration.queue_capacity_) {
+  if (configuration.worker_count_ == 0U || configuration.queue_capacity_ == 0U) {
+    throw std::invalid_argument("blocking executor limits must be non-zero");
+  }
+  _workers.reserve(configuration.worker_count_);
+  for (std::size_t index = 0; index < configuration.worker_count_; ++index) {
+    _workers.emplace_back([this](std::stop_token token) { run(token); });
+  }
+}
+
+blocking_executor::~blocking_executor() {
+  {
+    std::scoped_lock lock(_mutex);
+    _stopping = true;
+  }
+  _ready.notify_all();
+}
+
+auto blocking_executor::try_post(work_item work) -> schedule_status {
+  {
+    std::scoped_lock lock(_mutex);
+    if (_stopping) {
+      return schedule_status::stopped;
+    }
+    if (_work.size() >= _queue_capacity_) {
+      return schedule_status::saturated;
+    }
+    _work.push_back(std::move(work));
+  }
+  _ready.notify_one();
+  return schedule_status::accepted;
+}
+
+auto blocking_executor::try_post_at(std::chrono::steady_clock::time_point, work_item)
+    -> std::expected<timer_registration, schedule_status> {
+  return std::unexpected(schedule_status::stopped);
+}
+
+auto blocking_executor::now() const -> std::chrono::steady_clock::time_point {
+  return std::chrono::steady_clock::now();
+}
+
+auto blocking_executor::run_one() -> bool {
+  return false;
+}
+
+auto blocking_executor::pending() const -> std::size_t {
+  std::scoped_lock lock(_mutex);
+  return _work.size();
+}
+
+auto blocking_executor::run(std::stop_token token) -> void {
+  while (true) {
+    work_item work;
+    {
+      std::unique_lock lock(_mutex);
+      _ready.wait(lock, [this, token] { return !_work.empty() || _stopping || token.stop_requested(); });
+      if (_work.empty()) {
+        if (_stopping || token.stop_requested()) {
+          return;
+        }
+        continue;
+      }
+      work = std::move(_work.front());
+      _work.pop_front();
+    }
+    work();
+  }
+}
+
 struct io_executor::runtime {
   struct timed_work {
     std::chrono::steady_clock::time_point deadline_;

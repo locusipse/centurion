@@ -5,14 +5,17 @@
 import centurion.notify;
 import centurion.store;
 
+#include <array>
 #include <barrier>
 #include <chrono>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <latch>
+#include <limits>
 #include <mutex>
 #include <optional>
+#include <sqlite3.h>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -245,7 +248,7 @@ TEST_CASE("embedded service starts, gets, and replays a run", "[service][run]") 
   auto started = service.start_run(start_request());
   INFO((started.has_value() ? std::string_view{} : started.error().message()));
   REQUIRE(started.has_value());
-  CHECK(started->run().id() == "01980000-0000-7000-8000-000000001010");
+  CHECK(started->run().id() != "01980000-0000-7000-8000-000000001010");
   CHECK(started->run().workflow().id() == "01980000-0000-7000-8000-000000001001");
   CHECK(started->run().status() == ::centurion::v1::RUN_STATUS_PENDING);
   CHECK(started->run().last_event_sequence() == 1U);
@@ -305,6 +308,615 @@ TEST_CASE("start run retries are idempotent and semantic conflicts fail", "[serv
   CHECK(conflict.error().detail().code() == ::centurion::v1::ERROR_CODE_CONFLICT);
 }
 
+TEST_CASE("start run replay preserves its creation response after the run advances and the repository reopens",
+          "[service][run][idempotency][replay]") {
+  service_workspace workspace("immutable-start-response");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto request = start_request("01980000-0000-7000-8000-000000001017");
+  auto       first   = service.start_run(request);
+  REQUIRE(first.has_value());
+  const auto original_bytes = first->SerializeAsString();
+
+  commit_status_changed(repository, first->run().id(), centurion::store::run_status::pending,
+                        centurion::store::run_status::runnable, 1, "01980000-0000-7000-8000-000000001018");
+  auto current = service.get_run([&] {
+    centurion::service::get_run_request get;
+    get.set_run_id(first->run().id());
+    return get;
+  }());
+  REQUIRE(current.has_value());
+  CHECK(current->run().status() == ::centurion::v1::RUN_STATUS_RUNNABLE);
+  CHECK(current->SerializeAsString() != original_bytes);
+
+  auto                                  reopened_connection = open_database(database_path, false);
+  centurion::store::workflow_repository reopened_repository(reopened_connection);
+  centurion::service::run_service       reopened_service(reopened_repository, fixed_time);
+  auto                                  replay = reopened_service.start_run(request);
+  REQUIRE(replay.has_value());
+  CHECK(replay->SerializeAsString() == original_bytes);
+  CHECK(replay->run().status() == ::centurion::v1::RUN_STATUS_PENDING);
+  CHECK(replay->run().last_event_sequence() == 1U);
+}
+
+TEST_CASE("start run hashing canonicalizes top-level and nested Struct maps", "[service][run][idempotency][canonical]") {
+  service_workspace workspace("canonical-struct-hash");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto make_request = [](bool reverse_order) {
+    auto request = start_request("01980000-0000-7000-8000-000000001019");
+    request.clear_input();
+    auto&      fields     = *request.mutable_input()->mutable_fields();
+    const auto add_nested = [&fields](std::string_view name, bool nested_reverse) {
+      auto& nested = *fields[std::string(name)].mutable_struct_value()->mutable_fields();
+      if (nested_reverse) {
+        auto* list = nested["items"].mutable_list_value();
+        list->add_values()->set_string_value("first");
+        list->add_values()->set_number_value(2.5);
+        nested["signed_zero"].set_number_value(0.0);
+        nested["enabled"].set_bool_value(true);
+      } else {
+        nested["enabled"].set_bool_value(true);
+        nested["signed_zero"].set_number_value(-0.0);
+        auto* list = nested["items"].mutable_list_value();
+        list->add_values()->set_string_value("first");
+        list->add_values()->set_number_value(2.5);
+      }
+    };
+    if (reverse_order) {
+      fields["count"].set_number_value(7.0);
+      add_nested("options", true);
+      fields["name"].set_string_value("canonical");
+    } else {
+      fields["name"].set_string_value("canonical");
+      add_nested("options", false);
+      fields["count"].set_number_value(7.0);
+    }
+    return request;
+  };
+
+  auto first = service.start_run(make_request(false));
+  REQUIRE(first.has_value());
+
+  auto                                  reopened_connection = open_database(database_path, false);
+  centurion::store::workflow_repository reopened_repository(reopened_connection);
+  centurion::service::run_service       reopened_service(reopened_repository, fixed_time);
+  auto                                  reordered = reopened_service.start_run(make_request(true));
+  REQUIRE(reordered.has_value());
+  CHECK(reordered->run().id() == first->run().id());
+  CHECK(reordered->run().status() == first->run().status());
+  CHECK(reordered->run().input().fields().at("name").string_value() == "canonical");
+  CHECK(reordered->run().input().fields().at("options").struct_value().fields().at("enabled").bool_value());
+
+  auto  reordered_array = make_request(true);
+  auto* values          = (*reordered_array.mutable_input()->mutable_fields())["options"]
+                              .mutable_struct_value()
+                              ->mutable_fields()
+                              ->at("items")
+                              .mutable_list_value()
+                              ->mutable_values();
+  values->SwapElements(0, 1);
+  auto conflict = reopened_service.start_run(reordered_array);
+  REQUIRE_FALSE(conflict.has_value());
+  CHECK(conflict.error().code() == centurion::service::error_code::conflict);
+}
+
+TEST_CASE("start run canonical hashing separates scalar types and component boundaries",
+          "[service][run][idempotency][canonical][collision]") {
+  service_workspace workspace("canonical-collision-boundaries");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto expect_conflict = [&service](centurion::service::start_run_request first,
+                                          centurion::service::start_run_request different) {
+    auto started = service.start_run(first, "centurion:test:canonical-collisions");
+    REQUIRE(started.has_value());
+
+    auto conflict = service.start_run(different, "centurion:test:canonical-collisions");
+    REQUIRE_FALSE(conflict.has_value());
+    CHECK(conflict.error().code() == centurion::service::error_code::conflict);
+  };
+
+  auto string_scalar = start_request("01980000-0000-7000-8000-000000001024");
+  string_scalar.clear_input();
+  (*string_scalar.mutable_input()->mutable_fields())["value"].set_string_value("t");
+  auto boolean_scalar = string_scalar;
+  (*boolean_scalar.mutable_input()->mutable_fields())["value"].set_bool_value(true);
+  expect_conflict(std::move(string_scalar), std::move(boolean_scalar));
+
+  auto object_scalar = start_request("01980000-0000-7000-8000-000000001027");
+  object_scalar.clear_input();
+  (*object_scalar.mutable_input()->mutable_fields())["value"].mutable_struct_value();
+  auto array_scalar = object_scalar;
+  (*array_scalar.mutable_input()->mutable_fields())["value"].mutable_list_value();
+  expect_conflict(std::move(object_scalar), std::move(array_scalar));
+
+  auto object_prefix = start_request("01980000-0000-7000-8000-000000001025");
+  object_prefix.clear_input();
+  (*object_prefix.mutable_input()->mutable_fields())["a"].set_string_value("bsc");
+  auto object_boundary = object_prefix;
+  object_boundary.clear_input();
+  (*object_boundary.mutable_input()->mutable_fields())["asb"].set_string_value("c");
+  expect_conflict(std::move(object_prefix), std::move(object_boundary));
+
+  auto array_prefix = start_request("01980000-0000-7000-8000-000000001026");
+  array_prefix.clear_input();
+  auto* prefix_values = (*array_prefix.mutable_input()->mutable_fields())["values"].mutable_list_value();
+  prefix_values->add_values()->set_string_value("a");
+  prefix_values->add_values()->set_string_value("bsc");
+  auto  array_boundary  = array_prefix;
+  auto* boundary_values = (*array_boundary.mutable_input()->mutable_fields())["values"].mutable_list_value()->mutable_values();
+  boundary_values->at(0).set_string_value("asb");
+  boundary_values->at(1).set_string_value("c");
+  expect_conflict(std::move(array_prefix), std::move(array_boundary));
+}
+
+TEST_CASE("non-finite StartRun input commits and durably replays canonical failures",
+          "[service][run][ledger][failure][nonfinite]") {
+  service_workspace workspace("nonfinite-input");
+  const auto        database_path = workspace.path() / "centurion.db";
+  const auto        cases         = std::array{
+      std::pair{"01980000-0000-7000-8000-000000001021", std::numeric_limits<double>::quiet_NaN()},
+      std::pair{"01980000-0000-7000-8000-000000001022", std::numeric_limits<double>::infinity()},
+      std::pair{"01980000-0000-7000-8000-000000001023", -std::numeric_limits<double>::infinity()},
+  };
+  std::array<std::string, 3> first_details;
+
+  {
+    auto connection = open_database(database_path);
+    prepare_database(connection);
+    centurion::store::workflow_repository repository(connection);
+    insert_definition(repository);
+    centurion::service::run_service service(repository, fixed_time);
+
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+      auto  request = start_request(cases[index].first);
+      auto* nested  = (*request.mutable_input()->mutable_fields())["nested"].mutable_struct_value();
+      (*nested->mutable_fields())["numbers"].mutable_list_value()->add_values()->set_number_value(cases[index].second);
+      auto first = service.start_run(request, "centurion:test:nonfinite");
+      REQUIRE_FALSE(first.has_value());
+      CHECK(first.error().code() == centurion::service::error_code::invalid_argument);
+      CHECK(first.error().message() == "input numbers must be finite");
+      first_details[index] = first.error().detail().SerializeAsString();
+    }
+  }
+
+  {
+    auto                                  reopened = open_database(database_path, false);
+    centurion::store::workflow_repository repository(reopened);
+    centurion::service::run_service       service(repository, fixed_time);
+    for (std::size_t index = 0; index < cases.size(); ++index) {
+      auto  request = start_request(cases[index].first);
+      auto* nested  = (*request.mutable_input()->mutable_fields())["nested"].mutable_struct_value();
+      (*nested->mutable_fields())["numbers"].mutable_list_value()->add_values()->set_number_value(cases[index].second);
+      auto replay = service.start_run(request, "centurion:test:nonfinite");
+      REQUIRE_FALSE(replay.has_value());
+      CHECK(replay.error().detail().SerializeAsString() == first_details[index]);
+    }
+
+    const auto changed_nonfinite = [](double number) {
+      auto  request = start_request("01980000-0000-7000-8000-000000001022");
+      auto* nested  = (*request.mutable_input()->mutable_fields())["nested"].mutable_struct_value();
+      (*nested->mutable_fields())["numbers"].mutable_list_value()->add_values()->set_number_value(number);
+      return request;
+    };
+    auto infinity_conflict =
+        service.start_run(changed_nonfinite(-std::numeric_limits<double>::infinity()), "centurion:test:nonfinite");
+    REQUIRE_FALSE(infinity_conflict.has_value());
+    CHECK(infinity_conflict.error().code() == centurion::service::error_code::conflict);
+
+    auto nan_conflict =
+        service.start_run(changed_nonfinite(std::numeric_limits<double>::quiet_NaN()), "centurion:test:nonfinite");
+    REQUIRE_FALSE(nan_conflict.has_value());
+    CHECK(nan_conflict.error().code() == centurion::service::error_code::conflict);
+  }
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, R"sql(
+SELECT count(*), count(DISTINCT request_id), min(status), min(error_code), min(error_message),
+       (SELECT count(*) FROM workflow_runs),
+       (SELECT count(*) FROM workflow_events)
+FROM rpc_requests
+WHERE principal = 'centurion:test:nonfinite'
+)sql",
+                             -1, &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(sqlite3_column_int(query, 0) == 3);
+  CHECK(sqlite3_column_int(query, 1) == 3);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 2))) == "failed");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 3))) == "invalid_argument");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 4))) == "input numbers must be finite");
+  CHECK(sqlite3_column_int(query, 5) == 0);
+  CHECK(sqlite3_column_int(query, 6) == 0);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("start run records one normalized durable authenticated ledger outcome", "[service][run][ledger]") {
+  service_workspace workspace("durable-ledger");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  auto started = service.start_run(start_request());
+  REQUIRE(started.has_value());
+  auto replayed = service.start_run(start_request());
+  REQUIRE(replayed.has_value());
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, R"sql(
+SELECT principal, api_version, service, method, length(request_sha256), status,
+       response_type, response_ref, count(*) OVER ()
+FROM rpc_requests
+)sql",
+                             -1, &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 0))) ==
+        centurion::service::run_service::embedded_principal);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 1))) == "centurion.v1");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 2))) == "centurion.v1.RunService");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 3))) == "StartRun");
+  CHECK(sqlite3_column_int(query, 4) == 64);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 5))) == "completed");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 6))) == "centurion.v1.StartRunResponse");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 7))) == started->run().id());
+  CHECK(sqlite3_column_int(query, 8) == 1);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("principal-scoped request ids create independent durable runs", "[service][run][ledger][principal]") {
+  service_workspace workspace("principal-isolation");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto request = start_request("01980000-0000-7000-8000-000000001014");
+  auto       first   = service.start_run(request, "centurion:test:alice");
+  auto       second  = service.start_run(request, "centurion:test:bob");
+  REQUIRE(first.has_value());
+  REQUIRE(second.has_value());
+  CHECK(first->run().id() != second->run().id());
+  CHECK(first->run().id() != request.request_id());
+  CHECK(second->run().id() != request.request_id());
+
+  auto first_events  = repository.events(first->run().id());
+  auto second_events = repository.events(second->run().id());
+  REQUIRE(first_events.has_value());
+  REQUIRE(second_events.has_value());
+  CHECK(first_events->size() == 1U);
+  CHECK(second_events->size() == 1U);
+  CHECK(first_events->front().id_ != second_events->front().id_);
+  CHECK(first_events->front().correlation_id_ == first->run().id());
+  CHECK(second_events->front().correlation_id_ == second->run().id());
+
+  auto first_replay  = service.start_run(request, "centurion:test:alice");
+  auto second_replay = service.start_run(request, "centurion:test:bob");
+  REQUIRE(first_replay.has_value());
+  REQUIRE(second_replay.has_value());
+  CHECK(first_replay->run().id() == first->run().id());
+  CHECK(second_replay->run().id() == second->run().id());
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, "SELECT count(*), count(DISTINCT response_ref) FROM rpc_requests WHERE request_id = ?1", -1,
+                             &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(query, 1, request.request_id().c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(sqlite3_column_int(query, 0) == 2);
+  CHECK(sqlite3_column_int(query, 1) == 2);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("request conflicts remain isolated to the authenticated principal", "[service][run][ledger][principal][conflict]") {
+  service_workspace workspace("principal-conflict-isolation");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  const auto request_id    = "01980000-0000-7000-8000-000000001016";
+  auto       alice_request = start_request(request_id);
+  auto       bob_request   = start_request(request_id);
+  (*bob_request.mutable_input()->mutable_fields())["goal"].set_string_value("bob semantics");
+
+  auto alice = service.start_run(alice_request, "centurion:test:alice");
+  auto bob   = service.start_run(bob_request, "centurion:test:bob");
+  REQUIRE(alice.has_value());
+  REQUIRE(bob.has_value());
+  CHECK(alice->run().id() != bob->run().id());
+
+  (*alice_request.mutable_input()->mutable_fields())["goal"].set_string_value("conflicting alice semantics");
+  auto alice_conflict = service.start_run(alice_request, "centurion:test:alice");
+  REQUIRE_FALSE(alice_conflict.has_value());
+  CHECK(alice_conflict.error().code() == centurion::service::error_code::conflict);
+
+  auto bob_replay = service.start_run(bob_request, "centurion:test:bob");
+  REQUIRE(bob_replay.has_value());
+  CHECK(bob_replay->run().id() == bob->run().id());
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw,
+                             "SELECT count(*), count(DISTINCT principal), count(DISTINCT response_ref) "
+                             "FROM rpc_requests WHERE request_id = ?1",
+                             -1, &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(query, 1, request_id, -1, SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(sqlite3_column_int(query, 0) == 2);
+  CHECK(sqlite3_column_int(query, 1) == 2);
+  CHECK(sqlite3_column_int(query, 2) == 2);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("invalid request UUID failures commit once and replay durably", "[service][run][ledger][failure][uuid]") {
+  service_workspace workspace("invalid-request-uuid");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  insert_definition(repository);
+  centurion::service::run_service service(repository, fixed_time);
+
+  auto request = start_request("01980000-0000-7000-C000-000000001015");
+  auto first   = service.start_run(request, "centurion:test:invalid-uuid");
+  REQUIRE_FALSE(first.has_value());
+  CHECK(first.error().code() == centurion::service::error_code::invalid_argument);
+  CHECK(first.error().message() == "request_id must be a canonical UUIDv7");
+
+  auto                                  replay_connection = open_database(database_path, false);
+  centurion::store::workflow_repository replay_repository(replay_connection);
+  centurion::service::run_service       replay_service(replay_repository, fixed_time);
+  auto                                  replay = replay_service.start_run(request, "centurion:test:invalid-uuid");
+  REQUIRE_FALSE(replay.has_value());
+  CHECK(replay.error().code() == first.error().code());
+  CHECK(replay.error().message() == first.error().message());
+  auto runs = repository.non_terminal_runs();
+  REQUIRE(runs.has_value());
+  CHECK(runs->empty());
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, "SELECT status, error_code, error_message, count(*) OVER () FROM rpc_requests", -1, &query,
+                             nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 0))) == "failed");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 1))) == "invalid_argument");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 2))) ==
+        "request_id must be a canonical UUIDv7");
+  CHECK(sqlite3_column_int(query, 3) == 1);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("malformed request UUID failure replays exactly after repository reopen", "[service][run][ledger][failure][uuid]") {
+  service_workspace workspace("malformed-request-uuid");
+  const auto        database_path = workspace.path() / "centurion.db";
+  const auto        request       = start_request("not-a-uuid");
+
+  {
+    auto connection = open_database(database_path);
+    prepare_database(connection);
+    centurion::store::workflow_repository repository(connection);
+    insert_definition(repository);
+    centurion::service::run_service service(repository, fixed_time);
+
+    auto first = service.start_run(request, "centurion:test:malformed-uuid");
+    REQUIRE_FALSE(first.has_value());
+    CHECK(first.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(first.error().message() == "request_id must be a canonical UUIDv7");
+  }
+
+  {
+    auto                                  reopened = open_database(database_path, false);
+    centurion::store::workflow_repository repository(reopened);
+    centurion::service::run_service       service(repository, fixed_time);
+
+    auto replay = service.start_run(request, "centurion:test:malformed-uuid");
+    REQUIRE_FALSE(replay.has_value());
+    CHECK(replay.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(replay.error().message() == "request_id must be a canonical UUIDv7");
+  }
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw,
+                             "SELECT count(*), min(status), min(error_code), "
+                             "(SELECT count(*) FROM workflow_runs) FROM rpc_requests WHERE request_id = ?1",
+                             -1, &query, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(query, 1, request.request_id().c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(sqlite3_column_int(query, 0) == 1);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 1))) == "failed");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 2))) == "invalid_argument");
+  CHECK(sqlite3_column_int(query, 3) == 0);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("empty request id commits one canonical failure and replays exactly after repository reopen",
+          "[service][run][ledger][failure][empty]") {
+  service_workspace                        workspace("empty-request-id");
+  const auto                               database_path = workspace.path() / "centurion.db";
+  const auto                               request       = start_request("");
+  std::optional<centurion::service::error> first_failure;
+  std::optional<std::string>               first_detail;
+
+  {
+    auto connection = open_database(database_path);
+    prepare_database(connection);
+    centurion::store::workflow_repository repository(connection);
+    insert_definition(repository);
+    centurion::service::run_service service(repository, fixed_time);
+
+    auto first = service.start_run(request, "centurion:test:empty-request-id");
+    REQUIRE_FALSE(first.has_value());
+    CHECK(first.error().code() == centurion::service::error_code::invalid_argument);
+    CHECK(first.error().message() == "request_id is required");
+    first_failure.emplace(first.error());
+    first_detail.emplace(first.error().detail().SerializeAsString());
+  }
+
+  {
+    auto                                  reopened = open_database(database_path, false);
+    centurion::store::workflow_repository repository(reopened);
+    centurion::service::run_service       service(repository, fixed_time);
+
+    auto replay = service.start_run(request, "centurion:test:empty-request-id");
+    REQUIRE_FALSE(replay.has_value());
+    REQUIRE(first_failure.has_value());
+    REQUIRE(first_detail.has_value());
+    CHECK(replay.error().code() == first_failure->code());
+    CHECK(replay.error().message() == first_failure->message());
+    CHECK(replay.error().detail().SerializeAsString() == *first_detail);
+  }
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, R"sql(
+SELECT count(*), min(status), min(error_code), min(error_message),
+       (SELECT count(*) FROM workflow_runs),
+       (SELECT count(*) FROM workflow_events)
+FROM rpc_requests
+WHERE principal = ?1 AND request_id = ''
+)sql",
+                             -1, &query, nullptr) == SQLITE_OK);
+  constexpr std::string_view principal = "centurion:test:empty-request-id";
+  REQUIRE(sqlite3_bind_text(query, 1, principal.data(), static_cast<int>(principal.size()), SQLITE_STATIC) == SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(sqlite3_column_int(query, 0) == 1);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 1))) == "failed");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 2))) == "invalid_argument");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 3))) == "request_id is required");
+  CHECK(sqlite3_column_int(query, 4) == 0);
+  CHECK(sqlite3_column_int(query, 5) == 0);
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("start run holds its sole writer transaction before definition lookup", "[service][run][ledger][transaction]") {
+  service_workspace workspace("single-ledger-transaction");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  centurion::store::workflow_repository setup_repository(connection);
+  insert_definition(setup_repository);
+
+  std::optional<int>                    writer_attempt;
+  centurion::store::workflow_repository repository(connection, {}, [&] {
+    if (writer_attempt) {
+      return;
+    }
+    sqlite3* contender = nullptr;
+    REQUIRE(sqlite3_open_v2(database_path.c_str(), &contender, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_busy_timeout(contender, 0) == SQLITE_OK);
+    char* error_message = nullptr;
+    writer_attempt      = sqlite3_exec(contender, "BEGIN IMMEDIATE", nullptr, nullptr, &error_message);
+    sqlite3_free(error_message);
+    if (*writer_attempt == SQLITE_OK) {
+      REQUIRE(sqlite3_exec(contender, "ROLLBACK", nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    sqlite3_close(contender);
+  });
+  centurion::service::run_service       service(repository, fixed_time);
+
+  auto started = service.start_run(start_request());
+  REQUIRE(started.has_value());
+  REQUIRE(writer_attempt.has_value());
+  CHECK(*writer_attempt == SQLITE_BUSY);
+}
+
+TEST_CASE("start run durably replays canonical validation and definition failures", "[service][run][ledger][failure]") {
+  service_workspace workspace("failure-replay");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              connection    = open_database(database_path);
+  prepare_database(connection);
+  std::size_t                           definition_lookups = 0;
+  centurion::store::workflow_repository repository(connection, {}, [&definition_lookups] { ++definition_lookups; });
+  centurion::service::run_service       service(repository, fixed_time);
+
+  auto request = start_request("01980000-0000-7000-8000-000000001012");
+  auto first   = service.start_run(request);
+  REQUIRE_FALSE(first.has_value());
+  CHECK(first.error().code() == centurion::service::error_code::not_found);
+  CHECK(definition_lookups == 1U);
+  insert_definition(repository);
+  auto replay = service.start_run(request);
+  REQUIRE_FALSE(replay.has_value());
+  CHECK(replay.error().code() == first.error().code());
+  CHECK(replay.error().message() == first.error().message());
+  CHECK(definition_lookups == 1U);
+
+  request.set_workflow_definition_id("01980000-0000-7000-8000-000000001099");
+  auto conflict = service.start_run(request);
+  REQUIRE_FALSE(conflict.has_value());
+  CHECK(conflict.error().code() == centurion::service::error_code::conflict);
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* query = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, "SELECT status, error_code, error_message FROM rpc_requests", -1, &query, nullptr) ==
+          SQLITE_OK);
+  REQUIRE(sqlite3_step(query) == SQLITE_ROW);
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 0))) == "failed");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 1))) == "not_found");
+  CHECK(std::string_view(reinterpret_cast<const char*>(sqlite3_column_text(query, 2))) == "workflow definition does not exist");
+  sqlite3_finalize(query);
+  sqlite3_close(raw);
+}
+
+TEST_CASE("start run durably replays missing-definition-id validation", "[service][run][ledger][failure]") {
+  service_workspace workspace("validation-replay");
+  auto              connection = open_database(workspace.path() / "centurion.db");
+  prepare_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  centurion::service::run_service       service(repository, fixed_time);
+
+  auto request = start_request("01980000-0000-7000-8000-000000001013");
+  request.clear_workflow_definition_id();
+  auto first = service.start_run(request);
+  REQUIRE_FALSE(first.has_value());
+  CHECK(first.error().code() == centurion::service::error_code::invalid_argument);
+  CHECK(first.error().message() == "workflow_definition_id is required");
+
+  auto replay = service.start_run(request);
+  REQUIRE_FALSE(replay.has_value());
+  CHECK(replay.error().code() == first.error().code());
+  CHECK(replay.error().message() == first.error().message());
+}
+
 TEST_CASE("concurrent identical start requests create one durable run", "[service][run][concurrency]") {
   service_workspace workspace("concurrent-start");
   const auto        database_path = workspace.path() / "centurion.db";
@@ -342,7 +954,7 @@ TEST_CASE("concurrent identical start requests create one durable run", "[servic
   REQUIRE(second_result->has_value());
   CHECK(first_result->value().run().id() == second_result->value().run().id());
 
-  auto events = owner_repository.events(request.request_id());
+  auto events = owner_repository.events(first_result->value().run().id());
   REQUIRE(events.has_value());
   CHECK(events->size() == 1U);
 }
@@ -470,7 +1082,7 @@ TEST_CASE("run service rejects invalid and missing requests", "[service][run][va
   REQUIRE_FALSE(invalid_id.has_value());
   CHECK(invalid_id.error().code() == error_code::invalid_argument);
 
-  auto started = service.start_run(start_request());
+  auto started = service.start_run(start_request("01980000-0000-7000-8000-000000001011"));
   REQUIRE(started.has_value());
 
   centurion::service::get_run_request missing;

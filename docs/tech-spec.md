@@ -1008,6 +1008,20 @@ Every mutating request carries a client-generated `request_id`. The daemon store
 the authenticated principal, method, canonical request hash, status, and
 response reference. Repeating an identical request returns the original result;
 reusing the ID with a different request is a conflict.
+Client request IDs are principal-scoped idempotency keys, never domain entity
+identifiers. `StartRun` generates independent canonical UUIDv7 identifiers for
+the workflow run and initial event, then records the run identifier as the
+ledger's normalized response reference. Invalid or non-canonical request UUIDs
+are deterministic failed ledger outcomes and replay without domain insertion.
+The request hash recursively sorts `google.protobuf.Struct` object keys while
+preserving array order and typed scalar values, treating positive and negative
+zero as the same finite number, so map insertion order does not change semantic
+identity. `NaN` and positive or negative infinity at any nesting depth are
+deterministic `invalid_argument` outcomes; hashing and ledger admission do not
+depend on Protobuf JSON serialization, and the failed outcome commits without
+creating domain rows. A successful retry reconstructs the immutable
+creation-time `StartRunResponse` from the referenced run rather than returning
+its mutable current projection.
 
 Update requests may also carry an expected run revision or event sequence when
 lost-update protection is required. Cancellation, pause, resume, and interaction

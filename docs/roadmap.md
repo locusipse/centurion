@@ -102,15 +102,77 @@ failure classifier and the OpenAI chat stream normalizer; model discovery,
 request construction, capability routing, and the durable model activity come
 next.
 
-After the terminal CLI ships, the next planned slice is the containerized
-development stack proposed in
-[adr/0003](adr/0003-containerized-dev-stack-topology.md): a Linux container
-build of `centuriond` joins CLIProxyAPI in `compose.yaml`, the host-built CLI
-reaches it over a minimal loopback TCP slice of the service transport, the
-SQLite database lives in a named volume, and `~/.centurion/` becomes the
-host-side configuration and credential directory. This pulls the
-GAP-011/GAP-019 configuration- and data-directory layout decision forward and
-establishes the Linux toolchain that CI will reuse.
+After the terminal CLI shipped, implementation of the containerized development
+stack accepted in [adr/0003](adr/0003-containerized-dev-stack-topology.md)
+completed its M1-M6 delivery sequence. A Linux container build of `centuriond`
+now joins CLIProxyAPI in `compose.yaml`, established the Linux toolchain CI will
+reuse (`docs/toolchain-parity.md`), and boots against a daemon-owned SQLite named volume (`centuriond-db`) that a
+policy assertion (`scripts/check-compose-db-not-bind-mounted.sh`) confirms is
+never bind-mounted to the host. `~/.centurion/` is now the defined host-side
+configuration and credential directory (`src/config`'s `centurion.config`
+module): a JSON `config` file and a daemon-written loopback bearer-token
+file, bind-mounted read-write into the container
+(`scripts/check-config-bind-mount.sh` proves host edits are visible live),
+and the well-known default loopback port with `~/.centurion/config`/
+`CENTURION_PORT` overrides is resolved by one mechanism shared by native
+daemon and CLI paths. The supported Compose launcher validates the same
+precedence before Docker interpolation: its resolved host-loopback publication
+maps to ADR-0004's fixed in-container daemon/healthcheck target `47932`.
+`scripts/check-compose-port-override.sh` proves that translation with real
+authenticated host-CLI RPCs. This pulls the GAP-011/GAP-019 configuration- and data-directory
+layout decision forward, narrowed to the concrete tiers this slice defines
+(the general "system"/"project" precedence tiers remain unspecified). M4
+completed the runtime transport: the daemon consumes `~/.centurion/config` and writes/reads
+`~/.centurion/token` at runtime, the loopback TCP listener (`centurion::
+service::tcp_listener`) frames `StartRun`/`GetRun`/`WatchRun` over a real
+socket with the same `authenticate_frame` seam now enforcing the loopback
+bearer token, and the host `centurion` CLI gains a TCP transport mode that
+targets the daemon's endpoint when `--database` is absent. Migration 0004 and
+the shared repository/service path now implement the authenticated
+`rpc_requests` ledger: TCP derives a non-secret principal from the validated
+token, and TCP `StartRun` admission is posted to the daemon's process-owned
+serialized SQLite writer queue. Matching successes and canonical redacted
+failures replay durably without rerunning the mutation; read/follow replay stays
+on scoped read connections. Client request IDs remain principal-scoped ledger
+keys rather than workflow domain IDs; `StartRun` generates independent UUIDv7
+run/event IDs, and invalid request UUID failures commit and replay from the
+ledger without a domain insertion. Accepted [ADR-0004](adr/0004-container-namespace-bind.md) resolves
+the published-port-vs-loopback-bind contradiction ADR-0003/cycle A flagged: the
+daemon binds strictly `127.0.0.1` everywhere except inside a container that
+sets the `CENTURION_CONTAINER_BIND=1` opt-in (compose-only plumbing, no CLI
+flag or config key), which widens the in-namespace bind to `0.0.0.0` so the
+compose-published host-loopback port mapping actually reaches the listener.
+The compose healthcheck (`daemon-healthcheck`, resequenced into M4 per
+question 815) is a socket-accept against that same fixed internal listener via
+a `centuriond --healthcheck --listen-port 47932` in-namespace probe, independent
+of the host-facing configured port and bind-width decision. The daemon now owns an `io_executor` for the listener lifetime and
+a fixed-size, bounded blocking executor for synchronous `run_service` and
+per-connection SQLite work. The listener, accepted connections, reads, writes,
+disconnect detection, and teardown are all handles/callbacks on that existing
+libuv loop; bounded admission rejects on saturation and the transport owns no
+accept or per-connection threads.
+
+Accepted [ADR-0006](adr/0006-container-runtime-identity.md) closes the Linux
+credential-ownership failure in that topology: the supported Compose launcher
+maps the invoking Linux UID/GID, while macOS uses a fixed unprivileged Docker
+Desktop identity. A bounded entrypoint initializes the daemon-owned named
+volume, narrowly repairs only a valid legacy root-owned token, and drops all
+root privilege before executing the daemon or healthcheck. The shared token
+remains `0600` and readable by the host CLI without recursively changing the
+configuration bind mount.
+
+M6 exports the separately container-built Linux `centurion` executable through
+an opt-in mapped artifact directory on Linux hosts, preserving caller uid/gid
+ownership. A pre-Docker platform gate refuses the export on macOS, whose
+supported CLI remains the native Homebrew LLVM/libc++ build path; the default
+Compose stack and existing daemon runtime image are unchanged. A path-scoped CI
+smoke build now validates the daemon runtime image on `linux/amd64`, including
+the architecture-specific CMake/Ninja checksum branches, with an amd64-scoped
+BuildKit cache. The runtime packages migrations at
+`/usr/share/centuriond/migrations` and selects them with the daemon's explicit
+`--migrations` override, so the production image contains no build-time `/src`
+tree; the same CI path also asserts that omitting libc++ produces a diagnosed
+dynamic-loader failure.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

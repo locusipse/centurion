@@ -67,10 +67,12 @@ are not yet recorded:
 - **GAP-003** — design only. No integration outbox schema or Planar adapter.
 - **GAP-004** — decision closed by ADR-0002 (libuv loop thread, libcurl
   multi-socket HTTP, serialized SQLite writer, bounded blocking pool). The
-  bounded libuv executor and streaming HTTP transport are implemented; store
-  access still runs on the interim serialized `thread_executor`, the
-  single-connection store is not internally synchronized, and the writer and
-  blocking queues plus queue-saturation observability remain unimplemented.
+  bounded libuv executor, streaming HTTP transport, and daemon-owned bounded
+  blocking pool are implemented. The daemon's serialized `thread_executor` is
+  the process-owned SQLite writer queue for supervisor and TCP mutations;
+  loopback `StartRun` is posted there while read/follow replay remains on the
+  bounded blocking pool with scoped read connections. Writer saturation
+  telemetry remains unimplemented.
 - **GAP-005** — design only. No tool runtime exists.
 - **GAP-006** — schema carries continuation lineage (`continued_from_run_id`,
   `history_generation`, `replay_count`) and lineage invariants are tested;
@@ -83,8 +85,31 @@ P1/P2 gaps are unstarted in code except GAP-013 (partial: `centurion.v1`
 error-detail and pagination messages, idempotent `StartRun`, embedded daemon
 ingress, and gap-free cursor-based live following now exist. The follow path
 uses in-process post-commit hints when available and a configurable SQLite poll
-fallback otherwise. Authenticated request-ledger coverage beyond `StartRun`,
-bounded streaming adapters, keepalives, and gRPC socket transports remain).
+fallback otherwise. The M4 loopback TCP transport
+(`centurion::service::tcp_listener`) now authenticates every call with the
+`~/.centurion/token` bearer token and passes its token-derived, non-secret
+principal through the shared `run_service`. Migration 0004 supplies the
+durable `(principal, request_id)` ledger; matching success and canonical
+redacted failure outcomes replay without another mutation, while a changed
+operation tuple conflicts. Concurrent TCP mutations are serialized by the
+daemon-owned writer queue. The wire `centurion.v1.ErrorCode` enum still
+has no dedicated unauthenticated/permission-denied value, so an untokened call
+is rejected as `invalid_argument`. Bounded streaming adapters, keepalives, and
+the fuller gRPC socket transport (Phase 2) remain) and GAP-011/GAP-019
+(partial, pulled forward by ADR-0003's containerized dev-stack slice: the
+`~/.centurion/` configuration/credential-directory layout, its
+loopback-endpoint-port precedence resolver — built-in default < config file <
+`CENTURION_PORT`, the concrete three-tier subset of the general GAP-011 order
+this slice defines — and the daemon-owned SQLite named volume are implemented
+in `centurion.config`/`compose.yaml`, with a policy assertion that the
+database is never bind-mounted. The M4 slice now reads `~/.centurion/config`
+and writes/reads `~/.centurion/token` at runtime (including read-path
+permission repair and 64-hex format validation), and
+[ADR-0004](adr/0004-container-namespace-bind.md) resolves the
+container-namespace-bind question the dev-stack slice raised. Still open: the
+"system"/"project" configuration tiers of the general GAP-011 order have no
+defined path; and the rest of GAP-019's deployment/upgrade lifecycle — drain,
+upgrade negotiation, rollback — remains undesigned).
 
 ## P0 contracts
 
@@ -190,9 +215,15 @@ multi-socket API for bounded HTTP streams, a separate serialized SQLite writer,
 and a separate bounded blocking/CPU pool. The decision portion of this gap is
 closed. The bounded libuv executor and first aggregate libcurl transport are
 implemented. Incremental coroutine stream consumption now enforces a byte bound
-with curl pause/resume backpressure. Saturation telemetry, the writer and
-blocking queues, daemon composition, and fully saturated shutdown tests remain
-open.
+with curl pause/resume backpressure. Daemon composition now owns the I/O
+executor and a fixed-size blocking executor, and the loopback transport rejects
+connections when its blocking admission is saturated. For this slice, the
+daemon's process-owned serialized `thread_executor` satisfies the SQLite
+writer-queue contract: supervisor mutations and loopback `StartRun` jobs are
+admitted to that same executor. A dedicated bounded writer-executor abstraction,
+writer saturation telemetry, and fully saturated daemon shutdown tests remain
+GAP-004 follow-up; loopback listener/connection socket state is now owned by the
+existing libuv loop.
 
 The initial daemon uses:
 
@@ -390,13 +421,21 @@ Define configuration/data directories, service-manager integration, graceful
 drain, schema and protocol compatibility checks, backup-before-upgrade, rollback
 limits, certificate rotation, and operator recovery runbooks.
 
-The first packaging slice is planned as the containerized development stack
-([ADR-0003](adr/0003-containerized-dev-stack-topology.md), proposed): a Linux
-container build of `centuriond` in `compose.yaml`, the host-built CLI over a
-loopback TCP transport slice, the database in a named volume, and
-`~/.centurion/` as the host configuration/credential directory — pulling the
-configuration- and data-directory layout decision forward from this gap and
-GAP-011.
+The first packaging slice has landed as the containerized development stack
+([ADR-0003](adr/0003-containerized-dev-stack-topology.md), accepted): a Linux
+container build of `centuriond` joins `compose.yaml`, the database lives in a
+daemon-owned named volume with a policy assertion that it is never bind-mounted,
+`~/.centurion/` is the host configuration/credential directory bind-mounted
+read-write into the container, and its loopback-endpoint-port discovery mechanism —
+built-in default < config file < environment, pulling the configuration
+precedence decision forward from this gap and GAP-011 — is implemented and
+shared between the daemon and CLI. M4 is complete: the host CLI reaches the
+daemon over the authenticated loopback TCP transport, while the daemon reads
+`~/.centurion/config` and creates or reads the owner-only
+`~/.centurion/token`. Accepted
+[ADR-0006](adr/0006-container-runtime-identity.md) additionally maps the Linux
+host identity, uses an unprivileged macOS fallback, and keeps the steady-state
+daemon non-root after narrowly bounded volume initialization.
 
 ## Walking-skeleton delivery plan
 

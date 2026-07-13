@@ -241,6 +241,55 @@ public:
   [[nodiscard]] auto pending() const -> std::size_t;
 };
 
+/** @brief Capacity and worker-count limits for synchronous blocking work. */
+export struct blocking_executor_config {
+  std::size_t worker_count_{4};    /**< Fixed worker count; never grows per request. */
+  std::size_t queue_capacity_{64}; /**< Maximum accepted work waiting for a worker. */
+};
+
+/** @brief Fixed-size executor for bounded synchronous service and store work. */
+export class blocking_executor final : public executor {
+  mutable std::mutex        _mutex;
+  std::condition_variable   _ready;
+  std::deque<work_item>     _work;
+  std::vector<std::jthread> _workers;
+  std::size_t               _queue_capacity_{};
+  bool                      _stopping{};
+
+  auto run(std::stop_token token) -> void;
+
+public:
+  /**
+   * @brief Start a fixed number of blocking workers with bounded admission.
+   * @param configuration Worker-count and queue-capacity limits.
+   */
+  explicit blocking_executor(blocking_executor_config configuration = {});
+
+  /** @brief Stop admission, drain accepted work, and join every worker. */
+  ~blocking_executor() override;
+
+  blocking_executor(const blocking_executor&)                    = delete;
+  auto operator=(const blocking_executor&) -> blocking_executor& = delete;
+
+  /**
+   * @brief Attempt to admit synchronous work without blocking the caller.
+   * @param work Work item consumed by this admission attempt.
+   */
+  auto try_post(work_item work) -> schedule_status override;
+
+  /**
+   * @brief Timers are not supported by the blocking pool.
+   * @param deadline Ignored monotonic deadline.
+   * @param work Work item consumed by this admission attempt.
+   */
+  auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
+      -> std::expected<timer_registration, schedule_status> override;
+
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override;
+  auto               run_one() -> bool override;
+  [[nodiscard]] auto pending() const -> std::size_t;
+};
+
 /** @brief Capacity and fairness limits for the libuv-backed I/O executor. */
 export struct io_executor_config {
   std::size_t queue_capacity_{4096}; /**< Combined immediate and logical-timer capacity. */

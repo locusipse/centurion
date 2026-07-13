@@ -34,6 +34,11 @@ public:
   [[nodiscard]] auto missing_database_path() const -> std::filesystem::path {
     return _path / "does-not-exist.db";
   }
+
+  /** @brief A `~/.centurion`-shaped directory this workspace owns, for `--config-dir` TCP-transport tests. */
+  [[nodiscard]] auto config_directory() const -> std::filesystem::path {
+    return _path / "centurion-config";
+  }
 };
 
 constexpr auto seed_time(std::int64_t offset = 0) -> centurion::store::timestamp {
@@ -57,7 +62,7 @@ auto initialize_database(const std::filesystem::path& path) -> void {
   REQUIRE(applied.has_value());
 
   centurion::store::workflow_repository workflows(*connection);
-  auto inserted = centurion::store::ensure_builtin_workflow_definition(workflows, seed_time());
+  auto                                  inserted = centurion::store::ensure_builtin_workflow_definition(workflows, seed_time());
   INFO((inserted.has_value() ? std::string_view{} : inserted.error().message()));
   REQUIRE(inserted.has_value());
 }
@@ -176,8 +181,7 @@ auto advance_run_to_completed(const std::filesystem::path& database_path, std::s
 // exact documented bucket/exit-code value for every existing member, which
 // the compile-time exhaustiveness check alone does not guarantee (a new or
 // re-pointed case could still compile while mapping to the wrong exit code).
-TEST_CASE("service error code to exit code mapping is exhaustive and matches the documented contract",
-          "[cli][exit-code][unit]") {
+TEST_CASE("service error code to exit code mapping is exhaustive and matches the documented contract", "[cli][exit-code][unit]") {
   using centurion::cli::exit_code_for;
   using centurion::service::error_code;
 
@@ -217,11 +221,27 @@ TEST_CASE("dispatch rejects a missing top-level 'run' command with the usage exi
   CHECK(code == 2);
 }
 
-TEST_CASE("dispatch rejects a missing --database with the usage exit code", "[cli][dispatch]") {
+TEST_CASE("run start without --database selects the loopback TCP transport and fails cleanly with no daemon listening",
+          "[cli][dispatch][tcp]") {
+  // Transport precedence (tech-spec 468 §M4, task host-cli-tcp-client):
+  // `--database` absent selects the TCP transport rather than failing usage
+  // validation, so this points `--config-dir` at an isolated directory with a
+  // config-file-pinned port nothing is listening on and asserts the resulting
+  // connect failure is a clean, classified `internal` (exit 1) — not a usage
+  // error, and not a hang.
+  cli_workspace workspace;
+  std::filesystem::create_directories(workspace.config_directory());
+  {
+    std::ofstream config_file(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+    config_file << R"json({"port": 1})json"; // TCP port 1 is privileged/unassigned; nothing accepts on it in a test sandbox.
+  }
+
   std::string out;
   std::string err;
-  const auto  code = run_cli({"run", "start"}, out, err);
-  CHECK(code == 2);
+  const auto  code = run_cli({"run", "start", "--config-dir", workspace.config_directory().string()}, out, err);
+  CHECK(code == 1);
+  CHECK(out.empty());
+  CHECK_FALSE(err.empty());
 }
 
 TEST_CASE("run start against a daemon-initialized database prints the run id and status and exits 0", "[cli][run-start]") {
@@ -230,8 +250,8 @@ TEST_CASE("run start against a daemon-initialized database prints the run id and
 
   std::string out;
   std::string err;
-  const auto  code = run_cli({"run", "start", "--database", workspace.database_path().string(), "--input", R"({"goal":"x"})"}, out,
-                             err);
+  const auto  code =
+      run_cli({"run", "start", "--database", workspace.database_path().string(), "--input", R"({"goal":"x"})"}, out, err);
   CHECK(code == 0);
   CHECK(err.empty());
   CAPTURE(out);
@@ -240,13 +260,14 @@ TEST_CASE("run start against a daemon-initialized database prints the run id and
   // The printed line is "<run-id> <STATUS>"; extract the run id and confirm
   // the run exists in the database in a non-terminal durable state.
   std::istringstream line(out);
-  std::string         run_id;
-  std::string         status;
+  std::string        run_id;
+  std::string        status;
   line >> run_id >> status;
   CHECK_FALSE(run_id.empty());
   CHECK_FALSE(status.empty());
 
-  auto connection = centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = false});
+  auto connection =
+      centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = false});
   REQUIRE(connection.has_value());
   centurion::store::workflow_repository workflows(*connection);
   auto                                  stored = workflows.run(run_id);
@@ -264,26 +285,34 @@ TEST_CASE("run start re-issued with the same request id is idempotent", "[cli][r
 
   std::string out_first;
   std::string err_first;
-  const auto  code_first = run_cli(
-      {"run", "start", "--database", workspace.database_path().string(), "--request-id", std::string(request_id)}, out_first,
-      err_first);
+  const auto  code_first =
+      run_cli({"run", "start", "--database", workspace.database_path().string(), "--request-id", std::string(request_id)},
+              out_first, err_first);
   CHECK(code_first == 0);
   CHECK(err_first.empty());
 
   std::string out_second;
   std::string err_second;
-  const auto  code_second = run_cli(
-      {"run", "start", "--database", workspace.database_path().string(), "--request-id", std::string(request_id)}, out_second,
-      err_second);
+  const auto  code_second =
+      run_cli({"run", "start", "--database", workspace.database_path().string(), "--request-id", std::string(request_id)},
+              out_second, err_second);
   CHECK(code_second == 0);
   CHECK(err_second.empty());
 
   CHECK(out_first == out_second);
 
-  auto connection = centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = false});
+  std::istringstream line(out_first);
+  std::string        run_id;
+  std::string        status;
+  line >> run_id >> status;
+  REQUIRE_FALSE(run_id.empty());
+  CHECK(run_id != request_id);
+
+  auto connection =
+      centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = false});
   REQUIRE(connection.has_value());
   centurion::store::workflow_repository workflows(*connection);
-  auto                                  stored = workflows.run(std::string(request_id));
+  auto                                  stored = workflows.run(run_id);
   REQUIRE(stored.has_value());
   REQUIRE(stored->has_value());
   CHECK((**stored).last_event_sequence_ == 1);
@@ -311,19 +340,21 @@ TEST_CASE("run start re-issued with the same request id and different input conf
   CHECK_FALSE(err_second.empty());
 }
 
-TEST_CASE("run start with malformed JSON input exits with the usage code before any database write", "[cli][run-start][invalid]") {
+TEST_CASE("run start with malformed JSON input exits with the usage code before any database write",
+          "[cli][run-start][invalid]") {
   cli_workspace workspace;
   initialize_database(workspace.database_path());
 
   std::string out;
   std::string err;
-  const auto  code = run_cli({"run", "start", "--database", workspace.database_path().string(), "--input", "{not json"}, out, err);
+  const auto code = run_cli({"run", "start", "--database", workspace.database_path().string(), "--input", "{not json"}, out, err);
   CHECK(code == 2);
   CHECK(out.empty());
   CAPTURE(err);
   CHECK_FALSE(err.empty());
 
-  auto connection = centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = false});
+  auto connection =
+      centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = false});
   REQUIRE(connection.has_value());
   centurion::store::workflow_repository workflows(*connection);
   auto                                  runs = workflows.non_terminal_runs();
@@ -360,8 +391,7 @@ TEST_CASE("cli commands against a missing database exit with the failed-precondi
   SECTION("run show") {
     std::string out;
     std::string err;
-    const auto  code =
-        run_cli({"run", "show", "--database", workspace.missing_database_path().string(), "some-run-id"}, out, err);
+    const auto code = run_cli({"run", "show", "--database", workspace.missing_database_path().string(), "some-run-id"}, out, err);
     CHECK(code == 5);
     CAPTURE(err);
     CHECK(err.find("centuriond --migrate-only") != std::string::npos);
@@ -395,8 +425,7 @@ TEST_CASE("cli commands against an uninitialized (unmigrated) database exit with
   SECTION("run show") {
     std::string out;
     std::string err;
-    const auto  code =
-        run_cli({"run", "show", "--database", workspace.database_path().string(), "some-run-id"}, out, err);
+    const auto  code = run_cli({"run", "show", "--database", workspace.database_path().string(), "some-run-id"}, out, err);
     CHECK(code == 5);
     CAPTURE(err);
     CHECK(err.find("centuriond --migrate-only") != std::string::npos);
@@ -405,8 +434,7 @@ TEST_CASE("cli commands against an uninitialized (unmigrated) database exit with
   SECTION("run watch") {
     std::string out;
     std::string err;
-    const auto  code =
-        run_cli({"run", "watch", "--database", workspace.database_path().string(), "some-run-id"}, out, err);
+    const auto  code = run_cli({"run", "watch", "--database", workspace.database_path().string(), "some-run-id"}, out, err);
     CHECK(code == 5);
     CAPTURE(err);
     CHECK(err.find("centuriond --migrate-only") != std::string::npos);
@@ -420,8 +448,8 @@ TEST_CASE("run show and run watch on an unknown run id exit with the not-found c
   SECTION("run show") {
     std::string out;
     std::string err;
-    const auto  code =
-        run_cli({"run", "show", "--database", workspace.database_path().string(), "019c0000-0000-7000-8000-000000000000"}, out, err);
+    const auto  code = run_cli(
+        {"run", "show", "--database", workspace.database_path().string(), "019c0000-0000-7000-8000-000000000000"}, out, err);
     CHECK(code == 3);
     CHECK(out.empty());
     CAPTURE(err);
@@ -431,9 +459,9 @@ TEST_CASE("run show and run watch on an unknown run id exit with the not-found c
   SECTION("run watch") {
     std::string out;
     std::string err;
-    const auto  code = run_cli(
-        {"run", "watch", "--database", workspace.database_path().string(), "019c0000-0000-7000-8000-000000000000", "--after", "0"},
-        out, err);
+    const auto  code = run_cli({"run", "watch", "--database", workspace.database_path().string(),
+                                "019c0000-0000-7000-8000-000000000000", "--after", "0"},
+                               out, err);
     CHECK(code == 3);
     CHECK(out.empty());
     CAPTURE(err);
@@ -448,8 +476,9 @@ TEST_CASE("run show prints committed status, input, result, and last event seque
 
   std::string start_out;
   std::string start_err;
-  const auto  start_code = run_cli(
-      {"run", "start", "--database", workspace.database_path().string(), "--input", R"({"goal":"show-me"})"}, start_out, start_err);
+  const auto  start_code =
+      run_cli({"run", "start", "--database", workspace.database_path().string(), "--input", R"({"goal":"show-me"})"}, start_out,
+              start_err);
   REQUIRE(start_code == 0);
   std::istringstream start_line(start_out);
   std::string        run_id;
@@ -485,12 +514,12 @@ TEST_CASE("run watch streams one line per committed event to terminal completion
   start_line >> run_id;
   REQUIRE_FALSE(run_id.empty());
 
-  std::string watch_out;
-  std::string watch_err;
-  int         watch_code = -1;
+  std::string  watch_out;
+  std::string  watch_err;
+  int          watch_code = -1;
   std::jthread watch_thread([&] {
-    watch_code = run_cli(
-        {"run", "watch", "--database", workspace.database_path().string(), run_id, "--poll-interval-ms", "20"}, watch_out, watch_err);
+    watch_code = run_cli({"run", "watch", "--database", workspace.database_path().string(), run_id, "--poll-interval-ms", "20"},
+                         watch_out, watch_err);
   });
 
   // Give the watcher time to replay seq 1 (workflow.started) and enter its
@@ -514,8 +543,8 @@ TEST_CASE("run watch streams one line per committed event to terminal completion
   REQUIRE(lines.size() == 4U);
   for (std::size_t index = 0; index < lines.size(); ++index) {
     std::istringstream line(lines[index]);
-    std::uint64_t       sequence{};
-    std::string          event_type;
+    std::uint64_t      sequence{};
+    std::string        event_type;
     line >> sequence >> event_type;
     CHECK(sequence == index + 1U);
   }
@@ -539,8 +568,7 @@ TEST_CASE("run watch --after resumes mid-history without gaps or duplicates", "[
 
   std::string out;
   std::string err;
-  const auto  code =
-      run_cli({"run", "watch", "--database", workspace.database_path().string(), run_id, "--after", "2"}, out, err);
+  const auto code = run_cli({"run", "watch", "--database", workspace.database_path().string(), run_id, "--after", "2"}, out, err);
   CHECK(code == 0);
   CHECK(err.empty());
   CAPTURE(out);
@@ -549,8 +577,8 @@ TEST_CASE("run watch --after resumes mid-history without gaps or duplicates", "[
   REQUIRE(lines.size() == 2U);
   std::istringstream first_line(lines[0]);
   std::istringstream second_line(lines[1]);
-  std::uint64_t       first_sequence{};
-  std::uint64_t       second_sequence{};
+  std::uint64_t      first_sequence{};
+  std::uint64_t      second_sequence{};
   first_line >> first_sequence;
   second_line >> second_sequence;
   CHECK(first_sequence == 3U);
@@ -577,10 +605,10 @@ TEST_CASE("SIGINT during cli run watch exits promptly and cleanly", "[cli][run-w
   std::string watch_err;
   int         watch_code = -1;
 
-  const auto start_time = std::chrono::steady_clock::now();
+  const auto   start_time = std::chrono::steady_clock::now();
   std::jthread watch_thread([&] {
-    watch_code = run_cli(
-        {"run", "watch", "--database", workspace.database_path().string(), run_id, "--poll-interval-ms", "20"}, watch_out, watch_err);
+    watch_code = run_cli({"run", "watch", "--database", workspace.database_path().string(), run_id, "--poll-interval-ms", "20"},
+                         watch_out, watch_err);
   });
 
   std::this_thread::sleep_for(std::chrono::milliseconds(60));

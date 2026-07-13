@@ -224,6 +224,7 @@ include(cmake/dependencies.cmake)
 # Core engine library — consumed by the daemon and CLI below, so it's always
 # built (not gated behind an option).
 add_subdirectory(src/protocol)
+add_subdirectory(src/config)
 add_subdirectory(src/store)
 add_subdirectory(src/service)
 add_subdirectory(src/async)

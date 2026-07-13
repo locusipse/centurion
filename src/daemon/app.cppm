@@ -9,11 +9,13 @@ export enum class run_mode {
   continuous,   /**< Poll and execute until a process shutdown signal arrives. */
   once,         /**< Drain currently claimable activities and then exit. */
   migrate_only, /**< Apply checked migrations and exit without starting workers. */
+  healthcheck,  /**< Socket-accept probe against an already-running daemon's listener, then exit (task daemon-healthcheck). */
 };
 
 /** @brief Minimal daemon configuration used before the full configuration layer. */
 export struct configuration {
   std::filesystem::path      database_path_;               /**< SQLite database path. */
+  std::filesystem::path      migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
   run_mode                   mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
   std::size_t                max_activity_concurrency_{4}; /**< Logical activity admission bound. */
   std::size_t                max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
@@ -22,6 +24,24 @@ export struct configuration {
   bool                       start_run_{false};            /**< Start the builtin workflow through the embedded service. */
   std::string                start_input_json_{"{}"};      /**< Canonical JSON input for the embedded start. */
   std::optional<std::string> start_request_id_{};          /**< Optional UUIDv7 idempotency key for the embedded start. */
+  // Loopback TCP transport (ADR-0003, tech-spec 468). The `centuriond` binary
+  // turns the listener on for continuous mode (the containerized operator
+  // surface a compose socket-accept healthcheck depends on); the library
+  // default is off so embedded/library `run()` callers and existing tests are
+  // unaffected unless they opt in.
+  bool                         enable_listener_{false}; /**< Start the loopback TCP listener in continuous mode. */
+  std::optional<std::uint16_t> listener_port_{};        /**< Explicit loopback port; empty resolves it via `centurion::config`. */
+  std::optional<std::filesystem::path> config_directory_override_{}; /**< Overrides `~/.centurion` for endpoint/port/token
+                                                                        discovery; primarily tests and the container mount. */
+  // Loopback bearer-token auth (task 4992). `listener_token_` is an explicit
+  // override (tests, so they never touch a real `~/.centurion/token`); empty
+  // resolves the token via `config::ensure_bearer_token`, generating one if
+  // absent, exactly as `listener_port_`/`resolve_endpoint_port` do for the
+  // port.
+  std::optional<std::string> listener_token_{};         /**< Explicit bearer token; empty resolves it via `centurion::config`. */
+  std::optional<std::string> model_base_url_{};         /**< Optional CLIProxyAPI base URL probed during startup. */
+  std::vector<std::string>   trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
+  std::optional<std::string> model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
 };
 
 /**

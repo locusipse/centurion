@@ -2,13 +2,22 @@ module;
 
 #include "ingress.hpp"
 
+#include <arpa/inet.h>
+#include <cerrno>
 #include <csignal>
+#include <cstring>
+#include <netinet/in.h>
 #include <spdlog/spdlog.h>
+#include <sys/socket.h>
+#include <tcp_listener.hpp>
+#include <unistd.h>
 
 module centurion.daemon;
 
 import centurion.activity;
 import centurion.async;
+import centurion.config;
+import centurion.http;
 import centurion.lua;
 import centurion.notify;
 import centurion.protocol;
@@ -199,8 +208,117 @@ auto run_supervisor(workflow::workflow_supervisor&                              
   *outcome = std::move(result);
 }
 
+auto discover_models(http::client& client, std::string url, std::optional<std::string> api_key,
+                     std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
+  std::vector<http::header> headers;
+  if (api_key && !api_key->empty()) {
+    headers.push_back(http::header{.name_ = "Authorization", .value_ = std::format("Bearer {}", *api_key)});
+  }
+  outcome = co_await client.fetch(http::request{
+      .method_  = http::method::get,
+      .url_     = std::format("{}/models", url.ends_with('/') ? url.substr(0, url.size() - 1U) : url),
+      .headers_ = std::move(headers),
+      .body_    = "",
+  });
+}
+
+// Resolve the loopback listener port. An explicit `listener_port_` (tests, and
+// the container when it pins a port) wins; otherwise the port is discovered
+// through `centurion::config` — the single GAP-011 precedence mechanism
+// (built-in default < ~/.centurion/config < CENTURION_PORT) shared by the
+// daemon's bind and the CLI's transport client. This consumes
+// `resolve_endpoint_port`/`ensure_directory` rather than hand-rolling
+// discovery (tech-spec 468, "CLI endpoint discovery").
+auto resolve_listener_port(const configuration& configuration) -> std::expected<std::uint16_t, std::string> {
+  if (configuration.listener_port_) {
+    return *configuration.listener_port_;
+  }
+  auto layout = config::resolve_paths(configuration.config_directory_override_);
+  if (!layout) {
+    return std::unexpected(std::format("resolve ~/.centurion layout: {}", layout.error().message()));
+  }
+  if (auto ensured = config::ensure_directory(*layout); !ensured) {
+    return std::unexpected(std::format("ensure ~/.centurion directory: {}", ensured.error().message()));
+  }
+  auto port = config::resolve_endpoint_port(*layout);
+  if (!port) {
+    return std::unexpected(std::format("resolve loopback endpoint port: {}", port.error().message()));
+  }
+  return *port;
+}
+
+// Resolve the loopback listener's bearer token (task 4992). An explicit
+// `listener_token_` (tests, so they never touch a real `~/.centurion/token`)
+// wins; otherwise `config::ensure_bearer_token` reads the daemon-written
+// token, generating one on first boot, exactly mirroring
+// `resolve_listener_port`'s override-then-`centurion::config` shape.
+auto resolve_listener_token(const configuration& configuration) -> std::expected<std::string, std::string> {
+  if (configuration.listener_token_) {
+    return *configuration.listener_token_;
+  }
+  auto layout = config::resolve_paths(configuration.config_directory_override_);
+  if (!layout) {
+    return std::unexpected(std::format("resolve ~/.centurion layout: {}", layout.error().message()));
+  }
+  if (auto ensured = config::ensure_directory(*layout); !ensured) {
+    return std::unexpected(std::format("ensure ~/.centurion directory: {}", ensured.error().message()));
+  }
+  auto token = config::ensure_bearer_token(*layout);
+  if (!token) {
+    return std::unexpected(std::format("resolve loopback bearer token: {}", token.error().message()));
+  }
+  return std::move(*token);
+}
+
+// ADR-0004: the ONLY surface that can widen the listener's bind past
+// loopback. Read directly from the process environment here — never through
+// `centurion::config`'s file/CLI-reachable precedence chain, and never
+// exposed as a `centuriond` flag — so a container-only opt-in cannot be
+// discovered or set from a host invocation.
+auto container_bind_opt_in() -> bool {
+  const char* value = std::getenv("CENTURION_CONTAINER_BIND");
+  return value != nullptr && std::string_view(value) == "1";
+}
+
+// Compose healthcheck probe (task daemon-healthcheck, question 815): a bare
+// TCP connect-and-close against the loopback listener, run inside the same
+// network namespace the daemon itself binds in, so it needs no bearer token
+// and no `centurion.v1` wire-contract knowledge — "once the listener accepts,
+// the service is reported healthy" (tech-spec 468 Decisions).
+auto probe_listener(std::uint16_t port) -> bool {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  ::sockaddr_in address{};
+  address.sin_family      = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port        = htons(port);
+  const auto connected    = ::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0;
+  ::close(fd);
+  return connected;
+}
+
 auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std::string> {
-  configuration   result{.database_path_ = "centurion.db"};
+  configuration result{.database_path_ = "centurion.db"};
+  // The loopback TCP listener is the containerized operator surface: on by
+  // default, opt out with --no-listen. It is started only in continuous mode
+  // (see run()); --once/--migrate-only never bind a port.
+  result.enable_listener_ = true;
+  if (const char* value = std::getenv("CENTURION_CLIPROXYAPI_URL"); value != nullptr && std::string_view(value).size() > 0U) {
+    result.model_base_url_ = value;
+  }
+  if (const char* value = std::getenv("CENTURION_CLIPROXYAPI_API_KEY"); value != nullptr && std::string_view(value).size() > 0U) {
+    result.model_api_key_ = value;
+  }
+  if (const char* value = std::getenv("CENTURION_TRUSTED_HTTP_HOSTNAMES"); value != nullptr) {
+    for (const auto hostname : std::string_view(value) | std::views::split(',')) {
+      auto text = hostname | std::ranges::to<std::string>();
+      if (!text.empty()) {
+        result.trusted_http_hostnames_.push_back(std::move(text));
+      }
+    }
+  }
   const std::span arguments(argv, static_cast<std::size_t>(argc));
   for (std::size_t index = 1; index < arguments.size(); ++index) {
     const std::string_view argument(arguments[index]);
@@ -209,10 +327,30 @@ auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std:
         return std::unexpected("--database requires a path");
       }
       result.database_path_ = arguments[index];
+    } else if (argument == "--migrations") {
+      if (++index >= arguments.size()) {
+        return std::unexpected("--migrations requires a path");
+      }
+      result.migrations_path_ = arguments[index];
     } else if (argument == "--once") {
       result.mode_ = run_mode::once;
     } else if (argument == "--migrate-only") {
       result.mode_ = run_mode::migrate_only;
+    } else if (argument == "--healthcheck") {
+      result.mode_ = run_mode::healthcheck;
+    } else if (argument == "--no-listen") {
+      result.enable_listener_ = false;
+    } else if (argument == "--listen-port") {
+      if (++index >= arguments.size()) {
+        return std::unexpected("--listen-port requires a TCP port");
+      }
+      std::uint16_t parsed{};
+      const auto    text                 = std::string_view(arguments[index]);
+      const auto [end, conversion_error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+      if (conversion_error != std::errc{} || end != text.data() + text.size()) {
+        return std::unexpected("--listen-port requires a TCP port");
+      }
+      result.listener_port_ = parsed;
     } else if (argument == "--start") {
       result.start_run_ = true;
     } else if (argument == "--start-input") {
@@ -257,6 +395,22 @@ auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std:
 } // namespace
 
 auto run(configuration configuration) -> std::expected<void, std::string> {
+  // Healthcheck mode never touches the database or any supervisor: it is a
+  // bare socket-accept probe against an already-running daemon's listener
+  // (task daemon-healthcheck, question 815), independent of migration or
+  // ADR-0004 bind-width state.
+  if (configuration.mode_ == run_mode::healthcheck) {
+    auto port = resolve_listener_port(configuration);
+    if (!port) {
+      return std::unexpected(std::move(port.error()));
+    }
+    if (!probe_listener(*port)) {
+      return std::unexpected(std::format("loopback TCP listener on 127.0.0.1:{} did not accept a connection", *port));
+    }
+    spdlog::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", *port);
+    return {};
+  }
+
   if (configuration.database_path_.empty() || configuration.max_activity_concurrency_ == 0 ||
       configuration.max_workflow_concurrency_ == 0 ||
       configuration.activity_poll_interval_ <= std::chrono::milliseconds::zero()) {
@@ -266,7 +420,9 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   if (!database) {
     return std::unexpected(std::string(database.error().message()));
   }
-  auto migrations = store::migrator::load(CENTURION_MIGRATIONS);
+  const auto migrations_path =
+      configuration.migrations_path_.empty() ? std::filesystem::path(CENTURION_MIGRATIONS) : configuration.migrations_path_;
+  auto migrations = store::migrator::load(migrations_path);
   if (!migrations) {
     return std::unexpected(std::string(migrations.error().message()));
   }
@@ -280,9 +436,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   // append run events flow through these two repositories; attaching the hook
   // here gives the notifier a single authoritative point per commit.
   notify::run_notifier notifier;
-  auto                 make_hook = [&notifier](std::string_view run_id_sv, std::uint64_t seq) {
-    notifier.publish(run_id_sv, seq);
-  };
+  auto make_hook = [&notifier](std::string_view run_id_sv, std::uint64_t seq) { notifier.publish(run_id_sv, seq); };
   store::workflow_repository workflows(*database, make_hook);
   store::uuid_v7_source      identifiers;
   // Seeding the builtin definition is part of database initialization, not a
@@ -359,13 +513,41 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     return std::unexpected(std::string(registered.error().message()));
   }
   async::thread_executor executor;
-  auto                   worker = activity::activity_worker::create(activities, registry,
-                                                                    activity::worker_config{
-                                                                        .worker_id_          = "centuriond-local",
-                                                                        .lease_duration_     = std::chrono::seconds(30),
-                                                                        .heartbeat_interval_ = std::chrono::seconds(10),
-                                                                    },
-                                                                    utc_now, [&identifiers] { return identifiers(); });
+  // ADR-0002 daemon-lifetime ownership: transport readiness remains on one
+  // libuv loop, while synchronous run_service/SQLite work is admitted to a
+  // fixed-size bounded pool. Both outlive the listener's shutdown drain.
+  async::io_executor            io_executor;
+  std::unique_ptr<http::client> model_client;
+  if (configuration.model_base_url_) {
+    model_client = std::make_unique<http::client>(
+        io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.trusted_http_hostnames_});
+    async::task_scope                                         model_scope(io_executor);
+    std::optional<std::expected<http::response, http::error>> discovery;
+    if (!model_scope.spawn(
+            discover_models(*model_client, *configuration.model_base_url_, configuration.model_api_key_, discovery))) {
+      return std::unexpected("CLIProxyAPI model discovery was rejected by the I/O executor");
+    }
+    if (const auto joined = model_scope.join(); !joined.failures_.empty() || !discovery || !*discovery) {
+      return std::unexpected(discovery && !*discovery
+                                 ? std::format("CLIProxyAPI model discovery failed: {}", discovery->error().message_)
+                                 : "CLIProxyAPI model discovery failed");
+    }
+    if ((*discovery)->status_ < 200L || (*discovery)->status_ >= 300L) {
+      return std::unexpected(std::format("CLIProxyAPI model discovery returned HTTP {}", (*discovery)->status_));
+    }
+    spdlog::info("CLIProxyAPI model discovery succeeded via configured transport profile");
+  }
+  async::blocking_executor blocking_executor(async::blocking_executor_config{
+      .worker_count_   = std::max<std::size_t>(2U, configuration.max_activity_concurrency_),
+      .queue_capacity_ = std::max<std::size_t>(8U, configuration.max_activity_concurrency_ * 4U),
+  });
+  auto                     worker = activity::activity_worker::create(activities, registry,
+                                                                      activity::worker_config{
+                                                                          .worker_id_          = "centuriond-local",
+                                                                          .lease_duration_     = std::chrono::seconds(30),
+                                                                          .heartbeat_interval_ = std::chrono::seconds(10),
+                                                                      },
+                                                                      utc_now, [&identifiers] { return identifiers(); });
   if (!worker) {
     return std::unexpected(std::string(worker.error().message()));
   }
@@ -437,6 +619,49 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     return std::unexpected("daemon scope rejected the workflow supervisor");
   }
 
+  // Loopback TCP transport (ADR-0003/ADR-0004, tech-spec 468). Started after
+  // the supervisors are live so the daemon is serving before it announces
+  // itself, and only in continuous mode. It binds 127.0.0.1 unless the
+  // container-only `CENTURION_CONTAINER_BIND=1` opt-in widens the
+  // in-namespace bind (ADR-0004), and reuses the in-process notifier for live
+  // WatchRun follows (not polling), since it runs inside the daemon alongside
+  // the writers that publish commit hints. Torn down first in the shutdown
+  // sequence below ("stop external admission" per ADR-0002).
+  std::unique_ptr<service::tcp_listener> listener;
+  if (configuration.enable_listener_) {
+    auto port = resolve_listener_port(configuration);
+    if (!port) {
+      daemon_scope.request_stop();
+      daemon_scope.join();
+      return std::unexpected(std::move(port.error()));
+    }
+    auto token = resolve_listener_token(configuration);
+    if (!token) {
+      daemon_scope.request_stop();
+      daemon_scope.join();
+      return std::unexpected(std::move(token.error()));
+    }
+    auto created = service::tcp_listener::create(service::tcp_listener::config{
+        .database_path_       = configuration.database_path_,
+        .port_                = *port,
+        .notifier_            = &notifier,
+        .poll_interval_       = configuration.activity_poll_interval_,
+        .expected_token_      = std::move(*token),
+        .io_executor_         = &io_executor,
+        .blocking_executor_   = &blocking_executor,
+        .writer_executor_     = &executor,
+        .bind_all_interfaces_ = container_bind_opt_in(),
+    });
+    if (!created) {
+      daemon_scope.request_stop();
+      daemon_scope.join();
+      return std::unexpected(std::format("start loopback TCP listener: {}", created.error()));
+    }
+    listener = std::move(*created);
+    spdlog::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
+                 listener->loopback_only() ? "127.0.0.1" : "0.0.0.0", listener->port(), listener->loopback_only());
+  }
+
   shutdown_requested            = 0;
   const auto previous_interrupt = std::signal(SIGINT, handle_shutdown_signal);
   const auto previous_terminate = std::signal(SIGTERM, handle_shutdown_signal);
@@ -452,6 +677,15 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
   std::signal(SIGINT, previous_interrupt);
   std::signal(SIGTERM, previous_terminate);
   // Shutdown ordering (spec §Concurrency and lifecycle):
+  // (0) Stop external admission first (ADR-0002 shutdown step 1): tear the
+  //     loopback TCP listener down before the notifier and supervisors, so no
+  //     new call is admitted and every active connection — including a live
+  //     WatchRun follower — is drained and joined while the notifier it waits
+  //     on is still alive to wake it via the linked stop token.
+  if (listener) {
+    listener->shutdown();
+    listener.reset();
+  }
   // (1) Detach the store event hooks so that any commit that races shutdown
   //     does not invoke publish() on an already-quiesced notifier.
   workflows.clear_event_hook();

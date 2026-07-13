@@ -159,7 +159,27 @@ auto execute_sql(sqlite3* connection, std::string_view sql, std::string_view con
   std::string diagnostic = message == nullptr ? sqlite3_errmsg(connection) : message;
   sqlite3_free(message);
   return std::unexpected(error(error_code::sqlite, std::format("{}: {}", context, diagnostic)));
-} // namespace
+}
+
+constexpr auto is_lower_hex(char value) noexcept -> bool {
+  return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+}
+
+constexpr auto is_canonical_uuid_v7(std::string_view value) noexcept -> bool {
+  if (value.size() != 36U || value[8] != '-' || value[13] != '-' || value[14] != '7' || value[18] != '-' ||
+      (value[19] != '8' && value[19] != '9' && value[19] != 'a' && value[19] != 'b') || value[23] != '-') {
+    return false;
+  }
+  for (std::size_t index = 0; index < value.size(); ++index) {
+    if (index == 8U || index == 13U || index == 18U || index == 23U) {
+      continue;
+    }
+    if (!is_lower_hex(value[index])) {
+      return false;
+    }
+  }
+  return true;
+}
 
 auto read_file(const std::filesystem::path& path) -> std::expected<std::string, error> {
   std::ifstream stream(path, std::ios::binary);
@@ -678,6 +698,36 @@ auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
       .created_at_            = from_milliseconds(sqlite3_column_int64(row, 20)),
       .updated_at_            = from_milliseconds(sqlite3_column_int64(row, 21)),
   };
+}
+
+auto initial_run_projection(sqlite3* connection, std::string_view id) -> std::expected<std::optional<workflow_run>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, 'pending', input_json, NULL,
+       NULL, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       0, 0, 1, NULL, NULL, NULL, created_at, created_at
+FROM workflow_runs
+WHERE id = ?1
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind initial workflow run lookup id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto result = sqlite3_step(query.get());
+  if (result == SQLITE_DONE) {
+    return std::optional<workflow_run>{};
+  }
+  if (result != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read initial workflow run projection"));
+  }
+  auto record = read_run_row(query.get());
+  if (!record) {
+    return std::unexpected(std::move(record.error()));
+  }
+  return std::optional<workflow_run>{std::move(*record)};
 }
 
 auto read_event_row(sqlite3_stmt* row) -> std::expected<workflow_event, error> {
@@ -1273,8 +1323,8 @@ auto migrator::source() const noexcept -> const std::filesystem::path& {
   return _impl == nullptr ? empty_path : _impl->source;
 }
 
-workflow_repository::workflow_repository(database& target, event_hook hook) noexcept
-    : _database(std::addressof(target)), _hook(std::move(hook)) {
+workflow_repository::workflow_repository(database& target, event_hook hook, definition_lookup_hook definition_hook) noexcept
+    : _database(std::addressof(target)), _hook(std::move(hook)), _definition_lookup_hook(std::move(definition_hook)) {
 }
 
 auto workflow_repository::insert_definition(const workflow_definition& definition) -> std::expected<void, error> {
@@ -1347,6 +1397,14 @@ INSERT INTO workflow_definitions (
 }
 
 auto workflow_repository::definition(std::string_view id) const -> std::expected<std::optional<workflow_definition>, error> {
+  definition_lookup_hook lookup_hook;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    lookup_hook = _definition_lookup_hook;
+  }
+  if (lookup_hook) {
+    lookup_hook();
+  }
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot read a workflow definition from a closed database"));
   }
@@ -1378,7 +1436,10 @@ WHERE id = ?1
   return std::optional<workflow_definition>{std::move(*record)};
 }
 
-auto workflow_repository::create_run(const new_workflow_run& request) -> std::expected<workflow_run, error> {
+auto workflow_repository::create_run(const new_workflow_run& request, std::optional<rpc_request_identity> rpc_request,
+                                     started_payload_factory            payload_factory,
+                                     std::optional<rpc_failure_outcome> deterministic_failure)
+    -> std::expected<workflow_run, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot create a workflow run in a closed database"));
   }
@@ -1389,6 +1450,187 @@ auto workflow_repository::create_run(const new_workflow_run& request) -> std::ex
   auto* connection = _database->_impl->connection;
   if (auto begun = execute_sql(connection, "BEGIN IMMEDIATE", "begin workflow run creation"); !begun) {
     return std::unexpected(std::move(begun.error()));
+  }
+
+  const auto finish_rpc_failure = [&](std::string_view code, std::string_view message) -> std::expected<workflow_run, error> {
+    const auto& identity = *rpc_request;
+    statement   ledger;
+    if (auto prepared = ledger.prepare(connection, R"sql(
+INSERT INTO rpc_requests (request_id, principal, api_version, service, method, request_sha256, status,
+                          error_code, error_message, created_at, completed_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed', ?7, ?8, ?9, ?9)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    const std::array values{
+        std::tuple{1, std::string_view(identity.request_id_), std::string_view("bind ledger request id")},
+        std::tuple{2, std::string_view(identity.principal_), std::string_view("bind ledger principal")},
+        std::tuple{3, std::string_view(identity.api_version_), std::string_view("bind ledger API version")},
+        std::tuple{4, std::string_view(identity.service_), std::string_view("bind ledger service")},
+        std::tuple{5, std::string_view(identity.method_), std::string_view("bind ledger method")},
+        std::tuple{6, std::string_view(identity.request_sha256_), std::string_view("bind ledger request hash")},
+        std::tuple{7, code, std::string_view("bind ledger error code")},
+        std::tuple{8, message, std::string_view("bind ledger error message")},
+    };
+    for (const auto& [index, text, context] : values) {
+      if (auto bound = bind_text(connection, ledger.get(), index, text, context); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+    }
+    if (sqlite3_bind_int64(ledger.get(), 9, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+        sqlite3_step(ledger.get()) != SQLITE_DONE) {
+      auto failure = constraint_error(connection, "insert durable RPC failure outcome");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+    if (auto committed = execute_sql(connection, "COMMIT", "commit RPC failure outcome"); !committed) {
+      rollback(connection);
+      return std::unexpected(std::move(committed.error()));
+    }
+    return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", code, message)));
+  };
+
+  if (rpc_request) {
+    const auto& identity = *rpc_request;
+    if (identity.principal_.empty() || identity.api_version_.empty() || identity.service_.empty() || identity.method_.empty() ||
+        identity.request_sha256_.size() != 64U) {
+      rollback(connection);
+      return std::unexpected(error(error_code::invalid_data, "authenticated RPC operation identity is incomplete"));
+    }
+    std::optional<std::string> existing_status;
+    std::optional<std::string> existing_response;
+    std::optional<std::string> existing_code;
+    std::optional<std::string> existing_message;
+    {
+      statement existing_request;
+      if (auto prepared = existing_request.prepare(connection, R"sql(
+SELECT api_version, service, method, request_sha256, status, response_ref, error_code, error_message
+FROM rpc_requests
+WHERE principal = ?1 AND request_id = ?2
+)sql");
+          !prepared) {
+        rollback(connection);
+        return std::unexpected(std::move(prepared.error()));
+      }
+      if (auto bound = bind_text(connection, existing_request.get(), 1, identity.principal_, "bind RPC principal"); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (auto bound = bind_text(connection, existing_request.get(), 2, identity.request_id_, "bind RPC request id"); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+      const auto step = sqlite3_step(existing_request.get());
+      if (step == SQLITE_ROW) {
+        auto api_version = required_text(existing_request.get(), 0, "rpc_requests.api_version");
+        auto service     = required_text(existing_request.get(), 1, "rpc_requests.service");
+        auto method      = required_text(existing_request.get(), 2, "rpc_requests.method");
+        auto hash        = required_text(existing_request.get(), 3, "rpc_requests.request_sha256");
+        auto status      = required_text(existing_request.get(), 4, "rpc_requests.status");
+        if (!api_version || !service || !method || !hash || !status) {
+          rollback(connection);
+          return std::unexpected(error(error_code::sqlite, "read durable RPC request outcome"));
+        }
+        existing_status = std::move(*status);
+        if (*api_version != identity.api_version_ || *service != identity.service_ || *method != identity.method_ ||
+            *hash != identity.request_sha256_) {
+          rollback(connection);
+          return std::unexpected(error(error_code::conflict, "request_id was already used for a different operation"));
+        }
+        if (*existing_status == "completed") {
+          auto response = required_text(existing_request.get(), 5, "rpc_requests.response_ref");
+          if (response) {
+            existing_response = std::move(*response);
+          }
+        } else if (*existing_status == "failed") {
+          auto code    = required_text(existing_request.get(), 6, "rpc_requests.error_code");
+          auto message = required_text(existing_request.get(), 7, "rpc_requests.error_message");
+          if (code) {
+            existing_code = std::move(*code);
+          }
+          if (message) {
+            existing_message = std::move(*message);
+          }
+        }
+      } else if (step != SQLITE_DONE) {
+        auto failure = sqlite_error(connection, "read durable RPC request");
+        rollback(connection);
+        return std::unexpected(std::move(failure));
+      }
+    }
+
+    if (existing_status) {
+      if (*existing_status == "failed") {
+        if (!existing_code || !existing_message) {
+          rollback(connection);
+          return std::unexpected(error(error_code::sqlite, "read durable RPC failure outcome"));
+        }
+        if (auto committed = execute_sql(connection, "COMMIT", "commit RPC failure replay"); !committed) {
+          rollback(connection);
+          return std::unexpected(std::move(committed.error()));
+        }
+        return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", *existing_code, *existing_message)));
+      }
+      if (*existing_status != "completed") {
+        rollback(connection);
+        return std::unexpected(error(error_code::invalid_state, "durable RPC request outcome is not replayable"));
+      }
+      if (!existing_response) {
+        rollback(connection);
+        return std::unexpected(error(error_code::sqlite, "read durable RPC response reference"));
+      }
+      auto replayed = initial_run_projection(connection, *existing_response);
+      if (!replayed) {
+        rollback(connection);
+        return std::unexpected(std::move(replayed.error()));
+      }
+      if (!*replayed) {
+        rollback(connection);
+        return std::unexpected(error(error_code::sqlite, "durable RPC response references a missing workflow run"));
+      }
+      auto result = std::move(**replayed);
+      if (auto committed = execute_sql(connection, "COMMIT", "commit RPC success replay"); !committed) {
+        rollback(connection);
+        return std::unexpected(std::move(committed.error()));
+      }
+      return result;
+    }
+    if (identity.request_id_.empty()) {
+      return finish_rpc_failure("invalid_argument", "request_id is required");
+    }
+    if (!is_canonical_uuid_v7(identity.request_id_)) {
+      return finish_rpc_failure("invalid_argument", "request_id must be a canonical UUIDv7");
+    }
+    if (deterministic_failure) {
+      return finish_rpc_failure(deterministic_failure->error_code_, deterministic_failure->error_message_);
+    }
+  } else if (deterministic_failure) {
+    rollback(connection);
+    return std::unexpected(error(error_code::invalid_data, "deterministic RPC failure requires an authenticated request"));
+  }
+
+  std::string started_payload = request.started_payload_json_;
+  if (rpc_request && payload_factory) {
+    if (request.definition_id_.empty()) {
+      return finish_rpc_failure("invalid_argument", "workflow_definition_id is required");
+    }
+    auto stored_definition = definition(request.definition_id_);
+    if (!stored_definition) {
+      rollback(connection);
+      return std::unexpected(std::move(stored_definition.error()));
+    }
+    if (!*stored_definition) {
+      return finish_rpc_failure("not_found", "workflow definition does not exist");
+    }
+    auto payload = payload_factory(**stored_definition);
+    if (!payload) {
+      rollback(connection);
+      return std::unexpected(std::move(payload.error()));
+    }
+    started_payload = std::move(*payload);
   }
 
   if (request.parent_run_id_ && request.continued_from_run_id_) {
@@ -1505,7 +1747,7 @@ INSERT INTO workflow_runs (
       .activity_id_        = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = request.correlation_id_,
-      .payload_json_       = request.started_payload_json_,
+      .payload_json_       = std::move(started_payload),
       .created_at_         = request.created_at_,
   };
   if (auto event_result = insert_event(connection, initial_event); !event_result) {
@@ -1513,6 +1755,52 @@ INSERT INTO workflow_runs (
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
+  if (rpc_request) {
+    const auto& identity = *rpc_request;
+    statement   ledger;
+    if (auto prepared = ledger.prepare(connection, R"sql(
+INSERT INTO rpc_requests (
+    request_id, principal, api_version, service, method, request_sha256,
+    status, response_type, response_ref, created_at, completed_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'completed',
+          'centurion.v1.StartRunResponse', ?7, ?8, ?8)
+)sql");
+        !prepared) {
+      rollback(connection);
+      return std::unexpected(std::move(prepared.error()));
+    }
+    const std::array values{
+        std::tuple{1, std::string_view(identity.request_id_), std::string_view("bind ledger request id")},
+        std::tuple{2, std::string_view(identity.principal_), std::string_view("bind ledger principal")},
+        std::tuple{3, std::string_view(identity.api_version_), std::string_view("bind ledger API version")},
+        std::tuple{4, std::string_view(identity.service_), std::string_view("bind ledger service")},
+        std::tuple{5, std::string_view(identity.method_), std::string_view("bind ledger method")},
+        std::tuple{6, std::string_view(identity.request_sha256_), std::string_view("bind ledger request hash")},
+        std::tuple{7, std::string_view(request.id_), std::string_view("bind ledger response reference")},
+    };
+    for (const auto& [index, text, context] : values) {
+      if (auto bound = bind_text(connection, ledger.get(), index, text, context); !bound) {
+        rollback(connection);
+        return std::unexpected(std::move(bound.error()));
+      }
+    }
+    if (sqlite3_bind_int64(ledger.get(), 8, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+        sqlite3_step(ledger.get()) != SQLITE_DONE) {
+      auto failure = constraint_error(connection, "insert durable RPC request outcome");
+      rollback(connection);
+      return std::unexpected(std::move(failure));
+    }
+  }
+  auto created = run(request.id_);
+  if (!created) {
+    rollback(connection);
+    return std::unexpected(std::move(created.error()));
+  }
+  if (!*created) {
+    rollback(connection);
+    return std::unexpected(error(error_code::sqlite, "created workflow run cannot be read back"));
+  }
+  auto result = std::move(**created);
   if (auto committed = execute_sql(connection, "COMMIT", "commit workflow run creation"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
@@ -1522,18 +1810,15 @@ INSERT INTO workflow_runs (
     // on another thread cannot race with this read.  The invocation happens
     // outside the mutex to keep it non-blocking for the caller.
     event_hook snap;
-    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
-    if (snap) { snap(request.id_, 1U); }
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(request.id_, 1U);
+    }
   }
-
-  auto created = run(request.id_);
-  if (!created) {
-    return std::unexpected(std::move(created.error()));
-  }
-  if (!*created) {
-    return std::unexpected(error(error_code::sqlite, "created workflow run cannot be read back"));
-  }
-  return std::move(**created);
+  return result;
 }
 
 auto workflow_repository::transition_run(const run_transition& request) -> std::expected<workflow_run, error> {
@@ -1662,8 +1947,13 @@ WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
   }
   {
     event_hook snap;
-    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
-    if (snap) { snap(request.run_id_, request.expected_sequence_ + 1U); }
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(request.run_id_, request.expected_sequence_ + 1U);
+    }
   }
 
   auto updated = run(request.run_id_);
@@ -2114,8 +2404,13 @@ WHERE id = ?2 AND status = 'running' AND last_event_sequence = ?3
   }
   {
     event_hook snap;
-    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
-    if (snap) { snap(request.run_id_, request.expected_run_sequence_ + 1U); }
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(request.run_id_, request.expected_run_sequence_ + 1U);
+    }
   }
   auto scheduled = find(request.id_);
   if (!scheduled) {
@@ -2609,16 +2904,21 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
     rollback(connection);
     return std::unexpected(std::move(failure));
   }
-  const auto completion_run_id  = std::string((**current).run_id_);
-  const auto completion_seq     = (**run).last_event_sequence_ + 1U;
+  const auto completion_run_id = std::string((**current).run_id_);
+  const auto completion_seq    = (**run).last_event_sequence_ + 1U;
   if (auto committed = execute_sql(connection, "COMMIT", "commit activity completion"); !committed) {
     rollback(connection);
     return std::unexpected(std::move(committed.error()));
   }
   {
     event_hook snap;
-    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
-    if (snap) { snap(completion_run_id, completion_seq); }
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(completion_run_id, completion_seq);
+    }
   }
   auto completed = find(request.activity_id_);
   if (!completed) {
@@ -2904,8 +3204,13 @@ WHERE id = ?3 AND status = 'waiting_activity' AND last_event_sequence = ?4
   }
   {
     event_hook snap;
-    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
-    if (snap) { snap(failure_run_id, failure_seq); }
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(failure_run_id, failure_seq);
+    }
   }
   auto failed = find(request.activity_id_);
   if (!failed) {
@@ -3091,8 +3396,13 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
   }
   {
     event_hook snap;
-    { std::scoped_lock lock(_hook_mutex); snap = _hook; }
-    if (snap) { snap(cancel_run_id, cancel_seq); }
+    {
+      std::scoped_lock lock(_hook_mutex);
+      snap = _hook;
+    }
+    if (snap) {
+      snap(cancel_run_id, cancel_seq);
+    }
   }
   auto cancelled = find(request.activity_id_);
   if (!cancelled) {
@@ -3388,7 +3698,7 @@ auto uuid_v7_source::operator()() -> std::string {
   std::scoped_lock lock(_mutex);
   for (auto index = 0U; index < 6U; ++index) {
     const auto shift = static_cast<unsigned>((5U - index) * 8U);
-    bytes[index]      = static_cast<std::uint8_t>((milliseconds >> shift) & 0xffU);
+    bytes[index]     = static_cast<std::uint8_t>((milliseconds >> shift) & 0xffU);
   }
   const auto first_random  = _random();
   const auto second_random = _random();
@@ -3397,7 +3707,7 @@ auto uuid_v7_source::operator()() -> std::string {
   bytes[8]                 = static_cast<std::uint8_t>(0x80U | ((first_random >> 40U) & 0x3fU));
   for (auto index = 9U; index < 16U; ++index) {
     const auto shift = static_cast<unsigned>((15U - index) * 8U);
-    bytes[index]      = static_cast<std::uint8_t>((second_random >> shift) & 0xffU);
+    bytes[index]     = static_cast<std::uint8_t>((second_random >> shift) & 0xffU);
   }
   return std::format("{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-"
                      "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",

@@ -1,9 +1,12 @@
 #include "run_service.hpp"
 
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <google/protobuf/util/json_util.h>
-#include <google/protobuf/util/message_differencer.h>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -14,6 +17,160 @@ import centurion.store;
 
 namespace centurion::service {
 namespace {
+
+constexpr auto sha256_constants = std::array{
+    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+};
+
+auto sha256(std::string_view input) -> std::string {
+  std::vector<std::uint8_t> bytes(input.begin(), input.end());
+  const auto                bit_length = static_cast<std::uint64_t>(bytes.size()) * 8U;
+  bytes.push_back(0x80U);
+  while ((bytes.size() % 64U) != 56U) {
+    bytes.push_back(0U);
+  }
+  for (auto shift = 56; shift >= 0; shift -= 8) {
+    bytes.push_back(static_cast<std::uint8_t>(bit_length >> static_cast<unsigned>(shift)));
+  }
+  std::array state{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
+  for (std::size_t offset = 0; offset < bytes.size(); offset += 64U) {
+    std::array<std::uint32_t, 64> words{};
+    for (std::size_t index = 0; index < 16U; ++index) {
+      const auto base = offset + index * 4U;
+      words[index]    = (static_cast<std::uint32_t>(bytes[base]) << 24U) | (static_cast<std::uint32_t>(bytes[base + 1U]) << 16U) |
+                        (static_cast<std::uint32_t>(bytes[base + 2U]) << 8U) | static_cast<std::uint32_t>(bytes[base + 3U]);
+    }
+    for (std::size_t index = 16; index < words.size(); ++index) {
+      const auto s0 = std::rotr(words[index - 15U], 7) ^ std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
+      const auto s1 = std::rotr(words[index - 2U], 17) ^ std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
+      words[index]  = words[index - 16U] + s0 + words[index - 7U] + s1;
+    }
+    auto [a, b, c, d, e, f, g, h] = state;
+    for (std::size_t index = 0; index < words.size(); ++index) {
+      const auto sum1       = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+      const auto choose     = (e & f) ^ ((~e) & g);
+      const auto temporary1 = h + sum1 + choose + sha256_constants[index] + words[index];
+      const auto sum0       = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+      const auto majority   = (a & b) ^ (a & c) ^ (b & c);
+      const auto temporary2 = sum0 + majority;
+      h                     = g;
+      g                     = f;
+      f                     = e;
+      e                     = d + temporary1;
+      d                     = c;
+      c                     = b;
+      b                     = a;
+      a                     = temporary1 + temporary2;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+  }
+  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}", state[0], state[1], state[2], state[3], state[4],
+                     state[5], state[6], state[7]);
+}
+
+auto append_canonical_component(std::string& output, std::string_view value) -> void {
+  std::format_to(std::back_inserter(output), "{}:", value.size());
+  output.append(value);
+}
+
+auto append_canonical_value(std::string& output, const ::google::protobuf::Value& value) -> void;
+
+auto contains_non_finite(const ::google::protobuf::Value& value) -> bool;
+
+auto contains_non_finite(const ::google::protobuf::Struct& value) -> bool {
+  return std::ranges::any_of(value.fields(), [](const auto& field) { return contains_non_finite(field.second); });
+}
+
+auto contains_non_finite(const ::google::protobuf::Value& value) -> bool {
+  switch (value.kind_case()) {
+  case ::google::protobuf::Value::kNumberValue:
+    return !std::isfinite(value.number_value());
+  case ::google::protobuf::Value::kStructValue:
+    return contains_non_finite(value.struct_value());
+  case ::google::protobuf::Value::kListValue:
+    return std::ranges::any_of(value.list_value().values(), [](const auto& element) { return contains_non_finite(element); });
+  case ::google::protobuf::Value::kNullValue:
+  case ::google::protobuf::Value::kStringValue:
+  case ::google::protobuf::Value::kBoolValue:
+  case ::google::protobuf::Value::KIND_NOT_SET:
+    return false;
+  }
+  std::unreachable();
+}
+
+auto append_canonical_struct(std::string& output, const ::google::protobuf::Struct& value) -> void {
+  std::vector<std::pair<std::string_view, const ::google::protobuf::Value*>> fields;
+  fields.reserve(value.fields().size());
+  for (const auto& [key, field] : value.fields()) {
+    fields.emplace_back(key, std::addressof(field));
+  }
+  std::ranges::sort(fields, {}, &decltype(fields)::value_type::first);
+
+  output.push_back('o');
+  std::format_to(std::back_inserter(output), "{}:", fields.size());
+  for (const auto& [key, field] : fields) {
+    append_canonical_component(output, key);
+    append_canonical_value(output, *field);
+  }
+}
+
+auto append_canonical_value(std::string& output, const ::google::protobuf::Value& value) -> void {
+  switch (value.kind_case()) {
+  case ::google::protobuf::Value::kNullValue:
+  case ::google::protobuf::Value::KIND_NOT_SET:
+    output.push_back('z');
+    return;
+  case ::google::protobuf::Value::kNumberValue: {
+    auto number = value.number_value();
+    auto bits   = number == 0.0 ? std::uint64_t{0} : std::bit_cast<std::uint64_t>(number);
+    if (std::isnan(number)) {
+      bits = 0x7ff8'0000'0000'0000ULL;
+    }
+    std::format_to(std::back_inserter(output), "n{:016x}", bits);
+    return;
+  }
+  case ::google::protobuf::Value::kStringValue:
+    output.push_back('s');
+    append_canonical_component(output, value.string_value());
+    return;
+  case ::google::protobuf::Value::kBoolValue:
+    output.push_back(value.bool_value() ? 't' : 'f');
+    return;
+  case ::google::protobuf::Value::kStructValue:
+    append_canonical_struct(output, value.struct_value());
+    return;
+  case ::google::protobuf::Value::kListValue:
+    output.push_back('a');
+    std::format_to(std::back_inserter(output), "{}:", value.list_value().values_size());
+    for (const auto& element : value.list_value().values()) {
+      append_canonical_value(output, element);
+    }
+    return;
+  }
+  std::unreachable();
+}
+
+auto canonical_start_run_request(const start_run_request& request, bool auto_resume) -> std::string {
+  std::string canonical;
+  append_canonical_component(canonical, request.workflow_definition_id());
+  canonical.push_back(auto_resume ? 't' : 'f');
+  append_canonical_struct(canonical, request.input());
+  return canonical;
+}
 
 auto service_error(store::error failure) -> error {
   switch (failure.code()) {
@@ -57,6 +214,16 @@ auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode
     return ::centurion::v1::ERROR_CODE_INTERNAL;
   }
   std::unreachable();
+}
+
+auto service_error(const store::rpc_failure_outcome& failure) -> error {
+  const auto code = failure.error_code_ == "invalid_argument"      ? error_code::invalid_argument
+                    : failure.error_code_ == "not_found"           ? error_code::not_found
+                    : failure.error_code_ == "already_exists"      ? error_code::already_exists
+                    : failure.error_code_ == "conflict"            ? error_code::conflict
+                    : failure.error_code_ == "failed_precondition" ? error_code::failed_precondition
+                                                                   : error_code::internal;
+  return error(code, failure.error_message_);
 }
 
 auto protobuf_timestamp(store::timestamp value) -> ::google::protobuf::Timestamp {
@@ -328,18 +495,6 @@ auto protobuf_event(const store::workflow_event& event) -> std::expected<::centu
   return result;
 }
 
-auto equivalent_start(const store::workflow_run& existing, const start_run_request& request, bool auto_resume)
-    -> std::expected<bool, error> {
-  if (existing.definition_id_ != request.workflow_definition_id() || existing.auto_resume_ != auto_resume) {
-    return false;
-  }
-  ::google::protobuf::Struct stored_input;
-  if (auto parsed = parse_json(existing.input_json_, stored_input, "parse idempotent workflow input"); !parsed) {
-    return std::unexpected(std::move(parsed.error()));
-  }
-  return ::google::protobuf::util::MessageDifferencer::Equivalent(stored_input, request.input());
-}
-
 /** @brief Return true when @p event_type is one of the four terminal run event types. */
 constexpr auto is_terminal_event(std::string_view event_type) noexcept -> bool {
   return event_type == "workflow.completed" || event_type == "workflow.failed" || event_type == "workflow.cancelled" ||
@@ -352,6 +507,10 @@ constexpr auto is_terminal_status(store::run_status status) noexcept -> bool {
 }
 
 } // namespace
+
+auto loopback_token_principal(std::string_view validated_token) -> std::string {
+  return std::format("centurion:loopback:token-sha256:{}", sha256(validated_token));
+}
 
 error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
 }
@@ -379,90 +538,76 @@ run_service::run_service(store::workflow_repository& repository, clock_source cl
   }
 }
 
-auto run_service::start_run(const start_run_request& request) -> std::expected<start_run_response, error> {
-  if (request.request_id().empty()) {
-    return std::unexpected(error(error_code::invalid_argument, "request_id is required"));
-  }
-  if (request.workflow_definition_id().empty()) {
-    return std::unexpected(error(error_code::invalid_argument, "workflow_definition_id is required"));
+auto run_service::start_run(const start_run_request& request, std::string_view principal)
+    -> std::expected<start_run_response, error> {
+  if (principal.empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
   }
   const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
 
-  const auto existing_response = [this, &request,
-                                  auto_resume](const store::workflow_run& existing) -> std::expected<start_run_response, error> {
-    auto equivalent = equivalent_start(existing, request, auto_resume);
-    if (!equivalent) {
-      return std::unexpected(std::move(equivalent.error()));
+  const auto has_non_finite_input = contains_non_finite(request.input());
+  auto       input_json           = std::string{"{}"};
+  if (!has_non_finite_input) {
+    auto serialized = message_json(request.input());
+    if (!serialized) {
+      return std::unexpected(std::move(serialized.error()));
     }
-    if (!*equivalent) {
-      return std::unexpected(error(error_code::conflict, "request_id was already used with different run semantics"));
-    }
-    auto run = protobuf_run(*_repository, existing);
-    if (!run) {
-      return std::unexpected(std::move(run.error()));
-    }
-    start_run_response response;
-    *response.mutable_run() = std::move(*run);
-    return response;
-  };
-
-  auto existing = _repository->run(request.request_id());
-  if (!existing) {
-    return std::unexpected(service_error(std::move(existing.error())));
+    input_json = std::move(*serialized);
   }
-  if (*existing) {
-    return existing_response(**existing);
-  }
-
-  auto definition = _repository->definition(request.workflow_definition_id());
-  if (!definition) {
-    return std::unexpected(service_error(std::move(definition.error())));
-  }
-  if (!*definition) {
-    return std::unexpected(error(error_code::not_found, "workflow definition does not exist"));
-  }
-
-  auto input_json = message_json(request.input());
-  if (!input_json) {
-    return std::unexpected(std::move(input_json.error()));
-  }
-  ::centurion::v1::RunStartedEvent started;
-  *started.mutable_workflow() = protobuf_definition(**definition);
-  *started.mutable_input()    = request.input();
-  auto started_json           = message_json(started);
-  if (!started_json) {
-    return std::unexpected(std::move(started_json.error()));
-  }
-
-  const auto created_at = _clock();
-  auto       created    = _repository->create_run(store::new_workflow_run{
-      .id_                    = request.request_id(),
-      .definition_id_         = request.workflow_definition_id(),
-      .parent_run_id_         = std::nullopt,
-      .root_run_id_           = std::nullopt,
-      .continued_from_run_id_ = std::nullopt,
-      .history_generation_    = 0,
-      .parent_command_key_    = std::nullopt,
-      .input_json_            = std::move(*input_json),
-      .policy_snapshot_json_  = "{}",
-      .budget_snapshot_json_  = "{}",
-      .auto_resume_           = auto_resume,
-      .event_id_              = request.request_id(),
-      .correlation_id_        = request.request_id(),
-      .started_payload_json_  = std::move(*started_json),
-      .created_at_            = created_at,
-  });
-  if (!created && created.error().code() == store::error_code::already_exists) {
-    auto raced = _repository->run(request.request_id());
-    if (!raced) {
-      return std::unexpected(service_error(std::move(raced.error())));
-    }
-    if (*raced) {
-      return existing_response(**raced);
-    }
-  }
+  const auto                   semantic_request = canonical_start_run_request(request, auto_resume);
+  const auto                   identity         = store::rpc_request_identity{.principal_      = std::string(principal),
+                                                                              .request_id_     = request.request_id(),
+                                                                              .api_version_    = "centurion.v1",
+                                                                              .service_        = "centurion.v1.RunService",
+                                                                              .method_         = "StartRun",
+                                                                              .request_sha256_ = sha256(semantic_request)};
+  static store::uuid_v7_source identifiers;
+  const auto                   run_id     = identifiers();
+  const auto                   event_id   = identifiers();
+  const auto                   created_at = _clock();
+  auto                         created    = _repository->create_run(
+      store::new_workflow_run{
+          .id_                    = run_id,
+          .definition_id_         = request.workflow_definition_id(),
+          .parent_run_id_         = std::nullopt,
+          .root_run_id_           = std::nullopt,
+          .continued_from_run_id_ = std::nullopt,
+          .history_generation_    = 0,
+          .parent_command_key_    = std::nullopt,
+          .input_json_            = std::move(input_json),
+          .policy_snapshot_json_  = "{}",
+          .budget_snapshot_json_  = "{}",
+          .auto_resume_           = auto_resume,
+          .event_id_              = event_id,
+          .correlation_id_        = run_id,
+          .started_payload_json_  = {},
+          .created_at_            = created_at,
+      },
+      identity,
+      [&request](const store::workflow_definition& definition) -> std::expected<std::string, store::error> {
+        ::centurion::v1::RunStartedEvent started;
+        *started.mutable_workflow() = protobuf_definition(definition);
+        *started.mutable_input()    = request.input();
+        auto started_json           = message_json(started);
+        if (!started_json) {
+          return std::unexpected(store::error(store::error_code::invalid_data, std::string(started_json.error().message())));
+        }
+        return std::move(*started_json);
+      },
+      has_non_finite_input ? std::optional<store::rpc_failure_outcome>{store::rpc_failure_outcome{
+                                 .error_code_ = "invalid_argument", .error_message_ = "input numbers must be finite"}}
+                           : std::nullopt);
   if (!created) {
-    return std::unexpected(service_error(std::move(created.error())));
+    auto failure = service_error(std::move(created.error()));
+    if (failure.code() == error_code::conflict)
+      return std::unexpected(std::move(failure));
+    if (failure.code() == error_code::failed_precondition && failure.message().find('\n') != std::string_view::npos) {
+      const auto split = failure.message().find('\n');
+      return std::unexpected(
+          service_error(store::rpc_failure_outcome{.error_code_    = std::string(failure.message().substr(0, split)),
+                                                   .error_message_ = std::string(failure.message().substr(split + 1))}));
+    }
+    return std::unexpected(std::move(failure));
   }
 
   auto run = protobuf_run(*_repository, *created);

@@ -1,0 +1,151 @@
+#!/bin/sh
+
+# ADR-0006: initialize only Centurion-owned paths while privileged, then run
+# every daemon operation (including the healthcheck) as the selected non-root
+# identity. This is deliberately not a general-purpose root command runner.
+set -eu
+
+fail() {
+  echo "centuriond container identity error: $*" >&2
+  exit 64
+}
+
+is_nonzero_id() {
+  case $1 in
+    ''|*[!0-9]*|0) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+case ${CENTURION_HOST_PLATFORM:-} in
+  linux)
+    is_nonzero_id "${CENTURION_HOST_UID:-}" ||
+      fail "CENTURION_HOST_UID must be the invoking Linux user's non-zero numeric uid; start the stack with scripts/compose.sh"
+    is_nonzero_id "${CENTURION_HOST_GID:-}" ||
+      fail "CENTURION_HOST_GID must be the invoking Linux user's non-zero numeric gid; start the stack with scripts/compose.sh"
+    runtime_uid=$CENTURION_HOST_UID
+    runtime_gid=$CENTURION_HOST_GID
+    ;;
+  darwin)
+    # Docker Desktop virtualizes host bind ownership. macOS ids are not Linux
+    # host ownership and must not be copied into the VM namespace.
+    runtime_uid=1000
+    runtime_gid=1000
+    ;;
+  *)
+    fail "CENTURION_HOST_PLATFORM must be linux or darwin; start the stack with scripts/compose.sh"
+    ;;
+esac
+
+config_dir=/home/centurion/.centurion
+data_dir=/var/lib/centuriond
+
+# Keep a real image-local identity for diagnostics and libraries that resolve
+# the effective uid through NSS. Reject an accidental collision rather than
+# aliasing the daemon to an unrelated packaged account.
+if awk -F: -v uid="$runtime_uid" '$3 == uid && $1 != "centurion" { found = 1 } END { exit !found }' /etc/passwd; then
+  fail "selected runtime uid $runtime_uid already belongs to another image account"
+fi
+if awk -F: -v gid="$runtime_gid" '$3 == gid && $1 != "centurion" { found = 1 } END { exit !found }' /etc/group; then
+  fail "selected runtime gid $runtime_gid already belongs to another image group"
+fi
+sed -i '/^centurion:/d' /etc/passwd
+sed -i '/^centurion:/d' /etc/group
+printf 'centurion:x:%s:\n' "$runtime_gid" >>/etc/group
+printf 'centurion:x:%s:%s:Centurion daemon:/home/centurion:/usr/sbin/nologin\n' \
+  "$runtime_uid" "$runtime_gid" >>/etc/passwd
+
+[ ! -L "$config_dir" ] && [ -d "$config_dir" ] ||
+  fail "$config_dir must be a bind-mounted real directory (run: mkdir -p \"\$HOME/.centurion\" && chmod 700 \"\$HOME/.centurion\")"
+
+config_owner=$(stat -c %u "$config_dir")
+if [ "$CENTURION_HOST_PLATFORM" = linux ] && [ "$config_owner" != "$runtime_uid" ]; then
+  fail "$config_dir is owned by uid $config_owner, expected $runtime_uid; on the host run: sudo chown $(printf '%s:%s' "$runtime_uid" "$runtime_gid") \"\$HOME/.centurion\""
+fi
+
+# Docker Desktop's VM ownership is not the macOS account identity. Give the
+# fixed fallback identity access to the mount root without recursively
+# rewriting host configuration.
+if [ "$CENTURION_HOST_PLATFORM" = darwin ]; then
+  chown "$runtime_uid:$runtime_gid" "$config_dir"
+fi
+chmod 0700 "$config_dir"
+
+validate_bound_file() {
+  path=$1
+  label=$2
+  [ -L "$path" ] && fail "$label must be a regular file, not a symlink or special file: $path"
+  [ ! -e "$path" ] && return 0
+  [ -f "$path" ] || fail "$label must be a regular file, not a symlink or special file: $path"
+}
+
+is_exact_token_file() {
+  path=$1
+  # Inspect bytes through od instead of a shell variable: command substitution
+  # cannot represent NUL and strips trailing newlines. The only repairable
+  # legacy credential is exactly 64 lowercase ASCII hex bytes.
+  od -An -v -t x1 "$path" | awk '
+    {
+      for (field = 1; field <= NF; ++field) {
+        ++count
+        if ($field !~ /^(3[0-9]|6[1-6])$/) invalid = 1
+      }
+    }
+    END { exit invalid || count != 64 }
+  '
+}
+
+validate_bound_file "$config_dir/config" config
+validate_bound_file "$config_dir/token" token
+
+if [ -e "$config_dir/config" ]; then
+  config_file_owner=$(stat -c %u "$config_dir/config")
+  if [ "$config_file_owner" != "$runtime_uid" ] && [ "$CENTURION_HOST_PLATFORM" = linux ]; then
+    fail "config is owned by uid $config_file_owner, expected $runtime_uid; repair its ownership on the host"
+  fi
+fi
+
+if [ -e "$config_dir/token" ]; then
+  token_owner=$(stat -c %u "$config_dir/token")
+  token_mode=$(stat -c %a "$config_dir/token")
+  [ "$token_mode" = 600 ] || fail "token must have mode 600, found $token_mode; on the host run: chmod 600 \"\$HOME/.centurion/token\""
+
+  if [ "$token_owner" = 0 ] && [ "$runtime_uid" != 0 ]; then
+    # Narrow legacy repair: only the known token, only a regular 0600 file,
+    # and only after validating its exact byte representation.
+    is_exact_token_file "$config_dir/token" ||
+      fail "refusing to change ownership of root-owned token with invalid contents: $config_dir/token"
+    chown "$runtime_uid:$runtime_gid" "$config_dir/token"
+  elif [ "$token_owner" != "$runtime_uid" ]; then
+    fail "token is owned by uid $token_owner, expected $runtime_uid; repair its ownership on the host"
+  fi
+fi
+
+[ ! -L "$data_dir" ] && [ -d "$data_dir" ] || fail "$data_dir must be a real directory"
+for entry in "$data_dir"/* "$data_dir"/.[!.]* "$data_dir"/..?*; do
+  [ -L "$entry" ] && fail "unexpected database symlink: $entry"
+  [ -e "$entry" ] || continue
+  case ${entry##*/} in
+    centurion.db|centurion.db-wal|centurion.db-shm)
+      [ -f "$entry" ] || fail "unexpected database file type: $entry"
+      chown "$runtime_uid:$runtime_gid" "$entry"
+      ;;
+    *) fail "unexpected entry in daemon-owned database volume: $entry" ;;
+  esac
+done
+chown "$runtime_uid:$runtime_gid" "$data_dir"
+chmod 0700 "$data_dir"
+
+if [ "$#" -eq 1 ] && [ "$1" = --healthcheck ]; then
+  # ADR-0004's in-container target is fixed even when the host publishes a
+  # config-resolved non-default port. Probe the same target Compose passes to
+  # the long-lived daemon instead of re-reading the host-facing config port.
+  set -- /usr/local/bin/centuriond --healthcheck --listen-port 47932
+else
+  case ${1:-} in
+    --*) set -- /usr/local/bin/centuriond "$@" ;;
+    *) fail "only centuriond options and --healthcheck are supported" ;;
+  esac
+fi
+
+exec setpriv --reuid="$runtime_uid" --regid="$runtime_gid" --clear-groups --no-new-privs "$@"

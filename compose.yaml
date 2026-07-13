@@ -2,13 +2,16 @@ name: centurion-dev
 
 services:
   centurion-cli-proxy-api:
-    container_name: centurion-cli-proxy-api
     image: ${CLIPROXYAPI_IMAGE:-eceasy/cli-proxy-api:v7.2.65}
     pull_policy: missing
     restart: unless-stopped
     ports:
-      # API consumed by a host-built centuriond. Host port 18317 avoids
-      # Pensum's CLIProxyAPI development port (8317).
+      # Host port 18317, consumed by a host-run/embedded centuriond over
+      # numeric loopback (ADR-0002's default transport); avoids Pensum's
+      # CLIProxyAPI development port (8317). The containerized `centuriond`
+      # service below does not use this host mapping — inside compose it
+      # reaches CLIProxyAPI by Compose service hostname over the internal
+      # network through the explicit trusted-hostname profile below.
       - "127.0.0.1:${CLIPROXYAPI_PORT:-18317}:8317"
       # OAuth callback ports used by the supported provider login flows.
       - "127.0.0.1:8085:8085"
@@ -21,6 +24,97 @@ services:
       - cli-proxy-api-auth:/root/.cli-proxy-api
       - cli-proxy-api-logs:/CLIProxyAPI/logs
 
+  centuriond:
+    build:
+      context: .
+      dockerfile: docker/centuriond.Dockerfile
+      target: runtime
+    # ADR-0004 fixes the daemon, healthcheck, and Docker target at 47932 in
+    # the container namespace. The supported launcher resolves the host-side
+    # config/env port independently and publishes it to this fixed target.
+    command: ["--database", "/var/lib/centuriond/centurion.db", "--migrations", "/usr/share/centuriond/migrations", "--listen-port", "47932"]
+    restart: unless-stopped
+    depends_on:
+      - centurion-cli-proxy-api
+    ports:
+      # Loopback TCP transport slice of centurion.v1 (ADR-0003, tech-spec 468,
+      # M4). The host side of this mapping is pinned to 127.0.0.1 so the
+      # transport is never exposed off-host. The default port (47932,
+      # centurion::config default_endpoint_port) is shared by the daemon bind
+      # and the host CLI's discovery. scripts/compose.sh resolves
+      # ~/.centurion/config and CENTURION_PORT before Compose interpolation,
+      # then publishes that validated host port to ADR-0004's fixed internal
+      # target (47932). Direct Compose use must supply the already-resolved
+      # CENTURION_PUBLISHED_PORT explicitly when it is not the default.
+      #
+      # ADR-0004 resolves the published-port-vs-loopback-bind contradiction
+      # this comment used to flag: Docker published ports DNAT to the
+      # container's routable interface, not its loopback, so a daemon bound
+      # strictly to 127.0.0.1 *inside* the container would not be reachable
+      # through this mapping. CENTURION_CONTAINER_BIND=1 below is the
+      # container-only opt-in (never a CLI flag or config key) that widens the
+      # daemon's in-namespace bind to 0.0.0.0 so this host-loopback-pinned
+      # mapping actually reaches it, while the host-side pin above keeps the
+      # transport loopback-only from the host's perspective.
+      - "127.0.0.1:${CENTURION_PUBLISHED_PORT:-47932}:47932"
+    environment:
+      # ADR-0006: supplied by scripts/compose.sh. Linux maps the invoking host
+      # user; macOS selects the image's fixed unprivileged Docker Desktop
+      # identity rather than treating macOS ids as Linux ownership.
+      - CENTURION_HOST_PLATFORM=${CENTURION_HOST_PLATFORM:-unset}
+      - CENTURION_HOST_UID=${CENTURION_HOST_UID:-unset}
+      - CENTURION_HOST_GID=${CENTURION_HOST_GID:-unset}
+      # ADR-0004: container-only bind-width opt-in, set by compose and read
+      # directly by centuriond — not a documented CLI flag or
+      # ~/.centurion/config key, so a host/native daemon invocation can never
+      # discover a way to widen its own strictly-loopback bind.
+      - CENTURION_CONTAINER_BIND=1
+      # M5 provider transport: the hostname is trusted because it is listed
+      # explicitly, never because Docker resolves it to a private address.
+      - CENTURION_CLIPROXYAPI_URL=http://centurion-cli-proxy-api:8317/v1
+      - CENTURION_TRUSTED_HTTP_HOSTNAMES=centurion-cli-proxy-api
+      - CENTURION_CLIPROXYAPI_API_KEY=centurion-dev
+    healthcheck:
+      # Socket-accept against the daemon's own loopback listener (tech-spec
+      # 468 Decisions, "Daemon readiness is a compose socket-accept
+      # healthcheck"; task daemon-healthcheck; question 815). Runs inside this
+      # container's own network namespace, so it reaches the listener via
+      # 127.0.0.1 regardless of the ADR-0004 bind-width decision above.
+      test: ["CMD", "/usr/local/bin/centuriond-entrypoint", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    volumes:
+      # Daemon-owned named volume (ADR-0003): the SQLite database is never
+      # bind-mounted to the host. See docker/centuriond.Dockerfile's runtime
+      # stage for the mount point and src/daemon's default --database path.
+      - centuriond-db:/var/lib/centuriond
+      # Host configuration/credential directory (ADR-0003; GAP-011/GAP-019
+      # layout, src/config's centurion::config module). Bind-mounted
+      # read-write, not read-only: the daemon generates and writes the
+      # loopback bearer-token file here if absent and reads it on startup
+      # (question 814), so the container needs write access to the host
+      # directory, not just read access to a host-authored config file. Host
+      # edits to ~/.centurion/config are visible to the container the moment
+      # they're written (proven by scripts/check-config-bind-mount.sh); the
+      # ADR-0006 maps the host's Linux uid/gid and drops privilege before the
+      # daemon starts. The platform-aware launcher creates the source first.
+      - ${HOME}/.centurion:/home/centurion/.centurion
+
+  # Opt-in export helper for Linux hosts. The platform-gating wrapper is the
+  # supported entry point; normal compose config/up remains identical on macOS.
+  centurion-linux-cli:
+    profiles: ["linux-cli"]
+    build:
+      context: .
+      dockerfile: docker/centuriond.Dockerfile
+      target: cli-artifact
+    user: "${CENTURION_HOST_UID:-1000}:${CENTURION_HOST_GID:-1000}"
+    volumes:
+      - ${CENTURION_LINUX_CLI_OUTPUT:-./build/linux-cli}:/output
+
 volumes:
   cli-proxy-api-auth:
   cli-proxy-api-logs:
+  centuriond-db:
