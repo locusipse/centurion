@@ -216,6 +216,7 @@ case "${1:-} ${2:-}" in
         [ "${TEST_PROXY_EXISTS:-0}" = 1 ] && echo fixture-proxy || :
         ;;
       *" ps --quiet centurion-cli-proxy-api")
+        [ "${TEST_AUTH_RUNNING_PS_FAIL:-0}" = 0 ] || exit 42
         [ "${TEST_PROXY_RUNNING:-0}" = 1 ] && echo fixture-proxy || :
         ;;
       *" run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 "*)
@@ -278,6 +279,7 @@ run_launcher() {
     TEST_BAD_PROXY_LABEL=${TEST_BAD_PROXY_LABEL:-0} \
     TEST_AUTH_CREATE_FAIL=${TEST_AUTH_CREATE_FAIL:-0} \
     TEST_AUTH_PS_FAIL=${TEST_AUTH_PS_FAIL:-0} \
+    TEST_AUTH_RUNNING_PS_FAIL=${TEST_AUTH_RUNNING_PS_FAIL:-0} \
     TEST_AUTH_PRECREATE_SIGNAL=${TEST_AUTH_PRECREATE_SIGNAL:-0} \
     TEST_AUTH_RUN_PAUSE=${TEST_AUTH_RUN_PAUSE:-} \
     TEST_AUTH_RECONCILE_UNCERTAIN=${TEST_AUTH_RECONCILE_UNCERTAIN:-0} \
@@ -456,6 +458,20 @@ test ! -e "$root/.cli-proxy-api-auth.lock"
 test -z "$(grep -E ' (stop|rm|run|create|start) centurion-cli-proxy-api' "$docker_log" || :)"
 unset TEST_AUTH_PS_FAIL
 echo "OK: installed auth releases its lock when pre-creation Compose discovery fails"
+
+: >"$docker_log"
+if TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 TEST_AUTH_RUNNING_PS_FAIL=1 \
+    run_launcher auth codex >"$tmp/auth-running-ps-failure.out" 2>&1; then
+  echo "failed canonical proxy running-state discovery unexpectedly authenticated" >&2
+  exit 1
+fi
+grep -F 'could not determine whether the canonical CLIProxyAPI container is running' \
+  "$tmp/auth-running-ps-failure.out" >/dev/null
+test ! -e "$auth_state"
+test ! -e "$root/.cli-proxy-api-auth.lock"
+test -z "$(grep -E ' (stop|rm|run|create|start) centurion-cli-proxy-api' "$docker_log" || :)"
+unset TEST_AUTH_RUNNING_PS_FAIL
+echo "OK: installed auth fails closed when canonical proxy running-state discovery fails"
 
 : >"$docker_log"
 auth_precreate_signal_status=0
