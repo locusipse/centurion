@@ -842,7 +842,8 @@ PY
     auth_id=$(CLIPROXYAPI_IMAGE=$auth_image compose run --detach --no-deps \
       --name "$auth_container" --label "io.centurion.auth.nonce=$auth_nonce" \
       --publish "127.0.0.1:$callback_port:$callback_port" "$service" \
-      /CLIProxyAPI/CLIProxyAPI -no-browser "$login_flag") || auth_status=$?
+      /bin/sh -c 'umask 077; exec /CLIProxyAPI/CLIProxyAPI "$@"' \
+      sh -no-browser "$login_flag") || auth_status=$?
     case $auth_status in
       129|130|143) interrupted_auth "$auth_status" ;;
     esac

@@ -433,15 +433,15 @@ echo "OK: restart, status, and logs use the stable installed Compose project"
 TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 run_launcher auth codex
 grep -F ' stop centurion-cli-proxy-api' "$docker_log" >/dev/null
 grep -F ' rm --force --stop centurion-cli-proxy-api' "$docker_log" >/dev/null
-grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 --label io.centurion.auth.nonce=' "$docker_log" | grep -F -- '--publish 127.0.0.1:1455:1455 centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --codex-login' >/dev/null
+grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 --label io.centurion.auth.nonce=' "$docker_log" | grep -F -- '--publish 127.0.0.1:1455:1455 centurion-cli-proxy-api /bin/sh -c umask 077; exec /CLIProxyAPI/CLIProxyAPI "$@" sh -no-browser --codex-login' >/dev/null
 grep -F 'rm --force fixture-auth' "$docker_log" >/dev/null
 grep -F ' create centurion-cli-proxy-api' "$docker_log" >/dev/null
 grep -F ' start centurion-cli-proxy-api' "$docker_log" >/dev/null
 test ! -e "$root/.cli-proxy-api-auth.lock"
 run_launcher auth claude
-grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 ' "$docker_log" | grep -F -- '--publish 127.0.0.1:54545:54545 centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --claude-login' >/dev/null
+grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 ' "$docker_log" | grep -F -- '--publish 127.0.0.1:54545:54545 centurion-cli-proxy-api /bin/sh -c umask 077; exec /CLIProxyAPI/CLIProxyAPI "$@" sh -no-browser --claude-login' >/dev/null
 run_launcher auth antigravity
-grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 ' "$docker_log" | grep -F -- '--publish 127.0.0.1:51121:51121 centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --antigravity-login' >/dev/null
+grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 ' "$docker_log" | grep -F -- '--publish 127.0.0.1:51121:51121 centurion-cli-proxy-api /bin/sh -c umask 077; exec /CLIProxyAPI/CLIProxyAPI "$@" sh -no-browser --antigravity-login' >/dev/null
 grep -F 'credential sentinel' "$root/cli-proxy-api/auth/provider.json" >/dev/null
 if run_launcher auth unsupported >"$tmp/auth.out" 2>&1; then
   echo "unsupported provider authentication unexpectedly succeeded" >&2

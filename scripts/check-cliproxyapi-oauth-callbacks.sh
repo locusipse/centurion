@@ -31,7 +31,8 @@ probe() {
   container=centurion-oauth-probe-$provider-$$
   docker run --detach --name "$container" \
     --volume "$repo_root/dev/cliproxyapi/config.yaml:/CLIProxyAPI/config.yaml:ro" \
-    "$image" /CLIProxyAPI/CLIProxyAPI -no-browser "--$provider-login" >/dev/null
+    "$image" /bin/sh -c 'umask 077; exec /CLIProxyAPI/CLIProxyAPI "$@"' \
+    sh -no-browser "--$provider-login" >/dev/null
 
   ready=0
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
