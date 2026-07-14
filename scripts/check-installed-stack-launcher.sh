@@ -119,8 +119,10 @@ case "${1:-} ${2:-}" in
       fixture-proxy)
         if [ "${TEST_BAD_PROXY_LABEL:-0}" = 1 ]; then
           echo 'fixture-proxy foreign centurion-cli-proxy-api False '
-        else
+        elif case $* in *'{{with index .Config.Labels "io.centurion.auth.nonce"}}'*) true ;; *) false ;; esac; then
           echo 'fixture-proxy centurion centurion-cli-proxy-api False '
+        else
+          echo 'fixture-proxy centurion centurion-cli-proxy-api False <no value>'
         fi
         ;;
       fixture-auth)
