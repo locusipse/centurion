@@ -1,5 +1,5 @@
 # Seed configuration for the installed CLIProxyAPI service. The installer may
-# copy this file only when ~/centurion/cli-proxy-api/config.yaml is absent.
+# copy this file only when ~/.centurion/cli-proxy-api/config.yaml is absent.
 host: ""
 port: 8317
 

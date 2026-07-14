@@ -156,10 +156,12 @@ Accepted [ADR-0006](adr/0006-container-runtime-identity.md) closes the Linux
 credential-ownership failure in that topology: the supported Compose launcher
 maps the invoking Linux UID/GID, while macOS uses a fixed unprivileged Docker
 Desktop identity. A bounded entrypoint initializes the daemon-owned named
-volume, narrowly repairs only a valid legacy root-owned token, and drops all
-root privilege before executing the daemon or healthcheck. The shared token
-remains `0600` and readable by the host CLI without recursively changing the
-configuration bind mount.
+volume, narrowly repairs only a valid legacy root-owned token in development
+directory-bind mode, and drops all root privilege before executing the daemon
+or healthcheck. Installed file-bind mode instead validates both individual
+mounts and prepares only their image-local parent inode; it never changes the
+mounted config or token. The shared token remains `0600` and readable by the
+host CLI without recursively changing a configuration bind mount.
 
 M6 exports the separately container-built Linux `centurion` executable through
 an opt-in mapped artifact directory on Linux hosts, preserving caller uid/gid
@@ -174,11 +176,13 @@ BuildKit cache. The runtime packages migrations at
 tree; the same CI path also asserts that omitting libc++ produces a diagnosed
 dynamic-loader failure.
 
-Accepted [ADR-0007](adr/0007-installed-bundle-and-state-layout.md) now extends
+Accepted [ADR-0007](adr/0007-installed-bundle-and-state-layout.md), as
+superseded for root and daemon mounts by
+[ADR-0008](adr/0008-unified-dot-directory-installation.md), now extends
 that checkout-bound development stack with a per-user release transaction.
 The installer builds and records the daemon's exact local image ID, installs
 the host-appropriate CLI and Linux runtime bundle, atomically selects immutable
-releases under `~/centurion`, and preserves the protected CLIProxyAPI
+releases under `~/.centurion`, and preserves the protected CLIProxyAPI
 configuration, authentication, and log tree across same-revision reinstalls
 and upgrades. The installed `centurion-stack` launcher validates the selected
 release, protected bind roots, exact daemon image, and created-container
@@ -196,6 +200,9 @@ only exact destructive confirmation purges state. Together the gates cover
 interruption recovery, host-specific CLI selection, checkout independence,
 persistent authentication, image-ID enforcement, and guarded removal without
 addressing the operator's real installation or container-engine state.
+The unified dot-directory preserves or securely seeds the established daemon
+`config` and `token` files, while Compose binds only those two files into the
+daemon and structurally excludes the sibling provider-authentication tree.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

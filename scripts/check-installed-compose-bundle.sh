@@ -18,12 +18,14 @@ command -v python3 >/dev/null 2>&1 || {
 }
 
 user_home=$tmp/home
-install_root=$user_home/centurion
+install_root=$user_home/.centurion
 mkdir -p \
   "$user_home/.centurion" \
   "$install_root/cli-proxy-api/auth" \
   "$install_root/cli-proxy-api/logs"
 cp "$config_seed" "$install_root/cli-proxy-api/config.yaml"
+printf '{}\n' >"$install_root/config"
+printf '%064d\n' 0 >"$install_root/token"
 
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 config_json=$(
@@ -91,6 +93,7 @@ for key, value in {
     "CENTURION_HOST_PLATFORM": "linux",
     "CENTURION_HOST_UID": "1234",
     "CENTURION_HOST_GID": "5678",
+    "CENTURION_CONFIG_BIND_MODE": "files",
     "CENTURION_CONTAINER_BIND": "1",
 }.items():
     require(daemon_environment.get(key) == value, f"daemon environment {key} is not {value!r}")
@@ -108,9 +111,17 @@ def mount_at(service: dict, target: str) -> dict:
 
 db_mount = mount_at(daemon, "/var/lib/centuriond")
 require(db_mount.get("type") == "volume" and db_mount.get("source") == "centuriond-db", "daemon database is not the stable named volume")
-daemon_config_mount = mount_at(daemon, "/home/centurion/.centurion")
-require(daemon_config_mount.get("type") == "bind", "~/.centurion is not a host bind")
-require(pathlib.Path(daemon_config_mount.get("source", "")).resolve() == user_home / ".centurion", "daemon config bind has the wrong source")
+expected_daemon_mounts = {
+    "/home/centurion/.centurion/config": (install_root / "config", True),
+    "/home/centurion/.centurion/token": (install_root / "token", False),
+}
+for target, (source, read_only) in expected_daemon_mounts.items():
+    mount = mount_at(daemon, target)
+    require(mount.get("type") == "bind", f"{target} is not a host file bind")
+    require(pathlib.Path(mount.get("source", "")).resolve() == source,
+            f"{target} has the wrong installed source")
+    require(bool(mount.get("read_only", False)) is read_only,
+            f"{target} has the wrong write policy")
 
 expected_proxy_mounts = {
     "/CLIProxyAPI/config.yaml": (install_root / "cli-proxy-api/config.yaml", True),
@@ -124,6 +135,13 @@ for target, (source, read_only) in expected_proxy_mounts.items():
     require(bool(mount.get("read_only", False)) is read_only, f"{target} has the wrong write policy")
 
 auth_source = install_root / "cli-proxy-api/auth"
+for mount in daemon.get("volumes", []):
+    if mount.get("type") != "bind":
+        continue
+    source = pathlib.Path(mount.get("source", "")).resolve()
+    require(source != install_root, "daemon can access the complete installation root")
+    require(install_root / "cli-proxy-api" not in (source, *source.parents),
+            f"daemon can access CLIProxyAPI state through {source}")
 for service_name, service in services.items():
     if service_name == "centurion-cli-proxy-api":
         continue
@@ -152,6 +170,6 @@ require("~/.cli-proxy-api" not in seed, "CLIProxyAPI seed relies on tilde expans
 print("OK: installed Compose resolves from a synthetic checkout-independent root")
 print("OK: daemon uses the supplied exact image reference and release metadata")
 print("OK: installed services contain no build definitions or checkout bind paths")
-print("OK: daemon database, user config, ports, and non-root identity preserve their contracts")
+print("OK: daemon database, file-only config/token binds, ports, and non-root identity preserve their contracts")
 print("OK: CLIProxyAPI config/auth/log binds use stable host state with exclusive credential ownership")
 PY

@@ -7,7 +7,7 @@ tmp=$(CDPATH= cd -- "$tmp_unresolved" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 
 home=$tmp/home
-root=$home/centurion
+root=$home/.centurion
 revision=0123456789abcdef0123456789abcdef01234567
 release=$root/releases/$revision
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -33,7 +33,11 @@ chmod 0644 "$release/compose.yaml"
 cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
   "$root/cli-proxy-api/config.yaml"
 chmod 0600 "$root/cli-proxy-api/config.yaml"
+printf '{}\n' >"$root/config"
+printf '%064d\n' 0 >"$root/token"
+chmod 0600 "$root/config" "$root/token"
 ln -s "releases/$revision" "$root/current"
+ln -s "current/bin" "$root/bin"
 
 cat >"$release/release.env" <<EOF
 CENTURION_RELEASE_REVISION=$revision
@@ -184,7 +188,7 @@ chmod 0755 "$fake_bin/uname" "$fake_bin/id" "$fake_bin/docker"
 
 launcher=$release/bin/centurion-stack
 run_launcher() {
-  HOME=$home CENTURION_INSTALL_ROOT=$root PATH="$fake_bin:$PATH" \
+  HOME=$home PATH="$fake_bin:$PATH" \
     TEST_DOCKER_LOG=$docker_log TEST_IMAGE_ID=$image_id \
     TEST_PLATFORM=${TEST_PLATFORM:-Darwin} \
     TEST_UID=${TEST_UID:-501} TEST_GID=${TEST_GID:-20} \
@@ -207,7 +211,7 @@ run_launcher() {
     TEST_AFTER_DOWN_MARKER=${TEST_AFTER_DOWN_MARKER:-} \
     TEST_AFTER_DOWN_COMMAND=${TEST_AFTER_DOWN_COMMAND:-} \
     TEST_VOLUME_LABEL=${TEST_VOLUME_LABEL:-centuriond-db} \
-    TEST_VOLUME_STATE=$volume_state "$launcher" "$@"
+    TEST_VOLUME_STATE=$volume_state env -u CENTURION_INSTALL_ROOT "$launcher" "$@"
 }
 
 set_release_platform() {
@@ -263,6 +267,51 @@ test ! -s "$docker_log"
 unset TEST_PLATFORM TEST_UID TEST_GID
 set_release_platform darwin
 echo "OK: Darwin uses fixed 1000:1000 while Linux propagates non-root host IDs and rejects root before Docker"
+
+for missing_name in config token; do
+  mv "$root/$missing_name" "$root/$missing_name.saved"
+  : >"$docker_log"
+  if run_launcher status >"$tmp/missing-$missing_name.out" 2>&1; then
+    echo "missing daemon $missing_name unexpectedly reached Compose" >&2
+    exit 1
+  fi
+  grep -F "$root/$missing_name is missing; rerun the installer" \
+    "$tmp/missing-$missing_name.out" >/dev/null
+  if grep -F -- '--project-name' "$docker_log" >/dev/null; then
+    echo "missing daemon $missing_name reached an operational Compose command" >&2
+    exit 1
+  fi
+  mv "$root/$missing_name.saved" "$root/$missing_name"
+done
+cp "$root/config" "$tmp/config.valid"
+printf '{"port": 1, "port": 2}\n' >"$root/config"
+: >"$docker_log"
+if run_launcher status >"$tmp/malformed-config.out" 2>&1; then
+  echo "malformed daemon config unexpectedly reached Compose" >&2
+  exit 1
+fi
+grep -F 'duplicate "port" keys are ambiguous' "$tmp/malformed-config.out" >/dev/null
+test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
+mv "$tmp/config.valid" "$root/config"
+chmod 0600 "$root/config"
+echo "OK: missing bind-source files and malformed daemon config fail before operational Compose commands"
+
+cp "$root/config" "$tmp/config.valid"
+for json_constant in NaN Infinity -Infinity; do
+  constant_slug=$(printf '%s' "$json_constant" | sed 's/^-\(.*\)$/negative-\1/' | tr '[:upper:]' '[:lower:]')
+  printf '{"ignored":{"constant":%s}}\n' "$json_constant" >"$root/config"
+  : >"$docker_log"
+  if run_launcher status >"$tmp/non-json-$constant_slug.out" 2>&1; then
+    echo "non-JSON constant $json_constant in ignored daemon config data reached Compose" >&2
+    exit 1
+  fi
+  grep -F "non-standard numeric constant $json_constant is not valid JSON" \
+    "$tmp/non-json-$constant_slug.out" >/dev/null
+  test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
+done
+mv "$tmp/config.valid" "$root/config"
+chmod 0600 "$root/config"
+echo "OK: NaN and positive/negative infinity in ignored config fields fail before operational Compose commands"
 
 : >"$docker_log"
 printf 'credential sentinel\n' >"$root/cli-proxy-api/auth/provider.json"
@@ -624,7 +673,7 @@ printf 'credential sentinel\n' >"$root/cli-proxy-api/auth/provider.json"
 chmod 0600 "$root/cli-proxy-api/auth/provider.json"
 : >"$volume_state"
 : >"$docker_log"
-detached=$home/centurion-original
+detached=$home/.centurion-original
 cat >"$tmp/replace-root.sh" <<EOF
 #!/bin/sh
 set -eu
@@ -654,4 +703,4 @@ rm -rf "$root"
 mv "$detached" "$root"
 echo "OK: purge detects whole install-root replacement without deleting either tree"
 
-echo "All 17 installed stack launcher checks passed"
+echo "All 18 installed stack launcher checks passed"

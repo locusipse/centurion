@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "546de703f38d8b66",
+  "root": "7f544e62561545ce",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -64,10 +64,11 @@
     "docs/adr/README.md": {
       "doc_hash": "25aa07b3f1488d64",
       "sources": {
-        "docs/adr/0007-installed-bundle-and-state-layout.md": "87b065387e7bb19b"
+        "docs/adr/0007-installed-bundle-and-state-layout.md": "87b065387e7bb19b",
+        "docs/adr/0008-unified-dot-directory-installation.md": "961d6e3707a19f4a"
       },
-      "sources_hash": "56cfbedafc9d5020",
-      "entry_hash": "9136c294b6eafa83"
+      "sources_hash": "1a71a95d50415603",
+      "entry_hash": "8f6645c79c9d16a3"
     },
     "docs/data-model.md": {
       "doc_hash": "57abcc266543bcf5",

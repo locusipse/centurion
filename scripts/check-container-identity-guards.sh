@@ -9,11 +9,17 @@ uid_collision_config_volume=$prefix-uid-collision-config
 uid_collision_db_volume=$prefix-uid-collision-db
 gid_collision_config_volume=$prefix-gid-collision-config
 gid_collision_db_volume=$prefix-gid-collision-db
+installed_state_volume=$prefix-installed-state
+installed_db_volume=$prefix-installed-db
+fake_marker_volume=$prefix-fake-marker
+unsafe_directory_volume=$prefix-unsafe-directory
 tmp=$(mktemp -d)
 cleanup() {
   docker volume rm -f "$config_volume" "$db_volume" \
     "$uid_collision_config_volume" "$uid_collision_db_volume" \
-    "$gid_collision_config_volume" "$gid_collision_db_volume" >/dev/null 2>&1 || true
+    "$gid_collision_config_volume" "$gid_collision_db_volume" \
+    "$installed_state_volume" "$installed_db_volume" \
+    "$fake_marker_volume" "$unsafe_directory_volume" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT HUP INT TERM
@@ -23,6 +29,10 @@ docker volume create "$uid_collision_config_volume" >/dev/null
 docker volume create "$uid_collision_db_volume" >/dev/null
 docker volume create "$gid_collision_config_volume" >/dev/null
 docker volume create "$gid_collision_db_volume" >/dev/null
+docker volume create "$installed_state_volume" >/dev/null
+docker volume create "$installed_db_volume" >/dev/null
+docker volume create "$fake_marker_volume" >/dev/null
+docker volume create "$unsafe_directory_volume" >/dev/null
 
 run_daemon() {
   docker run --rm \
@@ -84,6 +94,139 @@ docker run --rm --entrypoint /bin/sh -v "$gid_collision_db_volume:/data" "$image
 echo "OK: packaged gid collision fails before daemon or migration execution"
 
 token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+
+# ADR-0008's installed layout mounts only config and token. Volume subpath
+# mounts exercise that real mount topology without depending on Docker
+# Desktop's host-bind ownership translation.
+docker run --rm --entrypoint /bin/sh -v "$installed_state_volume:/state" "$image" -c \
+  'printf "%s\n" "{}" >/state/config; printf %s "$1" >/state/token; chmod 0644 /state/config; chmod 0600 /state/token; chown 1234:5678 /state/config /state/token' sh "$token"
+installed_before=$(docker run --rm --entrypoint /bin/sh -v "$installed_state_volume:/state" "$image" -c \
+  'sha256sum /state/config /state/token; stat -c "%n %u:%g %a %h" /state/config /state/token')
+docker run --rm \
+  -e CENTURION_HOST_PLATFORM=linux \
+  -e CENTURION_HOST_UID=1234 \
+  -e CENTURION_HOST_GID=5678 \
+  -e CENTURION_CONFIG_BIND_MODE=files \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/config,volume-subpath=config,readonly" \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/token,volume-subpath=token" \
+  -v "$installed_db_volume:/var/lib/centuriond" \
+  "$image" --database /var/lib/centuriond/centurion.db \
+    --migrations /usr/share/centuriond/migrations --migrate-only >/dev/null
+installed_after=$(docker run --rm --entrypoint /bin/sh -v "$installed_state_volume:/state" "$image" -c \
+  'sha256sum /state/config /state/token; stat -c "%n %u:%g %a %h" /state/config /state/token')
+[ "$installed_after" = "$installed_before" ] || {
+  echo "MISMATCH: installed file-bind preflight altered config or token" >&2
+  exit 1
+}
+echo "OK: installed file-bind mode starts under mapped Linux uid without altering mounted config or token"
+
+docker run --rm --entrypoint chmod -v "$installed_state_volume:/state" "$image" 0664 /state/config
+unsafe_config_before=$(docker run --rm --entrypoint /bin/sh -v "$installed_state_volume:/state" "$image" -c \
+  'sha256sum /state/config /state/token; stat -c "%n %u:%g %a %h" /state/config /state/token')
+if docker run --rm \
+  -e CENTURION_HOST_PLATFORM=linux \
+  -e CENTURION_HOST_UID=1234 \
+  -e CENTURION_HOST_GID=5678 \
+  -e CENTURION_CONFIG_BIND_MODE=files \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/config,volume-subpath=config,readonly" \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/token,volume-subpath=token" \
+  -v "$installed_db_volume:/var/lib/centuriond" \
+  "$image" --migrate-only >"$tmp/unsafe-config-mode.out" 2>&1; then
+  echo "MISMATCH: group-writable installed config unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'config must not be group- or world-writable in files mode, found mode 664' \
+  "$tmp/unsafe-config-mode.out"
+unsafe_config_after=$(docker run --rm --entrypoint /bin/sh -v "$installed_state_volume:/state" "$image" -c \
+  'sha256sum /state/config /state/token; stat -c "%n %u:%g %a %h" /state/config /state/token')
+[ "$unsafe_config_after" = "$unsafe_config_before" ] || {
+  echo "MISMATCH: rejected group-writable config or token was altered" >&2
+  exit 1
+}
+docker run --rm --entrypoint chmod -v "$installed_state_volume:/state" "$image" 0644 /state/config
+echo "OK: installed file-bind mode rejects group-writable config without altering either mounted file"
+
+# A mounted file can counterfeit the marker's owner, mode, link count, and
+# contents. Prove the entrypoint rejects the mount boundary itself before
+# trusting any of those attributes, and that rejection does not mutate it or
+# the installed config/token sources.
+docker run --rm --entrypoint /bin/sh -v "$fake_marker_volume:/fixture" "$image" -c \
+  'printf "%s\n" centurion-installed-file-bind-root-v1 >/fixture/marker; chown 0:0 /fixture/marker; chmod 0444 /fixture/marker; test "$(stat -c %h /fixture/marker)" = 1'
+fake_marker_before=$(docker run --rm --entrypoint /bin/sh -v "$fake_marker_volume:/fixture" "$image" -c \
+  'sha256sum /fixture/marker; stat -c "%u:%g %a %h" /fixture/marker')
+if docker run --rm \
+  -e CENTURION_HOST_PLATFORM=linux \
+  -e CENTURION_HOST_UID=1234 \
+  -e CENTURION_HOST_GID=5678 \
+  -e CENTURION_CONFIG_BIND_MODE=files \
+  --mount "type=volume,src=$fake_marker_volume,dst=/home/centurion/.centurion/.centurion-image-config-root-v1,volume-subpath=marker,readonly" \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/config,volume-subpath=config,readonly" \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/token,volume-subpath=token" \
+  -v "$installed_db_volume:/var/lib/centuriond" \
+  "$image" --migrate-only >"$tmp/mounted-marker.out" 2>&1; then
+  echo "MISMATCH: individually mounted counterfeit image marker unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'configuration-root marker must come from the image, not a mount point' "$tmp/mounted-marker.out"
+fake_marker_after=$(docker run --rm --entrypoint /bin/sh -v "$fake_marker_volume:/fixture" "$image" -c \
+  'sha256sum /fixture/marker; stat -c "%u:%g %a %h" /fixture/marker')
+installed_after_rejection=$(docker run --rm --entrypoint /bin/sh -v "$installed_state_volume:/state" "$image" -c \
+  'sha256sum /state/config /state/token; stat -c "%n %u:%g %a %h" /state/config /state/token')
+[ "$fake_marker_after" = "$fake_marker_before" ] || {
+  echo "MISMATCH: rejected counterfeit marker was altered" >&2
+  exit 1
+}
+[ "$installed_after_rejection" = "$installed_before" ] || {
+  echo "MISMATCH: mounted-marker rejection altered config or token" >&2
+  exit 1
+}
+echo "OK: files mode rejects an individually mounted counterfeit marker without mutating any mounted file"
+
+if docker run --rm \
+  -e CENTURION_HOST_PLATFORM=linux \
+  -e CENTURION_HOST_UID=1234 \
+  -e CENTURION_HOST_GID=5678 \
+  -e CENTURION_CONFIG_BIND_MODE=files \
+  --mount "type=volume,src=$installed_state_volume,dst=/home/centurion/.centurion/config,volume-subpath=config,readonly" \
+  -v "$installed_db_volume:/var/lib/centuriond" \
+  "$image" --migrate-only >"$tmp/missing-file-mount.out" 2>&1; then
+  echo "MISMATCH: files mode without a token mount unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'files mode requires token to be an individual file mount' "$tmp/missing-file-mount.out"
+echo "OK: installed file-bind mode rejects a missing individual token mount"
+
+if docker run --rm \
+  -e CENTURION_HOST_PLATFORM=linux \
+  -e CENTURION_HOST_UID=1234 \
+  -e CENTURION_HOST_GID=5678 \
+  -e CENTURION_CONFIG_BIND_MODE=invalid \
+  -v "$config_volume:/home/centurion/.centurion" \
+  -v "$installed_db_volume:/var/lib/centuriond" \
+  "$image" --migrate-only >"$tmp/invalid-bind-mode.out" 2>&1; then
+  echo "MISMATCH: invalid configuration bind mode unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'CENTURION_CONFIG_BIND_MODE must be directory or files' "$tmp/invalid-bind-mode.out"
+echo "OK: configuration bind mode rejects unknown values"
+
+docker run --rm --entrypoint /bin/sh -v "$unsafe_directory_volume:/config" "$image" -c \
+  ': >/config/sentinel; chown 2345:6789 /config /config/sentinel; chmod 700 /config'
+if docker run --rm \
+  -e CENTURION_HOST_PLATFORM=linux \
+  -e CENTURION_HOST_UID=1234 \
+  -e CENTURION_HOST_GID=5678 \
+  -v "$unsafe_directory_volume:/home/centurion/.centurion" \
+  -v "$installed_db_volume:/var/lib/centuriond" \
+  "$image" --migrate-only >"$tmp/unsafe-directory-owner.out" 2>&1; then
+  echo "MISMATCH: unsafe development directory owner unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -q 'is owned by uid 2345, expected 1234' "$tmp/unsafe-directory-owner.out"
+unsafe_owner=$(docker run --rm --entrypoint stat -v "$unsafe_directory_volume:/config" "$image" -c %u /config)
+[ "$unsafe_owner" = 2345 ] || { echo "MISMATCH: unsafe directory was re-owned to $unsafe_owner" >&2; exit 1; }
+echo "OK: development directory-bind mode still refuses unsafe ownership without repair"
+
 docker run --rm --entrypoint /bin/sh \
   -v "$config_volume:/config" "$image" -c \
   'chown 1234:5678 /config; chmod 700 /config; printf %s "$1" >/config/token; chmod 600 /config/token; chown 0:0 /config/token' sh "$token"

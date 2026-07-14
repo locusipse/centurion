@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Install a host-specific, checkout-independent Centurion release as specified
-# by ADR-0007. Persistent operator state is deliberately outside the immutable
+# by ADR-0008. Persistent operator state is deliberately outside the immutable
 # release transaction and is never replaced during an upgrade.
 set -eu
 
@@ -20,7 +20,6 @@ repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 need git
 need docker
 need python3
-docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
 
 case $(uname -s) in
   Linux) host_platform=linux ;;
@@ -39,8 +38,8 @@ case ${HOME:-} in
   /*) user_home=$HOME ;;
   *) fail "HOME must be an absolute path" ;;
 esac
-case ${CENTURION_INSTALL_ROOT:-$user_home/centurion} in
-  /*) install_root=${CENTURION_INSTALL_ROOT:-$user_home/centurion} ;;
+case ${CENTURION_INSTALL_ROOT:-$user_home/.centurion} in
+  /*) install_root=${CENTURION_INSTALL_ROOT:-$user_home/.centurion} ;;
   *) fail "CENTURION_INSTALL_ROOT must be an absolute path" ;;
 esac
 
@@ -62,22 +61,41 @@ daemon_tag=centuriond:local-$revision
 cli_tag=centurion-cli-artifact:local-$revision
 stage=$install_root/.staging-$revision-$$
 current_tmp=$install_root/.current-$$
+bin_tmp=$install_root/.bin-$$
 temporary_daemon_tag=centuriond:install-$revision-$$
 install_lock=$install_root/.install.lock
 claimed_daemon_tag=0
+temporary_daemon_tag_owned=0
 release_published=0
+stage_owned=0
+current_tmp_owned=0
+bin_tmp_owned=0
 daemon_id=
 
 cleanup() {
-  rm -rf -- "$stage" 2>/dev/null || :
-  rm -f -- "$current_tmp" 2>/dev/null || :
+  if [ "$stage_owned" = 1 ]; then
+    rm -rf -- "$stage" 2>/dev/null || :
+    stage_owned=0
+  fi
+  if [ "$current_tmp_owned" = 1 ]; then
+    rm -f -- "$current_tmp" 2>/dev/null || :
+    current_tmp_owned=0
+  fi
+  if [ "$bin_tmp_owned" = 1 ]; then
+    rm -f -- "$bin_tmp" 2>/dev/null || :
+    bin_tmp_owned=0
+  fi
   if [ "$claimed_daemon_tag" = 1 ] && [ "$release_published" = 0 ] && [ -n "$daemon_id" ]; then
     cleanup_tag_id=$(docker image inspect --format '{{.Id}}' "$daemon_tag" 2>/dev/null || :)
     if [ "$cleanup_tag_id" = "$daemon_id" ]; then
       docker image rm "$daemon_tag" >/dev/null 2>&1 || :
     fi
+    claimed_daemon_tag=0
   fi
-  docker image rm "$temporary_daemon_tag" >/dev/null 2>&1 || :
+  if [ "$temporary_daemon_tag_owned" = 1 ]; then
+    docker image rm "$temporary_daemon_tag" >/dev/null 2>&1 || :
+    temporary_daemon_tag_owned=0
+  fi
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -201,6 +219,15 @@ else:
         fail(f"{current} must point to a real release directory")
     if selected_info.st_uid != uid or stat.S_IMODE(selected_info.st_mode) != 0o700:
         fail(f"{current} must point to an owner-only release directory")
+
+stable_bin = root / "bin"
+try:
+    info = os.stat("bin", dir_fd=root_descriptor, follow_symlinks=False)
+except FileNotFoundError:
+    pass
+else:
+    if not stat.S_ISLNK(info.st_mode) or os.readlink("bin", dir_fd=root_descriptor) != "current/bin":
+        fail(f"{stable_bin} must be the installer-managed symlink to current/bin")
 
 config = root / "cli-proxy-api" / "config.yaml"
 try:
@@ -374,8 +401,10 @@ if validate_destination(allow_missing=True):
 flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
 if hasattr(os, "O_NOFOLLOW"):
     flags |= os.O_NOFOLLOW
+temporary_owned = False
 try:
     descriptor = os.open(temporary, flags, 0o600, dir_fd=state_descriptor)
+    temporary_owned = True
     try:
         with os.fdopen(descriptor, "wb", closefd=True) as output:
             descriptor = -1
@@ -397,14 +426,164 @@ try:
         validate_destination()
     else:
         os.unlink(temporary, dir_fd=state_descriptor)
+        temporary_owned = False
         validate_destination()
 finally:
-    try:
-        os.unlink(temporary, dir_fd=state_descriptor)
-    except FileNotFoundError:
-        pass
+    if temporary_owned:
+        try:
+            os.unlink(temporary, dir_fd=state_descriptor)
+        except FileNotFoundError:
+            pass
     os.close(state_descriptor)
 PY
+
+# The installed stack uses file-only daemon binds so CLIProxyAPI credentials in
+# the same dot-directory are never visible to centuriond. Materialize and
+# validate both bind sources atomically before any image build or release swap.
+CENTURION_DAEMON_STATE_ROOT=$install_root \
+  CENTURION_DAEMON_STATE_TEMP=.daemon-state-seed.$$ python3 - <<'PY'
+import json
+import os
+import pathlib
+import secrets
+import stat
+import sys
+
+root = pathlib.Path(os.environ["CENTURION_DAEMON_STATE_ROOT"])
+temporary_prefix = os.environ["CENTURION_DAEMON_STATE_TEMP"]
+uid = os.getuid()
+
+class JsonObject(list):
+    pass
+
+def reject_json_constant(value):
+    raise ValueError(f"non-standard numeric constant {value} is not valid JSON")
+
+def fail(message):
+    print(f"centurion installer error: {message}", file=sys.stderr)
+    raise SystemExit(64)
+
+def open_absolute_directory(path):
+    descriptor = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                            | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        info = os.fstat(descriptor)
+        if (info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700):
+            fail(f"{path} must be an owner-owned real directory with mode 0700")
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+root_fd = open_absolute_directory(root)
+
+def open_validated(name, exact_mode=None):
+    try:
+        descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0), dir_fd=root_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        fail(f"unsafe daemon state {root / name}: {error}")
+    info = os.fstat(descriptor)
+    named = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+    unsafe_mode = (stat.S_IMODE(info.st_mode) != exact_mode if exact_mode is not None
+                   else bool(info.st_mode & 0o022))
+    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(named.st_mode)
+            or info.st_uid != uid or info.st_nlink != 1 or unsafe_mode
+            or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+        os.close(descriptor)
+        fail(f"{root / name} must be a uniquely linked, owner-owned safe regular file"
+             + (f" with mode {exact_mode:04o}" if exact_mode is not None else ""))
+    return descriptor
+
+def validate_config():
+    descriptor = open_validated("config")
+    if descriptor is None:
+        return False
+    try:
+        with os.fdopen(descriptor, encoding="utf-8", closefd=False) as stream:
+            pairs = json.load(stream, object_pairs_hook=JsonObject,
+                              parse_constant=reject_json_constant)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        os.close(descriptor)
+        fail(f"failed to parse {root / 'config'}: {error}")
+    os.close(descriptor)
+    if not isinstance(pairs, JsonObject):
+        fail(f"{root / 'config'}: root must be a JSON object")
+    values = [value for key, value in pairs if key == "port"]
+    if len(values) > 1:
+        fail(f'{root / "config"}: duplicate "port" keys are ambiguous')
+    if values:
+        port = values[0]
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            fail(f'{root / "config"}: "port" must be a JSON integer from 1 through 65535')
+    return True
+
+def validate_token():
+    descriptor = open_validated("token", 0o600)
+    if descriptor is None:
+        return False
+    try:
+        raw = os.read(descriptor, 128)
+    finally:
+        os.close(descriptor)
+    try:
+        token = raw.decode("ascii")
+    except UnicodeError as error:
+        fail(f"failed to parse {root / 'token'}: {error}")
+    if token.endswith("\r\n"):
+        token = token[:-2]
+    elif token.endswith("\n") or token.endswith("\r"):
+        token = token[:-1]
+    if (len(token) != 64
+            or any(character not in "0123456789abcdef" for character in token)):
+        fail(f"{root / 'token'} must contain exactly 64 lowercase hexadecimal characters")
+    return True
+
+def publish(name, contents, validator):
+    temporary = f"{temporary_prefix}.{name}.{secrets.token_hex(8)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary, flags, 0o600, dir_fd=root_fd)
+    try:
+        with os.fdopen(descriptor, "wb", closefd=True) as output:
+            descriptor = -1
+            output.write(contents)
+            output.flush()
+            os.fsync(output.fileno())
+        try:
+            os.link(temporary, name, src_dir_fd=root_fd, dst_dir_fd=root_fd,
+                    follow_symlinks=False)
+        except FileExistsError:
+            pass
+        os.unlink(temporary, dir_fd=root_fd)
+        os.fsync(root_fd)
+        if not validator():
+            fail(f"{root / name} disappeared during publication")
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        try:
+            os.unlink(temporary, dir_fd=root_fd)
+        except FileNotFoundError:
+            pass
+
+try:
+    if not validate_config():
+        publish("config", b"{}\n", validate_config)
+    if not validate_token():
+        publish("token", (secrets.token_hex(32) + "\n").encode("ascii"), validate_token)
+finally:
+    os.close(root_fd)
+PY
+
+# Configuration, token, and managed-path validation deliberately precede the
+# first Docker invocation. A malformed local state must not touch image state.
+docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
 
 verify_release() {
   release=$1
@@ -517,12 +696,17 @@ elif [ -e "$release_dir" ]; then
 else
   [ ! -e "$stage" ] || fail "unsafe pre-existing staging path: $stage"
   mkdir "$stage"
+  stage_owned=1
   chmod 0700 "$stage"
   mkdir "$stage/bin" "$stage/lib"
   chmod 0755 "$stage/bin" "$stage/lib"
 
+  if docker image inspect "$temporary_daemon_tag" >/dev/null 2>&1; then
+    fail "refusing to replace pre-existing temporary daemon tag $temporary_daemon_tag"
+  fi
   docker build --file "$repo_root/docker/centuriond.Dockerfile" --target runtime \
     --tag "$temporary_daemon_tag" "$repo_root"
+  temporary_daemon_tag_owned=1
   daemon_id=$(docker image inspect --format '{{.Id}}' "$temporary_daemon_tag") ||
     fail "could not inspect the built daemon image"
   case $daemon_id in sha256:????????????????????????????????????????????????????????????????) ;; *)
@@ -545,7 +729,8 @@ else
     mv "$stage/centurion" "$stage/bin/centurion"
     [ -d "$stage/lib" ] && [ -n "$(find "$stage/lib" -type f -o -type l | head -n 1)" ] ||
       fail "Linux CLI export did not include its pinned runtime libraries"
-    # ADR-0007 permits only the current-selection symlink in the managed tree.
+    # ADR-0008 permits only current plus the stable bin selection symlinks in
+    # the managed tree.
     # Resolve the export image's SONAME links into ordinary installed files.
     CENTURION_LIB_DIR=$stage/lib python3 - <<'PY'
 import os
@@ -638,7 +823,9 @@ PY
   chmod 0644 "$stage/release-digests.json"
   verify_release "$stage" >/dev/null
   mv "$stage" "$release_dir"
+  stage_owned=0
   release_published=1
+  claimed_daemon_tag=0
   recorded_id=$daemon_id
 fi
 
@@ -649,13 +836,24 @@ tag_id=$(docker image inspect --format '{{.Id}}' "$daemon_tag" 2>/dev/null) ||
   fail "$daemon_tag changed before selection ($tag_id instead of $recorded_id)"
 
 ln -s "releases/$revision" "$current_tmp"
+current_tmp_owned=1
 CENTURION_CURRENT_TMP=$current_tmp CENTURION_CURRENT=$install_root/current python3 - <<'PY'
 import os
 os.replace(os.environ["CENTURION_CURRENT_TMP"], os.environ["CENTURION_CURRENT"])
 PY
+current_tmp_owned=0
+if [ ! -e "$install_root/bin" ] && [ ! -L "$install_root/bin" ]; then
+  ln -s "current/bin" "$bin_tmp"
+  bin_tmp_owned=1
+  CENTURION_BIN_TMP=$bin_tmp CENTURION_BIN=$install_root/bin python3 - <<'PY'
+import os
+os.replace(os.environ["CENTURION_BIN_TMP"], os.environ["CENTURION_BIN"])
+PY
+  bin_tmp_owned=0
+fi
 trap - EXIT HUP INT TERM
 cleanup
 
 echo "Centurion $revision installed at $release_dir"
 echo "Provider authentication persists at $state_root/auth"
-echo "Add $install_root/current/bin to PATH (shell startup files were not modified)."
+echo "Add $install_root/bin to PATH (shell startup files were not modified)."

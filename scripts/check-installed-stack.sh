@@ -4,7 +4,7 @@ set -eu
 # Run the complete installed-distribution contract as one gate. The component
 # checks use synthetic HOME/install roots and fake engine state where mutation
 # is required; the Compose check uses the real Docker Compose parser. Nothing
-# here addresses the operator's canonical ~/centurion tree or project volume.
+# here addresses the operator's canonical ~/.centurion tree or project volume.
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
 
@@ -63,7 +63,7 @@ require("--codex-login" in launcher and "--claude-login" in launcher and
         "--antigravity-login" in launcher,
         "documented provider authentication routes are incomplete")
 
-for phrase in ("~/centurion/current/bin", "centurion-stack auth codex",
+for phrase in ("~/.centurion/bin", "centurion-stack auth codex",
                "centurion-stack purge-state", "scripts/install.sh",
                "clean committed revision", "source checkout"):
     require(phrase in readme, f"README installed workflow is missing {phrase!r}")

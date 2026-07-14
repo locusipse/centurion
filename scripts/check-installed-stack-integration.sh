@@ -11,7 +11,7 @@ tmp=$(CDPATH= cd -- "$tmp_unresolved" && pwd -P)
 trap 'chmod -R u+rwX "$tmp" 2>/dev/null || :; rm -rf "$tmp"' EXIT HUP INT TERM
 
 home=$tmp/home
-install_root=$home/centurion
+install_root=$home/.centurion
 fixture=$tmp/source-checkout
 fake_bin=$tmp/fake-bin
 engine_state=$tmp/engine.json
@@ -207,10 +207,11 @@ prepare_fixture() {
 install_revision() {
   revision=$1 image=$2
   prepare_fixture
-  HOME=$home CENTURION_INSTALL_ROOT=$install_root PATH="$fake_bin:$PATH" \
+  HOME=$home PATH="$fake_bin:$PATH" \
     TEST_REVISION=$revision TEST_BUILD_IMAGE_ID=$image \
     TEST_ENGINE_STATE=$engine_state TEST_ENGINE_LOG=$engine_log \
-    TEST_INSTALL_ROOT=$install_root "$fixture/scripts/install.sh"
+    TEST_INSTALL_ROOT=$install_root env -u CENTURION_INSTALL_ROOT \
+    "$fixture/scripts/install.sh"
 }
 
 run_installed() {
@@ -218,10 +219,17 @@ run_installed() {
   run_install_root=${TEST_RUN_INSTALL_ROOT:-$install_root}
   run_engine_state=${TEST_RUN_ENGINE_STATE:-$engine_state}
   run_engine_log=${TEST_RUN_ENGINE_LOG:-$engine_log}
-  HOME=$run_home CENTURION_INSTALL_ROOT=$run_install_root PATH="$fake_bin:$PATH" \
-    TEST_BUILD_IMAGE_ID=$image_two TEST_ENGINE_STATE=$run_engine_state \
-    TEST_ENGINE_LOG=$run_engine_log TEST_INSTALL_ROOT=$run_install_root \
-    "$run_install_root/current/bin/centurion-stack" "$@"
+  if [ "$run_install_root" = "$run_home/.centurion" ]; then
+    HOME=$run_home PATH="$fake_bin:$PATH" TEST_BUILD_IMAGE_ID=$image_two \
+      TEST_ENGINE_STATE=$run_engine_state TEST_ENGINE_LOG=$run_engine_log \
+      TEST_INSTALL_ROOT=$run_install_root env -u CENTURION_INSTALL_ROOT \
+      "$run_install_root/current/bin/centurion-stack" "$@"
+  else
+    HOME=$run_home CENTURION_INSTALL_ROOT=$run_install_root PATH="$fake_bin:$PATH" \
+      TEST_BUILD_IMAGE_ID=$image_two TEST_ENGINE_STATE=$run_engine_state \
+      TEST_ENGINE_LOG=$run_engine_log TEST_INSTALL_ROOT=$run_install_root \
+      "$run_install_root/current/bin/centurion-stack" "$@"
+  fi
 }
 
 assert_state() {
@@ -493,7 +501,6 @@ cmp "$tmp/pre-sensitivity-install.json" "$tmp/sensitivity-install-copy.json" >/d
   fail "mutation-probe install copy did not preserve tree content and metadata"
 mkdir -p "$sensitivity_home"
 chmod 0700 "$sensitivity_home"
-cp -Rp "$home/.centurion" "$sensitivity_home/.centurion"
 cp -p "$engine_state" "$sensitivity_engine_state"
 cp -p "$engine_log" "$sensitivity_engine_log"
 python3 - "$sensitivity_install_root" "$revision_two" <<'PY'
@@ -599,7 +606,7 @@ assert list((root / "cli-proxy-api" / "logs").iterdir()) == []
 PY
 
 test ! -e "$fixture"
-test "$install_root" != "$HOME/centurion"
-case $(cat "$engine_log") in *"$HOME/centurion"*) fail "fake engine saw the real canonical install root" ;; esac
+test "$install_root" != "$HOME/.centurion"
+case $(cat "$engine_log") in *"$HOME/.centurion"*) fail "fake engine saw the real canonical install root" ;; esac
 echo "OK: wrong confirmation changes nothing; exact purge leaves empty protected state roots, config, both releases, and the launcher usable"
 echo "All installed stack integration checks passed"

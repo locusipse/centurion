@@ -44,6 +44,7 @@ services:
       CENTURION_HOST_PLATFORM: ${CENTURION_HOST_PLATFORM:?launcher must supply linux or darwin}
       CENTURION_HOST_UID: ${CENTURION_HOST_UID:?launcher must supply the daemon uid}
       CENTURION_HOST_GID: ${CENTURION_HOST_GID:?launcher must supply the daemon gid}
+      CENTURION_CONFIG_BIND_MODE: files
       CENTURION_CONTAINER_BIND: "1"
       CENTURION_CLIPROXYAPI_URL: http://centurion-cli-proxy-api:8317/v1
       CENTURION_TRUSTED_HTTP_HOSTNAMES: centurion-cli-proxy-api
@@ -59,8 +60,12 @@ services:
         source: centuriond-db
         target: /var/lib/centuriond
       - type: bind
-        source: ${CENTURION_USER_HOME:?launcher must supply the invoking user's absolute home}/.centurion
-        target: /home/centurion/.centurion
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/config
+        target: /home/centurion/.centurion/config
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/token
+        target: /home/centurion/.centurion/token
 
 volumes:
   centuriond-db:

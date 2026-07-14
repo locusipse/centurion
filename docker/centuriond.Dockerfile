@@ -224,6 +224,9 @@ COPY docker/centuriond-entrypoint.sh /usr/local/bin/centuriond-entrypoint
 # stage only ensures the mount point exists so a fresh named volume attaches
 # cleanly.
 RUN mkdir -p /home/centurion/.centurion /var/lib/centuriond \
+    && printf '%s\n' centurion-installed-file-bind-root-v1 \
+       >/home/centurion/.centurion/.centurion-image-config-root-v1 \
+    && chmod 0444 /home/centurion/.centurion/.centurion-image-config-root-v1 \
     && chmod 0700 /home/centurion/.centurion /var/lib/centuriond \
     && chmod 0755 /usr/local/bin/centuriond-entrypoint
 

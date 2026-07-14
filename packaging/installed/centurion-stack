@@ -22,7 +22,7 @@ invoked_releases=$(dirname -- "$invoked_release")
 if [ "$(basename -- "$invoked_releases")" = releases ]; then
   derived_root=$(dirname -- "$invoked_releases")
 else
-  derived_root=$user_home/centurion
+  derived_root=$user_home/.centurion
 fi
 case ${CENTURION_INSTALL_ROOT:-$derived_root} in
   /*) install_root=${CENTURION_INSTALL_ROOT:-$derived_root} ;;
@@ -276,19 +276,38 @@ for descriptor, path in ((auth_fd, root / "cli-proxy-api/auth"),
         os.unlink(probe, dir_fd=descriptor)
     except OSError as error:
         fail(f"{path} is not writable by the invoking user: {error}")
-home_fd = open_absolute_directory(home)
-config_root_fd = protected_child(home_fd, ".centurion", home / ".centurion", create=True)
-for name, exact_mode in (("config", None), ("token", 0o600)):
+for name in ("config", "token"):
     try:
-        info = os.stat(name, dir_fd=config_root_fd, follow_symlinks=False)
+        descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                             dir_fd=root_fd)
     except FileNotFoundError:
-        continue
-    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
-            or info.st_uid != uid or info.st_nlink != 1 or info.st_mode & 0o022
-            or (exact_mode is not None and stat.S_IMODE(info.st_mode) != exact_mode)):
-        fail(f"{home / '.centurion' / name} must be a uniquely linked, owner-owned regular file"
-             + (f" with mode {exact_mode:04o}" if exact_mode is not None else ""))
-for descriptor in (config_root_fd, home_fd, auth_fd, logs_fd, state_fd,
+        fail(f"{root / name} is missing; rerun the installer")
+    except OSError as error:
+        fail(f"{root / name} must be an existing regular file: {error}")
+    try:
+        info = os.fstat(descriptor)
+        named = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        unsafe_mode = (stat.S_IMODE(info.st_mode) != 0o600 if name == "token"
+                       else bool(info.st_mode & 0o022))
+        if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(named.st_mode)
+                or info.st_uid != uid or info.st_nlink != 1 or unsafe_mode
+                or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+            fail(f"{root / name} must be a uniquely linked, owner-owned safe regular file"
+                 + (" with mode 0600" if name == "token" else ""))
+        if name == "token":
+            token = os.read(descriptor, 128).decode("ascii")
+            if token.endswith("\r\n"):
+                token = token[:-2]
+            elif token.endswith("\n") or token.endswith("\r"):
+                token = token[:-1]
+            if (len(token) != 64
+                    or any(character not in "0123456789abcdef" for character in token)):
+                fail(f"{root / name} must contain a 64-character lowercase hexadecimal token")
+    except (OSError, UnicodeError) as error:
+        fail(f"cannot validate {root / name}: {error}")
+    finally:
+        os.close(descriptor)
+for descriptor in (auth_fd, logs_fd, state_fd,
                    release_fd, releases_fd, root_fd):
     os.close(descriptor)
 print(release)
@@ -304,11 +323,13 @@ EOF
 [ -n "$release_dir" ] && [ -n "$revision" ] && [ -n "$daemon_image_id" ] && [ -n "$daemon_image_tag" ] ||
   fail "selected release preflight returned incomplete metadata"
 
-published_port=$(CENTURION_CONFIG_FILE=$user_home/.centurion/config python3 - <<'PY'
+published_port=$(CENTURION_CONFIG_FILE=$install_root/config python3 - <<'PY'
 import json, os, pathlib, stat, sys
 path = pathlib.Path(os.environ["CENTURION_CONFIG_FILE"])
 port = 47932
 class JsonObject(list): pass
+def reject_json_constant(value):
+    raise ValueError(f"non-standard numeric constant {value} is not valid JSON")
 def fail(message):
     print(f"centurion-stack error: {message}", file=sys.stderr); raise SystemExit(64)
 if path.exists():
@@ -323,10 +344,11 @@ if path.exists():
                     or (info.st_dev, info.st_ino) != (path_info.st_dev, path_info.st_ino)):
                 fail(f"{path} must be a uniquely linked, owner-owned regular file")
             with os.fdopen(descriptor, encoding="utf-8", closefd=False) as config_file:
-                pairs = json.load(config_file, object_pairs_hook=JsonObject)
+                pairs = json.load(config_file, object_pairs_hook=JsonObject,
+                                  parse_constant=reject_json_constant)
         finally:
             os.close(descriptor)
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
         fail(f"failed to parse {path}: {error}")
     if not isinstance(pairs, JsonObject): fail(f"{path}: root must be a JSON object")
     values = [value for key, value in pairs if key == "port"]

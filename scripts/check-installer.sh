@@ -11,6 +11,7 @@ fixture=$tmp/repo
 home=$tmp/home
 fake_bin=$tmp/bin
 docker_state=$tmp/docker-state
+docker_log=$tmp/docker-invocations
 revision=0123456789abcdef0123456789abcdef01234567
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 cli_invoked=$tmp/cli-invoked
@@ -41,6 +42,13 @@ if prehelper_kind and prehelper_destination:
     if prehelper_kind != "symlink":
         raise RuntimeError(f"unknown pre-helper config kind {prehelper_kind}")
     os.symlink(os.environ["TEST_CONFIG_RACE_TARGET"], prehelper_destination)
+
+config_temp_sentinel = os.environ.get("TEST_CONFIG_TEMP_SENTINEL", "")
+config_temp_name = os.environ.get("CENTURION_CONFIG_TEMP", "")
+config_directory = os.environ.get("CENTURION_CONFIG_DIR", "")
+if config_temp_sentinel and config_temp_name and config_directory:
+    pathlib.Path(config_directory, config_temp_name).write_text(
+        config_temp_sentinel, encoding="utf-8")
 
 def link(source, destination, *args, **kwargs):
     kind = os.environ.get("TEST_CONFIG_RACE_KIND", "")
@@ -108,6 +116,11 @@ EOF
 cat >"$fake_bin/cmake" <<'EOF'
 #!/bin/sh
 [ "${TEST_CMAKE_FAIL:-0}" = 0 ] || exit 42
+if [ -n "${TEST_CMAKE_BLOCK_DIR:-}" ]; then
+  mkdir -p "$TEST_CMAKE_BLOCK_DIR"
+  : >"$TEST_CMAKE_BLOCK_DIR/ready"
+  while [ ! -e "$TEST_CMAKE_BLOCK_DIR/continue" ]; do sleep 0.05; done
+fi
 case "$*" in
   *--build*) mkdir -p build/release/bin; printf '#!/bin/sh\n' >build/release/bin/centurion; chmod 0755 build/release/bin/centurion ;;
   *) : ;;
@@ -118,7 +131,15 @@ cat >"$fake_bin/docker" <<'EOF'
 #!/bin/sh
 set -eu
 state=${TEST_DOCKER_STATE:?}
+log=${TEST_DOCKER_LOG:?}
 image_id=${TEST_IMAGE_ID:?}
+printf '%s\n' "$*" >>"$log"
+if [ "${1:-} ${2:-}" = "compose version" ] \
+    && [ -n "${TEST_DOCKER_CREATE_STAGE_SENTINEL:-}" ]; then
+  stage=${CENTURION_INSTALL_ROOT:?}/.staging-${TEST_REVISION:?}-$PPID
+  mkdir "$stage"
+  printf '%s\n' "$TEST_DOCKER_CREATE_STAGE_SENTINEL" >"$stage/sentinel"
+fi
 case "${1:-} ${2:-}" in
   "compose version") exit 0 ;;
   "build --file")
@@ -146,6 +167,14 @@ case "${1:-} ${2:-}" in
   "image inspect")
     last=
     for argument in "$@"; do last=$argument; done
+    case $last in
+      centuriond:install-*)
+        if [ -n "${TEST_PREEXIST_TEMP_ID:-}" ]; then
+          echo "$TEST_PREEXIST_TEMP_ID"
+          exit 0
+        fi
+        ;;
+    esac
     value=$(awk -F= -v tag="$last" '$1 == tag { value=$2 } END { if (value != "") print value }' "$state" 2>/dev/null || :)
     [ -n "$value" ] || exit 1
     echo "$value"
@@ -178,13 +207,18 @@ esac
 EOF
 chmod 0755 "$fake_bin/git" "$fake_bin/uname" "$fake_bin/cmake" "$fake_bin/docker"
 : >"$docker_state"
+: >"$docker_log"
 
 run_installer() {
-  HOME=${TEST_HOME:-$home} CENTURION_INSTALL_ROOT=${TEST_INSTALL_ROOT:-$home/centurion} \
+  HOME=${TEST_HOME:-$home} CENTURION_INSTALL_ROOT=${TEST_INSTALL_ROOT:-$home/.centurion} \
     PATH="$fake_bin:$PATH" TEST_DOCKER_STATE=$docker_state TEST_IMAGE_ID=$image_id \
+    TEST_DOCKER_LOG=$docker_log TEST_PREEXIST_TEMP_ID=${TEST_PREEXIST_TEMP_ID:-} \
+    TEST_DOCKER_CREATE_STAGE_SENTINEL=${TEST_DOCKER_CREATE_STAGE_SENTINEL:-} \
     TEST_REVISION=${TEST_REVISION:-$revision} TEST_CMAKE_FAIL=${TEST_CMAKE_FAIL:-0} \
+    TEST_CMAKE_BLOCK_DIR=${TEST_CMAKE_BLOCK_DIR:-} \
     TEST_DOCKER_BLOCK_DIR=${TEST_DOCKER_BLOCK_DIR:-} \
     PYTHONPATH=${TEST_PYTHONPATH:-} TEST_CONFIG_RACE_KIND=${TEST_CONFIG_RACE_KIND:-} \
+    TEST_CONFIG_TEMP_SENTINEL=${TEST_CONFIG_TEMP_SENTINEL:-} \
     TEST_CONFIG_PREHELPER_KIND=${TEST_CONFIG_PREHELPER_KIND:-} \
     TEST_CONFIG_RACE_TARGET=${TEST_CONFIG_RACE_TARGET:-$tmp/config-race-target} \
     TEST_STALE_RACE_DIR=${TEST_STALE_RACE_DIR:-} \
@@ -203,8 +237,8 @@ if run_installer >"$tmp/config-seed-failure.out" 2>&1; then
   echo "expected an unreadable config seed to fail before publication" >&2
   exit 1
 fi
-test ! -e "$home/centurion/cli-proxy-api/config.yaml"
-if find "$home/centurion/cli-proxy-api" -name '.config.yaml.seed.*' -print | grep . >/dev/null; then
+test ! -e "$home/.centurion/cli-proxy-api/config.yaml"
+if find "$home/.centurion/cli-proxy-api" -name '.config.yaml.seed.*' -print | grep . >/dev/null; then
   echo "failed config seed left a partial installer temp file" >&2
   exit 1
 fi
@@ -212,7 +246,7 @@ rmdir "$config_seed"
 cp "$tmp/config-seed.yaml" "$config_seed"
 
 for config_race_kind in symlink fifo hardlink mode; do
-  rm -rf "$home/centurion"
+  rm -rf "$home/.centurion"
   : >"$docker_state"
   : >"$tmp/config-race-target"
   if TEST_PYTHONPATH=$test_python TEST_CONFIG_RACE_KIND=$config_race_kind \
@@ -224,7 +258,7 @@ for config_race_kind in symlink fifo hardlink mode; do
     "$tmp/config-race-$config_race_kind.out" >/dev/null
 done
 unset TEST_PYTHONPATH TEST_CONFIG_RACE_KIND
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
 echo "OK: config no-clobber publication rejects raced symlink, FIFO, hardlink, and unsafe-mode winners"
 
@@ -237,20 +271,53 @@ fi
 grep -E "unsafe CLIProxyAPI configuration|must be a uniquely linked, owner-owned regular file with mode 0600" \
   "$tmp/config-prehelper-symlink.out" >/dev/null
 unset TEST_PYTHONPATH TEST_CONFIG_PREHELPER_KIND
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
 echo "OK: unconditional config helper rejects an unsafe object injected before its former shell existence decision"
 
+docker_lines_before=$(wc -l <"$docker_log" | tr -d ' ')
+if TEST_PYTHONPATH=$test_python TEST_CONFIG_TEMP_SENTINEL=operator-owned \
+    run_installer >"$tmp/config-temp-collision.out" 2>&1; then
+  echo "expected a pre-existing config publication temp to fail" >&2
+  exit 1
+fi
+unset TEST_PYTHONPATH TEST_CONFIG_TEMP_SENTINEL
+config_temp_collision=$(find "$home/.centurion/cli-proxy-api" \
+  -name '.config.yaml.seed.*' -type f -print)
+test -n "$config_temp_collision"
+test "$(cat "$config_temp_collision")" = operator-owned
+test "$(wc -l <"$docker_log" | tr -d ' ')" = "$docker_lines_before"
+rm -rf "$home/.centurion"
+: >"$docker_state"
+
+stage_collision_home=$tmp/stage-collision-home
+mkdir "$stage_collision_home"
+chmod 0700 "$stage_collision_home"
+if TEST_HOME=$stage_collision_home \
+    TEST_INSTALL_ROOT=$stage_collision_home/.centurion \
+    TEST_DOCKER_CREATE_STAGE_SENTINEL=operator-owned \
+    run_installer >"$tmp/stage-collision.out" 2>&1; then
+  echo "expected a pre-existing staging directory to fail" >&2
+  exit 1
+fi
+unset TEST_HOME TEST_INSTALL_ROOT TEST_DOCKER_CREATE_STAGE_SENTINEL
+stage_collision=$(find "$stage_collision_home/.centurion" \
+  -name ".staging-$revision-*" -type d -print)
+test -n "$stage_collision"
+test "$(cat "$stage_collision/sentinel")" = operator-owned
+
 output=$(run_installer)
-release=$home/centurion/releases/$revision
+release=$home/.centurion/releases/$revision
 test -x "$release/bin/centurion"
 test -x "$release/bin/centurion-stack"
 test -f "$release/compose.yaml"
 test -f "$release/release.env"
-test "$(readlink "$home/centurion/current")" = "releases/$revision"
-python3 - "$home/centurion" "$release" <<'PY'
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
+test "$(readlink "$home/.centurion/bin")" = "current/bin"
+python3 - "$home/.centurion" "$release" <<'PY'
 import json
 import pathlib
+import re
 import stat
 import sys
 
@@ -260,6 +327,11 @@ for path in (root, root / "releases", release, root / "cli-proxy-api",
              root / "cli-proxy-api/auth", root / "cli-proxy-api/logs"):
     assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
 assert stat.S_IMODE((root / "cli-proxy-api/config.yaml").stat().st_mode) == 0o600
+assert json.loads((root / "config").read_text()) == {}
+assert stat.S_IMODE((root / "config").stat().st_mode) == 0o600
+token = (root / "token").read_text().rstrip("\r\n")
+assert re.fullmatch(r"[0-9a-f]{64}", token)
+assert stat.S_IMODE((root / "token").stat().st_mode) == 0o600
 digest_document = json.loads((release / "release-digests.json").read_text())
 assert digest_document["directories"] == ["bin", "lib"]
 assert set(digest_document["assets"]) == {
@@ -269,16 +341,91 @@ assert (release / "lib").is_dir()
 PY
 printf '%s\n' "$output" | grep -F "shell startup files were not modified" >/dev/null
 echo "OK: failed config seeding leaves no partial config and retry publishes the complete seed"
+echo "OK: missing daemon config/token are securely seeded and the stable bin/current release layout is selected"
 echo "OK: macOS install creates and atomically selects the expected release layout, including empty lib"
 
-printf 'operator config\n' >"$home/centurion/cli-proxy-api/config.yaml"
-printf 'credential sentinel\n' >"$home/centurion/cli-proxy-api/auth/provider.json"
-chmod 0600 "$home/centurion/cli-proxy-api/config.yaml" "$home/centurion/cli-proxy-api/auth/provider.json"
-before=$(shasum -a 256 "$home/centurion/cli-proxy-api/auth/provider.json")
+existing_home=$tmp/existing-home
+mkdir "$existing_home"
+chmod 0700 "$existing_home"
+mkdir "$existing_home/.centurion"
+chmod 0700 "$existing_home/.centurion"
+printf '{"port": 49123}\n' >"$existing_home/.centurion/config"
+printf '%064d\n' 7 >"$existing_home/.centurion/token"
+chmod 0644 "$existing_home/.centurion/config"
+chmod 0600 "$existing_home/.centurion/token"
+existing_config_before=$(shasum -a 256 "$existing_home/.centurion/config")
+existing_token_before=$(shasum -a 256 "$existing_home/.centurion/token")
+TEST_HOME=$existing_home TEST_INSTALL_ROOT=$existing_home/.centurion run_installer >/dev/null
+unset TEST_HOME TEST_INSTALL_ROOT
+test "$(shasum -a 256 "$existing_home/.centurion/config")" = "$existing_config_before"
+test "$(shasum -a 256 "$existing_home/.centurion/token")" = "$existing_token_before"
+test -x "$existing_home/.centurion/current/bin/centurion"
+echo "OK: installation adds runtime children to a valid pre-existing config/token tree without rewriting either file"
+
+for malformed_kind in config token; do
+  malformed_home=$tmp/malformed-$malformed_kind-home
+  mkdir "$malformed_home"
+  chmod 0700 "$malformed_home"
+  mkdir "$malformed_home/.centurion"
+  chmod 0700 "$malformed_home/.centurion"
+  printf '{}\n' >"$malformed_home/.centurion/config"
+  printf '%064d\n' 8 >"$malformed_home/.centurion/token"
+  chmod 0600 "$malformed_home/.centurion/config" "$malformed_home/.centurion/token"
+  if [ "$malformed_kind" = config ]; then
+    printf '{"port": 49123, "port": 49124}\n' >"$malformed_home/.centurion/config"
+  else
+    printf 'not-a-token\n' >"$malformed_home/.centurion/token"
+  fi
+  docker_lines_before=$(wc -l <"$docker_log" | tr -d ' ')
+  if TEST_HOME=$malformed_home TEST_INSTALL_ROOT=$malformed_home/.centurion \
+      run_installer >"$tmp/malformed-$malformed_kind.out" 2>&1; then
+    echo "expected malformed existing $malformed_kind to fail" >&2
+    exit 1
+  fi
+  unset TEST_HOME TEST_INSTALL_ROOT
+  test ! -e "$malformed_home/.centurion/current"
+  test ! -d "$malformed_home/.centurion/releases/$revision"
+  test "$(wc -l <"$docker_log" | tr -d ' ')" = "$docker_lines_before"
+done
+grep -F 'duplicate "port" keys are ambiguous' "$tmp/malformed-config.out" >/dev/null
+grep -F 'must contain exactly 64 lowercase hexadecimal characters' \
+  "$tmp/malformed-token.out" >/dev/null
+echo "OK: malformed existing daemon config/token fail before image build or release selection"
+
+for json_constant in NaN Infinity -Infinity; do
+  constant_slug=$(printf '%s' "$json_constant" | sed 's/^-\(.*\)$/negative-\1/' | tr '[:upper:]' '[:lower:]')
+  malformed_home=$tmp/non-json-$constant_slug-home
+  mkdir "$malformed_home"
+  chmod 0700 "$malformed_home"
+  mkdir "$malformed_home/.centurion"
+  chmod 0700 "$malformed_home/.centurion"
+  printf '{"ignored":{"constant":%s}}\n' "$json_constant" \
+    >"$malformed_home/.centurion/config"
+  printf '%064d\n' 9 >"$malformed_home/.centurion/token"
+  chmod 0600 "$malformed_home/.centurion/config" "$malformed_home/.centurion/token"
+  docker_lines_before=$(wc -l <"$docker_log" | tr -d ' ')
+  if TEST_HOME=$malformed_home TEST_INSTALL_ROOT=$malformed_home/.centurion \
+      run_installer >"$tmp/non-json-$constant_slug.out" 2>&1; then
+    echo "expected non-JSON constant $json_constant in ignored config data to fail" >&2
+    exit 1
+  fi
+  unset TEST_HOME TEST_INSTALL_ROOT
+  grep -F "non-standard numeric constant $json_constant is not valid JSON" \
+    "$tmp/non-json-$constant_slug.out" >/dev/null
+  test "$(wc -l <"$docker_log" | tr -d ' ')" = "$docker_lines_before"
+  test ! -e "$malformed_home/.centurion/current"
+  test ! -d "$malformed_home/.centurion/releases/$revision"
+done
+echo "OK: NaN and positive/negative infinity in ignored config fields fail before image build or release selection"
+
+printf 'operator config\n' >"$home/.centurion/cli-proxy-api/config.yaml"
+printf 'credential sentinel\n' >"$home/.centurion/cli-proxy-api/auth/provider.json"
+chmod 0600 "$home/.centurion/cli-proxy-api/config.yaml" "$home/.centurion/cli-proxy-api/auth/provider.json"
+before=$(shasum -a 256 "$home/.centurion/cli-proxy-api/auth/provider.json")
 run_installer >/dev/null
-after=$(shasum -a 256 "$home/centurion/cli-proxy-api/auth/provider.json")
+after=$(shasum -a 256 "$home/.centurion/cli-proxy-api/auth/provider.json")
 test "$before" = "$after"
-test "$(cat "$home/centurion/cli-proxy-api/config.yaml")" = "operator config"
+test "$(cat "$home/.centurion/cli-proxy-api/config.yaml")" = "operator config"
 echo "OK: same-revision reinstall reuses the release and preserves config and authentication"
 
 printf '\n# tampered\n' >>"$release/compose.yaml"
@@ -319,25 +466,89 @@ run_installer >/dev/null
 echo "OK: reuse rejects extra directories and a missing required empty lib directory"
 
 next_revision=123456789abcdef0123456789abcdef012345678
+: >"$docker_log"
 if TEST_REVISION=$next_revision TEST_CMAKE_FAIL=1 run_installer >"$tmp/interrupted.out" 2>&1; then
   echo "expected a failed upgrade build to fail" >&2
   exit 1
 fi
-test "$(readlink "$home/centurion/current")" = "releases/$revision"
-test ! -e "$home/centurion/releases/$next_revision"
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
+test ! -e "$home/.centurion/releases/$next_revision"
 if grep -q "^centuriond:local-$next_revision=" "$docker_state"; then
   echo "failed upgrade stranded its newly claimed immutable tag" >&2
   exit 1
 fi
+grep -F "image rm centuriond:local-$next_revision" "$docker_log" >/dev/null
+grep -F "image rm centuriond:install-$next_revision-" "$docker_log" >/dev/null
 TEST_REVISION=$next_revision TEST_CMAKE_FAIL=0 run_installer >/dev/null
-test "$(readlink "$home/centurion/current")" = "releases/$next_revision"
+test "$(readlink "$home/.centurion/current")" = "releases/$next_revision"
 echo "OK: a failed pre-publication upgrade releases its tag and an immediate retry succeeds"
-rm -f "$home/centurion/current"
-ln -s "releases/$revision" "$home/centurion/current"
+rm -f "$home/.centurion/current"
+ln -s "releases/$revision" "$home/.centurion/current"
 TEST_REVISION=$revision
 TEST_CMAKE_FAIL=0
 
 bad_id=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+preexisting_revision=23456789abcdef0123456789abcdef0123456789
+preexisting_home=$tmp/preexisting-temp-home
+mkdir "$preexisting_home"
+chmod 0700 "$preexisting_home"
+: >"$docker_log"
+if TEST_HOME=$preexisting_home TEST_INSTALL_ROOT=$preexisting_home/.centurion \
+    TEST_REVISION=$preexisting_revision TEST_PREEXIST_TEMP_ID=$bad_id \
+    run_installer >"$tmp/preexisting-temp.out" 2>&1; then
+  echo "expected a pre-existing temporary daemon tag to fail closed" >&2
+  exit 1
+fi
+unset TEST_HOME TEST_INSTALL_ROOT TEST_REVISION TEST_PREEXIST_TEMP_ID
+grep -F "refusing to replace pre-existing temporary daemon tag" \
+  "$tmp/preexisting-temp.out" >/dev/null
+grep -F "image inspect centuriond:install-$preexisting_revision-" "$docker_log" >/dev/null
+if grep -E "^(build |image (tag|rm) |run )" "$docker_log" >/dev/null; then
+  echo "pre-existing temporary daemon tag was built over, tagged, run, or removed" >&2
+  exit 1
+fi
+test ! -e "$preexisting_home/.centurion/current"
+test ! -d "$preexisting_home/.centurion/releases/$preexisting_revision"
+
+interrupt_revision=3456789abcdef0123456789abcdef0123456789a
+interrupt_home=$tmp/interrupted-temp-home
+mkdir "$interrupt_home"
+chmod 0700 "$interrupt_home"
+interrupt_block=$tmp/cmake-interrupt-block
+: >"$docker_state"
+: >"$docker_log"
+TEST_HOME=$interrupt_home TEST_INSTALL_ROOT=$interrupt_home/.centurion \
+  TEST_REVISION=$interrupt_revision TEST_CMAKE_BLOCK_DIR=$interrupt_block \
+  run_installer >"$tmp/term-interrupted.out" 2>&1 &
+interrupt_pid=$!
+while [ ! -e "$interrupt_block/ready" ]; do
+  kill -0 "$interrupt_pid" 2>/dev/null || { cat "$tmp/term-interrupted.out" >&2; exit 1; }
+  sleep 0.05
+done
+interrupt_owner_pid=$(python3 - "$interrupt_home/.centurion/.install.lock" <<'PY'
+import json
+import pathlib
+import sys
+print(json.loads(pathlib.Path(sys.argv[1]).read_text())["pid"])
+PY
+)
+kill -TERM "$interrupt_owner_pid"
+: >"$interrupt_block/continue"
+set +e
+wait "$interrupt_pid"
+interrupt_status=$?
+set -e
+test "$interrupt_status" = 143
+unset TEST_HOME TEST_INSTALL_ROOT TEST_REVISION TEST_CMAKE_BLOCK_DIR
+test ! -e "$interrupt_home/.centurion/current"
+test ! -d "$interrupt_home/.centurion/releases/$interrupt_revision"
+if grep -Eq "^centuriond:(local|install)-$interrupt_revision" "$docker_state"; then
+  echo "interrupted upgrade stranded a transaction-owned daemon tag" >&2
+  exit 1
+fi
+grep -F "image rm centuriond:local-$interrupt_revision" "$docker_log" >/dev/null
+grep -F "image rm centuriond:install-$interrupt_revision-" "$docker_log" >/dev/null
+
 echo "centuriond:local-$revision=$bad_id" >>"$docker_state"
 if run_installer >"$tmp/mismatch.out" 2>&1; then
   echo "expected an immutable daemon-tag mismatch to fail" >&2
@@ -346,14 +557,14 @@ fi
 grep -F "not the installed release image" "$tmp/mismatch.out" >/dev/null
 echo "OK: reinstall fails closed when the daemon tag no longer names the recorded image"
 
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
 TEST_UNAME=Linux run_installer >/dev/null
-test -x "$home/centurion/releases/$revision/bin/centurion"
-test -f "$home/centurion/releases/$revision/lib/libc++.so.1"
-test ! -L "$home/centurion/releases/$revision/lib/libc++.so.1"
+test -x "$home/.centurion/releases/$revision/bin/centurion"
+test -f "$home/.centurion/releases/$revision/lib/libc++.so.1"
+test ! -L "$home/.centurion/releases/$revision/lib/libc++.so.1"
 test -f "$cli_invoked"
-python3 - "$home/centurion/releases/$revision/release-digests.json" <<'PY'
+python3 - "$home/.centurion/releases/$revision/release-digests.json" <<'PY'
 import json
 import pathlib
 import sys
@@ -366,35 +577,35 @@ echo "OK: Linux install exports the CLI with ordinary pinned runtime-library fil
 
 set +e
 TEST_CLI_INVOKED=$cli_invoked \
-  "$home/centurion/releases/$revision/bin/centurion" --help >/dev/null 2>&1
+  "$home/.centurion/releases/$revision/bin/centurion" --help >/dev/null 2>&1
 manual_cli_status=$?
 set -e
 test "$manual_cli_status" = 2
 echo "OK: installed Linux CLI executes from bin with its sibling release lib directory"
 
 for malformed_target in 'releases/.' 'releases/..'; do
-  rm -f "$home/centurion/current"
-  ln -s "$malformed_target" "$home/centurion/current"
+  rm -f "$home/.centurion/current"
+  ln -s "$malformed_target" "$home/.centurion/current"
   if TEST_UNAME=Linux run_installer >"$tmp/current.out" 2>&1; then
     echo "expected malformed current target $malformed_target to fail" >&2
     exit 1
   fi
   grep -F "must point directly to a revision child of releases" "$tmp/current.out" >/dev/null
 done
-rm -f "$home/centurion/current"
-ln -s "releases/$revision" "$home/centurion/current"
+rm -f "$home/.centurion/current"
+ln -s "releases/$revision" "$home/.centurion/current"
 echo "OK: installer rejects current pointers to releases/. and releases/.."
 
-chmod 0750 "$home/centurion/cli-proxy-api/logs"
+chmod 0750 "$home/.centurion/cli-proxy-api/logs"
 if TEST_UNAME=Linux run_installer >"$tmp/mode.out" 2>&1; then
   echo "expected a non-0700 protected directory to fail" >&2
   exit 1
 fi
 grep -F "must have mode 0700" "$tmp/mode.out" >/dev/null
-chmod 0700 "$home/centurion/cli-proxy-api/logs"
+chmod 0700 "$home/.centurion/cli-proxy-api/logs"
 echo "OK: installer requires exact 0700 on protected roots and state directories"
 
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
 block=$tmp/docker-block
 TEST_DOCKER_BLOCK_DIR=$block run_installer >"$tmp/first-install.out" 2>&1 &
@@ -410,19 +621,19 @@ fi
 grep -F "another Centurion installation is already in progress" "$tmp/concurrent.out" >/dev/null
 : >"$block/continue"
 wait "$first_pid"
-test "$(readlink "$home/centurion/current")" = "releases/$revision"
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: installer serializes concurrent release publication"
 
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
 reenter_result=$tmp/reenter-result
 TEST_DOCKER_REENTER_RESULT=$reenter_result run_installer >/dev/null
 test "$(cat "$reenter_result")" = 64
 grep -F "another Centurion installation is already in progress" "$reenter_result.out" >/dev/null
-test "$(readlink "$home/centurion/current")" = "releases/$revision"
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: an installer descendant cannot reuse inherited lock state to enter the transaction concurrently"
 
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
 crash_block=$tmp/docker-crash-block
 TEST_DOCKER_BLOCK_DIR=$crash_block run_installer >"$tmp/crashed-install.out" 2>&1 &
@@ -431,7 +642,7 @@ while [ ! -e "$crash_block/ready" ]; do
   kill -0 "$crashed_pid" 2>/dev/null || { cat "$tmp/crashed-install.out" >&2; exit 1; }
   sleep 0.05
 done
-owner_pid=$(python3 - "$home/centurion/.install.lock" <<'PY'
+owner_pid=$(python3 - "$home/.centurion/.install.lock" <<'PY'
 import json
 import pathlib
 import sys
@@ -441,10 +652,10 @@ PY
 kill -9 "$owner_pid"
 : >"$crash_block/continue"
 wait "$crashed_pid" 2>/dev/null || :
-test -f "$home/centurion/.install.lock"
+test -f "$home/.centurion/.install.lock"
 # The killed shell's in-flight fake Docker child inherited the lock descriptor;
 # wait for that child to observe the release signal and exit before retrying.
-python3 - "$home/centurion/.install.lock" <<'PY'
+python3 - "$home/.centurion/.install.lock" <<'PY'
 import fcntl
 import os
 import sys
@@ -461,20 +672,20 @@ else:
     raise SystemExit("crashed install descendants did not release the installation lock")
 os.close(descriptor)
 PY
-test ! -e "$home/centurion/current"
-test ! -e "$home/centurion/releases/$revision"
+test ! -e "$home/.centurion/current"
+test ! -e "$home/.centurion/releases/$revision"
 run_installer >/dev/null
-test -f "$home/centurion/.install.lock"
-test "$(readlink "$home/centurion/current")" = "releases/$revision"
+test -f "$home/.centurion/.install.lock"
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: installer recovers a SIGKILL-stale persistent lock without manual cleanup"
 
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 : >"$docker_state"
-mkdir -p "$home/centurion"
-chmod 0700 "$home/centurion"
+mkdir -p "$home/.centurion"
+chmod 0700 "$home/.centurion"
 printf '{"schema":1,"pid":999999,"identity":"stale","token":"stale"}\n' \
-  >"$home/centurion/.install.lock"
-chmod 0600 "$home/centurion/.install.lock"
+  >"$home/.centurion/.install.lock"
+chmod 0600 "$home/.centurion/.install.lock"
 stale_race=$tmp/stale-race
 stale_block=$tmp/stale-race-block
 mkdir "$stale_race"
@@ -521,14 +732,14 @@ case $stale_fast_status:$stale_slow_status in
     exit 1
     ;;
 esac
-test -f "$home/centurion/.install.lock"
-test "$(readlink "$home/centurion/current")" = "releases/$revision"
+test -f "$home/.centurion/.install.lock"
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: two contenders on a stale persistent lock serialize without deleting the live winner"
 
-rm -rf "$home/centurion"
-mkdir -p "$home/centurion/cli-proxy-api"
-chmod 0700 "$home/centurion" "$home/centurion/cli-proxy-api"
-ln -s "$tmp" "$home/centurion/cli-proxy-api/auth"
+rm -rf "$home/.centurion"
+mkdir -p "$home/.centurion/cli-proxy-api"
+chmod 0700 "$home/.centurion" "$home/.centurion/cli-proxy-api"
+ln -s "$tmp" "$home/.centurion/cli-proxy-api/auth"
 if run_installer >"$tmp/symlink.out" 2>&1; then
   echo "expected a symlinked authentication directory to fail" >&2
   exit 1
@@ -536,7 +747,7 @@ fi
 grep -F "must be a real directory" "$tmp/symlink.out" >/dev/null
 echo "OK: installer rejects a symlink at the persistent authentication boundary"
 
-rm -rf "$home/centurion"
+rm -rf "$home/.centurion"
 mkdir "$tmp/override parent"
 TEST_INSTALL_ROOT="$tmp/override parent/centurion install" run_installer >/dev/null
 test "$(readlink "$tmp/override parent/centurion install/current")" = "releases/$revision"
@@ -555,4 +766,4 @@ grep -F -- "--build-arg 'CENTURION_CLI_RPATH=\$ORIGIN/../lib'" "$repo_root/scrip
 grep -F -- 'CENTURION_CLI_RPATH:-\$ORIGIN/lib' "$repo_root/docker/centuriond.Dockerfile" >/dev/null
 echo "OK: Linux CLI build runpath matches the installed bin/../lib layout"
 
-echo "All 21 installer checks passed"
+echo "All 24 installer checks passed"

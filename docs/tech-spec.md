@@ -1126,7 +1126,11 @@ readiness endpoints remain useful even when detailed database queries are slow.
 - Remote RPC listeners default off and require authenticated TLS when enabled.
 - Redact known secrets before persisting prompts, messages, tool results, or
   logs.
-- CLIProxyAPI credentials remain in its Docker volume.
+- In the development Compose stack, CLIProxyAPI credentials remain in its
+  dedicated Docker volume. The installed stack instead persists them in the
+  protected `~/.centurion/cli-proxy-api/auth` host bind, which is mounted only
+  into CLIProxyAPI; Centurion has no credential-content authority and receives
+  only the separate `config` and `token` file binds.
 - Workflow source and loaded skill content are hashed.
 - Generated workflows cannot expand their configured capability or budget
   ceiling.
