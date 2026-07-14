@@ -205,6 +205,18 @@ macOS never consumes that Linux binary. It builds `centurion-cli` natively with
 the existing Homebrew LLVM/libc++ `debug` (or `release`) preset. The negative
 gate is asserted by `scripts/check-linux-cli-platform-gate.sh`.
 
+The installed distribution applies the same boundary automatically. On Linux,
+`scripts/install.sh` builds the `cli-artifact` target with a
+`$ORIGIN/../lib` runpath, resolves exported SONAME links into immutable regular
+files, and executes the CLI from its final `bin/` plus sibling `lib/` layout
+before publishing a release. On macOS, it builds the native release-preset CLI
+and never installs the Linux artifact. The resulting host-specific release is
+selected under `~/.centurion/current` and exposed through the stable
+`~/.centurion/bin` path; the shared installed Compose topology still runs the
+locally built daemon image by its recorded content ID. ADR-0008's unified root
+does not widen the daemon bind: only `config` and `token` enter the daemon
+container, never CLIProxyAPI provider state.
+
 ## Runtime identity boundary
 
 Accepted ADR-0006 makes `scripts/compose.sh` the supported daemon-stack
@@ -212,9 +224,13 @@ launcher. Native Linux maps the invoking non-root UID/GID so a daemon-created
 owner-only token remains readable by the host CLI. Docker Desktop for Mac uses
 the image's fixed unprivileged identity because macOS account IDs are not Linux
 VM filesystem ownership. In both cases a bounded root entrypoint initializes
-only the daemon-owned database volume (and, when safe, one legacy root-owned
-token), then irreversibly drops privileges before executing the daemon or its
-healthcheck. The configuration bind is never recursively re-owned.
+the daemon-owned database volume and, in development directory-bind mode,
+narrowly repairs one safe legacy root-owned token. Installed file-bind mode
+instead verifies the image-local configuration parent and the two individual
+mounts, changes ownership of only that parent inode, and never changes either
+mounted file. The entrypoint then irreversibly drops privileges before
+executing the daemon or its healthcheck; no configuration bind is recursively
+re-owned.
 
 The launcher also resolves the public endpoint precedence (default
 `47932` < `~/.centurion/config` < `CENTURION_PORT`) with a real JSON decoder

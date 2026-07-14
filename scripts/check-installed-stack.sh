@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+
+# Run the complete installed-distribution contract as one gate. The component
+# checks use synthetic HOME/install roots and fake engine state where mutation
+# is required; the Compose check uses the real Docker Compose parser. Nothing
+# here addresses the operator's canonical ~/.centurion tree or project volume.
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH= cd -- "$script_dir/.." && pwd)
+
+fail() {
+  echo "installed stack check error: $*" >&2
+  exit 1
+}
+
+for check in \
+  check-installed-compose-bundle.sh \
+  check-installer.sh \
+  check-installed-stack-launcher.sh \
+  check-installed-stack-integration.sh
+do
+  [ -x "$script_dir/$check" ] || fail "$script_dir/$check must be executable"
+  "$script_dir/$check"
+done
+
+# Assert seams owned by separate implementation tasks so individually valid
+# pieces cannot drift into a bundle that is not installable or operable.
+python3 - "$repo_root" <<'PY'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
+launcher = (root / "packaging/installed/centurion-stack").read_text(encoding="utf-8")
+compose = (root / "packaging/installed/compose.yaml").read_text(encoding="utf-8")
+readme = (root / "README.md").read_text(encoding="utf-8")
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        print(f"MISMATCH: {message}", file=sys.stderr)
+        raise SystemExit(1)
+
+
+for asset in ("centurion-stack", "compose.yaml", "cli-proxy-api-config.yaml"):
+    require(asset in installer, f"installer does not consume installed asset {asset}")
+
+require('daemon_tag=centuriond:local-$revision' in installer,
+        "installer no longer creates the revision diagnostic tag")
+require("daemon_image_id" in installer and "daemon_image_id" in launcher,
+        "exact daemon image identity is not carried from install to launch")
+require("CENTURIOND_IMAGE_ID" in compose and "pull_policy: never" in compose,
+        "installed Compose no longer pins local image content")
+require('--project-name "$project"' in launcher and
+        "compose_project centurion" in launcher,
+        "launcher no longer pins the stable centurion Compose project")
+require("compose down" in launcher and "compose down -v" not in launcher,
+        "ordinary down may remove persistent volumes")
+require("DELETE CENTURION AUTH LOGS AND DATABASE" in launcher,
+        "destructive purge no longer requires its exact confirmation")
+require("--codex-login" in launcher and "--claude-login" in launcher and
+        "--antigravity-login" in launcher,
+        "documented provider authentication routes are incomplete")
+
+for phrase in ("~/.centurion/bin", "centurion-stack auth codex",
+               "centurion-stack purge-state", "scripts/install.sh",
+               "clean committed revision", "source checkout"):
+    require(phrase in readme, f"README installed workflow is missing {phrase!r}")
+
+require(not re.search(r"(?m)^\s*(build|context|dockerfile):", compose),
+        "installed Compose regained a checkout build definition")
+
+print("OK: installer, launcher, Compose, and operator documentation share one installed-layout contract")
+print("OK: exact image selection, provider auth persistence, ordinary shutdown, and explicit purge remain distinct")
+print("OK: aggregate validation uses only synthetic install roots and never addresses canonical Centurion state")
+PY
+
+echo "All installed distribution checks passed"

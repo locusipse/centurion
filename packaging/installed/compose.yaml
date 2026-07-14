@@ -1,0 +1,71 @@
+name: centurion
+
+services:
+  centurion-cli-proxy-api:
+    image: ${CLIPROXYAPI_IMAGE:-eceasy/cli-proxy-api:v7.2.65}
+    pull_policy: missing
+    restart: unless-stopped
+    user: "${CENTURION_CLIPROXYAPI_UID:?launcher must supply the CLIProxyAPI uid}:${CENTURION_CLIPROXYAPI_GID:?launcher must supply the CLIProxyAPI gid}"
+    environment:
+      HOME: /home/cliproxyapi
+    ports:
+      - "127.0.0.1:${CLIPROXYAPI_PORT:-18317}:8317"
+      - "127.0.0.1:8085:8085"
+      - "127.0.0.1:1455:1455"
+      - "127.0.0.1:54545:54545"
+      - "127.0.0.1:51121:51121"
+      - "127.0.0.1:11451:11451"
+    volumes:
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/cli-proxy-api/config.yaml
+        target: /CLIProxyAPI/config.yaml
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/cli-proxy-api/auth
+        target: /home/cliproxyapi/.cli-proxy-api
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/cli-proxy-api/logs
+        target: /CLIProxyAPI/logs
+
+  centuriond:
+    image: ${CENTURIOND_IMAGE_ID:?launcher must supply the release's recorded daemon image id}
+    pull_policy: never
+    restart: unless-stopped
+    labels:
+      io.centurion.release.revision: ${CENTURION_RELEASE_REVISION:?launcher must supply the installed release revision}
+      io.centurion.release.daemon-image-id: ${CENTURIOND_IMAGE_ID:?launcher must supply the release's recorded daemon image id}
+      io.centurion.release.daemon-image-tag: ${CENTURIOND_IMAGE_TAG:?launcher must supply the release's recorded daemon image tag}
+    command: ["--database", "/var/lib/centuriond/centurion.db", "--migrations", "/usr/share/centuriond/migrations", "--listen-port", "47932"]
+    depends_on:
+      - centurion-cli-proxy-api
+    ports:
+      - "127.0.0.1:${CENTURION_PUBLISHED_PORT:-47932}:47932"
+    environment:
+      CENTURION_HOST_PLATFORM: ${CENTURION_HOST_PLATFORM:?launcher must supply linux or darwin}
+      CENTURION_HOST_UID: ${CENTURION_HOST_UID:?launcher must supply the daemon uid}
+      CENTURION_HOST_GID: ${CENTURION_HOST_GID:?launcher must supply the daemon gid}
+      CENTURION_CONFIG_BIND_MODE: files
+      CENTURION_CONTAINER_BIND: "1"
+      CENTURION_CLIPROXYAPI_URL: http://centurion-cli-proxy-api:8317/v1
+      CENTURION_TRUSTED_HTTP_HOSTNAMES: centurion-cli-proxy-api
+      CENTURION_CLIPROXYAPI_API_KEY: centurion-dev
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/centuriond-entrypoint", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    volumes:
+      - type: volume
+        source: centuriond-db
+        target: /var/lib/centuriond
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/config
+        target: /home/centurion/.centurion/config
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/token
+        target: /home/centurion/.centurion/token
+
+volumes:
+  centuriond-db:

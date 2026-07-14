@@ -39,6 +39,12 @@ esac
 
 config_dir=/home/centurion/.centurion
 data_dir=/var/lib/centuriond
+config_bind_mode=${CENTURION_CONFIG_BIND_MODE:-directory}
+
+case $config_bind_mode in
+  directory|files) ;;
+  *) fail "CENTURION_CONFIG_BIND_MODE must be directory or files" ;;
+esac
 
 # Keep a real image-local identity for diagnostics and libraries that resolve
 # the effective uid through NSS. Reject an accidental collision rather than
@@ -55,22 +61,6 @@ printf 'centurion:x:%s:\n' "$runtime_gid" >>/etc/group
 printf 'centurion:x:%s:%s:Centurion daemon:/home/centurion:/usr/sbin/nologin\n' \
   "$runtime_uid" "$runtime_gid" >>/etc/passwd
 
-[ ! -L "$config_dir" ] && [ -d "$config_dir" ] ||
-  fail "$config_dir must be a bind-mounted real directory (run: mkdir -p \"\$HOME/.centurion\" && chmod 700 \"\$HOME/.centurion\")"
-
-config_owner=$(stat -c %u "$config_dir")
-if [ "$CENTURION_HOST_PLATFORM" = linux ] && [ "$config_owner" != "$runtime_uid" ]; then
-  fail "$config_dir is owned by uid $config_owner, expected $runtime_uid; on the host run: sudo chown $(printf '%s:%s' "$runtime_uid" "$runtime_gid") \"\$HOME/.centurion\""
-fi
-
-# Docker Desktop's VM ownership is not the macOS account identity. Give the
-# fixed fallback identity access to the mount root without recursively
-# rewriting host configuration.
-if [ "$CENTURION_HOST_PLATFORM" = darwin ]; then
-  chown "$runtime_uid:$runtime_gid" "$config_dir"
-fi
-chmod 0700 "$config_dir"
-
 validate_bound_file() {
   path=$1
   label=$2
@@ -78,6 +68,58 @@ validate_bound_file() {
   [ ! -e "$path" ] && return 0
   [ -f "$path" ] || fail "$label must be a regular file, not a symlink or special file: $path"
 }
+
+[ ! -L "$config_dir" ] && [ -d "$config_dir" ] ||
+  fail "$config_dir must be a real directory"
+
+config_owner=$(stat -c %u "$config_dir")
+if [ "$config_bind_mode" = files ]; then
+  # ADR-0008's installed topology mounts only the two files. A root-owned
+  # image-layer parent would otherwise be unwritable by a mapped Linux uid.
+  # The marker proves this is the directory baked into this image rather than
+  # an operator-controlled directory bind. Change only the parent inode; the
+  # mounted files are validated below and are never chowned or chmodded here.
+  marker=$config_dir/.centurion-image-config-root-v1
+  mountpoint -q "$config_dir" &&
+    fail "$config_dir must be the image-local directory in files mode, not a mount point"
+  mountpoint -q "$marker" &&
+    fail "files mode configuration-root marker must come from the image, not a mount point"
+  [ ! -L "$marker" ] && [ -f "$marker" ] ||
+    fail "files mode requires the image-local configuration-root marker"
+  [ "$(stat -c '%u:%g:%a:%h' "$marker")" = 0:0:444:1 ] ||
+    fail "files mode configuration-root marker metadata is invalid"
+  [ "$(cat "$marker")" = centurion-installed-file-bind-root-v1 ] ||
+    fail "files mode configuration-root marker contents are invalid"
+  case $config_owner in
+    0|"$runtime_uid") ;;
+    *) fail "$config_dir has unexpected image-layer owner uid $config_owner in files mode" ;;
+  esac
+
+  validate_bound_file "$config_dir/config" config
+  validate_bound_file "$config_dir/token" token
+  [ -e "$config_dir/config" ] && mountpoint -q "$config_dir/config" ||
+    fail "files mode requires config to be an individual file mount"
+  [ -e "$config_dir/token" ] && mountpoint -q "$config_dir/token" ||
+    fail "files mode requires token to be an individual file mount"
+
+  chown "$runtime_uid:$runtime_gid" "$config_dir"
+  chmod 0700 "$config_dir"
+else
+  if [ "$CENTURION_HOST_PLATFORM" = linux ] && [ "$config_owner" != "$runtime_uid" ]; then
+    fail "$config_dir is owned by uid $config_owner, expected $runtime_uid; on the host run: sudo chown $(printf '%s:%s' "$runtime_uid" "$runtime_gid") \"\$HOME/.centurion\""
+  fi
+
+  # Docker Desktop's VM ownership is not the macOS account identity. Give the
+  # fixed fallback identity access to the directory bind without recursively
+  # rewriting host configuration.
+  if [ "$CENTURION_HOST_PLATFORM" = darwin ]; then
+    chown "$runtime_uid:$runtime_gid" "$config_dir"
+  fi
+  chmod 0700 "$config_dir"
+
+  validate_bound_file "$config_dir/config" config
+  validate_bound_file "$config_dir/token" token
+fi
 
 is_exact_token_file() {
   path=$1
@@ -95,11 +137,17 @@ is_exact_token_file() {
   '
 }
 
-validate_bound_file "$config_dir/config" config
-validate_bound_file "$config_dir/token" token
-
 if [ -e "$config_dir/config" ]; then
   config_file_owner=$(stat -c %u "$config_dir/config")
+  config_file_mode=$(stat -c %a "$config_dir/config")
+  config_file_links=$(stat -c %h "$config_dir/config")
+  if [ "$config_bind_mode" = files ]; then
+    [ "$config_file_links" = 1 ] || fail "config must have exactly one hard link in files mode"
+    config_write_bits=$(stat -c %A "$config_dir/config" | cut -c6,9)
+    case $config_write_bits in
+      *w*) fail "config must not be group- or world-writable in files mode, found mode $config_file_mode" ;;
+    esac
+  fi
   if [ "$config_file_owner" != "$runtime_uid" ] && [ "$CENTURION_HOST_PLATFORM" = linux ]; then
     fail "config is owned by uid $config_file_owner, expected $runtime_uid; repair its ownership on the host"
   fi
@@ -108,9 +156,15 @@ fi
 if [ -e "$config_dir/token" ]; then
   token_owner=$(stat -c %u "$config_dir/token")
   token_mode=$(stat -c %a "$config_dir/token")
+  token_links=$(stat -c %h "$config_dir/token")
   [ "$token_mode" = 600 ] || fail "token must have mode 600, found $token_mode; on the host run: chmod 600 \"\$HOME/.centurion/token\""
+  if [ "$config_bind_mode" = files ]; then
+    [ "$token_links" = 1 ] || fail "token must have exactly one hard link in files mode"
+    if [ "$CENTURION_HOST_PLATFORM" = linux ] && [ "$token_owner" != "$runtime_uid" ]; then
+      fail "token is owned by uid $token_owner, expected $runtime_uid; repair its ownership on the host"
+    fi
+  elif [ "$token_owner" = 0 ] && [ "$runtime_uid" != 0 ]; then
 
-  if [ "$token_owner" = 0 ] && [ "$runtime_uid" != 0 ]; then
     # Narrow legacy repair: only the known token, only a regular 0600 file,
     # and only after validating its exact byte representation.
     is_exact_token_file "$config_dir/token" ||

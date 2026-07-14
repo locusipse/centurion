@@ -54,6 +54,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0004 — Container-namespace bind for the loopback TCP listener](0004-container-namespace-bind.md) (accepted)
 - [0005 — Durable authenticated request ledger](0005-durable-authenticated-request-ledger.md) (accepted)
 - [0006 — Host-mapped container runtime identity](0006-container-runtime-identity.md) (accepted)
+- [0007 — Installed bundle and persistent-state layout](0007-installed-bundle-and-state-layout.md) (accepted)
+- [0008 — Unified dot-directory installation](0008-unified-dot-directory-installation.md) (accepted; supersedes ADR-0007's installed-root and daemon-bind decisions)
 
 ## Retroactive backlog
 

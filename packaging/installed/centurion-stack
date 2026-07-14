@@ -1,0 +1,678 @@
+#!/bin/sh
+set -eu
+
+fail() { echo "centurion-stack error: $*" >&2; exit 64; }
+usage() {
+  cat >&2 <<'EOF'
+usage: centurion-stack up|down|restart|status
+       centurion-stack logs [docker-compose-logs-option ...]
+       centurion-stack auth {codex|claude|antigravity}
+       centurion-stack purge-state --confirm 'DELETE CENTURION AUTH LOGS AND DATABASE'
+EOF
+  exit 64
+}
+need() { command -v "$1" >/dev/null 2>&1 || fail "$1 is required"; }
+
+need python3
+case ${HOME:-} in /*) user_home=$HOME ;; *) fail "HOME must be an absolute path" ;; esac
+
+script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+invoked_release=$(dirname -- "$script_dir")
+invoked_releases=$(dirname -- "$invoked_release")
+if [ "$(basename -- "$invoked_releases")" = releases ]; then
+  derived_root=$(dirname -- "$invoked_releases")
+else
+  derived_root=$user_home/.centurion
+fi
+case ${CENTURION_INSTALL_ROOT:-$derived_root} in
+  /*) install_root=${CENTURION_INSTALL_ROOT:-$derived_root} ;;
+  *) fail "CENTURION_INSTALL_ROOT must be an absolute path" ;;
+esac
+
+case $(uname -s) in
+  Linux)
+    host_platform=linux; host_uid=$(id -u); host_gid=$(id -g)
+    proxy_uid=$host_uid; proxy_gid=$host_gid
+    ;;
+  Darwin)
+    host_platform=darwin; host_uid=1000; host_gid=1000
+    proxy_uid=1000; proxy_gid=1000
+    ;;
+  *) fail "unsupported host platform $(uname -s); expected Linux or Darwin" ;;
+esac
+case $host_uid:$host_gid:$proxy_uid:$proxy_gid in
+  0:*|*:0:*|*:*:0:*|*:*:*:0) fail "the stack must run with non-root container identities" ;;
+  *[!0-9:]*) fail "could not determine valid numeric container identities" ;;
+esac
+need docker
+docker_compose() {
+  # Explicit -p/-f flags anchor the installed model.  Remove inherited Compose
+  # selectors as well so a caller cannot change the project, file set, active
+  # profiles, path parsing, or v1-compatible container naming.
+  (
+    unset COMPOSE_PROJECT_NAME COMPOSE_FILE COMPOSE_PATH_SEPARATOR \
+      COMPOSE_PROFILES COMPOSE_COMPATIBILITY
+    docker compose "$@"
+  )
+}
+docker_compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
+
+# Validate path components without following symlinks, verify every immutable
+# release asset, and create only the two state leaves the launcher owns.
+preflight=$(CENTURION_INSTALL_ROOT=$install_root CENTURION_USER_HOME=$user_home \
+  CENTURION_HOST_PLATFORM=$host_platform python3 - <<'PY'
+import hashlib
+import json
+import os
+import pathlib
+import secrets
+import stat
+import sys
+
+root = pathlib.Path(os.environ["CENTURION_INSTALL_ROOT"])
+home = pathlib.Path(os.environ["CENTURION_USER_HOME"])
+platform = os.environ["CENTURION_HOST_PLATFORM"]
+uid = os.getuid()
+
+def fail(message):
+    print(f"centurion-stack error: {message}", file=sys.stderr)
+    raise SystemExit(64)
+
+def open_absolute_directory(path):
+    if not path.is_absolute() or ".." in path.parts:
+        fail(f"{path} must be absolute without parent traversal")
+    descriptor = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        for index, component in enumerate(path.parts[1:]):
+            display = pathlib.Path("/", *path.parts[1:index + 2])
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                child = os.open(component, flags, dir_fd=descriptor)
+            except OSError as error:
+                fail(f"{display} must be an existing real directory: {error}")
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+def protected_directory(descriptor, path):
+    info = os.fstat(descriptor)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != uid
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        fail(f"{path} must be an owner-owned real directory with mode 0700")
+
+def protected_child(parent_fd, name, path, create=False):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(name, flags, dir_fd=parent_fd)
+    except FileNotFoundError:
+        if not create:
+            fail(f"{path} is missing")
+        try:
+            os.mkdir(name, 0o700, dir_fd=parent_fd)
+        except OSError as error:
+            fail(f"cannot create {path}: {error}")
+        descriptor = os.open(name, flags, dir_fd=parent_fd)
+    except OSError as error:
+        fail(f"{path} must be a real directory: {error}")
+    protected_directory(descriptor, path)
+    return descriptor
+
+def validate_state_tree(descriptor, path, secret):
+    """Validate persistent state using metadata and directory descriptors only.
+
+    In particular, regular authentication files are never opened: the
+    launcher has authority to validate their metadata, not their contents.
+    """
+    for name in os.listdir(descriptor):
+        child_path = path / name
+        try:
+            info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        except OSError as error:
+            fail(f"cannot inspect persistent state entry {child_path}: {error}")
+        if info.st_uid != uid or info.st_mode & 0o022:
+            fail(f"{child_path} must be owner-owned and not group- or world-writable")
+        if stat.S_ISDIR(info.st_mode):
+            if stat.S_IMODE(info.st_mode) != 0o700:
+                fail(f"{child_path} must have mode 0700")
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                child = os.open(name, flags, dir_fd=descriptor)
+            except OSError as error:
+                fail(f"{child_path} must remain a real directory: {error}")
+            try:
+                opened = os.fstat(child)
+                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    fail(f"{child_path} changed while it was being validated")
+                validate_state_tree(child, child_path, secret)
+            finally:
+                os.close(child)
+        elif stat.S_ISREG(info.st_mode):
+            if info.st_nlink != 1:
+                fail(f"{child_path} must be a uniquely linked regular file")
+            if secret and stat.S_IMODE(info.st_mode) != 0o600:
+                fail(f"{child_path} must have mode 0600")
+            if not secret and stat.S_IMODE(info.st_mode) & 0o600 != 0o600:
+                fail(f"{child_path} must be readable and writable by its owner")
+        else:
+            fail(f"{child_path} must be a regular file or real directory")
+
+root_fd = open_absolute_directory(root)
+protected_directory(root_fd, root)
+releases_fd = protected_child(root_fd, "releases", root / "releases")
+try:
+    current_info = os.stat("current", dir_fd=root_fd, follow_symlinks=False)
+except OSError as error:
+    fail(f"cannot inspect {root / 'current'}: {error}")
+if not stat.S_ISLNK(current_info.st_mode):
+    fail(f"{root / 'current'} must be the installer-managed release symlink")
+target = os.readlink("current", dir_fd=root_fd)
+parts = pathlib.PurePath(target).parts
+if (len(parts) != 2 or parts[0] != "releases" or len(parts[1]) != 40
+        or any(character not in "0123456789abcdef" for character in parts[1])):
+    fail(f"{root / 'current'} must point directly to a revision child of releases")
+revision = parts[1]
+release_fd = protected_child(releases_fd, revision, root / target)
+release = root / target
+
+required = {
+    "bin/centurion": True, "bin/centurion-stack": True,
+    "compose.yaml": False, "release.env": False,
+    "release.json": False, "release-digests.json": False,
+}
+for relative, executable in required.items():
+    path = release / relative
+    try:
+        info = path.lstat()
+    except OSError as error:
+        fail(f"cannot inspect {path}: {error}")
+    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+            or info.st_nlink != 1 or info.st_uid != uid or info.st_mode & 0o022):
+        fail(f"{path} must be a uniquely linked, owner-owned, non-writable regular file")
+    if executable and not info.st_mode & stat.S_IXUSR:
+        fail(f"{path} must be executable")
+for path in release.rglob("*"):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+        fail(f"{path} must be a real directory or regular file")
+    if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
+        fail(f"{path} must be a uniquely linked regular file")
+    if info.st_uid != uid or info.st_mode & 0o022:
+        fail(f"{path} must be owner-owned and not group- or world-writable")
+
+try:
+    metadata = json.loads((release / "release.json").read_text(encoding="utf-8"))
+    digest_document = json.loads((release / "release-digests.json").read_text(encoding="utf-8"))
+except (OSError, UnicodeError, json.JSONDecodeError) as error:
+    fail(f"cannot parse selected release metadata: {error}")
+if (metadata.get("schema") != 1 or metadata.get("revision") != revision
+        or metadata.get("host_platform") != platform):
+    fail(f"{release / 'release.json'} does not describe this selected {platform} release")
+image_id = metadata.get("daemon_image_id", "")
+image_tag = metadata.get("daemon_image_tag", "")
+if (not isinstance(image_id, str) or not image_id.startswith("sha256:")
+        or len(image_id) != 71 or any(c not in "0123456789abcdef" for c in image_id[7:])):
+    fail(f"{release / 'release.json'} has an invalid daemon image id")
+if image_tag != f"centuriond:local-{revision}":
+    fail(f"{release / 'release.json'} has an invalid daemon image tag")
+digests = digest_document.get("assets")
+if digest_document.get("schema") != 1 or not isinstance(digests, dict):
+    fail(f"{release / 'release-digests.json'} has an unsupported schema")
+actual_assets = {p.relative_to(release).as_posix() for p in release.rglob("*")
+                 if p.is_file() and p.name != "release-digests.json"}
+actual_directories = {p.relative_to(release).as_posix() for p in release.rglob("*") if p.is_dir()}
+if digest_document.get("directories") != ["bin", "lib"] or actual_directories != {"bin", "lib"}:
+    fail(f"{release / 'release-digests.json'} does not describe the exact release topology")
+if set(digests) != actual_assets:
+    fail(f"{release / 'release-digests.json'} does not describe the complete release")
+for relative in sorted(actual_assets):
+    expected = digests.get(relative)
+    if (not isinstance(expected, str) or len(expected) != 64
+            or any(c not in "0123456789abcdef" for c in expected)):
+        fail(f"invalid digest for {release / relative}")
+    if hashlib.sha256((release / relative).read_bytes()).hexdigest() != expected:
+        fail(f"{release / relative} does not match its recorded digest")
+
+env_values = {}
+try:
+    for line in (release / "release.env").read_text(encoding="utf-8").splitlines():
+        if not line or "=" not in line:
+            fail(f"{release / 'release.env'} is malformed")
+        key, value = line.split("=", 1)
+        if key in env_values:
+            fail(f"{release / 'release.env'} repeats {key}")
+        env_values[key] = value
+except (OSError, UnicodeError) as error:
+    fail(f"cannot parse {release / 'release.env'}: {error}")
+if env_values != {"CENTURION_RELEASE_REVISION": revision,
+                  "CENTURIOND_IMAGE_ID": image_id,
+                  "CENTURIOND_IMAGE_TAG": image_tag}:
+    fail(f"{release / 'release.env'} disagrees with release metadata")
+
+state_fd = protected_child(root_fd, "cli-proxy-api", root / "cli-proxy-api")
+auth_fd = protected_child(state_fd, "auth", root / "cli-proxy-api/auth", create=True)
+logs_fd = protected_child(state_fd, "logs", root / "cli-proxy-api/logs", create=True)
+validate_state_tree(auth_fd, root / "cli-proxy-api/auth", True)
+validate_state_tree(logs_fd, root / "cli-proxy-api/logs", False)
+try:
+    config_fd = os.open("config.yaml", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_NONBLOCK", 0), dir_fd=state_fd)
+except OSError as error:
+    fail(f"{root / 'cli-proxy-api/config.yaml'} must be an existing regular file: {error}")
+config_info = os.fstat(config_fd)
+if (not stat.S_ISREG(config_info.st_mode) or config_info.st_uid != uid
+        or stat.S_IMODE(config_info.st_mode) != 0o600 or config_info.st_nlink != 1):
+    fail(f"{root / 'cli-proxy-api/config.yaml'} must be uniquely linked, owner-owned, and mode 0600")
+os.close(config_fd)
+for descriptor, path in ((auth_fd, root / "cli-proxy-api/auth"),
+                         (logs_fd, root / "cli-proxy-api/logs")):
+    probe = f".centurion-write-probe-{secrets.token_hex(8)}"
+    try:
+        probe_fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                           | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=descriptor)
+        os.close(probe_fd)
+        os.unlink(probe, dir_fd=descriptor)
+    except OSError as error:
+        fail(f"{path} is not writable by the invoking user: {error}")
+for name in ("config", "token"):
+    try:
+        descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
+                             dir_fd=root_fd)
+    except FileNotFoundError:
+        fail(f"{root / name} is missing; rerun the installer")
+    except OSError as error:
+        fail(f"{root / name} must be an existing regular file: {error}")
+    try:
+        info = os.fstat(descriptor)
+        named = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+        unsafe_mode = (stat.S_IMODE(info.st_mode) != 0o600 if name == "token"
+                       else bool(info.st_mode & 0o022))
+        if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(named.st_mode)
+                or info.st_uid != uid or info.st_nlink != 1 or unsafe_mode
+                or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
+            fail(f"{root / name} must be a uniquely linked, owner-owned safe regular file"
+                 + (" with mode 0600" if name == "token" else ""))
+        if name == "token":
+            token = os.read(descriptor, 128).decode("ascii")
+            if token.endswith("\r\n"):
+                token = token[:-2]
+            elif token.endswith("\n") or token.endswith("\r"):
+                token = token[:-1]
+            if (len(token) != 64
+                    or any(character not in "0123456789abcdef" for character in token)):
+                fail(f"{root / name} must contain a 64-character lowercase hexadecimal token")
+    except (OSError, UnicodeError) as error:
+        fail(f"cannot validate {root / name}: {error}")
+    finally:
+        os.close(descriptor)
+for descriptor in (auth_fd, logs_fd, state_fd,
+                   release_fd, releases_fd, root_fd):
+    os.close(descriptor)
+print(release)
+print(f"{revision} {image_id} {image_tag}")
+PY
+)
+
+release_dir=$(printf '%s\n' "$preflight" | sed -n '1p')
+metadata_line=$(printf '%s\n' "$preflight" | sed -n '2p')
+IFS=' ' read -r revision daemon_image_id daemon_image_tag <<EOF
+$metadata_line
+EOF
+[ -n "$release_dir" ] && [ -n "$revision" ] && [ -n "$daemon_image_id" ] && [ -n "$daemon_image_tag" ] ||
+  fail "selected release preflight returned incomplete metadata"
+
+published_port=$(CENTURION_CONFIG_FILE=$install_root/config python3 - <<'PY'
+import json, os, pathlib, stat, sys
+path = pathlib.Path(os.environ["CENTURION_CONFIG_FILE"])
+port = 47932
+class JsonObject(list): pass
+def reject_json_constant(value):
+    raise ValueError(f"non-standard numeric constant {value} is not valid JSON")
+def fail(message):
+    print(f"centurion-stack error: {message}", file=sys.stderr); raise SystemExit(64)
+if path.exists():
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(descriptor)
+            path_info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(path_info.st_mode)
+                    or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or info.st_mode & 0o022
+                    or (info.st_dev, info.st_ino) != (path_info.st_dev, path_info.st_ino)):
+                fail(f"{path} must be a uniquely linked, owner-owned regular file")
+            with os.fdopen(descriptor, encoding="utf-8", closefd=False) as config_file:
+                pairs = json.load(config_file, object_pairs_hook=JsonObject,
+                                  parse_constant=reject_json_constant)
+        finally:
+            os.close(descriptor)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        fail(f"failed to parse {path}: {error}")
+    if not isinstance(pairs, JsonObject): fail(f"{path}: root must be a JSON object")
+    values = [value for key, value in pairs if key == "port"]
+    if len(values) > 1: fail(f'{path}: duplicate "port" keys are ambiguous')
+    if values:
+        candidate = values[0]
+        if isinstance(candidate, bool) or not isinstance(candidate, int) or not 1 <= candidate <= 65535:
+            fail(f'{path}: "port" must be a JSON integer from 1 through 65535')
+        port = candidate
+environment_port = os.environ.get("CENTURION_PORT")
+if environment_port:
+    if not environment_port.isascii() or not environment_port.isdecimal() or not 1 <= int(environment_port) <= 65535:
+        fail(f"CENTURION_PORT={environment_port} is not a valid TCP port (1-65535)")
+    port = int(environment_port)
+print(port)
+PY
+)
+
+compose_project() {
+  project=$1; shift
+  CENTURION_INSTALL_ROOT=$install_root CENTURION_USER_HOME=$user_home \
+  CENTURIOND_IMAGE_ID=$daemon_image_id CENTURIOND_IMAGE_TAG=$daemon_image_tag \
+  CENTURION_RELEASE_REVISION=$revision CENTURION_HOST_PLATFORM=$host_platform \
+  CENTURION_HOST_UID=$host_uid CENTURION_HOST_GID=$host_gid \
+  CENTURION_CLIPROXYAPI_UID=$proxy_uid CENTURION_CLIPROXYAPI_GID=$proxy_gid \
+  CENTURION_PUBLISHED_PORT=$published_port \
+    docker_compose --compatibility=false --project-name "$project" \
+      --project-directory "$install_root" \
+      --file "$release_dir/compose.yaml" "$@"
+}
+compose() { compose_project centurion "$@"; }
+
+verify_image() {
+  actual_id=$(docker image inspect --format '{{.Id}}' "$daemon_image_id" 2>/dev/null) ||
+    fail "the selected daemon image $daemon_image_id is missing"
+  [ "$actual_id" = "$daemon_image_id" ] || fail "selected image resolves to $actual_id, not $daemon_image_id"
+  tag_id=$(docker image inspect --format '{{.Id}}' "$daemon_image_tag" 2>/dev/null) ||
+    fail "the selected daemon diagnostic tag $daemon_image_tag is missing"
+  [ "$tag_id" = "$daemon_image_id" ] || fail "$daemon_image_tag resolves to $tag_id, not $daemon_image_id"
+}
+
+create_and_verify() {
+  verify_image
+  existing_id=$(compose ps --all --quiet centuriond)
+  if [ -n "$existing_id" ]; then
+    existing_image=$(docker inspect --format '{{.Image}}' "$existing_id") ||
+      fail "could not inspect the existing centuriond container; it was left unchanged"
+    existing_revision=$(docker inspect --format '{{index .Config.Labels "io.centurion.release.revision"}}' "$existing_id") ||
+      fail "could not inspect the existing centuriond release label; it was left unchanged"
+    existing_recorded_image=$(docker inspect --format '{{index .Config.Labels "io.centurion.release.daemon-image-id"}}' "$existing_id") ||
+      fail "could not inspect the existing centuriond image label; it was left unchanged"
+    if [ "$existing_image" = "$daemon_image_id" ] && [ "$existing_revision" = "$revision" ] &&
+       [ "$existing_recorded_image" = "$daemon_image_id" ]; then
+      return
+    fi
+  fi
+
+  # Prove Compose resolves the selected content-addressed image before it is
+  # allowed to replace a prior project container.  The isolated candidate is
+  # never started, and its temporary network/volume are removed on every path.
+  candidate_nonce=$(python3 - <<'PY'
+import secrets
+print(secrets.token_hex(16))
+PY
+  )
+  case $candidate_nonce in
+    ''|*[!0-9a-f]*) fail "could not generate a safe verification project identity" ;;
+  esac
+  [ "${#candidate_nonce}" -eq 32 ] || fail "could not generate a 128-bit verification project identity"
+  candidate_project=centurion-verify-$candidate_nonce
+  # Compose's pinned default naming uses a hyphen before the replica number.
+  # A pre-existing container from compatibility mode uses an underscore there;
+  # reject both so cleanup can never adopt either foreign container.
+  candidate_name=${candidate_project}-centuriond-1
+  candidate_compatibility_name=${candidate_project}-centuriond_1
+  if docker inspect "$candidate_name" >/dev/null 2>&1 ||
+     docker inspect "$candidate_compatibility_name" >/dev/null 2>&1 ||
+     docker network inspect "${candidate_project}_default" >/dev/null 2>&1 ||
+     docker volume inspect "${candidate_project}_centuriond-db" >/dev/null 2>&1; then
+    fail "verification project identity $candidate_project already has Docker resources; refusing to touch them"
+  fi
+  candidate_cleanup_armed=1
+  cleanup_candidate() {
+    if [ "$candidate_cleanup_armed" = 1 ]; then
+      compose_project "$candidate_project" down --volumes --remove-orphans >/dev/null 2>&1 || return 1
+      candidate_cleanup_armed=0
+    fi
+  }
+  trap 'cleanup_candidate || echo "centurion-stack warning: could not completely remove verification project" >&2' EXIT HUP INT TERM
+  if ! compose_project "$candidate_project" up --no-start --no-deps centuriond; then
+    cleanup_candidate || fail "Compose candidate creation failed and verification project $candidate_project could not be removed; the installed stack was left unchanged"
+    trap - EXIT HUP INT TERM
+    fail "Compose up --no-start failed to create the isolated centuriond verification container; the installed stack was left unchanged"
+  fi
+  candidate_id=$(compose_project "$candidate_project" ps --all --quiet centuriond)
+  if [ -z "$candidate_id" ]; then
+    cleanup_candidate || fail "could not remove incomplete verification project $candidate_project; the installed stack was left unchanged"
+    trap - EXIT HUP INT TERM
+    fail "Compose did not create the isolated centuriond verification container; the installed stack was left unchanged"
+  fi
+  candidate_image=$(docker inspect --format '{{.Image}}' "$candidate_id") || {
+    cleanup_candidate || fail "could not inspect or remove verification project $candidate_project; the installed stack was left unchanged"
+    trap - EXIT HUP INT TERM
+    fail "could not inspect the isolated centuriond verification container; the installed stack was left unchanged"
+  }
+  if [ "$candidate_image" != "$daemon_image_id" ]; then
+    cleanup_candidate || fail "verification failed and $candidate_project could not be removed; the installed stack was left unchanged"
+    trap - EXIT HUP INT TERM
+    fail "isolated centuriond verification container uses $candidate_image, not $daemon_image_id; the installed stack was left unchanged"
+  fi
+  cleanup_candidate || fail "could not remove verified candidate project $candidate_project; the installed stack was left unchanged"
+  trap - EXIT HUP INT TERM
+
+  # The Compose model names the canonical sha256 ID directly.  Once the
+  # isolated create has proved that resolution, replacement cannot select
+  # mutable tag content and no fallible post-replacement identity probe is
+  # needed before start.
+  compose create --force-recreate
+}
+
+purge_state() {
+  remove_volume=0
+  volume=centurion_centuriond-db
+  if docker volume inspect "$volume" >/dev/null 2>&1; then
+    project_label=$(docker volume inspect --format '{{ index .Labels "com.docker.compose.project" }}' "$volume")
+    volume_label=$(docker volume inspect --format '{{ index .Labels "com.docker.compose.volume" }}' "$volume")
+    [ "$project_label" = centurion ] && [ "$volume_label" = centuriond-db ] ||
+      fail "refusing to remove $volume because its Compose ownership labels do not match"
+    remove_volume=1
+  fi
+  purge_identity=$(CENTURION_INSTALL_ROOT=$install_root python3 - <<'PY'
+import json, os, pathlib, stat, sys
+root = pathlib.Path(os.environ["CENTURION_INSTALL_ROOT"]); uid = os.getuid()
+def fail(message):
+    print(f"centurion-stack error: {message}", file=sys.stderr); raise SystemExit(64)
+def identity(info):
+    return [stat.S_IFMT(info.st_mode), info.st_uid, stat.S_IMODE(info.st_mode), info.st_dev, info.st_ino]
+def open_child(parent, name, path):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try: descriptor = os.open(name, flags, dir_fd=parent)
+    except OSError as error: fail(f"{path} must be a real directory before purge: {error}")
+    info = os.fstat(descriptor)
+    if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
+        os.close(descriptor); fail(f"{path} must be owner-owned and mode 0700")
+    return descriptor
+descriptor = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+chain = [["/", identity(os.fstat(descriptor))]]
+try:
+    for index, component in enumerate(root.parts[1:]):
+        display = pathlib.Path("/", *root.parts[1:index + 2])
+        child = open_child(descriptor, component, display) if display == root else os.open(
+            component, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+            dir_fd=descriptor)
+        os.close(descriptor); descriptor = child
+        chain.append([str(display), identity(os.fstat(descriptor))])
+    state = open_child(descriptor, "cli-proxy-api", root / "cli-proxy-api")
+    auth = open_child(state, "auth", root / "cli-proxy-api/auth")
+    logs = open_child(state, "logs", root / "cli-proxy-api/logs")
+    chain.extend([
+        [str(root / "cli-proxy-api"), identity(os.fstat(state))],
+        [str(root / "cli-proxy-api/auth"), identity(os.fstat(auth))],
+        [str(root / "cli-proxy-api/logs"), identity(os.fstat(logs))],
+    ])
+    print(json.dumps(chain, separators=(",", ":")))
+finally:
+    for fd in (locals().get("logs"), locals().get("auth"), locals().get("state"), descriptor):
+        if fd is not None:
+            try: os.close(fd)
+            except OSError: pass
+PY
+  )
+  compose down
+  CENTURION_INSTALL_ROOT=$install_root CENTURION_PURGE_IDENTITY=$purge_identity python3 - <<'PY'
+import json, os, pathlib, secrets, stat, sys
+root = pathlib.Path(os.environ["CENTURION_INSTALL_ROOT"]); uid = os.getuid()
+def fail(message):
+    print(f"centurion-stack error: {message}", file=sys.stderr); raise SystemExit(64)
+def identity(info):
+    return [stat.S_IFMT(info.st_mode), info.st_uid, stat.S_IMODE(info.st_mode), info.st_dev, info.st_ino]
+try: expected_chain = json.loads(os.environ["CENTURION_PURGE_IDENTITY"])
+except (KeyError, json.JSONDecodeError) as error: fail(f"could not recover the pre-shutdown filesystem identity: {error}")
+def open_absolute_directory(path):
+    if not path.is_absolute() or ".." in path.parts:
+        fail(f"{path} must be absolute without parent traversal")
+    descriptor = os.open("/", os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    chain = [["/", identity(os.fstat(descriptor))]]
+    try:
+        for index, component in enumerate(path.parts[1:]):
+            display = pathlib.Path("/", *path.parts[1:index + 2])
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try: child = os.open(component, flags, dir_fd=descriptor)
+            except OSError as error: fail(f"{display} must remain a real directory: {error}")
+            os.close(descriptor); descriptor = child
+            chain.append([str(display), identity(os.fstat(descriptor))])
+        return descriptor, chain
+    except BaseException:
+        os.close(descriptor); raise
+def open_child(parent, name, path):
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try: descriptor = os.open(name, flags, dir_fd=parent)
+    except OSError as error: fail(f"{path} must remain a real directory: {error}")
+    info = os.fstat(descriptor)
+    if (info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700):
+        os.close(descriptor); fail(f"{path} must be owner-owned and mode 0700")
+    return descriptor
+def validate_entry(info, path, secret):
+    if info.st_uid != uid or info.st_mode & 0o022:
+        fail(f"unsafe ownership or permissions at {path}")
+    if stat.S_ISDIR(info.st_mode):
+        if stat.S_IMODE(info.st_mode) != 0o700: fail(f"directory mode is not 0700 at {path}")
+    elif stat.S_ISREG(info.st_mode):
+        if info.st_nlink != 1 or (secret and stat.S_IMODE(info.st_mode) != 0o600):
+            fail(f"unsafe regular file at {path}")
+        if not secret and stat.S_IMODE(info.st_mode) & 0o600 != 0o600:
+            fail(f"log file is not readable and writable by its owner at {path}")
+    else: fail(f"symlink or special filesystem entry at {path}")
+def validate_tree(descriptor, path, secret):
+    for name in os.listdir(descriptor):
+        info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        child_path = path / name
+        validate_entry(info, child_path, secret)
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(name, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor)
+            try:
+                opened = os.fstat(child)
+                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    fail(f"persistent state changed while validating {child_path}")
+                validate_tree(child, child_path, secret)
+            finally: os.close(child)
+def remove_tree(descriptor, path, secret):
+    for name in os.listdir(descriptor):
+        child_path = path / name
+        info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+        validate_entry(info, child_path, secret)
+        quarantine = f".centurion-purge-{secrets.token_hex(16)}"
+        try: os.rename(name, quarantine, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+        except OSError as error: fail(f"could not isolate {child_path} for deletion: {error}")
+        isolated = os.stat(quarantine, dir_fd=descriptor, follow_symlinks=False)
+        if ((isolated.st_dev, isolated.st_ino) != (info.st_dev, info.st_ino)
+                or stat.S_IFMT(isolated.st_mode) != stat.S_IFMT(info.st_mode)):
+            try: os.rename(quarantine, name, src_dir_fd=descriptor, dst_dir_fd=descriptor)
+            except OSError: pass
+            fail(f"persistent state changed while isolating {child_path}; deletion stopped")
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(quarantine, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0), dir_fd=descriptor)
+            try:
+                opened = os.fstat(child)
+                if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                    fail(f"persistent state changed while opening isolated {child_path}")
+                remove_tree(child, child_path, secret)
+            finally: os.close(child)
+            named = os.stat(quarantine, dir_fd=descriptor, follow_symlinks=False)
+            if (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino):
+                fail(f"isolated directory changed before deletion: {child_path}")
+            os.rmdir(quarantine, dir_fd=descriptor)
+        elif stat.S_ISREG(info.st_mode):
+            # Metadata-only isolation is deliberate: raw auth files are never opened.
+            named = os.stat(quarantine, dir_fd=descriptor, follow_symlinks=False)
+            if (named.st_dev, named.st_ino) != (info.st_dev, info.st_ino):
+                fail(f"isolated regular file changed before deletion: {child_path}")
+            os.unlink(quarantine, dir_fd=descriptor)
+root_fd, actual_chain = open_absolute_directory(root)
+state = open_child(root_fd, "cli-proxy-api", root / "cli-proxy-api")
+auth = open_child(state, "auth", root / "cli-proxy-api/auth")
+logs = open_child(state, "logs", root / "cli-proxy-api/logs")
+try:
+    actual_chain.extend([
+        [str(root / "cli-proxy-api"), identity(os.fstat(state))],
+        [str(root / "cli-proxy-api/auth"), identity(os.fstat(auth))],
+        [str(root / "cli-proxy-api/logs"), identity(os.fstat(logs))],
+    ])
+    if actual_chain != expected_chain:
+        fail("an install-root path component or persistent-state directory changed during stack shutdown; deletion stopped")
+    # Revalidate the retained topology immediately before destructive traversal.
+    for parent, name, descriptor, path in (
+            (root_fd, "cli-proxy-api", state, root / "cli-proxy-api"),
+            (state, "auth", auth, root / "cli-proxy-api/auth"),
+            (state, "logs", logs, root / "cli-proxy-api/logs")):
+        named = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        opened = os.fstat(descriptor)
+        if ((named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino)
+                or not stat.S_ISDIR(named.st_mode)):
+            fail(f"persistent-state component changed before purge: {path}")
+    validate_tree(auth, root / "cli-proxy-api/auth", True)
+    validate_tree(logs, root / "cli-proxy-api/logs", False)
+    remove_tree(auth, root / "cli-proxy-api/auth", True)
+    remove_tree(logs, root / "cli-proxy-api/logs", False)
+finally:
+    os.close(auth); os.close(logs); os.close(state); os.close(root_fd)
+PY
+  if [ "$remove_volume" = 1 ]; then
+    docker volume rm "$volume" >/dev/null
+  fi
+  echo "Purged CLIProxyAPI authentication/log contents and the Centurion daemon database volume."
+}
+
+command_name=${1:-}; [ -n "$command_name" ] || usage; shift
+case $command_name in
+  up)
+    [ "$#" -eq 0 ] || usage; create_and_verify; compose start ;;
+  restart)
+    [ "$#" -eq 0 ] || usage; create_and_verify; compose restart ;;
+  down)
+    [ "$#" -eq 0 ] || usage; compose down ;;
+  status)
+    [ "$#" -eq 0 ] || usage; compose ps --all ;;
+  logs)
+    compose logs "$@" ;;
+  auth)
+    [ "$#" -eq 1 ] || usage
+    case $1 in
+      codex) login_flag=--codex-login ;; claude) login_flag=--claude-login ;;
+      antigravity) login_flag=--antigravity-login ;;
+      *) fail "unsupported provider '$1'; expected codex, claude, or antigravity" ;;
+    esac
+    verify_image
+    compose create centurion-cli-proxy-api
+    compose start centurion-cli-proxy-api
+    compose exec centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser "$login_flag"
+    ;;
+  purge-state)
+    [ "$#" -eq 2 ] && [ "$1" = --confirm ] || usage
+    [ "$2" = 'DELETE CENTURION AUTH LOGS AND DATABASE' ] ||
+      fail "purge confirmation did not exactly match: DELETE CENTURION AUTH LOGS AND DATABASE"
+    purge_state ;;
+  *) usage ;;
+esac
