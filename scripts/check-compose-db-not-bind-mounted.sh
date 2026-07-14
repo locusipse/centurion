@@ -28,7 +28,7 @@ if ! command -v docker >/dev/null 2>&1; then
   exit 2
 fi
 
-config_json=$(cd "$repo_root" && docker compose config --format json)
+config_json=$(cd "$repo_root" && CLIPROXYAPI_PORT=018317 docker compose config --format json)
 
 python3 - "$config_json" <<'PY'
 import json
@@ -39,6 +39,18 @@ service = config.get("services", {}).get("centuriond")
 if service is None:
     print("error: compose config has no 'centuriond' service", file=sys.stderr)
     sys.exit(2)
+proxy = config.get("services", {}).get("centurion-cli-proxy-api")
+if proxy is None:
+    print("error: compose config has no 'centurion-cli-proxy-api' service", file=sys.stderr)
+    sys.exit(2)
+proxy_ports = proxy.get("ports", [])
+actual_proxy_ports = {
+    (port.get("host_ip"), int(port.get("published")), int(port.get("target")))
+    for port in proxy_ports
+}
+if actual_proxy_ports != {("127.0.0.1", 18317, 8317)}:
+    print(f"MISMATCH: long-running CLIProxyAPI ports were {actual_proxy_ports}", file=sys.stderr)
+    sys.exit(1)
 
 db_target = "/var/lib/centuriond"
 volumes = service.get("volumes", [])
@@ -84,4 +96,5 @@ for other in volumes:
         sys.exit(1)
 
 print(f"OK: {db_target} is the named volume 'centuriond-db' — never a host bind mount.")
+print("OK: real Compose model canonicalizes 018317 and publishes only API port 18317 for CLIProxyAPI.")
 PY

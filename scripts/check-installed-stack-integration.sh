@@ -25,7 +25,7 @@ fail() { echo "installed integration check error: $*" >&2; exit 1; }
 
 mkdir -p "$home" "$fake_bin"
 chmod 0700 "$home"
-printf '{"images":{},"containers":{},"volume":false,"next_container_generation":1}\n' >"$engine_state"
+printf '{"images":{},"containers":{},"proxy_exists":false,"proxy_running":false,"auth":null,"volume":false,"next_container_generation":1}\n' >"$engine_state"
 : >"$engine_log"
 
 cat >"$fake_bin/git" <<'EOF'
@@ -109,8 +109,28 @@ if args[:2] == ["image", "tag"]:
 if args[:2] == ["image", "rm"]:
     state["images"].pop(args[-1], None)
     save(); raise SystemExit(0)
+if args[:2] == ["rm", "--force"]:
+    if state.get("auth") and args[-1] == state["auth"]["id"]:
+        state["auth"] = None; save(); raise SystemExit(0)
+    raise SystemExit(1)
+if args[:2] == ["logs", "--follow"]:
+    if not state.get("auth") or args[-1] != state["auth"]["id"]: raise SystemExit(1)
+    print(state["auth"]["url"]); raise SystemExit(0)
+if args and args[0] == "wait":
+    if not state.get("auth") or args[-1] != state["auth"]["id"]: raise SystemExit(1)
+    print(0); raise SystemExit(0)
 if args and args[0] == "inspect":
     target = args[-1]
+    if target == "centurion-centurion-cli-proxy-api-1":
+        if state.get("auth"): print(state["auth"]["id"]); raise SystemExit(0)
+        if state["proxy_exists"]: print("fixture-proxy"); raise SystemExit(0)
+        raise SystemExit(1)
+    if target == "fixture-proxy":
+        print("fixture-proxy centurion centurion-cli-proxy-api False "); raise SystemExit(0)
+    if state.get("auth") and target == state["auth"]["id"]:
+        auth = state["auth"]
+        print(f'{auth["id"]} centurion centurion-cli-proxy-api True {auth["nonce"]}')
+        raise SystemExit(0)
     container = state["containers"].get(target)
     if container is None:
         container = next((item for item in state["containers"].values()
@@ -137,7 +157,7 @@ if not args or args[0] != "compose":
     raise SystemExit(f"unexpected fake engine invocation: {' '.join(args)}")
 
 project = args[args.index("--project-name") + 1] if "--project-name" in args else "centurion"
-commands = {"up", "down", "ps", "create", "start", "restart", "exec", "logs"}
+commands = {"up", "down", "ps", "create", "start", "restart", "stop", "rm", "run", "logs"}
 command_index = next((index for index, value in enumerate(args) if value in commands), None)
 if command_index is None:
     raise SystemExit(f"unexpected fake compose invocation: {' '.join(args)}")
@@ -155,20 +175,32 @@ if command == "up":
     elif "--no-start" not in tail:
         container["running"] = True
 elif command == "ps":
-    container = state["containers"].get(project)
-    if "--quiet" in tail and container: print(container["id"])
-    elif "--quiet" not in tail: print("running" if container and container["running"] else "stopped")
+    if tail and tail[-1] == "centurion-cli-proxy-api":
+        if "--quiet" in tail and state["proxy_exists"]:
+            if "--all" in tail or state["proxy_running"]: print("fixture-proxy")
+    else:
+        container = state["containers"].get(project)
+        if "--quiet" in tail and container: print(container["id"])
+        elif "--quiet" not in tail: print("running" if container and container["running"] else "stopped")
 elif command == "down":
     state["containers"].pop(project, None)
-elif command == "create" and "centurion-cli-proxy-api" not in tail:
-    container = state["containers"].get(project)
-    desired_matches = (container is not None
-                       and container["image"] == os.environ["CENTURIOND_IMAGE_ID"]
-                       and container["revision"] == os.environ["CENTURION_RELEASE_REVISION"])
-    if "--force-recreate" in tail or not desired_matches:
-        create_container(project, False)
-    if project == "centurion": state["volume"] = True
+    state["proxy_exists"] = False
+    state["proxy_running"] = False
+elif command == "create":
+    if "centurion-cli-proxy-api" in tail:
+        state["proxy_exists"] = True
+        state["proxy_running"] = False
+    else:
+        container = state["containers"].get(project)
+        desired_matches = (container is not None
+                           and container["image"] == os.environ["CENTURIOND_IMAGE_ID"]
+                           and container["revision"] == os.environ["CENTURION_RELEASE_REVISION"])
+        if "--force-recreate" in tail or not desired_matches:
+            create_container(project, False)
+        if project == "centurion": state["volume"] = True
 elif command in {"start", "restart"} and project == "centurion":
+    state["proxy_exists"] = True
+    state["proxy_running"] = True
     if project in state["containers"]:
         if os.environ.get("TEST_FORCE_CANONICAL_RECREATE_ON_START") == "1":
             create_container(project, True)
@@ -179,13 +211,36 @@ elif command in {"start", "restart"} and project == "centurion":
     marker = logs / "engine.log"
     marker.write_text("provider lifecycle sentinel\n", encoding="utf-8")
     marker.chmod(0o600)
-elif command == "exec":
+elif command == "stop" and "centurion-cli-proxy-api" in tail:
+    state["proxy_running"] = False
+elif command == "rm" and "centurion-cli-proxy-api" in tail:
+    state["proxy_exists"] = False
+    state["proxy_running"] = False
+elif command == "run":
+    if "-oauth-callback-port" in tail:
+        raise SystemExit("authentication used the broken OAuth callback override")
+    providers = {
+        "--codex-login": ("1455", "/auth/callback"),
+        "--claude-login": ("54545", "/callback"),
+        "--antigravity-login": ("51121", "/oauth-callback"),
+    }
+    matches = [(flag, value) for flag, value in providers.items() if flag in tail]
+    if len(matches) != 1:
+        raise SystemExit("authentication did not select exactly one provider")
+    port, path = matches[0][1]
+    publication = f"127.0.0.1:{port}:{port}"
+    if "--publish" not in tail or tail[tail.index("--publish") + 1] != publication:
+        raise SystemExit("authentication published the wrong provider callback")
     auth = root / "cli-proxy-api" / "auth"
     auth.mkdir(mode=0o700, parents=True, exist_ok=True)
     marker = auth / "provider.json"
     marker.write_text('{"fixture":"authenticated"}\n', encoding="utf-8")
     marker.chmod(0o600)
-    print("http://127.0.0.1:1455/integration-login")
+    label = tail[tail.index("--label") + 1]
+    nonce = label.removeprefix("io.centurion.auth.nonce=")
+    state["auth"] = {"id": "fixture-auth", "nonce": nonce,
+                     "url": f"http://localhost:{port}{path}"}
+    print("fixture-auth")
 
 save()
 PY
@@ -402,7 +457,7 @@ rm -rf "$fixture"
 test ! -e "$fixture"
 run_installed up
 login_url=$(run_installed auth codex)
-printf '%s\n' "$login_url" | grep -F 'http://127.0.0.1:1455/integration-login' >/dev/null
+printf '%s\n' "$login_url" | grep -F 'http://localhost:1455/auth/callback' >/dev/null
 printf 'operator integration config\n' >"$install_root/cli-proxy-api/config.yaml"
 chmod 0600 "$install_root/cli-proxy-api/config.yaml"
 assert_state 'operator integration config'

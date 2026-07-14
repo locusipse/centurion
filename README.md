@@ -217,6 +217,30 @@ files stop installation instead of being replaced. The installed daemon receives
 only those two file binds (`config` read-only and `token` read-write); the
 combined directory and `cli-proxy-api/auth` are never mounted into `centuriond`.
 
+Centurion owns one shared CLIProxyAPI for all of its project scopes. Its
+host-loopback API is `127.0.0.1:18317`. It publishes no OAuth callback port
+while serving, so independent projects can run their own isolated proxy stacks
+concurrently. Override the API port explicitly when required:
+
+```sh
+CLIPROXYAPI_PORT=28317 centurion-stack up
+```
+
+The launcher rejects a collision with the resolved daemon port before an
+operational Compose command. During `centurion-stack auth`, it pauses the
+canonical proxy, starts the pinned image once with only that provider's fixed
+loopback callback port (`1455`, `54545`, or `51121`), and restores the proxy's
+prior state on success, failure, or a handled signal. This avoids concurrent
+writers against the persistent authentication tree. A simultaneous login for
+the same provider in another stack still conflicts for that callback port.
+The callback contract is verified specifically for
+`eceasy/cli-proxy-api:v7.2.65`; `auth` rejects a different ambient
+`CLIPROXYAPI_IMAGE` override before changing stack state. Such overrides remain
+available to ordinary stack commands. Cleanup removes only the captured
+one-shot container ID after its Compose and per-run ownership labels still
+match. If that proof fails, the launcher leaves the one-shot and auth lock for
+operator inspection instead of restoring a concurrent proxy writer.
+
 ### Reinstall, upgrade, and recovery
 
 Run `scripts/install.sh` again from a clean committed checkout. A same-revision
@@ -293,15 +317,20 @@ transports remain numeric-loopback-only and perform no DNS resolution.
 Authenticate the proxy with whichever upstream provider is needed. For Codex:
 
 ```sh
-scripts/compose.sh exec centurion-cli-proxy-api \
-  /CLIProxyAPI/CLIProxyAPI -no-browser --codex-login
+scripts/compose.sh auth codex
 ```
 
-The command prints a URL to finish the OAuth flow. Claude and Antigravity use
-the same command with `--claude-login` and `--antigravity-login`, respectively.
+The command prints a URL to finish the OAuth flow. Use
+`scripts/compose.sh auth claude` or `scripts/compose.sh auth antigravity` for
+the other providers. The launcher uses the same guarded one-shot lifecycle as
+the installed stack and restores the development proxy to its prior state.
 Credentials and logs live in named Docker volumes, so they survive stopping the
 stack with `scripts/compose.sh down` and never enter the repository. To also
 delete that local state, run `scripts/compose.sh down -v`.
+
+The development stack uses the same dedicated `18317` API as the installed
+stack and persistently publishes no OAuth callback ports. Set
+`CLIPROXYAPI_PORT` when the API port itself must move.
 
 ### Host CLI: Linux container artifact vs. macOS native build
 

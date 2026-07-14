@@ -18,6 +18,7 @@ volume_state=$tmp/volume-present
 prior_running=$tmp/prior-running
 after_down_marker=$tmp/after-down
 candidate_state=$tmp/candidate-present
+auth_state=$tmp/auth-state
 
 mkdir -p "$release/bin" "$release/lib" "$root/cli-proxy-api/auth" \
   "$root/cli-proxy-api/logs" "$home/.centurion" "$fake_bin"
@@ -107,6 +108,25 @@ case "${1:-} ${2:-}" in
     last=
     for argument in "$@"; do last=$argument; done
     case $last in
+      centurion-centurion-cli-proxy-api-1)
+        if [ "${TEST_AUTH_RECONCILE_UNCERTAIN:-0}" = 1 ] &&
+           [ -s "${TEST_AUTH_STATE:-/nonexistent}" ]; then exit 41
+        elif [ "${TEST_FOREIGN_AUTH_COLLISION:-0}" = 1 ]; then echo fixture-foreign
+        elif [ -s "${TEST_AUTH_STATE:-/nonexistent}" ]; then echo fixture-auth
+        elif [ "${TEST_PROXY_EXISTS:-0}" = 1 ]; then echo fixture-proxy
+        else exit 1; fi
+        ;;
+      fixture-proxy)
+        if [ "${TEST_BAD_PROXY_LABEL:-0}" = 1 ]; then
+          echo 'fixture-proxy foreign centurion-cli-proxy-api False '
+        else
+          echo 'fixture-proxy centurion centurion-cli-proxy-api False '
+        fi
+        ;;
+      fixture-auth)
+        nonce=$(cat "${TEST_AUTH_STATE:?}")
+        echo "fixture-auth centurion centurion-cli-proxy-api True $nonce"
+        ;;
       fixture-existing)
         [ "${TEST_EXISTING_INSPECT_FAIL:-0}" = 0 ] || exit 1
         case "$*" in
@@ -120,6 +140,27 @@ case "${1:-} ${2:-}" in
         printf '%s\n' "${TEST_CANDIDATE_IMAGE:-${TEST_IMAGE_ID:?}}"
         ;;
       *) printf '%s\n' "${TEST_CONTAINER_IMAGE:-${TEST_IMAGE_ID:?}}" ;;
+    esac
+    ;;
+  "ps --all")
+    case "$*" in
+      "ps --all --quiet --filter name=^/centurion-centurion-cli-proxy-api-1$")
+        [ "${TEST_AUTH_RECONCILE_UNCERTAIN:-0}" = 0 ] || exit 41
+        [ -s "${TEST_AUTH_STATE:-/nonexistent}" ] && echo fixture-auth || : ;;
+      *) exit 2 ;;
+    esac
+    ;;
+  "logs --follow")
+    [ "${TEST_AUTH_SIGNAL:-0}" = 0 ] || kill -TERM "$PPID"
+    echo 'http://localhost:1455/auth/callback'
+    ;;
+  "wait fixture-auth")
+    if [ "${TEST_AUTH_FAIL:-0}" = 1 ]; then echo 42; else echo "${TEST_AUTH_EXIT:-0}"; fi ;;
+  "rm --force")
+    case ${3:-} in
+      fixture-auth) rm -f "${TEST_AUTH_STATE:?}" ;;
+      fixture-foreign) echo 'foreign container removal attempted' >&2; exit 99 ;;
+      *) exit 2 ;;
     esac
     ;;
   "inspect centurion-verify-"*"-centuriond-1")
@@ -166,6 +207,35 @@ case "${1:-} ${2:-}" in
           *) [ -z "${TEST_EXISTING_ID:-}" ] || echo "$TEST_EXISTING_ID" ;;
         esac
         ;;
+      *" ps --all --quiet centurion-cli-proxy-api")
+        [ "${TEST_AUTH_PS_FAIL:-0}" = 0 ] || exit 41
+        if [ "${TEST_AUTH_PRECREATE_SIGNAL:-0}" = 1 ]; then
+          launcher_pid=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+          kill -TERM "$launcher_pid"
+        fi
+        [ "${TEST_PROXY_EXISTS:-0}" = 1 ] && echo fixture-proxy || :
+        ;;
+      *" ps --quiet centurion-cli-proxy-api")
+        [ "${TEST_PROXY_RUNNING:-0}" = 1 ] && echo fixture-proxy || :
+        ;;
+      *" run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 "*)
+        previous=
+        nonce=
+        for argument in "$@"; do
+          case $previous in --label) nonce=${argument#io.centurion.auth.nonce=} ;; esac
+          previous=$argument
+        done
+        printf '%s\n' "$nonce" >"${TEST_AUTH_STATE:?}"
+        if [ -n "${TEST_AUTH_RUN_PAUSE:-}" ]; then
+          launcher_pid=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+          printf '%s\n' "$launcher_pid" >"$TEST_AUTH_RUN_PAUSE.pid"
+          : >"$TEST_AUTH_RUN_PAUSE.ready"
+          while [ ! -e "$TEST_AUTH_RUN_PAUSE.release" ]; do sleep 0.01; done
+          exit 143
+        fi
+        [ "${TEST_AUTH_CREATE_FAIL:-0}" = 0 ] || exit 42
+        echo fixture-auth
+        ;;
       *"--project-name centurion-verify-"*" up --no-start --no-deps centuriond")
         : >"${TEST_CANDIDATE_STATE:?}"
         [ "${TEST_PARTIAL_CREATE_FAIL:-0}" = 0 ] || exit 1
@@ -198,6 +268,19 @@ run_launcher() {
     TEST_EXISTING_IMAGE=${TEST_EXISTING_IMAGE:-$image_id} \
     TEST_EXISTING_REVISION=${TEST_EXISTING_REVISION:-$revision} \
     TEST_EXISTING_RECORDED_IMAGE=${TEST_EXISTING_RECORDED_IMAGE:-${TEST_EXISTING_IMAGE:-$image_id}} \
+    TEST_PROXY_EXISTS=${TEST_PROXY_EXISTS:-0} \
+    TEST_PROXY_RUNNING=${TEST_PROXY_RUNNING:-0} \
+    TEST_AUTH_FAIL=${TEST_AUTH_FAIL:-0} \
+    TEST_AUTH_SIGNAL=${TEST_AUTH_SIGNAL:-0} \
+    TEST_AUTH_EXIT=${TEST_AUTH_EXIT:-0} \
+    TEST_AUTH_STATE=$auth_state \
+    TEST_FOREIGN_AUTH_COLLISION=${TEST_FOREIGN_AUTH_COLLISION:-0} \
+    TEST_BAD_PROXY_LABEL=${TEST_BAD_PROXY_LABEL:-0} \
+    TEST_AUTH_CREATE_FAIL=${TEST_AUTH_CREATE_FAIL:-0} \
+    TEST_AUTH_PS_FAIL=${TEST_AUTH_PS_FAIL:-0} \
+    TEST_AUTH_PRECREATE_SIGNAL=${TEST_AUTH_PRECREATE_SIGNAL:-0} \
+    TEST_AUTH_RUN_PAUSE=${TEST_AUTH_RUN_PAUSE:-} \
+    TEST_AUTH_RECONCILE_UNCERTAIN=${TEST_AUTH_RECONCILE_UNCERTAIN:-0} \
     TEST_EXISTING_INSPECT_FAIL=${TEST_EXISTING_INSPECT_FAIL:-0} \
     TEST_CANDIDATE_IMAGE=${TEST_CANDIDATE_IMAGE:-$image_id} \
     TEST_CANDIDATE_INSPECT_FAIL=${TEST_CANDIDATE_INSPECT_FAIL:-0} \
@@ -343,19 +426,189 @@ grep -F ' logs --tail 25 centuriond' "$docker_log" >/dev/null
 echo "OK: restart, status, and logs use the stable installed Compose project"
 
 : >"$docker_log"
-run_launcher auth codex
-grep -F ' exec centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --codex-login' "$docker_log" >/dev/null
+TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 run_launcher auth codex
+grep -F ' stop centurion-cli-proxy-api' "$docker_log" >/dev/null
+grep -F ' rm --force --stop centurion-cli-proxy-api' "$docker_log" >/dev/null
+grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 --label io.centurion.auth.nonce=' "$docker_log" | grep -F -- '--publish 127.0.0.1:1455:1455 centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --codex-login' >/dev/null
+grep -F 'rm --force fixture-auth' "$docker_log" >/dev/null
+grep -F ' create centurion-cli-proxy-api' "$docker_log" >/dev/null
+grep -F ' start centurion-cli-proxy-api' "$docker_log" >/dev/null
+test ! -e "$root/.cli-proxy-api-auth.lock"
 run_launcher auth claude
-grep -F ' exec centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --claude-login' "$docker_log" >/dev/null
+grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 ' "$docker_log" | grep -F -- '--publish 127.0.0.1:54545:54545 centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --claude-login' >/dev/null
 run_launcher auth antigravity
-grep -F ' exec centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --antigravity-login' "$docker_log" >/dev/null
+grep -F ' run --detach --no-deps --name centurion-centurion-cli-proxy-api-1 ' "$docker_log" | grep -F -- '--publish 127.0.0.1:51121:51121 centurion-cli-proxy-api /CLIProxyAPI/CLIProxyAPI -no-browser --antigravity-login' >/dev/null
 grep -F 'credential sentinel' "$root/cli-proxy-api/auth/provider.json" >/dev/null
 if run_launcher auth unsupported >"$tmp/auth.out" 2>&1; then
   echo "unsupported provider authentication unexpectedly succeeded" >&2
   exit 1
 fi
 grep -F "unsupported provider 'unsupported'" "$tmp/auth.out" >/dev/null
-echo "OK: provider auth exposes only the three CLIProxyAPI flows documented for the pinned image"
+echo "OK: provider auth temporarily publishes each pinned provider callback and restores the prior proxy state"
+
+: >"$docker_log"
+if TEST_AUTH_PS_FAIL=1 run_launcher auth codex >"$tmp/auth-ps-failure.out" 2>&1; then
+  echo "failed pre-creation auth discovery unexpectedly succeeded" >&2
+  exit 1
+fi
+test ! -e "$auth_state"
+test ! -e "$root/.cli-proxy-api-auth.lock"
+test -z "$(grep -E ' (stop|rm|run|create|start) centurion-cli-proxy-api' "$docker_log" || :)"
+unset TEST_AUTH_PS_FAIL
+echo "OK: installed auth releases its lock when pre-creation Compose discovery fails"
+
+: >"$docker_log"
+auth_precreate_signal_status=0
+TEST_AUTH_PRECREATE_SIGNAL=1 run_launcher auth codex \
+  >"$tmp/auth-precreate-signal.out" 2>&1 || auth_precreate_signal_status=$?
+[ "$auth_precreate_signal_status" = 143 ] || {
+  echo "pre-creation provider authentication signal exit was $auth_precreate_signal_status, expected 143" >&2
+  exit 1
+}
+test ! -e "$auth_state"
+test ! -e "$root/.cli-proxy-api-auth.lock"
+test -z "$(grep -E ' (stop|rm|run|create|start) centurion-cli-proxy-api' "$docker_log" || :)"
+unset TEST_AUTH_PRECREATE_SIGNAL
+echo "OK: installed auth releases its lock on a handled pre-creation signal"
+
+: >"$docker_log"
+if TEST_FOREIGN_AUTH_COLLISION=1 run_launcher auth codex >"$tmp/auth-collision.out" 2>&1; then
+  echo "foreign predictable-name auth collision unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -F 'already owned by an unrelated container' "$tmp/auth-collision.out" >/dev/null
+if grep -F 'rm --force fixture-foreign' "$docker_log" >/dev/null; then
+  echo "foreign predictable-name container was passed to removal" >&2
+  exit 1
+fi
+test ! -e "$auth_state"
+unset TEST_FOREIGN_AUTH_COLLISION
+
+: >"$docker_log"
+if TEST_PROXY_EXISTS=1 TEST_BAD_PROXY_LABEL=1 \
+    run_launcher auth codex >"$tmp/auth-owner.out" 2>&1; then
+  echo "mismatched canonical Compose ownership unexpectedly authenticated" >&2
+  exit 1
+fi
+grep -F 'canonical CLIProxyAPI ownership labels do not match' "$tmp/auth-owner.out" >/dev/null
+test ! -e "$auth_state"
+unset TEST_BAD_PROXY_LABEL
+
+: >"$docker_log"
+if TEST_AUTH_CREATE_FAIL=1 run_launcher auth codex >"$tmp/auth-partial.out" 2>&1; then
+  echo "partial one-shot creation unexpectedly authenticated" >&2
+  exit 1
+fi
+grep -F 'rm --force fixture-auth' "$docker_log" >/dev/null
+test ! -e "$auth_state"
+test ! -e "$root/.cli-proxy-api-auth.lock"
+unset TEST_AUTH_CREATE_FAIL
+
+: >"$docker_log"
+if CLIPROXYAPI_IMAGE=example.invalid/unproven:latest run_launcher auth codex >"$tmp/auth-image.out" 2>&1; then
+  echo "unproven auth image override unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -F 'auth requires the callback-proven image eceasy/cli-proxy-api:v7.2.65' "$tmp/auth-image.out" >/dev/null
+test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
+unset CLIPROXYAPI_IMAGE TEST_FOREIGN_AUTH_COLLISION TEST_BAD_PROXY_LABEL TEST_AUTH_CREATE_FAIL
+echo "OK: auth rejects foreign name/label ownership, safely cleans partial creation, and rejects unproven images"
+
+: >"$docker_log"
+if TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 TEST_AUTH_FAIL=1 \
+    run_launcher auth codex >"$tmp/auth-failure.out" 2>&1; then
+  echo "failed provider authentication unexpectedly succeeded" >&2
+  exit 1
+fi
+grep -F ' create centurion-cli-proxy-api' "$docker_log" >/dev/null
+grep -F ' start centurion-cli-proxy-api' "$docker_log" >/dev/null
+test ! -e "$root/.cli-proxy-api-auth.lock"
+: >"$docker_log"
+if CLIPROXYAPI_PORT=47932 run_launcher status >"$tmp/colliding-ports.out" 2>&1; then
+  echo "colliding proxy and daemon ports unexpectedly reached Compose" >&2
+  exit 1
+fi
+grep -F 'CLIProxyAPI API and daemon host ports must be distinct' \
+  "$tmp/colliding-ports.out" >/dev/null
+test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
+unset CLIPROXYAPI_PORT
+echo "OK: failed authentication restores the proxy, and stack-local API collisions fail before operational Compose"
+
+: >"$docker_log"
+if CENTURION_PORT=047932 CLIPROXYAPI_PORT=47932 \
+    run_launcher status >"$tmp/canonical-colliding-ports.out" 2>&1; then
+  echo "equivalent decimal proxy and daemon port spellings unexpectedly reached Compose" >&2
+  exit 1
+fi
+grep -F 'CLIProxyAPI API and daemon host ports must be distinct' \
+  "$tmp/canonical-colliding-ports.out" >/dev/null
+test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
+unset CENTURION_PORT CLIPROXYAPI_PORT
+echo "OK: installed launcher compares canonical decimal port values"
+
+: >"$docker_log"
+auth_signal_status=0
+TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 TEST_AUTH_SIGNAL=1 \
+  run_launcher auth codex >"$tmp/auth-signal.out" 2>&1 || auth_signal_status=$?
+[ "$auth_signal_status" = 143 ] || {
+  echo "provider authentication signal exit was $auth_signal_status, expected 143" >&2
+  exit 1
+}
+grep -F ' create centurion-cli-proxy-api' "$docker_log" >/dev/null
+grep -F ' start centurion-cli-proxy-api' "$docker_log" >/dev/null
+test ! -e "$root/.cli-proxy-api-auth.lock"
+echo "OK: a handled authentication signal removes the one-shot lifecycle and restores the proxy"
+
+: >"$docker_log"
+auth_run_signal_status=0
+(
+  while [ ! -e "$tmp/auth-run-signal.ready" ]; do sleep 0.01; done
+  kill -TERM "$(sed -n '1p' "$tmp/auth-run-signal.pid")"
+  : >"$tmp/auth-run-signal.release"
+) &
+auth_run_signal_driver=$!
+TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 TEST_AUTH_RUN_PAUSE=$tmp/auth-run-signal \
+  run_launcher auth codex >"$tmp/auth-run-signal.out" 2>&1 || auth_run_signal_status=$?
+wait "$auth_run_signal_driver"
+[ "$auth_run_signal_status" = 143 ] || {
+  echo "post-create provider authentication signal exit was $auth_run_signal_status, expected 143" >&2
+  exit 1
+}
+test ! -e "$auth_state"
+test ! -e "$root/.cli-proxy-api-auth.lock"
+grep -F 'rm --force fixture-auth' "$docker_log" >/dev/null
+grep -F ' create centurion-cli-proxy-api' "$docker_log" >/dev/null
+grep -F ' start centurion-cli-proxy-api' "$docker_log" >/dev/null
+echo "OK: installed auth reconciles and safely removes a matching one-shot after TERM races its ID capture"
+
+: >"$docker_log"
+auth_run_uncertain_status=0
+(
+  while [ ! -e "$tmp/auth-run-uncertain.ready" ]; do sleep 0.01; done
+  kill -TERM "$(sed -n '1p' "$tmp/auth-run-uncertain.pid")"
+  : >"$tmp/auth-run-uncertain.release"
+) &
+auth_run_uncertain_driver=$!
+TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 TEST_AUTH_RUN_PAUSE=$tmp/auth-run-uncertain \
+  TEST_AUTH_RECONCILE_UNCERTAIN=1 \
+  run_launcher auth codex >"$tmp/auth-run-uncertain.out" 2>&1 || auth_run_uncertain_status=$?
+wait "$auth_run_uncertain_driver"
+[ "$auth_run_uncertain_status" = 143 ] || {
+  echo "uncertain post-create provider authentication signal exit was $auth_run_uncertain_status, expected 143" >&2
+  exit 1
+}
+test -s "$auth_state"
+test -d "$root/.cli-proxy-api-auth.lock"
+grep -F 'retaining its lifecycle lock' "$tmp/auth-run-uncertain.out" >/dev/null
+if grep -F 'rm --force fixture-auth' "$docker_log" >/dev/null ||
+   grep -F ' create centurion-cli-proxy-api' "$docker_log" >/dev/null ||
+   grep -F ' start centurion-cli-proxy-api' "$docker_log" >/dev/null; then
+  echo "uncertain post-create cleanup removed a container or restored the canonical proxy" >&2
+  exit 1
+fi
+rm -f "$auth_state"
+rmdir "$root/.cli-proxy-api-auth.lock"
+echo "OK: installed auth retains its lock and prior canonical absence when post-create ownership stays uncertain"
 
 : >"$docker_log"
 bad_id=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb

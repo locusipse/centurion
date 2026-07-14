@@ -14,6 +14,7 @@ fail() {
 }
 
 for check in \
+  check-cliproxyapi-oauth-callbacks.sh \
   check-installed-compose-bundle.sh \
   check-installer.sh \
   check-installed-stack-launcher.sh \
@@ -62,6 +63,17 @@ require("DELETE CENTURION AUTH LOGS AND DATABASE" in launcher,
 require("--codex-login" in launcher and "--claude-login" in launcher and
         "--antigravity-login" in launcher,
         "documented provider authentication routes are incomplete")
+require("-oauth-callback-port" not in launcher and
+        "CLIPROXYAPI_OAUTH_CALLBACK_PORT" not in launcher,
+        "provider authentication still relies on a broken callback override")
+for provider_port in ("1455", "54545", "51121"):
+    require(f'--publish "127.0.0.1:$callback_port:$callback_port"' in launcher and
+            provider_port in launcher,
+            f"one-shot authentication does not encode provider callback {provider_port}")
+for provider_default_port in ("8085:8085", "1455:1455", "54545:54545",
+                              "51121:51121", "11451:11451"):
+    require(provider_default_port not in compose,
+            f"installed Compose still claims provider-default callback {provider_default_port}")
 
 for phrase in ("~/.centurion/bin", "centurion-stack auth codex",
                "centurion-stack purge-state", "scripts/install.sh",
@@ -73,6 +85,7 @@ require(not re.search(r"(?m)^\s*(build|context|dockerfile):", compose),
 
 print("OK: installer, launcher, Compose, and operator documentation share one installed-layout contract")
 print("OK: exact image selection, provider auth persistence, ordinary shutdown, and explicit purge remain distinct")
+print("OK: authentication uses one-shot provider-fixed callbacks without a persistent callback publication")
 print("OK: aggregate validation uses only synthetic install roots and never addresses canonical Centurion state")
 PY
 

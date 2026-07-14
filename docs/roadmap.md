@@ -203,6 +203,17 @@ addressing the operator's real installation or container-engine state.
 The unified dot-directory preserves or securely seeds the established daemon
 `config` and `token` files, while Compose binds only those two files into the
 daemon and structurally excludes the sibling provider-authentication tree.
+Accepted [ADR-0009](adr/0009-dedicated-cliproxyapi-host-ports.md) narrows the
+shared Centurion CLIProxyAPI's long-lived host surface to API port `18317`.
+The installed and development stacks reserve no OAuth callback ports while the
+proxy is serving. Their guarded one-shot authentication lifecycle pauses the
+canonical proxy writer, temporarily publishes only the pinned image's actual
+provider-fixed callback port, and restores the prior proxy state afterward, so
+unrelated project-owned proxy stacks can remain running concurrently unless
+they are authenticating the same provider at the same moment. Authentication
+now fails closed on an image override, rejects foreign predictable-name
+collisions, and removes only a captured one-shot ID whose Compose and random
+per-run ownership labels still match.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`

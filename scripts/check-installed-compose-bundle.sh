@@ -40,6 +40,7 @@ config_json=$(
   CENTURION_CLIPROXYAPI_UID=1234 \
   CENTURION_CLIPROXYAPI_GID=5678 \
   CENTURION_PUBLISHED_PORT=49123 \
+  CLIPROXYAPI_PORT=028317 \
     docker compose --project-directory "$install_root" \
       --file "$compose_file" config --format json
 )
@@ -101,6 +102,12 @@ for key, value in {
 proxy_environment = proxy.get("environment", {})
 require(proxy.get("user") == "1234:5678", "CLIProxyAPI does not use the supplied non-root identity")
 require(proxy_environment.get("HOME") == "/home/cliproxyapi", "CLIProxyAPI HOME is not explicit")
+proxy_ports = proxy.get("ports", [])
+require(
+    {(port.get("host_ip"), int(port.get("published")), int(port.get("target"))) for port in proxy_ports}
+    == {("127.0.0.1", 28317, 8317)},
+    "CLIProxyAPI persistently publishes something other than its dedicated loopback API",
+)
 
 
 def mount_at(service: dict, target: str) -> dict:
@@ -172,4 +179,5 @@ print("OK: daemon uses the supplied exact image reference and release metadata")
 print("OK: installed services contain no build definitions or checkout bind paths")
 print("OK: daemon database, file-only config/token binds, ports, and non-root identity preserve their contracts")
 print("OK: CLIProxyAPI config/auth/log binds use stable host state with exclusive credential ownership")
+print("OK: CLIProxyAPI persistently publishes only one dedicated API port")
 PY

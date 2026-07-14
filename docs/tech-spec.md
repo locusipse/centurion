@@ -1131,6 +1131,17 @@ readiness endpoints remain useful even when detailed database queries are slow.
   protected `~/.centurion/cli-proxy-api/auth` host bind, which is mounted only
   into CLIProxyAPI; Centurion has no credential-content authority and receives
   only the separate `config` and `token` file binds.
+- All Centurion project scopes share one Centurion-owned CLIProxyAPI and
+  credential store. Its long-lived host API binds only to dedicated loopback
+  port `18317`; it never persistently publishes provider callback ports.
+  Authentication stops the canonical proxy writer and runs the pinned image
+  once against the same protected state, temporarily publishing only the
+  provider-fixed loopback callback (`1455` for Codex, `54545` for Claude, or
+  `51121` for Antigravity), then restores the proxy's prior state (ADR-0009).
+  The auth path rejects image overrides because those callback contracts are
+  proven only for `eceasy/cli-proxy-api:v7.2.65`; name preflight plus
+  project/service/one-off/per-run ownership labels constrain cleanup to the
+  exact captured one-shot container ID.
 - Workflow source and loaded skill content are hashed.
 - Generated workflows cannot expand their configured capability or budget
   ceiling.
