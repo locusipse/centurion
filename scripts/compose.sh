@@ -206,7 +206,7 @@ authenticate() {
   [ -z "$proxy_running_id" ] || proxy_running=1
 
   inspect_auth_labels() {
-    docker inspect --format '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.oneoff"}} {{index .Config.Labels "io.centurion.auth.nonce"}}' "$1"
+    docker inspect --format '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.oneoff"}} {{with index .Config.Labels "io.centurion.auth.nonce"}}{{.}}{{end}}' "$1"
   }
   if [ "$proxy_existed" = 1 ]; then
     proxy_labels=$(inspect_auth_labels "$proxy_id") || {

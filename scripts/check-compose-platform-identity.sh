@@ -48,8 +48,10 @@ case "$*" in
   "inspect --format "*" fixture-proxy")
     if [ "${TEST_BAD_PROXY_LABEL:-0}" = 1 ]; then
       echo 'fixture-proxy foreign centurion-cli-proxy-api False '
-    else
+    elif case $* in *'{{with index .Config.Labels "io.centurion.auth.nonce"}}'*) true ;; *) false ;; esac; then
       echo 'fixture-proxy centurion-dev centurion-cli-proxy-api False '
+    else
+      echo 'fixture-proxy centurion-dev centurion-cli-proxy-api False <no value>'
     fi ;;
   "inspect --format "*" fixture-auth")
     nonce=$(cat "${TEST_AUTH_STATE:?}")
