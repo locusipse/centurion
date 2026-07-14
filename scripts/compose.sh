@@ -113,8 +113,245 @@ print(port)
 PY
 )
 
-CENTURION_HOST_PLATFORM=$platform \
-CENTURION_HOST_UID=$host_uid \
-CENTURION_HOST_GID=$host_gid \
-CENTURION_PUBLISHED_PORT=$published_port \
-  exec docker compose --project-directory "$repo_root" --file "$repo_root/compose.yaml" "$@"
+validate_tcp_port() {
+  variable=$1 value=$2
+  case $value in
+    ''|*[!0-9]*) echo "error: $variable=$value is not a valid TCP port (1-65535)" >&2; exit 64 ;;
+  esac
+  canonical=$value
+  while [ "${canonical#0}" != "$canonical" ]; do canonical=${canonical#0}; done
+  [ -n "$canonical" ] || canonical=0
+  if ! { [ "$canonical" -ge 1 ] 2>/dev/null && [ "$canonical" -le 65535 ] 2>/dev/null; }; then
+    echo "error: $variable=$value is not a valid TCP port (1-65535)" >&2
+    exit 64
+  fi
+  printf '%s\n' "$canonical"
+}
+
+proxy_port=$(validate_tcp_port CLIPROXYAPI_PORT "${CLIPROXYAPI_PORT:-18317}")
+if [ "$proxy_port" = "$published_port" ]; then
+  echo "error: CLIProxyAPI API and daemon host ports must be distinct" >&2
+  exit 64
+fi
+
+compose() {
+  CENTURION_HOST_PLATFORM=$platform \
+  CENTURION_HOST_UID=$host_uid \
+  CENTURION_HOST_GID=$host_gid \
+  CENTURION_PUBLISHED_PORT=$published_port \
+  CLIPROXYAPI_PORT=$proxy_port \
+    docker compose --project-directory "$repo_root" --file "$repo_root/compose.yaml" "$@"
+}
+
+authenticate() {
+  provider=$1
+  case $provider in
+    codex) callback_port=1455; login_flag=--codex-login ;;
+    claude) callback_port=54545; login_flag=--claude-login ;;
+    antigravity) callback_port=51121; login_flag=--antigravity-login ;;
+    *) echo "error: unsupported provider '$provider'; expected codex, claude, or antigravity" >&2; exit 64 ;;
+  esac
+
+  service=centurion-cli-proxy-api
+  auth_container=centurion-dev-centurion-cli-proxy-api-1
+  auth_image=eceasy/cli-proxy-api:v7.2.65
+  if [ -n "${CLIPROXYAPI_IMAGE+x}" ] && [ "$CLIPROXYAPI_IMAGE" != "$auth_image" ]; then
+    echo "error: auth requires the callback-proven image $auth_image; CLIPROXYAPI_IMAGE overrides apply only to ordinary stack commands" >&2
+    exit 64
+  fi
+  auth_lock=$config_dir/.cli-proxy-api-auth.lock
+  auth_lock_held=0
+  pending_auth_signal=0
+  release_auth_lock() {
+    [ "$auth_lock_held" = 1 ] || return 0
+    if rmdir "$auth_lock" 2>/dev/null; then
+      auth_lock_held=0
+      return 0
+    fi
+    return 1
+  }
+  cleanup_precreation() {
+    release_auth_lock ||
+      echo "error: could not release the provider authentication lifecycle lock" >&2
+  }
+  interrupted_precreation() {
+    signal_status=$1
+    cleanup_precreation
+    trap - EXIT HUP INT TERM
+    exit "$signal_status"
+  }
+  trap 'cleanup_precreation' EXIT
+  trap 'pending_auth_signal=129' HUP
+  trap 'pending_auth_signal=130' INT
+  trap 'pending_auth_signal=143' TERM
+  if ! mkdir -m 0700 "$auth_lock" 2>/dev/null; then
+    trap - EXIT HUP INT TERM
+    echo "error: another provider authentication lifecycle owns $auth_lock" >&2
+    exit 75
+  fi
+  auth_lock_held=1
+  trap 'interrupted_precreation 129' HUP
+  trap 'interrupted_precreation 130' INT
+  trap 'interrupted_precreation 143' TERM
+  [ "$pending_auth_signal" = 0 ] || interrupted_precreation "$pending_auth_signal"
+  proxy_id=
+  proxy_existed=0
+  proxy_running=0
+  proxy_id=$(compose ps --all --quiet "$service")
+  [ -z "$proxy_id" ] || proxy_existed=1
+  [ -z "$(compose ps --quiet "$service")" ] || proxy_running=1
+
+  inspect_auth_labels() {
+    docker inspect --format '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.oneoff"}} {{index .Config.Labels "io.centurion.auth.nonce"}}' "$1"
+  }
+  if [ "$proxy_existed" = 1 ]; then
+    proxy_labels=$(inspect_auth_labels "$proxy_id") || {
+      echo "error: could not prove ownership of the canonical CLIProxyAPI container; it was left unchanged" >&2
+      exit 75
+    }
+    case $proxy_labels in
+      "$proxy_id centurion-dev $service False "|"$proxy_id centurion-dev $service false ") ;;
+      *) echo "error: canonical CLIProxyAPI ownership labels do not match; it was left unchanged" >&2; exit 75 ;;
+    esac
+  fi
+  named_id=$(docker inspect --format '{{.Id}}' "$auth_container" 2>/dev/null || true)
+  if [ -n "$named_id" ] && { [ "$proxy_existed" != 1 ] || [ "$named_id" != "$proxy_id" ]; }; then
+    echo "error: container name $auth_container is already owned by an unrelated container; refusing authentication" >&2
+    exit 75
+  fi
+
+  restore_proxy() {
+    restore_status=0
+    if [ "$proxy_existed" = 1 ]; then
+      compose create "$service" >/dev/null || restore_status=$?
+    fi
+    if [ "$proxy_running" = 1 ]; then
+      compose start "$service" >/dev/null || restore_status=$?
+    fi
+    return "$restore_status"
+  }
+  auth_id=
+  auth_nonce=$(python3 - <<'PY'
+import secrets
+print(secrets.token_hex(16))
+PY
+  )
+  cleanup_armed=0
+  auth_creation_started=0
+  capture_matching_auth() {
+    candidate_id=$1
+    candidate_labels=$(inspect_auth_labels "$candidate_id" 2>/dev/null) || candidate_labels=
+    case $candidate_labels in
+      "$candidate_id centurion-dev $service True $auth_nonce"|"$candidate_id centurion-dev $service true $auth_nonce")
+        auth_id=$candidate_id ;;
+      *)
+        echo "error: could not prove ownership of the authentication container; retaining its lifecycle lock" >&2
+        return 75 ;;
+    esac
+  }
+  reconcile_auth() {
+    [ -z "$auth_id" ] || return 0
+    if candidate_id=$(docker inspect --format '{{.Id}}' "$auth_container" 2>/dev/null); then
+      [ -n "$candidate_id" ] || {
+        echo "error: authentication container discovery returned an empty identity; retaining its lifecycle lock" >&2
+        return 75
+      }
+      capture_matching_auth "$candidate_id"
+      return
+    fi
+    candidate_ids=$(docker ps --all --quiet --filter "name=^/${auth_container}$" 2>/dev/null) || {
+      echo "error: could not prove authentication container ownership or absence; retaining its lifecycle lock" >&2
+      return 75
+    }
+    [ -n "$candidate_ids" ] || return 0
+    case $candidate_ids in
+      *[!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:-]*)
+        echo "error: authentication container discovery was ambiguous; retaining its lifecycle lock" >&2
+        return 75 ;;
+    esac
+    capture_matching_auth "$candidate_ids"
+  }
+  cleanup_auth() {
+    cleanup_status=0
+    if [ "$cleanup_armed" = 1 ]; then
+      if [ "$auth_creation_started" = 1 ] && [ -z "$auth_id" ]; then
+        reconcile_auth || cleanup_status=$?
+      fi
+      if [ "$cleanup_status" = 0 ] && [ -n "$auth_id" ]; then
+        current_labels=$(inspect_auth_labels "$auth_id" 2>/dev/null) || current_labels=
+        case $current_labels in
+          "$auth_id centurion-dev $service True $auth_nonce"|"$auth_id centurion-dev $service true $auth_nonce")
+            docker rm --force "$auth_id" >/dev/null || cleanup_status=$? ;;
+          *)
+            echo "error: refusing to remove unproven authentication container $auth_id" >&2
+            cleanup_status=75 ;;
+        esac
+      fi
+      if [ "$cleanup_status" = 0 ]; then
+        restore_proxy || cleanup_status=$?
+        cleanup_armed=0
+      fi
+    fi
+    [ "$cleanup_armed" = 1 ] || release_auth_lock || true
+    return "$cleanup_status"
+  }
+  interrupted() {
+    signal_status=$1
+    cleanup_auth || echo "error: could not restore the canonical CLIProxyAPI after interrupted authentication" >&2
+    trap - EXIT HUP INT TERM
+    exit "$signal_status"
+  }
+  trap 'cleanup_auth || echo "error: could not restore the canonical CLIProxyAPI during authentication cleanup" >&2' EXIT
+  trap 'interrupted 129' HUP
+  trap 'interrupted 130' INT
+  trap 'interrupted 143' TERM
+
+  cleanup_armed=1
+  if [ "$proxy_running" = 1 ]; then
+    compose stop "$service" >/dev/null
+  fi
+  if [ "$proxy_existed" = 1 ]; then
+    compose rm --force --stop "$service" >/dev/null
+  fi
+
+  auth_status=0
+  auth_creation_started=1
+  auth_id=$(CLIPROXYAPI_IMAGE=$auth_image compose run --detach --no-deps \
+    --name "$auth_container" --label "io.centurion.auth.nonce=$auth_nonce" \
+    --publish "127.0.0.1:$callback_port:$callback_port" "$service" \
+    /CLIProxyAPI/CLIProxyAPI -no-browser "$login_flag") || auth_status=$?
+  case $auth_status in
+    129|130|143) interrupted "$auth_status" ;;
+  esac
+  if [ "$auth_status" = 0 ]; then
+    created_labels=$(inspect_auth_labels "$auth_id" 2>/dev/null) || created_labels=
+    case $created_labels in
+      "$auth_id centurion-dev $service True $auth_nonce"|"$auth_id centurion-dev $service true $auth_nonce") ;;
+      *) echo "error: Compose created an authentication container whose ownership could not be proven" >&2; auth_status=75 ;;
+    esac
+  fi
+  if [ "$auth_status" = 0 ]; then
+    docker logs --follow "$auth_id" || auth_status=$?
+    if [ "$auth_status" = 0 ]; then
+      auth_status=$(docker wait "$auth_id") || auth_status=$?
+    fi
+  fi
+  restore_status=0
+  cleanup_auth || restore_status=$?
+  trap - EXIT HUP INT TERM
+  [ "$restore_status" = 0 ] || {
+    echo "error: provider authentication finished but the canonical CLIProxyAPI could not be restored" >&2
+    exit "$restore_status"
+  }
+  return "$auth_status"
+}
+
+if [ "${1:-}" = auth ]; then
+  [ "$#" -eq 2 ] || {
+    echo "usage: scripts/compose.sh auth {codex|claude|antigravity}" >&2
+    exit 64
+  }
+  authenticate "$2"
+else
+  compose "$@"
+fi
