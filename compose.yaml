@@ -85,10 +85,10 @@ services:
     volumes:
       # Daemon-owned named volume (ADR-0003): the SQLite database is never
       # bind-mounted to the host. See docker/centuriond.Dockerfile's runtime
-      # stage for the mount point and src/daemon's default --database path.
+      # stage for the mount point and src/cmd/daemon's default --database path.
       - centuriond-db:/var/lib/centuriond
       # Host configuration/credential directory (ADR-0003; GAP-011/GAP-019
-      # layout, src/config's centurion::config module). Bind-mounted
+      # layout, src/lib/config's centurion::config module). Bind-mounted
       # read-write, not read-only: the daemon generates and writes the
       # loopback bearer-token file here if absent and reads it on startup
       # (question 814), so the container needs write access to the host

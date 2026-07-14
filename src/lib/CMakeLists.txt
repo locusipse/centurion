@@ -1,0 +1,13 @@
+# Reusable Centurion libraries, ordered by their target dependencies.
+add_subdirectory(async)
+add_subdirectory(protocol)
+add_subdirectory(config)
+add_subdirectory(store)
+add_subdirectory(notify)
+add_subdirectory(service)
+add_subdirectory(http)
+add_subdirectory(model)
+add_subdirectory(activity)
+add_subdirectory(workflow)
+add_subdirectory(lua)
+add_subdirectory(engine)

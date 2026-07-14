@@ -50,7 +50,7 @@ auto resolve_tcp_endpoint(std::optional<std::filesystem::path> config_directory_
  * Frames and sends a `StartRun` request per tech-spec 468's wire contract
  * (`[64-byte hex token][serialized centurion.v1 request]`), and produces the
  * identical `start_run_outcome`/`ingress_error` shapes `start_run` (embedded)
- * produces, so `dispatch` (src/cli/app.cpp) prints and exit-codes both
+ * produces, so `dispatch` (src/cmd/cli/app.cpp) prints and exit-codes both
  * transports through one shared code path (task embedded-database-mode,
  * "embedded and TCP transports return identical service semantics").
  *

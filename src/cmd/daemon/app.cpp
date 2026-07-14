@@ -35,7 +35,7 @@ extern "C" auto handle_shutdown_signal(int) -> void {
 }
 
 // The UUIDv7 generator and the builtin `fake.echo` workflow definition's
-// identity are shared with `src/cli/ingress.cpp` (and both modules' test
+// identity are shared with `src/cmd/cli/ingress.cpp` (and both modules' test
 // fixtures) via `centurion::store::uuid_v7_source` and
 // `centurion::store::ensure_builtin_workflow_definition` — see task 5002.
 

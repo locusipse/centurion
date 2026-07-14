@@ -25,7 +25,7 @@ namespace centurion::cli {
 namespace {
 
 // The builtin `fake.echo` workflow definition's identity and the UUIDv7
-// bit-layout are shared with `src/daemon/app.cpp` (and both modules' test
+// bit-layout are shared with `src/cmd/daemon/app.cpp` (and both modules' test
 // fixtures) via `centurion::store::builtin_workflow_definition_id` and
 // `centurion::store::uuid_v7_source` — see task 5002.
 

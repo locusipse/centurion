@@ -56,7 +56,7 @@ struct ingress_error {
  * The single, canonical `ingress_error_code` -> process-exit-code table
  * (Decision 659). Every CLI error path funnels through one of the two
  * `exit_code_for` overloads in this header before returning from `dispatch`
- * or `run_arguments` (src/cli/app.cpp) — there is no second table anywhere
+ * or `run_arguments` (src/cmd/cli/app.cpp) — there is no second table anywhere
  * else in the CLI.
  *
  * | `ingress_error_code`  | exit code | meaning                                   |
@@ -98,7 +98,7 @@ auto exit_code_for(ingress_error_code code) noexcept -> int;
  * a missing/uninitialized database, produced by `check_database_ready()`
  * before any service call, and `invalid_argument` (exit 2) for malformed
  * `--input` JSON and for usage/parse failures in `parse_arguments()` /
- * `run_arguments()` (src/cli/app.cpp). Both reuse the same
+ * `run_arguments()` (src/cmd/cli/app.cpp). Both reuse the same
  * `exit_code_for(ingress_error_code)` table above, so the documented
  * contract (0 success, 1 internal, 2 invalid argument/usage, 3 not-found, 4
  * conflict, 5 failed-precondition) has exactly one numeric source of truth.

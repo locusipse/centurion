@@ -33,7 +33,7 @@ auto parse_sequence(std::string_view text) -> std::optional<std::uint64_t> {
 
 // SIGINT handling for `run watch` (Decision: "SIGINT during watch: request
 // the follow stop source, drain promptly, exit cleanly"). Mirrors the daemon's
-// `handle_shutdown_signal` convention (src/daemon/app.cpp): the OS handler only
+// `handle_shutdown_signal` convention (src/cmd/daemon/app.cpp): the OS handler only
 // sets a signal-safe flag; a short-interval watcher thread observes the flag
 // and requests the follow loop's std::stop_source. `request_watch_stop()`
 // (exported) performs exactly the flag-set the handler performs, so tests can

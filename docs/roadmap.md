@@ -109,7 +109,7 @@ now joins CLIProxyAPI in `compose.yaml`, established the Linux toolchain CI will
 reuse (`docs/toolchain-parity.md`), and boots against a daemon-owned SQLite named volume (`centuriond-db`) that a
 policy assertion (`scripts/check-compose-db-not-bind-mounted.sh`) confirms is
 never bind-mounted to the host. `~/.centurion/` is now the defined host-side
-configuration and credential directory (`src/config`'s `centurion.config`
+configuration and credential directory (`src/lib/config`'s `centurion.config`
 module): a JSON `config` file and a daemon-written loopback bearer-token
 file, bind-mounted read-write into the container
 (`scripts/check-config-bind-mount.sh` proves host edits are visible live),

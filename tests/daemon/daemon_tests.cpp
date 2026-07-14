@@ -12,7 +12,7 @@
 // run_service::run_service() takes a `notify::run_notifier*` parameter, and
 // without importing the module that owns the type, the mangled name in this
 // TU does not match the compiled symbol in libcenturion_service.a (same
-// pattern documented in src/cli/ingress.cpp). This import is NOT unused;
+// pattern documented in src/cmd/cli/ingress.cpp). This import is NOT unused;
 // removing it causes a linker error.
 import centurion.daemon;
 import centurion.notify;

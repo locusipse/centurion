@@ -71,7 +71,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # UUID, set above project() in CMAKE_EXPERIMENTAL_CXX_IMPORT_STD.
 #
 # `import std;` is opted in per-target via the CXX_MODULE_STD property (see
-# src/*/CMakeLists.txt) — NOT globally. Forcing it on third-party library
+# src/{lib,cmd}/*/CMakeLists.txt) — NOT globally. Forcing it on third-party library
 # targets (spdlog/simdjson) only makes them drag in the std module and breaks
 # their configure, so it's scoped to our own executables.
 # ------------------------------------------------------------------------------
@@ -221,28 +221,10 @@ include(cmake/dependencies.cmake)
 # ------------------------------------------------------------------------------
 # Subdirectories
 # ------------------------------------------------------------------------------
-# Core engine library — consumed by the daemon and CLI below, so it's always
-# built (not gated behind an option).
-add_subdirectory(src/protocol)
-add_subdirectory(src/config)
-add_subdirectory(src/store)
-add_subdirectory(src/service)
-add_subdirectory(src/async)
-add_subdirectory(src/http)
-add_subdirectory(src/model)
-add_subdirectory(src/notify)
-add_subdirectory(src/activity)
-add_subdirectory(src/workflow)
-add_subdirectory(src/lua)
-add_subdirectory(src/engine)
-
-if(CENTURION_BUILD_DAEMON)
-  add_subdirectory(src/daemon)
-endif()
-
-if(CENTURION_BUILD_CLI)
-  add_subdirectory(src/cli)
-endif()
+# Reusable libraries are configured before the optional command targets that
+# consume them.
+add_subdirectory(src/lib)
+add_subdirectory(src/cmd)
 
 if(BUILD_TESTING)
   add_subdirectory(tests)

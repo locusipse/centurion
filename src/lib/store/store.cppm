@@ -454,7 +454,7 @@ public:
  * "a daemon-initialized database is a CLI precondition").
  *
  * Single shared home for identifiers that previously had hand-synchronized
- * copies in `src/daemon/app.cpp`, `src/cli/ingress.cpp`, and their test
+ * copies in `src/cmd/daemon/app.cpp`, `src/cmd/cli/ingress.cpp`, and their test
  * fixtures.
  */
 export constexpr std::string_view builtin_workflow_definition_id     = "00000000-0000-7000-8000-0000000000f1";
@@ -478,8 +478,8 @@ export auto ensure_builtin_workflow_definition(workflow_repository& workflows, t
  *
  * Shared bit-layout for every identifier producer in the process: 48-bit
  * millisecond timestamp, version nibble, 12 random bits, variant bits, and 62
- * further random bits. Previously duplicated between `src/daemon/app.cpp`'s
- * `uuid_v7_source` lambda and `src/cli/ingress.cpp`'s `generate_request_id()`.
+ * further random bits. Previously duplicated between `src/cmd/daemon/app.cpp`'s
+ * `uuid_v7_source` lambda and `src/cmd/cli/ingress.cpp`'s `generate_request_id()`.
  */
 export class uuid_v7_source {
   std::mutex      _mutex;

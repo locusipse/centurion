@@ -43,7 +43,7 @@ constexpr std::uint8_t frame_error       = 3;
 
 // Unary calls get a generous fixed timeout; live `WatchRun` calls use a short
 // timeout so the receive loop can observe the caller's stop token promptly
-// (mirrors the daemon's SIGINT-watcher granularity in src/cli/app.cpp).
+// (mirrors the daemon's SIGINT-watcher granularity in src/cmd/cli/app.cpp).
 constexpr auto unary_timeout      = std::chrono::seconds(30);
 constexpr auto watch_poll_timeout = std::chrono::milliseconds(200);
 

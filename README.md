@@ -8,17 +8,17 @@ around a core engine library shared by both.
 
 | Path           | What                                                               |
 |----------------|--------------------------------------------------------------------|
-| `src/activity/` | `centurion::activity` — registry and durable coroutine workers    |
-| `src/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
-| `src/http/`    | Bounded libuv/libcurl transport and incremental SSE framing       |
-| `src/model/`   | Provider-neutral failures and OpenAI chat normalization           |
-| `src/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
-| `src/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator            |
-| `src/engine/`  | `centurion::engine` — core engine module                            |
-| `src/store/`   | `centurion::store` — durable SQLite state                           |
-| `src/service/` | Embedded Protobuf application services                              |
-| `src/daemon/`  | `centuriond` — the daemon                                          |
-| `src/cli/`     | `centurion` — the terminal client                                  |
+| `src/lib/activity/` | `centurion::activity` — registry and durable coroutine workers    |
+| `src/lib/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
+| `src/lib/http/`    | Bounded libuv/libcurl transport and incremental SSE framing       |
+| `src/lib/model/`   | Provider-neutral failures and OpenAI chat normalization           |
+| `src/lib/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
+| `src/lib/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator            |
+| `src/lib/engine/`  | `centurion::engine` — core engine module                            |
+| `src/lib/store/`   | `centurion::store` — durable SQLite state                           |
+| `src/lib/service/` | Embedded Protobuf application services                              |
+| `src/cmd/daemon/`  | `centuriond` — the daemon                                          |
+| `src/cmd/cli/`     | `centurion` — the terminal client                                  |
 
 ## Build
 
@@ -137,7 +137,7 @@ run id exit 3.
 
 Every CLI error path — service failures, the failed-precondition database
 check, and usage/parse failures — maps through one documented, exhaustive
-function (`centurion::cli::exit_code_for`, `src/cli/ingress.hpp`) onto:
+function (`centurion::cli::exit_code_for`, `src/cmd/cli/ingress.hpp`) onto:
 
 | Code | Meaning                                             |
 |:----:|------------------------------------------------------|
@@ -372,7 +372,7 @@ CLIPROXYAPI_PORT=28317 scripts/compose.sh up -d
 
 `~/.centurion/` is the host-side configuration and credential directory
 (ADR-0003; GAP-011/GAP-019), implemented by the `centurion::config` module
-(`src/config/`, shared by the daemon and the CLI so both link one definition
+(`src/lib/config/`, shared by the daemon and the CLI so both link one definition
 of the layout and the discovery mechanism). It is a public surface that stays
 compatible thereafter, and holds two files:
 

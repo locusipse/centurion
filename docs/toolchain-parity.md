@@ -88,7 +88,7 @@ the branch table in `CMakeLists.txt` needs a new UUID entry (it already
 `FATAL_ERROR`s on an unhandled CMake version rather than guessing).
 
 `import std;` is opted in per-target via `CXX_MODULE_STD ON` (see
-`src/daemon/CMakeLists.txt` and CLAUDE.md) — this is source-level and
+`src/cmd/daemon/CMakeLists.txt` and CLAUDE.md) — this is source-level and
 platform-independent; nothing in the container build changes it.
 
 ## The std-module manifest path (`CMAKE_CXX_STDLIB_MODULES_JSON`)

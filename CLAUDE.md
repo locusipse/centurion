@@ -1,8 +1,9 @@
 # centurion
 
 Workflow agent runner — the daemon (`centuriond`) plus a terminal CLI
-(`centurion`). C++23, built with CMake. Project modules and executables live
-under `src/`; shared CMake machinery lives in `cmake/`.
+(`centurion`). C++23, built with CMake. Reusable project modules live under
+`src/lib/`, command applications under `src/cmd/`, and shared CMake machinery
+under `cmake/`.
 
 ## Context routing table
 
@@ -86,7 +87,7 @@ dependencies.
    block in `cmake/dependencies.cmake`.
 2. Configure once (e.g. `cmake --preset debug`) to download and extract it into
    `vendor/`.
-3. Link it onto the relevant target(s) in `src/*/CMakeLists.txt`.
+3. Link it onto the relevant target(s) in `src/{lib,cmd}/*/CMakeLists.txt`.
 4. **Commit the new/updated `vendor/` subtree** along with the CMake change.
 5. Keep the version in sync across the three places it appears: the
    `CPMAddPackage` call, the comment in the top-level `CMakeLists.txt`, and the

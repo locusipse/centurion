@@ -122,6 +122,7 @@ public:
   /**
    * @brief Append work to the FIFO without running it inline.
    * @param work Work item whose ownership transfers to the queue.
+   * @return Always accepted.
    */
   auto try_post(work_item work) -> schedule_status override;
 
@@ -208,6 +209,7 @@ public:
   /**
    * @brief Queue immediate work on the dedicated event-loop thread.
    * @param work Work item whose ownership transfers to the executor.
+   * @return Accepted unless the executor has begun shutdown.
    * @pre The executor has not begun destruction.
    */
   auto try_post(work_item work) -> schedule_status override;
@@ -274,6 +276,7 @@ public:
   /**
    * @brief Attempt to admit synchronous work without blocking the caller.
    * @param work Work item consumed by this admission attempt.
+   * @return Accepted, saturated, or stopped disposition.
    */
   auto try_post(work_item work) -> schedule_status override;
 
@@ -281,12 +284,17 @@ public:
    * @brief Timers are not supported by the blocking pool.
    * @param deadline Ignored monotonic deadline.
    * @param work Work item consumed by this admission attempt.
+   * @return The stopped disposition; blocking workers do not own timers.
    */
   auto try_post_at(std::chrono::steady_clock::time_point deadline, work_item work)
       -> std::expected<timer_registration, schedule_status> override;
 
   [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override;
   auto               run_one() -> bool override;
+  /**
+   * @brief Return the number of accepted work items waiting for a worker.
+   * @return Snapshot of queued blocking work.
+   */
   [[nodiscard]] auto pending() const -> std::size_t;
 };
 

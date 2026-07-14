@@ -40,7 +40,16 @@ public:
   /** @brief Construct an engine with no active sessions. */
   engine() = default;
 
+  /**
+   * @brief Initialize the engine for session operations.
+   * @return Success, or an initialization error.
+   */
   auto initialize() -> std::expected<void, error>;
+
+  /**
+   * @brief Shut down the engine and release owned runtime state.
+   * @return Success, or a shutdown error.
+   */
   auto shutdown() -> std::expected<void, error>;
 };
 

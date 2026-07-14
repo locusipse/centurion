@@ -173,7 +173,7 @@ auto advance_run_to_completed(const std::filesystem::path& database_path, std::s
 // Unit (tests/cli/): error->exit-code mapping over every service::error_code
 // value (test-spec artifact 458, "Test surface allocation"). Table-driven
 // and exhaustive by name, over centurion::cli::exit_code_for(service::error_code)
-// (src/cli/ingress.hpp): the single documented mapping function for the full
+// (src/cmd/cli/ingress.hpp): the single documented mapping function for the full
 // chain from a service-layer error code to the CLI's exit-code contract.
 // Enum growth is caught at compile time too (the underlying switch in
 // ingress.cpp has no `default:` case, so a new service::error_code member

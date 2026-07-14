@@ -91,9 +91,9 @@ export using hint_callback = std::function<void(std::string_view run_id, std::ui
  * @note Not exported; only accessible within this module.
  */
 struct callback_guard {
-  std::mutex              mutex_;
-  std::condition_variable cv_;
-  int                     count_{0};
+  std::mutex              mutex_;    /**< Protects the in-flight callback count. */
+  std::condition_variable cv_;       /**< Wakes registration teardown when callbacks retire. */
+  int                     count_{0}; /**< Number of callback invocations currently in flight. */
 };
 
 /**
