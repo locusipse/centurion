@@ -205,6 +205,15 @@ macOS never consumes that Linux binary. It builds `centurion-cli` natively with
 the existing Homebrew LLVM/libc++ `debug` (or `release`) preset. The negative
 gate is asserted by `scripts/check-linux-cli-platform-gate.sh`.
 
+The installed distribution applies the same boundary automatically. On Linux,
+`scripts/install.sh` builds the `cli-artifact` target with a
+`$ORIGIN/../lib` runpath, resolves exported SONAME links into immutable regular
+files, and executes the CLI from its final `bin/` plus sibling `lib/` layout
+before publishing a release. On macOS, it builds the native release-preset CLI
+and never installs the Linux artifact. The resulting host-specific release is
+selected under `~/centurion/current`; the shared installed Compose topology
+still runs the locally built daemon image by its recorded content ID.
+
 ## Runtime identity boundary
 
 Accepted ADR-0006 makes `scripts/compose.sh` the supported daemon-stack

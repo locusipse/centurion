@@ -139,6 +139,7 @@ RUN --network=none cmake --build --preset linux-container
 # its runtime image stay unchanged; this stage only exists for the opt-in Linux
 # export profile in compose.yaml.
 FROM toolchain AS cli-build
+ARG CENTURION_CLI_RPATH
 
 WORKDIR /src
 COPY . .
@@ -147,7 +148,7 @@ RUN --network=none cmake --preset linux-container \
       -B build/linux-container-cli \
       -DCENTURION_BUILD_CLI=ON \
       -DCENTURION_BUILD_DAEMON=OFF \
-      '-DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -Wl,-rpath,$ORIGIN/lib'
+      "-DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -Wl,-rpath,${CENTURION_CLI_RPATH:-\$ORIGIN/lib}"
 RUN --network=none cmake --build build/linux-container-cli --target centurion-cli
 
 # Export-only image. Compose runs it as the invoking Linux user's uid/gid, so

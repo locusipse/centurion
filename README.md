@@ -148,6 +148,116 @@ function (`centurion::cli::exit_code_for`, `src/cli/ingress.hpp`) onto:
 | 4    | Conflict or already-exists                            |
 | 5    | Failed precondition (database missing/uninitialized) |
 
+## Installed stack (`~/centurion`)
+
+The supported operator installation is a per-user, checkout-independent bundle
+under `~/centurion`. Install only from the clean committed revision you intend
+to identify and retain:
+
+```sh
+git status --short                 # must print nothing
+scripts/install.sh
+export PATH="$HOME/centurion/current/bin:$PATH"
+```
+
+The installer builds and tags the daemon image locally as
+`centuriond:local-<git-sha>`, records its exact `sha256:...` image ID, builds
+the host-appropriate CLI, and atomically selects
+`~/centurion/releases/<git-sha>`. It does not edit shell startup files. Add
+`~/centurion/current/bin` to your shell's persistent `PATH` configuration if
+desired. On Linux the installed CLI and its pinned libraries come from the
+container toolchain; on macOS the CLI is a native Homebrew LLVM/libc++ build.
+
+The installed release is deliberately independent of its source checkout:
+after installation, `centurion` and `centurion-stack` resolve all release
+assets through `~/centurion/current`. The installer itself must still be run
+from the checkout whose committed revision is being installed. In this
+repository workflow, merge or otherwise finalize the revision first, then run
+`scripts/install.sh` from that clean revision; do not install a dirty review
+diff under a commit-derived tag.
+
+### Start, inspect, and authenticate
+
+```sh
+centurion-stack up
+centurion-stack status
+centurion-stack logs -f
+centurion-stack down
+```
+
+`up` verifies the selected release digests, the local daemon tag, its exact
+recorded image ID, and an isolated Compose candidate before replacing or
+starting the stable `centurion` project. `down` removes only containers and
+the network. It does not remove provider login state, logs, installed releases,
+`~/.centurion`, local images, or the `centurion_centuriond-db` volume.
+
+Authenticate directly through CLIProxyAPI; Centurion never reads or copies raw
+provider credentials:
+
+```sh
+centurion-stack auth codex
+centurion-stack auth claude
+centurion-stack auth antigravity
+```
+
+Each command prints the provider's browser URL. Login state persists as
+owner-only files under `~/centurion/cli-proxy-api/auth`, with proxy logs under
+`~/centurion/cli-proxy-api/logs` and operator configuration at
+`~/centurion/cli-proxy-api/config.yaml`. These paths survive ordinary
+`up`/`down`, same-revision reinstall, and upgrades, so provider reauthentication
+is not normally required. The existing `~/.centurion/config` and
+`~/.centurion/token` paths remain the daemon/CLI compatibility surface; the
+SQLite database remains in its Docker named volume.
+
+### Reinstall, upgrade, and recovery
+
+Run `scripts/install.sh` again from a clean committed checkout. A same-revision
+reinstall verifies and reuses its immutable release and image. Installing a
+new revision stages and validates a new release before atomically switching
+`~/centurion/current`; it preserves CLIProxyAPI state and `~/.centurion`.
+Restart the stack afterward to select the newly recorded image:
+
+```sh
+scripts/install.sh
+centurion-stack up
+```
+
+If a build or install is interrupted before selection, the previous
+`~/centurion/current` release remains selected. Re-run the installer from the
+same clean checkout; it recovers stale staging work under its installation
+lock. If startup reports an image/tag mismatch, do not retag over the recorded
+release. Restore the release's recorded image or install a new committed
+revision. The launcher fails before replacing a prior runnable stack when its
+isolated candidate cannot be created, inspected, or cleaned up.
+
+### Removal boundaries
+
+There is intentionally no general uninstall command yet. Removing release
+assets must not silently remove provider credentials or the durable database,
+and deleting `~/centurion` wholesale would destroy the authentication and log
+tree. Until a guarded asset-only uninstaller is added, leave the small release
+metadata in place or remove only reviewed immutable release paths after
+`centurion-stack down`; always back up state first.
+
+Destructive state removal is a separate, explicit operation. It deletes the
+contents of the CLIProxyAPI authentication/log directories and the labeled
+Centurion database volume, but preserves the proxy configuration and installed
+release assets:
+
+```sh
+centurion-stack purge-state --confirm \
+  'DELETE CENTURION AUTH LOGS AND DATABASE'
+```
+
+The exact confirmation is required. This cannot be undone and will require
+provider reauthentication. It is not part of reinstall, upgrade, shutdown, or
+future ordinary uninstall semantics.
+
+The checkout-local `scripts/compose.sh` workflow below is a development stack,
+not the installed stack. It builds from the source tree and stores proxy state
+in Docker volumes; its paths, ports, and lifecycle commands are intentionally
+separate from `~/centurion` and `centurion-stack`.
+
 ## Development services
 
 The development stack runs
@@ -337,6 +447,14 @@ After configuring and building a preset, run its tests with:
 
 ```sh
 ctest --preset debug
+```
+
+Validate the complete installed-distribution contract separately. This uses
+synthetic home/install roots and isolated engine fixtures; it does not install
+to or purge the invoking user's real `~/centurion` state:
+
+```sh
+scripts/check-installed-stack.sh
 ```
 
 Catch2 cases are discovered individually by CTest. The store suite exercises

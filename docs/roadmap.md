@@ -174,6 +174,29 @@ BuildKit cache. The runtime packages migrations at
 tree; the same CI path also asserts that omitting libc++ produces a diagnosed
 dynamic-loader failure.
 
+Accepted [ADR-0007](adr/0007-installed-bundle-and-state-layout.md) now extends
+that checkout-bound development stack with a per-user release transaction.
+The installer builds and records the daemon's exact local image ID, installs
+the host-appropriate CLI and Linux runtime bundle, atomically selects immutable
+releases under `~/centurion`, and preserves the protected CLIProxyAPI
+configuration, authentication, and log tree across same-revision reinstalls
+and upgrades. The installed `centurion-stack` launcher validates the selected
+release, protected bind roots, exact daemon image, and created-container
+identity before startup. Ordinary shutdown preserves authentication, logs, and
+the daemon database; provider login uses CLIProxyAPI's supported OAuth entry
+points, while state deletion requires a separately named command and exact
+confirmation. The aggregate installed-distribution gate now composes the real
+Compose-model check with isolated installer and launcher suites plus a
+hermetic integrated scenario. That scenario uses the real installer to
+publish two revisions into one synthetic root, removes the source fixture
+before invoking the installed launcher, and carries authentication,
+configuration, logs, and simulated database state through shutdown, restart,
+reinstall, and upgrade. It also proves unavailable rollback fails closed and
+only exact destructive confirmation purges state. Together the gates cover
+interruption recovery, host-specific CLI selection, checkout independence,
+persistent authentication, image-ID enforcement, and guarded removal without
+addressing the operator's real installation or container-engine state.
+
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
 that directory are listed there as a retroactive backlog. The `centurion.engine`
 facade module remains an unwired stub pending the composition-root decision —

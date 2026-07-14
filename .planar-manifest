@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "8a34fcd609b648b2",
+  "root": "546de703f38d8b66",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -44,6 +44,30 @@
       },
       "sources_hash": "ed2bb310842f94a3",
       "entry_hash": "41164ed703358eb3"
+    },
+    "docs/adr/0007-installed-bundle-and-state-layout.md": {
+      "doc_hash": "87b065387e7bb19b",
+      "sources": {
+        "packaging/installed/centurion-stack": "de3b8280e115ec72",
+        "packaging/installed/cli-proxy-api-config.yaml": "02f34a5f71cb590a",
+        "packaging/installed/compose.yaml": "1e189046432a9401",
+        "scripts/check-installed-compose-bundle.sh": "716a2d94711860e6",
+        "scripts/check-installed-stack-integration.sh": "db6f141562ad36fb",
+        "scripts/check-installed-stack-launcher.sh": "121faf0f300706a6",
+        "scripts/check-installed-stack.sh": "40421e2aa3c5ba10",
+        "scripts/check-installer.sh": "661a259f4fb2695f",
+        "scripts/install.sh": "cd2bee2e69909371"
+      },
+      "sources_hash": "3c902157a0f5bdbf",
+      "entry_hash": "6b4ef49d22e7b833"
+    },
+    "docs/adr/README.md": {
+      "doc_hash": "25aa07b3f1488d64",
+      "sources": {
+        "docs/adr/0007-installed-bundle-and-state-layout.md": "87b065387e7bb19b"
+      },
+      "sources_hash": "56cfbedafc9d5020",
+      "entry_hash": "9136c294b6eafa83"
     },
     "docs/data-model.md": {
       "doc_hash": "57abcc266543bcf5",
