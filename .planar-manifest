@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "7f544e62561545ce",
+  "root": "09c2d94b6736fb06",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -61,14 +61,23 @@
       "sources_hash": "3c902157a0f5bdbf",
       "entry_hash": "6b4ef49d22e7b833"
     },
+    "docs/adr/0009-dedicated-cliproxyapi-host-ports.md": {
+      "doc_hash": "78d67a3e06148097",
+      "sources": {
+        "scripts/check-cliproxyapi-oauth-callbacks.sh": "3f78117915e3df69"
+      },
+      "sources_hash": "0b1949f13b720adf",
+      "entry_hash": "c3dc344e65ea62f7"
+    },
     "docs/adr/README.md": {
       "doc_hash": "25aa07b3f1488d64",
       "sources": {
         "docs/adr/0007-installed-bundle-and-state-layout.md": "87b065387e7bb19b",
-        "docs/adr/0008-unified-dot-directory-installation.md": "961d6e3707a19f4a"
+        "docs/adr/0008-unified-dot-directory-installation.md": "961d6e3707a19f4a",
+        "docs/adr/0009-dedicated-cliproxyapi-host-ports.md": "78d67a3e06148097"
       },
-      "sources_hash": "1a71a95d50415603",
-      "entry_hash": "8f6645c79c9d16a3"
+      "sources_hash": "96cdcc1e33d1b131",
+      "entry_hash": "52bf6ac461aadebc"
     },
     "docs/data-model.md": {
       "doc_hash": "57abcc266543bcf5",
