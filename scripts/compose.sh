@@ -199,7 +199,11 @@ authenticate() {
   proxy_running=0
   proxy_id=$(compose ps --all --quiet "$service")
   [ -z "$proxy_id" ] || proxy_existed=1
-  [ -z "$(compose ps --quiet "$service")" ] || proxy_running=1
+  proxy_running_id=$(compose ps --quiet "$service") || {
+    echo "error: could not determine whether the canonical CLIProxyAPI container is running; it was left unchanged" >&2
+    exit 75
+  }
+  [ -z "$proxy_running_id" ] || proxy_running=1
 
   inspect_auth_labels() {
     docker inspect --format '{{.Id}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{index .Config.Labels "com.docker.compose.oneoff"}} {{index .Config.Labels "io.centurion.auth.nonce"}}' "$1"

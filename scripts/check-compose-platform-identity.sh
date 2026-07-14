@@ -32,7 +32,9 @@ case "$*" in
       kill -TERM "$launcher_pid"
     fi
     [ "${TEST_PROXY_EXISTS:-0}" = 1 ] && echo fixture-proxy || : ;;
-  *" ps --quiet centurion-cli-proxy-api") [ "${TEST_PROXY_RUNNING:-0}" = 1 ] && echo fixture-proxy || : ;;
+  *" ps --quiet centurion-cli-proxy-api")
+    [ "${TEST_AUTH_RUNNING_PS_FAIL:-0}" = 0 ] || exit 42
+    [ "${TEST_PROXY_RUNNING:-0}" = 1 ] && echo fixture-proxy || : ;;
   "inspect --format {{.Id}} centurion-dev-centurion-cli-proxy-api-1")
     if [ "${TEST_AUTH_RECONCILE_UNCERTAIN:-0}" = 1 ] &&
        [ -s "${TEST_AUTH_STATE:-/nonexistent}" ]; then exit 41
@@ -191,6 +193,25 @@ fi
 [ ! -e "$tmp/auth-state" ]
 [ ! -e "$tmp/home/.centurion/.cli-proxy-api-auth.lock" ]
 echo "OK: development auth releases its lock when pre-creation Compose discovery fails"
+
+: >"$tmp/auth-running-ps.log"
+if HOME=$tmp/home PATH=$fake_bin:$PATH FAKE_UNAME=Linux FAKE_UID=1234 FAKE_GID=5678 \
+    TEST_AUTH_STATE=$tmp/auth-state TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 \
+    TEST_AUTH_RUNNING_PS_FAIL=1 TEST_DOCKER_LOG=$tmp/auth-running-ps.log \
+    "$repo_root/scripts/compose.sh" auth codex >"$tmp/auth-running-ps-failure.out" 2>&1; then
+  echo "MISMATCH: failed development running-state discovery unexpectedly authenticated" >&2
+  exit 1
+fi
+grep -q 'could not determine whether the canonical CLIProxyAPI container is running' \
+  "$tmp/auth-running-ps-failure.out"
+[ ! -e "$tmp/auth-state" ]
+[ ! -e "$tmp/home/.centurion/.cli-proxy-api-auth.lock" ]
+if grep -E ' (stop|rm|run|create|start) centurion-cli-proxy-api' \
+    "$tmp/auth-running-ps.log" >/dev/null; then
+  echo "MISMATCH: failed development running-state discovery mutated the proxy" >&2
+  exit 1
+fi
+echo "OK: development auth fails closed when canonical proxy running-state discovery fails"
 
 auth_precreate_signal_status=0
 HOME=$tmp/home PATH=$fake_bin:$PATH FAKE_UNAME=Linux FAKE_UID=1234 FAKE_GID=5678 \
