@@ -1,11 +1,13 @@
 #include "console_engine.hpp"
 #include "console_ingress.hpp"
 #include "ingress.hpp"
+#include "tcp_ingress.hpp"
 #include "tcp_listener.hpp"
 
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
+#include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -314,13 +316,14 @@ class linked_run_projection_server {
   static constexpr std::string_view session_id = "019b0000-0000-7000-8000-0000000000f1";
   static constexpr std::string_view run_id     = "019b0000-0000-7000-8000-0000000000f2";
 
-  std::filesystem::path      _path;
-  int                        _listener{-1};
-  std::uint16_t              _port{};
-  std::atomic<std::size_t>   _get_run_calls{};
-  mutable std::mutex         _mutex;
-  std::vector<std::uint64_t> _watch_cursors;
-  std::jthread               _thread;
+  std::filesystem::path                             _path;
+  int                                               _listener{-1};
+  std::uint16_t                                     _port{};
+  std::atomic<std::size_t>                          _get_run_calls{};
+  mutable std::mutex                                _mutex;
+  std::vector<std::uint64_t>                        _watch_cursors;
+  std::optional<::centurion::v1::InteractionStatus> _interaction_terminal_status;
+  std::jthread                                      _thread;
 
   static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
     auto* bytes = static_cast<unsigned char*>(buffer);
@@ -398,7 +401,13 @@ class linked_run_projection_server {
       ::centurion::v1::WatchRunResponse response;
       response.mutable_event()->set_run_id(run_id);
       response.mutable_event()->set_sequence(1);
-      response.mutable_event()->mutable_completed();
+      if (_interaction_terminal_status) {
+        auto* terminal = response.mutable_event()->mutable_interaction_terminal();
+        terminal->set_interaction_id("019b0000-0000-7000-8000-0000000000f4");
+        terminal->set_status(*_interaction_terminal_status);
+      } else {
+        response.mutable_event()->mutable_completed();
+      }
       send_frame(fd, 1, &response);
       send_frame(fd, 2);
       break;
@@ -450,9 +459,11 @@ class linked_run_projection_server {
   }
 
 public:
-  linked_run_projection_server()
+  explicit linked_run_projection_server(
+      std::optional<::centurion::v1::InteractionStatus> interaction_terminal_status = std::nullopt)
       : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-cli-run-projection-fake-{}", std::chrono::steady_clock::now().time_since_epoch().count())) {
+              std::format("centurion-cli-run-projection-fake-{}", std::chrono::steady_clock::now().time_since_epoch().count())),
+        _interaction_terminal_status(interaction_terminal_status) {
     _listener = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(_listener >= 0);
     const int reuse = 1;
@@ -1178,6 +1189,49 @@ TEST_CASE("CLI watch replays daemon events through the protocol", "[cli][run-wat
   CHECK(watch_out.find("3 workflow.status_changed") != std::string::npos);
   CHECK(watch_out.find("4 workflow.completed") != std::string::npos);
   CHECK(watch_out.find("1 workflow.started") == std::string::npos);
+}
+
+TEST_CASE("CLI watch bridge maps terminal interaction statuses exactly", "[cli][run-watch][interaction][bridge]") {
+  for (const auto [status, expected] :
+       {std::pair{::centurion::v1::INTERACTION_STATUS_EXPIRED, std::string_view{"interaction.expired"}},
+        std::pair{::centurion::v1::INTERACTION_STATUS_CANCELLED, std::string_view{"interaction.cancelled"}}}) {
+    linked_run_projection_server server(status);
+    auto                         endpoint = centurion::cli::resolve_tcp_endpoint(server.config_directory());
+    REQUIRE(endpoint.has_value());
+    std::vector<centurion::cli::watch_run_line> events;
+    auto                                        watched = centurion::cli::watch_run_over_tcp(
+        *endpoint, {.run_id_ = std::string(server.linked_run_id())},
+        [&events](const centurion::cli::watch_run_line& event) -> std::expected<void, centurion::cli::ingress_error> {
+          events.push_back(event);
+          return {};
+        },
+        {});
+    REQUIRE(watched.has_value());
+    REQUIRE(events.size() == 1U);
+    CHECK(events.front().event_type_ == expected);
+  }
+}
+
+TEST_CASE("CLI watch bridge rejects non-terminal statuses in terminal interaction payloads",
+          "[cli][run-watch][interaction][bridge][error]") {
+  for (const auto status : {::centurion::v1::INTERACTION_STATUS_UNSPECIFIED, ::centurion::v1::INTERACTION_STATUS_PENDING,
+                            ::centurion::v1::INTERACTION_STATUS_ANSWERED}) {
+    linked_run_projection_server server(status);
+    auto                         endpoint = centurion::cli::resolve_tcp_endpoint(server.config_directory());
+    REQUIRE(endpoint.has_value());
+    std::size_t delivered{};
+    auto        rejected = centurion::cli::watch_run_over_tcp(
+        *endpoint, {.run_id_ = std::string(server.linked_run_id())},
+        [&delivered](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> {
+          ++delivered;
+          return {};
+        },
+        {});
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code_ == centurion::cli::ingress_error_code::internal);
+    CHECK(rejected.error().message_ == "daemon returned a non-terminal interaction status in a terminal event");
+    CHECK(delivered == 0U);
+  }
 }
 
 TEST_CASE("SIGINT-style stop cancels a protocol watch promptly", "[cli][run-watch][sigint][tcp]") {
@@ -1919,7 +1973,7 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   });
 
   REQUIRE(controller.connect().has_value());
-  CHECK(controller.state().command_catalog_version_ == 2U);
+  CHECK(controller.state().command_catalog_version_ == 3U);
   CHECK(controller.state().commands_.size() == 17U);
   CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list", "/workflow run <definition-id> [input-json]",
                                                                   "/workflow show <definition-id>"});

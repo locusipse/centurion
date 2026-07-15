@@ -65,6 +65,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0015 — Agent result checkpoint and ambiguous model recovery](0015-agent-result-checkpoint-and-ambiguous-model-recovery.md) (accepted)
 - [0016 — FTXUI for the CLI full-screen terminal renderer](0016-ftxui-cli-terminal-renderer.md) (accepted)
 - [0017 — SQLite model registry and discovery readiness](0017-sqlite-model-registry-and-discovery-readiness.md) (accepted)
+- [0018 — Durable run control and safe quiescence](0018-durable-run-control-and-safe-quiescence.md) (accepted)
+- [0019 — Durable workflow interactions](0019-durable-workflow-interactions.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -77,6 +79,19 @@ Model-route trust and live discovery readiness are fixed by
 [ADR-0017](0017-sqlite-model-registry-and-discovery-readiness.md): SQLite owns
 Centurion-seeded capability metadata and qualified generations, while
 CLIProxyAPI catalogs remain inventory evidence only.
+
+Run-control intent, safe quiescence, owned-tree propagation, and cancellation
+fencing are fixed by
+[ADR-0018](0018-durable-run-control-and-safe-quiescence.md). The accepted
+contract is design-only until its migration, store, supervisor, service, and
+console slices land and advertise the matching capability.
+
+Durable questions, approvals, and choices are fixed by
+[ADR-0019](0019-durable-workflow-interactions.md): normalized interaction rows
+and ordered workflow events replace live Lua suspension, while an authorized
+answer and eligible run release share one idempotent writer transaction. The
+contract remains design-only until its schema, producer, service, recovery, and
+console slices are implemented.
 
 ## Retroactive backlog
 

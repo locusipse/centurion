@@ -21,7 +21,7 @@ auto catalog_value() -> command_catalog {
     return command_argument{
         .name_ = std::move(name), .required_ = required, .repeated_ = repeated, .candidates_ = std::move(candidates)};
   };
-  command_catalog result{.version_  = 2U,
+  command_catalog result{.version_  = 3U,
                          .commands_ = {
                              {.key_                 = "help",
                               .path_                = {"help"},
@@ -37,7 +37,7 @@ auto catalog_value() -> command_catalog {
                               .usage_               = "/interaction answer <interaction-id> <answer>",
                               .mutating_            = true,
                               .available_           = false,
-                              .required_capability_ = "centurion.interaction",
+                              .required_capability_ = "centurion.interactions",
                               .arguments_           = {argument("interaction-id"), argument("answer", true, true)}},
                              {.key_                 = "interaction.list",
                               .path_                = {"interaction", "list"},
@@ -45,7 +45,7 @@ auto catalog_value() -> command_catalog {
                               .usage_               = "/interaction list",
                               .mutating_            = false,
                               .available_           = false,
-                              .required_capability_ = "centurion.interaction",
+                              .required_capability_ = "centurion.interactions",
                               .arguments_           = {}},
                              {.key_                 = "model.explain",
                               .path_                = {"model", "explain"},

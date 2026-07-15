@@ -108,7 +108,7 @@ auto serialize_json(const Message& message) -> std::optional<std::string> {
 }
 
 /** @brief Stable event-type discriminator string for one committed RunEvent (mirrors ingress.cpp). */
-auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::string_view {
+auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::expected<std::string_view, ingress_error> {
   switch (event.payload_case()) {
   case ::centurion::v1::RunEvent::kStarted:
     return "workflow.started";
@@ -132,6 +132,34 @@ auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::string_view
     return "activity.reconciliation_required";
   case ::centurion::v1::RunEvent::kActivityCancelled:
     return "activity.cancelled";
+  case ::centurion::v1::RunEvent::kPauseRequested:
+    return "workflow.pause_requested";
+  case ::centurion::v1::RunEvent::kPaused:
+    return "workflow.paused";
+  case ::centurion::v1::RunEvent::kResumed:
+    return "workflow.resumed";
+  case ::centurion::v1::RunEvent::kCancelRequested:
+    return "workflow.cancel_requested";
+  case ::centurion::v1::RunEvent::kInteractionRequested:
+    return "interaction.requested";
+  case ::centurion::v1::RunEvent::kInteractionAnswered:
+    return "interaction.answered";
+  case ::centurion::v1::RunEvent::kInteractionTerminal: {
+    switch (event.interaction_terminal().status()) {
+    case ::centurion::v1::INTERACTION_STATUS_EXPIRED:
+      return "interaction.expired";
+    case ::centurion::v1::INTERACTION_STATUS_CANCELLED:
+      return "interaction.cancelled";
+    case ::centurion::v1::INTERACTION_STATUS_UNSPECIFIED:
+    case ::centurion::v1::INTERACTION_STATUS_PENDING:
+    case ::centurion::v1::INTERACTION_STATUS_ANSWERED:
+      return std::unexpected(internal_error("daemon returned a non-terminal interaction status in a terminal event"));
+    case ::centurion::v1::InteractionStatus_INT_MIN_SENTINEL_DO_NOT_USE_:
+    case ::centurion::v1::InteractionStatus_INT_MAX_SENTINEL_DO_NOT_USE_:
+      return std::unexpected(internal_error("daemon returned an unknown interaction status in a terminal event"));
+    }
+    return std::unexpected(internal_error("daemon returned an unknown interaction status in a terminal event"));
+  }
   case ::centurion::v1::RunEvent::PAYLOAD_NOT_SET:
     return "unknown";
   }
@@ -463,10 +491,15 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
       ::close(*fd);
       return std::unexpected(internal_error("daemon returned an unparsable WatchRun response"));
     }
-    const auto& event    = response.event();
-    auto        accepted = sink(watch_run_line{
+    const auto& event      = response.event();
+    const auto  event_type = event_type_name(event);
+    if (!event_type) {
+      ::close(*fd);
+      return std::unexpected(event_type.error());
+    }
+    auto accepted = sink(watch_run_line{
         .sequence_       = event.sequence(),
-        .event_type_     = std::string(event_type_name(event)),
+        .event_type_     = std::string(*event_type),
         .payload_json_   = serialize_json(event).value_or(std::string{}),
         .current_status_ = event.has_status_changed()
                                ? std::optional(::centurion::v1::RunStatus_Name(event.status_changed().current_status()))

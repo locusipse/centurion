@@ -51,9 +51,10 @@ than optimistic retry.
 ## Implementation status snapshot (2026-07-15)
 
 Design-level closure (contract present in the specs above) is distinct from
-implementation. Where the P0 contracts stand in code today; only GAP-004's
-decision portion is closed (ADR-0002) — the remaining P0 ADRs ([adr/](adr/))
-are not yet recorded:
+implementation. Where the P0 contracts stand in code today: GAP-004's topology
+decision is closed by ADR-0002, and ADR-0018 now records the run-control portion
+of GAP-001/GAP-002 without closing either gap. Other required P0 decisions
+remain unrecorded in [adr/](adr/).
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -61,9 +62,25 @@ are not yet recorded:
   fault tests. Missing: the reconciler mechanism itself — activities parked in
   `reconciliation_required` have no path out — and the crash matrix does not
   yet cover every persistence boundary.
+  [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) fixes the
+  additional operator-cancellation fence: a run cancellation generation is
+  independent of activity lease ownership and rejects every stale completion.
+  Its schema and implementation have not landed, so GAP-001 remains open.
 - **GAP-002** — semantics are normative in the tech spec; in code only
   single-activity commands and nondeterminism detection exist. Children,
   parallelism, signals, timers-as-commands, and ceilings are unimplemented.
+  ADR-0018 fixes pause safe points, owned-child propagation, independent child
+  pause lineage, and whole-tree cancellation for the run-control slice. The
+  child runtime and the control implementation remain absent, so GAP-002
+  remains open.
+  [ADR-0019](adr/0019-durable-workflow-interactions.md) additionally fixes the
+  deterministic `workflow.interact` host version, normalized waiting/response
+  history, expiry/cancellation convergence, and atomic answer/run-release
+  boundary. The additive interaction wire messages, field numbers,
+  generated-schema integration, and golden compatibility coverage have landed.
+  Its migration, repositories, production Lua producer, recovery/expiry loop,
+  runtime service and transport dispatch, console execution, and fault tests
+  remain unimplemented, so the broader workflow-language gap remains open.
 - **GAP-003** — design only. No integration outbox schema or Planar adapter.
 - **GAP-004** — decision closed by ADR-0002 (libuv loop thread, libcurl
   multi-socket HTTP, serialized SQLite writer, bounded blocking pool). The
@@ -442,6 +459,14 @@ field masks, deadline/cancellation rules, API-capability negotiation, message
 size limits, artifact streaming, authentication metadata, watch keepalives, and
 resumable backpressure errors. Direct embedded calls use the same asynchronous
 service contract with an optional synchronous CLI convenience wrapper.
+
+ADR-0019 fixes additive interaction-service evolution, selected-console
+authorization, bounded pages and answers, capability gating, and old-client
+compatibility for that slice. The Protobuf messages and field numbers,
+generated C++ schema integration, and golden compatibility fixtures have
+landed. Runtime services, transport dispatch/parity, repositories, migrations,
+production Lua execution, and console execution remain unimplemented, so
+GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 

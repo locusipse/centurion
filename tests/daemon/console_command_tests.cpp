@@ -7,7 +7,7 @@
 
 TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
   const auto& catalog = centurion::service::daemon_command_catalog();
-  CHECK(catalog.version_ == 2U);
+  CHECK(catalog.version_ == 3U);
   REQUIRE(catalog.commands_.size() == 17U);
   CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
   const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
@@ -17,7 +17,13 @@ TEST_CASE("daemon command catalog has stable sorted keys and explicit availabili
       std::ranges::find(catalog.commands_, std::string{"interaction.answer"}, &centurion::service::command_descriptor::key_);
   REQUIRE(interactions != catalog.commands_.end());
   CHECK_FALSE(interactions->available_);
-  CHECK(interactions->required_capability_ == "centurion.interaction");
+  CHECK(interactions->required_capability_ == "centurion.interactions");
+  for (const auto key : {"run.list", "run.show", "run.follow", "run.pause", "run.resume", "run.cancel", "workflow.list"}) {
+    const auto command = std::ranges::find(catalog.commands_, std::string{key}, &centurion::service::command_descriptor::key_);
+    REQUIRE(command != catalog.commands_.end());
+    CHECK_FALSE(command->available_);
+    REQUIRE(command->required_capability_.has_value());
+  }
   const auto refresh =
       std::ranges::find(catalog.commands_, std::string{"models.refresh"}, &centurion::service::command_descriptor::key_);
   REQUIRE(refresh != catalog.commands_.end());

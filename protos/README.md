@@ -13,6 +13,7 @@ protos/
       activity.proto
       workflow.proto
       run.proto
+      interaction.proto
       console.proto
       health.proto
 ```
@@ -34,10 +35,64 @@ The first implementation slices include the common run, workflow, activity
 event, health, and durable operator-console contracts required by the
 durable-kernel walking skeleton.
 
+## Operational query and control contracts
+
+The additive operational contract keeps the original `RunService` methods and
+field numbers intact. `WorkflowService` adds selected-console-scoped frozen
+definition get/list queries. Existing run get/list/watch requests accept an
+optional selected `console_session_id` for console-lineage authorization, while
+`PrepareRunFollow` validates a durable cursor before a client attaches to the
+existing bounded `WatchRun` stream.
+
+`PauseRun`, `ResumeRun`, and `CancelRun` carry `request_id`, selected console,
+run identity, and expected event sequence. Their stable result reports replay
+and achieved-state disposition, durable intent and generations, and whether the
+ADR-0018 safe quiescence boundary has been reached. Additive run fields and
+events expose intent, pause/resume/cancel ordering, and cancellation fencing
+without exposing worker identity or widening authorization.
+
+`InteractionService` provides bounded selected-console pages and one
+idempotent answer mutation. Interaction projections contain only authorized
+operator metadata: identity, owning run, version, type, status, prompt,
+options, optional response, event sequences, and timestamps. Internal activity
+or agent-session lineage, hashes, request-ledger state, and diagnostics are not
+list content. Events carry only bounded identity/hash metadata rather than
+prompt, option, or answer text.
+
+All collection requests reuse `PageRequest`/`PageInfo`; implementations cap
+pages at the normative limits and reject invalid opaque continuation tokens.
+Durable cursors are unsigned event sequences. Successful mutations use typed
+result envelopes, while failures remain canonical transport statuses carrying
+bounded redacted `ErrorDetail`; missing and unauthorized console-linked targets
+share the same not-found class.
+
+Health capability keys negotiate executable backing layers independently:
+`centurion.console.workflow_list`, `centurion.console.run_query`,
+`centurion.console.run_control`, and `centurion.interactions`. Contract presence
+does not imply runtime support. Version `0` or absence is unavailable, and the
+command catalog remains unavailable until the corresponding migration,
+repository, application service, recovery/supervision path, adapter, and safe
+client rendering are all executable. The operational wire contract advances
+the catalog schema to version 3 without enabling these commands.
+
+These additive messages and field numbers, their generated C++ schema
+integration, and golden compatibility coverage are implemented. Runtime
+migrations, repositories, application services, transport dispatch, production
+Lua interaction execution, and console command execution are not. Capability
+versions therefore remain `0` and no client attempts these operations yet.
+
+`centurion::protocol::schema_files()` exposes generated schemas in stable
+compatibility order. The original six positions remain `common`, `workflow`,
+`activity`, `run`, `console`, and `health`; additive schemas append, so
+`interaction` occupies position 6. This order is an API compatibility contract,
+not a dependency-topological ordering.
+
 ## ConsoleService v1 contract
 
-`centurion/v1/console.proto` adds `ConsoleService` without changing
-`RunService`. Its unary lifecycle methods create, get, list, and idempotently
+`centurion/v1/console.proto` adds `ConsoleService`. The original console slice
+landed without changing `RunService`; the operational contract above now
+additively expands `RunService` while preserving its original methods and field
+numbers. Console unary lifecycle methods create, get, list, and idempotently
 close an authorized console. `SubmitConsoleInput` accepts opaque UTF-8; the
 daemon alone classifies it as a blank no-op, conversational turn, or daemon
 command. `WatchConsole` replays committed entries strictly after the supplied

@@ -93,6 +93,39 @@ and retain bounded redacted failures across typed, REPL, and TUI rendering.
 The installed capability-free discovery proof remains the ordered
 implementation work for this increment.
 
+Accepted
+[ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) now freezes the
+next run-control architecture increment: request intent is distinct from proven
+`paused` status, pause/resume propagate by owned-tree lineage, cancellation
+atomically fences descendants and activities, ordered events remain the cursor
+authority, and startup converges durable intent before normal admission. The
+additive `RunService` wire surface now freezes selected-console request
+identity, expected cursors, durable control intent/generations, quiescence, and
+replay/achieved-state results. The reversible migration, store transactions,
+supervisor reconciliation, daemon application service, console execution, and
+fault coverage remain unimplemented. The additive wire messages and field
+numbers, generated-schema integration, and golden compatibility coverage have
+landed, but runtime transport dispatch has not. Health therefore advertises run
+control as unavailable, and no implementation milestone or P0 gap is closed by
+the contract alone.
+
+Accepted
+[ADR-0019](adr/0019-durable-workflow-interactions.md) now freezes the durable
+interaction increment: `lua-5.5-v2` emits one replay-checked normalized
+question/approval/choice, `waiting_user` retains no live Lua state, pending
+queries follow selected-console lineage and stable pagination, and one
+authenticated writer transaction commits the answer, ordered event, run
+release, and request-ledger outcome. Expiry and ADR-0018 cancellation converge
+through the same terminal interaction state machine. The additive
+`InteractionService` wire contract now freezes selected-console pagination,
+bounded prompt/option/response metadata, answer identity, expected cursor, and
+replay/achieved-state results. The reversible migration, store/recovery
+operations, Lua producer, service implementation, console execution, and fault
+coverage remain unimplemented. The additive wire messages and field numbers,
+generated-schema integration, and golden compatibility coverage have landed,
+but runtime transport dispatch has not. Interaction capability version remains
+zero and no milestone or gap is closed.
+
 Operator entry points are now stable for this slice:
 
 ```text

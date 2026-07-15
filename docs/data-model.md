@@ -201,6 +201,11 @@ Constraints:
 | `policy_snapshot_json` | Immutable effective policy for this run |
 | `budget_snapshot_json` | Immutable ceilings and routing budgets |
 | `auto_resume` | Whether eligible startup recovery is automatic |
+| `control_intent` | Nullable operator intent: `pause` or `cancel` |
+| `control_generation` | Monotonic accepted-control generation |
+| `control_origin_run_id` | Directly controlled run whose operation propagated the current intent |
+| `control_requested_at` | UTC time at which the current intent was accepted |
+| `cancellation_generation` | Monotonic fence incremented by authoritative cancellation |
 | `replay_count` | Number of replay evaluations |
 | `resume_count` | Number of interruption recoveries |
 | `last_event_sequence` | Cached committed event sequence |
@@ -229,6 +234,15 @@ nondeterministic
 Terminal states are `completed`, `failed`, `cancelled`, and
 `nondeterministic`. A terminal run cannot transition to another state.
 
+The control columns above are the target schema fixed by
+[ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md); they are not
+implemented yet. The three nullable intent fields are all null or all present.
+`paused` requires pause intent, `cancelled` requires cancel intent, resume clears
+pause intent, and no generation decreases. Control intent is distinct from
+observable run status: a run remains in its execution state after
+`workflow.pause_requested` until the durable safe-point predicate permits
+`workflow.paused`.
+
 Recommended indexes:
 
 - `(status, updated_at)` for supervisor recovery;
@@ -247,6 +261,7 @@ Recommended indexes:
 | `event_type` | Stable event discriminator |
 | `command_key` | Related deterministic command, if any |
 | `activity_id` | Related activity, if any |
+| `interaction_id` | Related durable interaction, if any |
 | `causation_event_id` | Event directly causing this event |
 | `correlation_id` | Cross-run/session correlation identifier |
 | `payload_json` | Versioned event payload |
@@ -265,7 +280,8 @@ Representative event types:
 ```text
 workflow.started                 workflow.completed
 workflow.failed                  workflow.cancelled
-workflow.paused                  workflow.resumed
+workflow.pause_requested         workflow.paused
+workflow.cancel_requested        workflow.resumed
 workflow.nondeterministic
 workflow.signalled               workflow.continued_as_new
 activity.scheduled               activity.claimed
@@ -279,6 +295,7 @@ model.failover_selected          model.attempt_completed
 tool.requested                   tool.completed
 context.recorded                 context.capsule_compiled
 interaction.requested            interaction.answered
+interaction.expired              interaction.cancelled
 budget.reserved                  budget.consumed
 ```
 
@@ -503,6 +520,7 @@ state is ephemeral by design.
 | `lease_expires_at` | Worker lease deadline |
 | `heartbeat_at` | Latest heartbeat |
 | `lease_generation` | Incremented for every worker ownership generation |
+| `cancellation_generation` | Owning run cancellation fence captured at schedule time |
 | `attempt_count` | Attempts started |
 | `created_at`, `started_at`, `completed_at` | Lifecycle timestamps |
 
@@ -513,6 +531,13 @@ Constraints:
 - `input_sha256` mismatch during replay is nondeterminism.
 - Only conditional, atomic claims may move `pending` or retry-ready work to
   `running`.
+- Claim, completion, retry, timer, and late-result mutations must match both
+  the activity lease generation and the owning run cancellation generation.
+
+The activity cancellation-generation column is the target schema fixed by
+ADR-0018 and is not implemented yet. Existing lease generation continues to
+identify worker ownership; an activity late-result policy cannot override a
+run cancellation-generation mismatch.
 
 Activity status values:
 
@@ -1058,16 +1083,38 @@ attempt.
 |---|---|
 | `id` | Interaction identifier |
 | `run_id` | Waiting run |
+| `command_key` | Stable replay identity within the run |
 | `activity_id` | Waiting activity, if any |
 | `session_id` | Requesting agent session, if any |
+| `interaction_version` | Versioned specification contract; initially `1` |
 | `interaction_type` | `question`, `approval`, or `choice` |
 | `status` | `pending`, `answered`, `expired`, or `cancelled` |
 | `prompt` | User-facing prompt |
-| `options_json` | Optional structured options |
-| `response_json` | Durable response |
-| `requested_at`, `responded_at`, `expires_at` | Timing |
+| `options_json` | Optional canonical choice array |
+| `spec_json`, `spec_sha256` | Immutable canonical command input and integrity hash |
+| `response_json`, `response_sha256` | Immutable canonical answered string and integrity hash |
+| `requested_event_sequence` | Owning run's `interaction.requested` sequence |
+| `terminal_event_sequence` | Owning run's answered/expired/cancelled sequence |
+| `requested_at`, `resolved_at`, `expires_at` | Creation, terminal, and optional deadline timing |
 
-Answering an interaction and making its run runnable occur in one transaction.
+The target schema is fixed by
+[ADR-0019](adr/0019-durable-workflow-interactions.md) and is not implemented
+yet. It enforces unique `(run_id, command_key)`, one pending interaction per
+run, unique request/terminal event sequences within a run, immutable
+specification fields, and exact status-dependent response/timestamp presence.
+Indexes on `(run_id, status, requested_at, id)`,
+`(status, requested_at, id, run_id)`, and pending `(expires_at, id)` support
+bounded console/run pages and expiry recovery. `workflow_events.interaction_id`
+provides the same-run normalized event link.
+
+`interaction_version = 1` bounds and canonicalizes question, approval, or
+choice specifications. Answers are JSON string values: question accepts a
+bounded non-empty string, approval accepts `approve` or `reject`, and choice
+accepts exactly one frozen option. Answering, appending
+`interaction.answered`, advancing the run cursor, making an eligible
+`waiting_user` run `runnable`, and completing the authenticated request-ledger
+outcome occur in one writer transaction. Expiry uses a conditional transaction;
+ADR-0018 cancellation atomically cancels pending owned interactions.
 
 ### Protobuf RPC control plane
 
@@ -1251,9 +1298,15 @@ specific reconciliation, but must not silently rerun an unknown side effect.
 
 ### User response
 
-In one transaction, store the response, mark the interaction answered, append an
-event, and make the run runnable. Duplicate client submissions return the
-recorded response when identical and conflict when different.
+Under ADR-0019, one authenticated writer transaction admits or replays the
+request ledger, reauthorizes selected-console lineage, verifies the optional
+expected run sequence, requires a pending interaction and eligible
+`waiting_user` run, validates the answer against the immutable specification,
+stores the response and answered status, appends `interaction.answered`,
+advances the run cursor, makes the run runnable, and completes the normalized
+ledger outcome. Duplicate submissions return the recorded response when
+identical and conflict when different. A fault before commit rolls back every
+part; notification and supervisor wake occur only after commit.
 
 ### Idempotent RPC mutation
 
@@ -1402,6 +1455,14 @@ where status = 'waiting_retry' and next_attempt_at <= :now;
 
 Recovery modifies state through the same store operations used during normal
 execution and appends explicit reconciliation events.
+
+Before normal runnable admission, interaction recovery joins every pending row
+to its owning run and `interaction.requested` event. Future/no-deadline rows
+remain waiting. Due rows conditionally become `expired`, append exactly one
+`interaction.expired`, and make an eligible `waiting_user` run runnable in the
+same transaction. ADR-0018-controlled runs retain their control-owned release
+behavior. Missing, duplicate, cross-run, or projection-conflicting interaction
+lineage fails closed; terminal interactions are never reopened.
 
 An interrupted `running` workflow is recovered through two ordinary optimistic
 transitions: `running -> suspended` appends `workflow.suspended`, followed by

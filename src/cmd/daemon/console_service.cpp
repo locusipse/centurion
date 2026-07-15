@@ -350,7 +350,11 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   (*response.mutable_capabilities())["centurion.console.command_catalog"] = catalog.version_;
   (*response.mutable_capabilities())["centurion.console.models_refresh"] =
       refresh != catalog.commands_.end() && refresh->available_ ? 1U : 0U;
-  (*response.mutable_capabilities())["centurion.console.chat"] = readiness.ready() ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.console.workflow_list"] = 0U;
+  (*response.mutable_capabilities())["centurion.console.run_query"]     = 0U;
+  (*response.mutable_capabilities())["centurion.console.run_control"]   = 0U;
+  (*response.mutable_capabilities())["centurion.interactions"]          = 0U;
+  (*response.mutable_capabilities())["centurion.console.chat"]          = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {
     (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
                                        std::string(chat_prerequisite_key(capability.capability_))] = capability.ready_ ? 1U : 0U;

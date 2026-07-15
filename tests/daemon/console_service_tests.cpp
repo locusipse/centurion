@@ -300,8 +300,12 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 2U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 3U);
   CHECK(health.capabilities().at("centurion.console.models_refresh") == 0U);
+  CHECK(health.capabilities().at("centurion.console.workflow_list") == 0U);
+  CHECK(health.capabilities().at("centurion.console.run_query") == 0U);
+  CHECK(health.capabilities().at("centurion.console.run_control") == 0U);
+  CHECK(health.capabilities().at("centurion.interactions") == 0U);
   REQUIRE(health.capabilities().contains("centurion.console.chat"));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
   for (const auto capability : chat_prerequisites) {
@@ -313,7 +317,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
   REQUIRE(catalog.has_value());
-  CHECK(catalog->catalog().version() == 2U);
+  CHECK(catalog->catalog().version() == 3U);
   REQUIRE(catalog->catalog().commands_size() == 17);
   CHECK(catalog->catalog().commands(0).key() == "help");
   const auto refresh =

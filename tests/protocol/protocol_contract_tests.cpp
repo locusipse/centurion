@@ -2,9 +2,13 @@
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
+#include <centurion/v1/workflow.pb.h>
 #include <google/protobuf/descriptor.h>
 #include <string_view>
+
+extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const char*;
 
 namespace {
 
@@ -15,6 +19,18 @@ auto field_number(const google::protobuf::Descriptor* message, std::string_view 
 }
 
 } // namespace
+
+TEST_CASE("generated schema bridge includes the additive interaction contract", "[protocol][bridge][golden]") {
+  constexpr std::array original_files{
+      std::string_view{"centurion/v1/common.proto"},   std::string_view{"centurion/v1/workflow.proto"},
+      std::string_view{"centurion/v1/activity.proto"}, std::string_view{"centurion/v1/run.proto"},
+      std::string_view{"centurion/v1/console.proto"},  std::string_view{"centurion/v1/health.proto"},
+  };
+  for (unsigned index = 0; index < original_files.size(); ++index)
+    CHECK(std::string_view{centurion_protocol_schema_file(index)} == original_files[index]);
+  CHECK(std::string_view{centurion_protocol_schema_file(6)} == "centurion/v1/interaction.proto");
+  CHECK(std::string_view{centurion_protocol_schema_file(7)}.empty());
+}
 
 TEST_CASE("ConsoleService has the accepted additive v1 surface", "[protocol][console][contract]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.ConsoleService");
@@ -61,14 +77,18 @@ TEST_CASE("console mutation, cursor, and lineage fields keep their golden number
   CHECK(field_number(centurion::v1::ConsoleCommandCatalog::descriptor(), "version") == 1);
 }
 
-TEST_CASE("existing RunService wire surface remains unchanged", "[protocol][run][compatibility]") {
+TEST_CASE("RunService preserves its original methods and adds operational control", "[protocol][run][compatibility]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.RunService");
   REQUIRE(service != nullptr);
-  REQUIRE(service->method_count() == 4);
+  REQUIRE(service->method_count() == 8);
   CHECK(service->method(0)->name() == "StartRun");
   CHECK(service->method(1)->name() == "GetRun");
   CHECK(service->method(2)->name() == "ListRuns");
   CHECK(service->method(3)->name() == "WatchRun");
+  CHECK(service->method(4)->name() == "PrepareRunFollow");
+  CHECK(service->method(5)->name() == "PauseRun");
+  CHECK(service->method(6)->name() == "ResumeRun");
+  CHECK(service->method(7)->name() == "CancelRun");
   CHECK_FALSE(service->method(0)->server_streaming());
   CHECK(service->method(3)->server_streaming());
 
@@ -76,6 +96,62 @@ TEST_CASE("existing RunService wire surface remains unchanged", "[protocol][run]
   CHECK(field_number(centurion::v1::Run::descriptor(), "last_event_sequence") == 10);
   CHECK(field_number(centurion::v1::StartRunRequest::descriptor(), "request_id") == 1);
   CHECK(field_number(centurion::v1::WatchRunRequest::descriptor(), "after_sequence") == 2);
+  CHECK(field_number(centurion::v1::GetRunRequest::descriptor(), "console_session_id") == 2);
+  CHECK(field_number(centurion::v1::ListRunsRequest::descriptor(), "console_session_id") == 4);
+  CHECK(field_number(centurion::v1::WatchRunRequest::descriptor(), "console_session_id") == 4);
+}
+
+TEST_CASE("workflow queries use selected-console identity and bounded pages", "[protocol][workflow][golden]") {
+  const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.WorkflowService");
+  REQUIRE(service != nullptr);
+  REQUIRE(service->method_count() == 2);
+  CHECK(service->method(0)->name() == "GetWorkflow");
+  CHECK(service->method(1)->name() == "ListWorkflows");
+  CHECK(field_number(centurion::v1::GetWorkflowRequest::descriptor(), "console_session_id") == 1);
+  CHECK(field_number(centurion::v1::GetWorkflowRequest::descriptor(), "workflow_definition_id") == 2);
+  CHECK(field_number(centurion::v1::ListWorkflowsRequest::descriptor(), "page") == 2);
+  CHECK(field_number(centurion::v1::ListWorkflowsResponse::descriptor(), "page") == 2);
+}
+
+TEST_CASE("run follow and control preserve cursor, identity, and generation fields", "[protocol][run][control][golden]") {
+  CHECK(centurion::v1::RUN_CONTROL_INTENT_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::Run::descriptor(), "control_intent") == 15);
+  CHECK(field_number(centurion::v1::Run::descriptor(), "cancellation_generation") == 19);
+  CHECK(field_number(centurion::v1::PrepareRunFollowRequest::descriptor(), "console_session_id") == 1);
+  CHECK(field_number(centurion::v1::PrepareRunFollowRequest::descriptor(), "after_sequence") == 3);
+  CHECK(field_number(centurion::v1::RunFollowDirective::descriptor(), "current_sequence") == 4);
+  CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "console_session_id") == 2);
+  CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "run_id") == 3);
+  CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "expected_event_sequence") == 4);
+  CHECK(field_number(centurion::v1::ResumeRunRequest::descriptor(), "expected_event_sequence") == 4);
+  CHECK(field_number(centurion::v1::CancelRunRequest::descriptor(), "expected_event_sequence") == 4);
+  CHECK(field_number(centurion::v1::RunControlResult::descriptor(), "replayed") == 5);
+  CHECK(field_number(centurion::v1::RunControlResult::descriptor(), "achieved_state") == 6);
+  CHECK(field_number(centurion::v1::RunControlResult::descriptor(), "quiesced") == 7);
+  CHECK(field_number(centurion::v1::RunEvent::descriptor(), "pause_requested") == 21);
+  CHECK(field_number(centurion::v1::RunEvent::descriptor(), "cancel_requested") == 24);
+}
+
+TEST_CASE("interaction service freezes bounded metadata and answer replay fields", "[protocol][interaction][golden]") {
+  const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.InteractionService");
+  REQUIRE(service != nullptr);
+  REQUIRE(service->method_count() == 2);
+  CHECK(service->method(0)->name() == "ListInteractions");
+  CHECK(service->method(1)->name() == "AnswerInteraction");
+  CHECK(centurion::v1::INTERACTION_TYPE_UNSPECIFIED == 0);
+  CHECK(centurion::v1::INTERACTION_STATUS_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::Interaction::descriptor(), "id") == 1);
+  CHECK(field_number(centurion::v1::Interaction::descriptor(), "options") == 7);
+  CHECK(field_number(centurion::v1::Interaction::descriptor(), "response") == 8);
+  CHECK(field_number(centurion::v1::Interaction::descriptor(), "expires_at") == 13);
+  CHECK(field_number(centurion::v1::ListInteractionsRequest::descriptor(), "console_session_id") == 1);
+  CHECK(field_number(centurion::v1::ListInteractionsRequest::descriptor(), "page") == 2);
+  CHECK(field_number(centurion::v1::AnswerInteractionRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::AnswerInteractionRequest::descriptor(), "console_session_id") == 2);
+  CHECK(field_number(centurion::v1::AnswerInteractionRequest::descriptor(), "expected_run_sequence") == 5);
+  CHECK(field_number(centurion::v1::AnswerInteractionResult::descriptor(), "replayed") == 4);
+  CHECK(field_number(centurion::v1::AnswerInteractionResult::descriptor(), "achieved_state") == 5);
 }
 
 TEST_CASE("health negotiation has an additive capability-version map", "[protocol][console][capability]") {

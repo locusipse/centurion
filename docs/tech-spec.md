@@ -303,6 +303,19 @@ events. Evaluations live in a bounded structured scope; shutdown cancellation
 leaves an in-flight `running` projection for the startup recovery path instead
 of inventing a terminal result.
 
+Accepted
+[ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) fixes the target
+run-control contract. Pause first commits durable intent and stops new evaluator,
+activity, timer, interaction, and child admission; `paused` is written only
+after the affected owned tree has no live evaluator, claimable/running activity,
+or unresolved reconciliation. Pre-pause effects may settle under their frozen
+policy but cannot make an intent-bearing run runnable. Resume releases only the
+matching propagated pause lineage. Cancellation atomically covers every owned
+non-terminal descendant and work item, advances a run cancellation generation,
+and fences worker completions whose lease or cancellation generation is stale.
+The supervisor reconstructs these rules from SQLite before normal admission;
+post-commit wake/stop notifications are hints, never durable control state.
+
 The initial `fake-1` evaluator is deliberately narrow: it completes with the
 run input or, for the `fake.echo(input)` fixture, emits one pure activity
 command. Command disposition carries a stable command key, type, effect class,
@@ -431,6 +444,19 @@ the exact supplied bytes. V1 commands are deliberately restricted to the
 late-result policies, and `{"max_attempts":1}`. This narrow contract is the
 first deterministic bridge; richer effect and retry policy APIs require a new
 versioned host surface.
+
+Accepted
+[ADR-0019](adr/0019-durable-workflow-interactions.md) defines the next frozen
+surface, `lua-5.5-v2`, as the complete v1 API plus
+`workflow.interact(command_key, interaction_json)`. The versioned bounded JSON
+defines a question, approval, or choice, prompt, optional choices, and optional
+absolute expiry. First encounter atomically inserts one normalized interaction,
+appends `interaction.requested`, and moves the run to `waiting_user`; no Lua
+stack spans the wait. Replay compares command position, key, canonical
+specification/hash, type, prompt, choices, and expiry. Pending reproduces the
+wait, answered returns the exact frozen JSON-string bytes, and terminal
+interaction states produce stable results. Any mismatch becomes workflow
+nondeterminism before new work is created.
 
 When a Lua host function reaches a new durable command, Lua evaluation returns
 control to the supervisor. A C++ activity coroutine performs the live work and
@@ -1096,6 +1122,28 @@ its mutable current projection.
 Update requests may also carry an expected run revision or event sequence when
 lost-update protection is required. Cancellation, pause, resume, and interaction
 answers must define their idempotent terminal behavior.
+
+For run control, ADR-0018 defines that behavior: exact request-ID replay returns
+one recorded semantic result, different semantic reuse conflicts, an equivalent
+new request succeeds without another event only when durable history proves the
+state was achieved by the latest equivalent control, and stale sequences
+conflict. Incompatible states or unresolved reconciliation are failed
+preconditions. Typed `RunService` mutations and console commands share one
+daemon application boundary and selected-console lineage authorization.
+The typed request therefore carries the selected `console_session_id` in
+addition to request ID, run ID, and expected event sequence; it does not create
+a broader principal-owned-run administration surface.
+
+For interactions, ADR-0019 adds a typed `InteractionService` whose console
+adapter shares the same daemon application operations. Pending pages are
+selected-console scoped, ordered by request time and ID, and bounded to 100
+items. Answer requests carry request, console, and interaction IDs, one bounded
+UTF-8 string, and an optional expected run sequence. One ADR-0005 writer
+transaction reauthorizes lineage, validates the frozen interaction, stores one
+response, appends `interaction.answered`, advances the run cursor, releases an
+eligible `waiting_user` run, and records the replayable ledger outcome. Expiry
+and ADR-0018 cancellation race that same conditional terminal boundary; startup
+reconstructs interaction state before runnable admission.
 
 ### Compatibility
 

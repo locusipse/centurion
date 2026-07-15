@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package centurion.v1;
 
+import "centurion/v1/common.proto";
 import "google/protobuf/timestamp.proto";
 
 option cc_enable_arenas = true;
@@ -25,4 +26,33 @@ message WorkflowDefinition {
   string lua_version = 6;
   string engine_version = 7;
   google.protobuf.Timestamp created_at = 8;
+}
+
+// GetWorkflowRequest selects one visible frozen definition.
+message GetWorkflowRequest {
+  string console_session_id = 1;
+  string workflow_definition_id = 2;
+}
+
+// GetWorkflowResponse contains one authorized frozen definition.
+message GetWorkflowResponse {
+  WorkflowDefinition workflow = 1;
+}
+
+// ListWorkflowsRequest selects a bounded visible definition page.
+message ListWorkflowsRequest {
+  string console_session_id = 1;
+  PageRequest page = 2;
+}
+
+// ListWorkflowsResponse contains one stable ordered definition page.
+message ListWorkflowsResponse {
+  repeated WorkflowDefinition workflows = 1;
+  PageInfo page = 2;
+}
+
+// WorkflowService queries frozen definitions visible to an authorized console.
+service WorkflowService {
+  rpc GetWorkflow(GetWorkflowRequest) returns (GetWorkflowResponse);
+  rpc ListWorkflows(ListWorkflowsRequest) returns (ListWorkflowsResponse);
 }
