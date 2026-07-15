@@ -1,0 +1,990 @@
+#include "console_engine.hpp"
+
+#include "console_command.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <charconv>
+#include <format>
+#include <limits>
+
+import centurion.identity;
+import centurion.notify;
+import centurion.store;
+
+namespace centurion::service {
+
+struct console_engine::notification_state {
+  notify::sequence_notifier notifier_;
+};
+
+namespace {
+
+auto domain_error(store::error failure) -> console_error {
+  if (failure.code() == store::error_code::invalid_state) {
+    const auto message = failure.message();
+    const auto split   = message.find('\n');
+    if (split != std::string_view::npos) {
+      const auto code = message.substr(0, split);
+      const auto text = std::string(message.substr(split + 1U));
+      if (code == "invalid_argument")
+        return {console_error_code::invalid_argument, text};
+      if (code == "not_found")
+        return {console_error_code::not_found, text};
+      if (code == "conflict")
+        return {console_error_code::conflict, text};
+      if (code == "failed_precondition")
+        return {console_error_code::failed_precondition, text};
+      if (code == "resource_exhausted")
+        return {console_error_code::resource_exhausted, text};
+    }
+  }
+  switch (failure.code()) {
+  case store::error_code::invalid_configuration:
+  case store::error_code::invalid_data:
+    return {console_error_code::invalid_argument, std::string(failure.message())};
+  case store::error_code::not_found:
+    return {console_error_code::not_found, "console session does not exist"};
+  case store::error_code::already_exists:
+  case store::error_code::conflict:
+    return {console_error_code::conflict, std::string(failure.message())};
+  case store::error_code::invalid_state:
+    return {console_error_code::failed_precondition, std::string(failure.message())};
+  case store::error_code::closed:
+    return {console_error_code::unavailable, "console service is unavailable"};
+  case store::error_code::sqlite:
+  case store::error_code::io:
+  case store::error_code::invalid_migration:
+  case store::error_code::sequence_gap:
+  case store::error_code::checksum_mismatch:
+  case store::error_code::missing_migration:
+  case store::error_code::dirty_migration:
+    return {console_error_code::internal, "console persistence failed"};
+  }
+  std::unreachable();
+}
+
+auto open_database(const std::filesystem::path& path) -> std::expected<store::database, console_error> {
+  auto database = store::database::open(store::options{.path_ = path, .create_ = false});
+  if (!database) {
+    return std::unexpected(domain_error(std::move(database.error())));
+  }
+  return std::move(*database);
+}
+
+auto is_lower_hex(char value) noexcept -> bool {
+  return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+}
+
+auto is_uuid_v7(std::string_view value) noexcept -> bool {
+  if (value.size() != 36U || value[8] != '-' || value[13] != '-' || value[18] != '-' || value[23] != '-' || value[14] != '7' ||
+      (value[19] != '8' && value[19] != '9' && value[19] != 'a' && value[19] != 'b')) {
+    return false;
+  }
+  for (std::size_t index = 0; index < value.size(); ++index) {
+    if (index == 8U || index == 13U || index == 18U || index == 23U) {
+      continue;
+    }
+    if (!is_lower_hex(value[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+auto is_valid_utf8(std::string_view value) noexcept -> bool {
+  auto index = std::size_t{};
+  while (index < value.size()) {
+    const auto    lead = static_cast<unsigned char>(value[index]);
+    std::size_t   width{};
+    std::uint32_t codepoint{};
+    if (lead <= 0x7fU) {
+      width     = 1;
+      codepoint = lead;
+    } else if (lead >= 0xc2U && lead <= 0xdfU) {
+      width     = 2;
+      codepoint = lead & 0x1fU;
+    } else if (lead >= 0xe0U && lead <= 0xefU) {
+      width     = 3;
+      codepoint = lead & 0x0fU;
+    } else if (lead >= 0xf0U && lead <= 0xf4U) {
+      width     = 4;
+      codepoint = lead & 0x07U;
+    } else {
+      return false;
+    }
+    if (index + width > value.size()) {
+      return false;
+    }
+    for (std::size_t offset = 1; offset < width; ++offset) {
+      const auto continuation = static_cast<unsigned char>(value[index + offset]);
+      if ((continuation & 0xc0U) != 0x80U) {
+        return false;
+      }
+      codepoint = (codepoint << 6U) | (continuation & 0x3fU);
+    }
+    const auto minimum = width == 1U ? 0U : width == 2U ? 0x80U : width == 3U ? 0x800U : 0x10000U;
+    if (codepoint < minimum || codepoint > 0x10ffffU || (codepoint >= 0xd800U && codepoint <= 0xdfffU)) {
+      return false;
+    }
+    index += width;
+  }
+  return true;
+}
+
+constexpr auto sha256_constants = std::array{
+    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4fU, 0x5b9cca4fU, 0x682e6ff3U,
+    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
+};
+
+auto sha256(std::string_view input) -> std::string {
+  std::vector<std::uint8_t> bytes(input.begin(), input.end());
+  const auto                bit_length = static_cast<std::uint64_t>(bytes.size()) * 8U;
+  bytes.push_back(0x80U);
+  while ((bytes.size() % 64U) != 56U)
+    bytes.push_back(0U);
+  for (auto shift = 56; shift >= 0; shift -= 8)
+    bytes.push_back(static_cast<std::uint8_t>(bit_length >> shift));
+  std::array state{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
+  for (std::size_t offset = 0; offset < bytes.size(); offset += 64U) {
+    std::array<std::uint32_t, 64> words{};
+    for (std::size_t index = 0; index < 16U; ++index) {
+      const auto base = offset + index * 4U;
+      words[index]    = (static_cast<std::uint32_t>(bytes[base]) << 24U) | (static_cast<std::uint32_t>(bytes[base + 1U]) << 16U) |
+                        (static_cast<std::uint32_t>(bytes[base + 2U]) << 8U) | static_cast<std::uint32_t>(bytes[base + 3U]);
+    }
+    for (std::size_t index = 16; index < words.size(); ++index) {
+      const auto s0 = std::rotr(words[index - 15U], 7) ^ std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
+      const auto s1 = std::rotr(words[index - 2U], 17) ^ std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
+      words[index]  = words[index - 16U] + s0 + words[index - 7U] + s1;
+    }
+    auto [a, b, c, d, e, f, g, h] = state;
+    for (std::size_t index = 0; index < words.size(); ++index) {
+      const auto temporary1 = h + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) + ((e & f) ^ ((~e) & g)) +
+                              sha256_constants[index] + words[index];
+      const auto temporary2 = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+      h                     = g;
+      g                     = f;
+      f                     = e;
+      e                     = d + temporary1;
+      d                     = c;
+      c                     = b;
+      b                     = a;
+      a                     = temporary1 + temporary2;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+  }
+  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}", state[0], state[1], state[2], state[3], state[4],
+                     state[5], state[6], state[7]);
+}
+
+auto canonical_component(std::string_view value) -> std::string {
+  return std::format("{}:{}", value.size(), value);
+}
+
+auto json_string(std::string_view value) -> std::string {
+  std::string result;
+  result.reserve(value.size() + 2U);
+  result.push_back('"');
+  constexpr char hex[] = "0123456789abcdef";
+  for (const auto character : value) {
+    const auto byte = static_cast<unsigned char>(character);
+    switch (character) {
+    case '"':
+      result += "\\\"";
+      break;
+    case '\\':
+      result += "\\\\";
+      break;
+    case '\b':
+      result += "\\b";
+      break;
+    case '\f':
+      result += "\\f";
+      break;
+    case '\n':
+      result += "\\n";
+      break;
+    case '\r':
+      result += "\\r";
+      break;
+    case '\t':
+      result += "\\t";
+      break;
+    default:
+      if (byte < 0x20U) {
+        result += "\\u00";
+        result.push_back(hex[byte >> 4U]);
+        result.push_back(hex[byte & 0x0fU]);
+      } else {
+        result.push_back(character);
+      }
+    }
+  }
+  result.push_back('"');
+  return result;
+}
+
+auto blank(std::string_view value) noexcept -> bool {
+  return std::ranges::all_of(
+      value, [](char character) { return character == ' ' || character == '\t' || character == '\n' || character == '\r'; });
+}
+
+auto json_array(const std::vector<std::string>& values) -> std::string {
+  std::string result{"["};
+  for (std::size_t index = 0; index < values.size(); ++index) {
+    if (index != 0U)
+      result.push_back(',');
+    result += json_string(values[index]);
+  }
+  result.push_back(']');
+  return result;
+}
+
+auto descriptor_json(const command_descriptor& command) -> std::string {
+  std::string arguments{"["};
+  for (std::size_t index = 0; index < command.arguments_.size(); ++index) {
+    if (index != 0U)
+      arguments.push_back(',');
+    const auto& argument = command.arguments_[index];
+    arguments += std::format("{{\"name\":{},\"required\":{},\"repeated\":{},\"candidates\":{}}}", json_string(argument.name_),
+                             argument.required_, argument.repeated_, json_array(argument.candidates_));
+  }
+  arguments += ']';
+  return std::format("{{\"key\":{},\"path\":{},\"summary\":{},\"usage\":{},\"mutating\":{},\"available\":{},"
+                     "\"required_capability\":{},\"arguments\":{}}}",
+                     json_string(command.key_), json_array(command.path_), json_string(command.summary_),
+                     json_string(command.usage_), command.mutating_, command.available_,
+                     command.required_capability_ ? json_string(*command.required_capability_) : "null", arguments);
+}
+
+auto catalog_json(const std::optional<std::string_view> selected = std::nullopt) -> std::string {
+  const auto& catalog = daemon_command_catalog();
+  std::string commands{"["};
+  auto        first = true;
+  for (const auto& command : catalog.commands_) {
+    if (selected && command.key_ != *selected)
+      continue;
+    if (!first)
+      commands.push_back(',');
+    commands += descriptor_json(command);
+    first = false;
+  }
+  commands.push_back(']');
+  return std::format("{{\"version\":{},\"commands\":{}}}", catalog.version_, commands);
+}
+
+auto parse_failure(command_parse_error failure) -> console_error {
+  const auto code    = failure.code_ == command_parse_error_code::resource_exhausted ? console_error_code::resource_exhausted
+                                                                                     : console_error_code::invalid_argument;
+  auto       message = std::move(failure.message_);
+  if (!failure.candidates_.empty())
+    message += std::format("; candidates={}", json_array(failure.candidates_));
+  if (failure.help_key_)
+    message += std::format("; help={}", *failure.help_key_);
+  return {code, std::move(message)};
+}
+
+auto entry_value(const store::console_entry& entry) -> console_entry_value {
+  console_entry_kind kind{};
+  switch (entry.kind_) {
+  case store::console_entry_kind::user_input:
+    kind = console_entry_kind::user_input;
+    break;
+  case store::console_entry_kind::command_request:
+    kind = console_entry_kind::command_request;
+    break;
+  case store::console_entry_kind::command_result:
+    kind = console_entry_kind::command_result;
+    break;
+  case store::console_entry_kind::assistant_output:
+    kind = console_entry_kind::assistant_output;
+    break;
+  case store::console_entry_kind::daemon_notice:
+    kind = console_entry_kind::daemon_notice;
+    break;
+  }
+  return {.id_                 = entry.id_,
+          .console_session_id_ = entry.console_session_id_,
+          .sequence_           = entry.sequence_,
+          .kind_               = kind,
+          .content_json_       = entry.content_json_,
+          .created_at_         = entry.created_at_,
+          .turn_               = std::nullopt,
+          .run_links_          = {}};
+}
+
+auto turn_value(const store::console_turn& turn) -> console_turn_value {
+  console_turn_status status{};
+  switch (turn.status_) {
+  case store::console_turn_status::accepted:
+    status = console_turn_status::accepted;
+    break;
+  case store::console_turn_status::running:
+    status = console_turn_status::running;
+    break;
+  case store::console_turn_status::waiting:
+    status = console_turn_status::waiting;
+    break;
+  case store::console_turn_status::completed:
+    status = console_turn_status::completed;
+    break;
+  case store::console_turn_status::failed:
+    status = console_turn_status::failed;
+    break;
+  case store::console_turn_status::cancelled:
+    status = console_turn_status::cancelled;
+    break;
+  }
+  return {.id_                       = turn.id_,
+          .console_session_id_       = turn.console_session_id_,
+          .input_entry_id_           = turn.input_entry_id_,
+          .run_id_                   = turn.run_id_,
+          .response_entry_id_        = turn.response_entry_id_,
+          .terminal_notice_entry_id_ = turn.terminal_notice_entry_id_,
+          .status_                   = status,
+          .created_at_               = turn.created_at_,
+          .updated_at_               = turn.updated_at_,
+          .completed_at_             = turn.completed_at_};
+}
+
+auto link_value(const store::console_run_link& link) -> console_run_link_value {
+  return {.console_session_id_ = link.console_session_id_,
+          .run_id_             = link.run_id_,
+          .source_entry_id_    = link.source_entry_id_,
+          .relationship_       = link.relationship_ == store::console_run_relationship::chat_turn
+                                     ? console_run_relationship::chat_turn
+                                     : console_run_relationship::workflow_command,
+          .created_at_         = link.created_at_};
+}
+
+auto hydrated_entry(store::console_repository& repository, const store::console_entry& entry)
+    -> std::expected<console_entry_value, console_error> {
+  if (entry.content_json_.size() > console_engine::maximum_entry_bytes) {
+    return std::unexpected(
+        console_error(console_error_code::resource_exhausted, "stored console entry exceeds the response bound"));
+  }
+  auto result = entry_value(entry);
+  auto turn   = repository.turn_for_entry(entry.id_);
+  if (!turn)
+    return std::unexpected(domain_error(std::move(turn.error())));
+  if (*turn)
+    result.turn_ = turn_value(**turn);
+  auto links = repository.run_links_for_entry(entry.id_);
+  if (!links)
+    return std::unexpected(domain_error(std::move(links.error())));
+  result.run_links_.reserve(links->size());
+  for (const auto& link : *links)
+    result.run_links_.push_back(link_value(link));
+  return result;
+}
+
+auto stable_failure_code(console_error_code code) -> std::optional<std::string_view> {
+  switch (code) {
+  case console_error_code::invalid_argument:
+    return "invalid_argument";
+  case console_error_code::not_found:
+    return "not_found";
+  case console_error_code::conflict:
+    return "conflict";
+  case console_error_code::failed_precondition:
+    return "failed_precondition";
+  case console_error_code::resource_exhausted:
+    return "resource_exhausted";
+  case console_error_code::unavailable:
+  case console_error_code::cancelled:
+  case console_error_code::internal:
+    return std::nullopt;
+  }
+  std::unreachable();
+}
+
+auto started_payload(const store::workflow_definition& definition, std::string_view input_json) -> std::string {
+  std::string_view origin;
+  switch (definition.origin_) {
+  case store::workflow_origin::builtin:
+    origin = "WORKFLOW_ORIGIN_BUILTIN";
+    break;
+  case store::workflow_origin::file:
+    origin = "WORKFLOW_ORIGIN_FILE";
+    break;
+  case store::workflow_origin::generated:
+    origin = "WORKFLOW_ORIGIN_GENERATED";
+    break;
+  case store::workflow_origin::imported:
+    origin = "WORKFLOW_ORIGIN_IMPORTED";
+    break;
+  }
+  return std::format("{{\"workflow\":{{\"id\":{},\"name\":{},\"version\":{},\"source_sha256\":{},\"origin\":{},"
+                     "\"lua_version\":{},\"engine_version\":{}}},\"input\":{}}}",
+                     json_string(definition.id_), json_string(definition.name_), definition.version_,
+                     json_string(definition.source_sha256_), json_string(origin), json_string(definition.lua_version_),
+                     json_string(definition.engine_version_), input_json);
+}
+
+auto validate_principal(const console_principal& principal) -> std::expected<void, console_error> {
+  if (principal.id_.empty() || principal.id_.size() > 512U) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "authenticated principal is required"));
+  }
+  return {};
+}
+
+auto validate_id(std::string_view value, std::string_view field) -> std::expected<void, console_error> {
+  if (!is_uuid_v7(value)) {
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, std::format("{} must be a canonical UUIDv7", field)));
+  }
+  return {};
+}
+
+auto value_from(const store::console_session& session) -> console_session_value {
+  return {.id_     = session.id_,
+          .title_  = session.title_,
+          .status_ = session.status_ == store::console_session_status::open ? console_status::open : console_status::closed,
+          .last_entry_sequence_ = session.last_entry_sequence_,
+          .created_at_          = session.created_at_,
+          .updated_at_          = session.updated_at_,
+          .closed_at_           = session.closed_at_};
+}
+
+auto parse_page_token(std::string_view token) -> std::expected<std::size_t, console_error> {
+  if (token.empty())
+    return 0U;
+  std::size_t offset{};
+  const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), offset);
+  if (ec != std::errc{} || end != token.data() + token.size()) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "page_token is invalid"));
+  }
+  return offset;
+}
+
+auto console_notification_key(std::string_view session_id) -> std::string {
+  return std::format("console:{}", session_id);
+}
+
+} // namespace
+
+console_error::console_error(console_error_code code, std::string message) : _code(code), _message(std::move(message)) {
+}
+auto console_error::code() const noexcept -> console_error_code {
+  return _code;
+}
+auto console_error::message() const noexcept -> std::string_view {
+  return _message;
+}
+
+console_engine::console_engine(std::filesystem::path database_path, clock_source clock)
+    : _database_path(std::move(database_path)), _clock(std::move(clock)), _notifications(std::make_unique<notification_state>()) {
+  if (!_clock)
+    _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
+}
+
+console_engine::~console_engine() = default;
+
+auto console_engine::create(const console_principal& principal, const create_console_request& request)
+    -> std::expected<console_session_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  static identity::uuid_v7_source identifiers;
+  const auto                      now = _clock();
+  const auto canonical = std::string(request.title_ ? "1" : "0") + canonical_component(request.title_.value_or(""));
+  store::console_repository repository(*database);
+  const auto                ledger        = store::rpc_request_identity{.principal_      = principal.id_,
+                                                                        .request_id_     = request.request_id_,
+                                                                        .api_version_    = "centurion.v1",
+                                                                        .service_        = "centurion.v1.ConsoleService",
+                                                                        .method_         = "CreateConsoleSession",
+                                                                        .request_sha256_ = sha256(canonical)};
+  const auto                durable_error = [&](console_error failure) -> std::expected<console_session_value, console_error> {
+    const auto stable_code = stable_failure_code(failure.code());
+    if (!stable_code)
+      return std::unexpected(std::move(failure));
+    auto recorded = repository.fail_request(
+        ledger, {.error_code_ = std::string(*stable_code), .error_message_ = std::string(failure.message())}, now);
+    if (!recorded)
+      return std::unexpected(domain_error(std::move(recorded.error())));
+    std::unreachable();
+  };
+  if (request.title_ && (request.title_->size() > maximum_title_bytes || !is_valid_utf8(*request.title_))) {
+    return durable_error(console_error(request.title_->size() > maximum_title_bytes ? console_error_code::resource_exhausted
+                                                                                    : console_error_code::invalid_argument,
+                                       request.title_->size() > maximum_title_bytes ? "title exceeds the maximum size"
+                                                                                    : "title must be valid UTF-8"));
+  }
+  auto created = repository.create_session(
+      {.id_ = identifiers(), .owner_principal_ = principal.id_, .title_ = request.title_, .created_at_ = now}, ledger);
+  if (!created)
+    return durable_error(domain_error(std::move(created.error())));
+  return value_from(*created);
+}
+
+auto console_engine::get(const console_principal& principal, const get_console_request& request) const
+    -> std::expected<console_session_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.console_session_id_, "console_session_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  store::console_repository repository(*database);
+  auto                      found = repository.session(principal.id_, request.console_session_id_);
+  if (!found)
+    return std::unexpected(domain_error(std::move(found.error())));
+  if (!*found)
+    return std::unexpected(console_error(console_error_code::not_found, "console session does not exist"));
+  return value_from(**found);
+}
+
+auto console_engine::list(const console_principal& principal, const list_consoles_request& request) const
+    -> std::expected<console_session_page, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  const auto page_size = request.page_size_ == 0U ? default_page_size : request.page_size_;
+  if (page_size > maximum_page_size) {
+    return std::unexpected(console_error(console_error_code::resource_exhausted, "page_size exceeds the maximum"));
+  }
+  const auto has_open   = request.statuses_.empty() || std::ranges::contains(request.statuses_, console_status::open);
+  const auto has_closed = request.statuses_.empty() || std::ranges::contains(request.statuses_, console_status::closed);
+  if (!has_open && !has_closed) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "at least one known status is required"));
+  }
+  auto offset = parse_page_token(request.page_token_);
+  if (!offset)
+    return std::unexpected(std::move(offset.error()));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  store::console_repository repository(*database);
+  auto stored = repository.sessions_page(principal.id_, has_open, has_closed, *offset, static_cast<std::size_t>(page_size) + 1U);
+  if (!stored)
+    return std::unexpected(domain_error(std::move(stored.error())));
+  if (*offset != 0U && stored->empty()) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "page_token is beyond the visible result set"));
+  }
+  const auto has_more = stored->size() > page_size;
+  if (has_more)
+    stored->pop_back();
+  console_session_page result;
+  result.sessions_.reserve(stored->size());
+  for (const auto& session : *stored)
+    result.sessions_.push_back(value_from(session));
+  if (has_more)
+    result.next_page_token_ = std::to_string(*offset + stored->size());
+  return result;
+}
+
+auto console_engine::close(const console_principal& principal, const close_console_request& request)
+    -> std::expected<console_session_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  const auto                now = _clock();
+  store::console_repository repository(*database);
+  const auto ledger = store::rpc_request_identity{.principal_      = principal.id_,
+                                                  .request_id_     = request.request_id_,
+                                                  .api_version_    = "centurion.v1",
+                                                  .service_        = "centurion.v1.ConsoleService",
+                                                  .method_         = "CloseConsoleSession",
+                                                  .request_sha256_ = sha256(canonical_component(request.console_session_id_))};
+  const auto durable_error = [&](console_error failure) -> std::expected<console_session_value, console_error> {
+    const auto stable_code = stable_failure_code(failure.code());
+    if (!stable_code)
+      return std::unexpected(std::move(failure));
+    auto recorded = repository.fail_request(
+        ledger, {.error_code_ = std::string(*stable_code), .error_message_ = std::string(failure.message())}, now);
+    if (!recorded)
+      return std::unexpected(domain_error(std::move(recorded.error())));
+    std::unreachable();
+  };
+  if (auto valid = validate_id(request.console_session_id_, "console_session_id"); !valid)
+    return durable_error(std::move(valid.error()));
+  auto authorized = repository.session(principal.id_, request.console_session_id_);
+  if (!authorized)
+    return std::unexpected(domain_error(std::move(authorized.error())));
+  if (!*authorized)
+    return durable_error(console_error(console_error_code::not_found, "console session does not exist"));
+  auto closed = repository.close_session(principal.id_, request.console_session_id_, now, ledger);
+  if (!closed)
+    return durable_error(domain_error(std::move(closed.error())));
+  if (!*closed)
+    return std::unexpected(console_error(console_error_code::not_found, "console session does not exist"));
+  return value_from(**closed);
+}
+
+auto console_engine::submit(const console_principal& principal, const submit_console_request& request)
+    -> std::expected<submit_console_result, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.console_session_id_, "console_session_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (request.input_.size() > maximum_input_bytes) {
+    return std::unexpected(console_error(console_error_code::resource_exhausted, "input exceeds the maximum size"));
+  }
+  if (!is_valid_utf8(request.input_)) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "input must be valid UTF-8"));
+  }
+  if (!blank(request.input_) && request.input_.front() != '/') {
+    return std::unexpected(console_error(console_error_code::unavailable, "interactive.chat.turn capability is unavailable"));
+  }
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  const auto                now       = _clock();
+  const auto                canonical = canonical_component(request.console_session_id_) + canonical_component(request.input_);
+  const auto                ledger    = store::rpc_request_identity{.principal_      = principal.id_,
+                                                                    .request_id_     = request.request_id_,
+                                                                    .api_version_    = "centurion.v1",
+                                                                    .service_        = "centurion.v1.ConsoleService",
+                                                                    .method_         = "SubmitConsoleInput",
+                                                                    .request_sha256_ = sha256(canonical)};
+  store::console_repository consoles(*database);
+  const auto                durable_error = [&](console_error failure) -> std::expected<submit_console_result, console_error> {
+    const auto stable_code = stable_failure_code(failure.code());
+    if (!stable_code)
+      return std::unexpected(std::move(failure));
+    auto recorded = consoles.fail_request(
+        ledger, {.error_code_ = std::string(*stable_code), .error_message_ = std::string(failure.message())}, now);
+    if (!recorded)
+      return std::unexpected(domain_error(std::move(recorded.error())));
+    std::unreachable();
+  };
+  auto authorized = consoles.session(principal.id_, request.console_session_id_);
+  if (!authorized)
+    return std::unexpected(domain_error(std::move(authorized.error())));
+  if (!*authorized)
+    return durable_error(console_error(console_error_code::not_found, "console session does not exist"));
+  if (blank(request.input_)) {
+    auto admitted = consoles.admit_noop(principal.id_, request.console_session_id_, now, ledger);
+    if (!admitted)
+      return durable_error(domain_error(std::move(admitted.error())));
+    return submit_console_result{.disposition_  = console_input_disposition::no_op,
+                                 .input_entry_  = std::nullopt,
+                                 .result_entry_ = std::nullopt,
+                                 .turn_         = std::nullopt,
+                                 .run_links_    = {}};
+  }
+
+  static identity::uuid_v7_source identifiers;
+  if (request.input_.front() == '/') {
+    auto parsed = parse_daemon_command(request.input_);
+    if (!parsed)
+      return durable_error(parse_failure(std::move(parsed.error())));
+    const auto& command          = *parsed->descriptor_;
+    const auto  request_entry_id = identifiers();
+    const auto  result_entry_id  = identifiers();
+    const auto  request_content  = std::format("{{\"catalog_version\":{},\"command_key\":{},\"arguments\":{},\"text\":{}}}",
+                                               daemon_command_catalog().version_, json_string(command.key_),
+                                               json_array(parsed->arguments_), json_string(request.input_));
+
+    auto admit_transcript = [&](std::string result_content) -> std::expected<submit_console_result, console_error> {
+      if (result_content.size() > maximum_entry_bytes) {
+        return durable_error(
+            console_error(console_error_code::resource_exhausted, "command result exceeds the maximum entry size"));
+      }
+      auto admitted = consoles.admit_command({.principal_     = principal.id_,
+                                              .request_entry_ = {.id_                 = request_entry_id,
+                                                                 .console_session_id_ = request.console_session_id_,
+                                                                 .kind_         = store::console_entry_kind::command_request,
+                                                                 .commit_key_   = std::nullopt,
+                                                                 .content_json_ = request_content,
+                                                                 .created_at_   = now},
+                                              .result_entry_  = {.id_                 = result_entry_id,
+                                                                 .console_session_id_ = request.console_session_id_,
+                                                                 .kind_               = store::console_entry_kind::command_result,
+                                                                 .commit_key_         = std::nullopt,
+                                                                 .content_json_       = std::move(result_content),
+                                                                 .created_at_         = now}},
+                                             ledger);
+      if (!admitted)
+        return durable_error(domain_error(std::move(admitted.error())));
+      _notifications->notifier_.publish_key(console_notification_key(request.console_session_id_),
+                                            admitted->result_entry_.sequence_);
+      return submit_console_result{.disposition_  = console_input_disposition::command,
+                                   .input_entry_  = entry_value(admitted->request_entry_),
+                                   .result_entry_ = entry_value(admitted->result_entry_),
+                                   .turn_         = std::nullopt,
+                                   .run_links_    = {}};
+    };
+
+    if (!command.available_) {
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"status\":\"unavailable\",\"summary\":{},"
+                                          "\"required_capability\":{}}}",
+                                          daemon_command_catalog().version_, json_string(command.key_),
+                                          json_string("command capability is unavailable"),
+                                          command.required_capability_ ? json_string(*command.required_capability_) : "null"));
+    }
+
+    if (command.key_ == "help") {
+      std::optional<std::string_view> selected;
+      if (!parsed->arguments_.empty()) {
+        auto       key   = std::string_view(parsed->arguments_.front());
+        const auto found = std::ranges::find(daemon_command_catalog().commands_, key, &command_descriptor::key_);
+        if (found == daemon_command_catalog().commands_.end()) {
+          auto help_command = parse_daemon_command(key.starts_with('/') ? key : std::format("/{}", key));
+          if (!help_command)
+            return durable_error(parse_failure(std::move(help_command.error())));
+          selected = help_command->descriptor_->key_;
+        } else {
+          selected = found->key_;
+        }
+      }
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"help\",\"status\":\"ok\",\"catalog\":{}}}",
+                                          daemon_command_catalog().version_, catalog_json(selected)));
+    }
+
+    if (command.key_ == "session.show") {
+      auto session = consoles.session(principal.id_, request.console_session_id_);
+      if (!session)
+        return std::unexpected(domain_error(std::move(session.error())));
+      if (!*session)
+        return std::unexpected(console_error(console_error_code::not_found, "console session does not exist"));
+      return admit_transcript(
+          std::format("{{\"catalog_version\":{},\"command_key\":\"session.show\",\"status\":\"ok\",\"session\":{{"
+                      "\"id\":{},\"title\":{},\"session_status\":{},\"last_entry_sequence\":{}}}}}",
+                      daemon_command_catalog().version_, json_string((**session).id_),
+                      (**session).title_ ? json_string(*(**session).title_) : "null",
+                      json_string((**session).status_ == store::console_session_status::open ? "open" : "closed"),
+                      (**session).last_entry_sequence_));
+    }
+
+    if (command.key_ == "session.list") {
+      constexpr std::size_t command_page_size = console_engine::maximum_page_size;
+      auto                  sessions          = consoles.sessions_page(principal.id_, true, true, 0U, command_page_size + 1U);
+      if (!sessions)
+        return std::unexpected(domain_error(std::move(sessions.error())));
+      const auto has_more = sessions->size() > command_page_size;
+      if (has_more)
+        sessions->pop_back();
+      std::string items{"["};
+      for (std::size_t index = 0; index < sessions->size(); ++index) {
+        if (index != 0U)
+          items.push_back(',');
+        const auto& session = (*sessions)[index];
+        items += std::format("{{\"id\":{},\"title\":{},\"session_status\":{},\"last_entry_sequence\":{}}}",
+                             json_string(session.id_), session.title_ ? json_string(*session.title_) : "null",
+                             json_string(session.status_ == store::console_session_status::open ? "open" : "closed"),
+                             session.last_entry_sequence_);
+      }
+      items.push_back(']');
+      return admit_transcript(std::format(
+          "{{\"catalog_version\":{},\"command_key\":\"session.list\",\"status\":\"ok\",\"sessions\":{},"
+          "\"next_page_token\":{}}}",
+          daemon_command_catalog().version_, items, has_more ? json_string(std::to_string(command_page_size)) : "null"));
+    }
+
+    if (command.key_ == "workflow.show") {
+      if (parsed->arguments_.empty() || !is_uuid_v7(parsed->arguments_.front())) {
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "workflow.show definition-id must be a canonical UUIDv7"));
+      }
+      store::workflow_repository workflows(*database);
+      auto                       definition = workflows.definition(parsed->arguments_.front());
+      if (!definition)
+        return std::unexpected(domain_error(std::move(definition.error())));
+      if (!*definition)
+        return durable_error(console_error(console_error_code::not_found, "workflow definition does not exist"));
+      const auto workflow =
+          std::format("{{\"id\":{},\"name\":{},\"version\":{},\"source_sha256\":{}}}", json_string((**definition).id_),
+                      json_string((**definition).name_), (**definition).version_, json_string((**definition).source_sha256_));
+      return admit_transcript(
+          std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.show\",\"status\":\"ok\",\"workflow\":{}}}",
+                      daemon_command_catalog().version_, workflow));
+    }
+
+    if (command.key_ != "workflow.run") {
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"status\":\"unavailable\",\"summary\":{},"
+                                          "\"required_capability\":\"centurion.console.command.{}\"}}",
+                                          daemon_command_catalog().version_, json_string(command.key_),
+                                          json_string("command execution is not available in this daemon build"), command.key_));
+    }
+    if (parsed->arguments_.empty() || !is_uuid_v7(parsed->arguments_.front())) {
+      return durable_error(
+          console_error(console_error_code::invalid_argument, "workflow.run definition-id must be a canonical UUIDv7"));
+    }
+    const auto&                definition_id  = parsed->arguments_.front();
+    const auto                 workflow_input = parsed->arguments_.size() == 2U ? parsed->arguments_[1] : "{}";
+    const auto                 run_id         = identifiers();
+    const auto                 event_id       = identifiers();
+    store::workflow_repository workflows(*database);
+    auto                       definition = workflows.definition(definition_id);
+    if (!definition)
+      return std::unexpected(domain_error(std::move(definition.error())));
+    if (!*definition)
+      return durable_error(console_error(console_error_code::not_found, "workflow definition does not exist"));
+    auto admitted = consoles.admit_workflow(
+        {.principal_     = principal.id_,
+         .request_entry_ = {.id_                 = request_entry_id,
+                            .console_session_id_ = request.console_session_id_,
+                            .kind_               = store::console_entry_kind::command_request,
+                            .commit_key_         = std::nullopt,
+                            .content_json_       = request_content,
+                            .created_at_         = now},
+         .result_entry_  = {.id_                 = result_entry_id,
+                            .console_session_id_ = request.console_session_id_,
+                            .kind_               = store::console_entry_kind::command_result,
+                            .commit_key_         = std::nullopt,
+                            .content_json_ =
+                                std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.run\",\"status\":\"ok\","
+                                            "\"definition_id\":{},\"run_id\":{},\"run_status\":\"pending\"}}",
+                                            daemon_command_catalog().version_, json_string(definition_id), json_string(run_id)),
+                            .created_at_ = now},
+         .run_           = {.id_                    = run_id,
+                            .definition_id_         = definition_id,
+                            .parent_run_id_         = std::nullopt,
+                            .root_run_id_           = std::nullopt,
+                            .continued_from_run_id_ = std::nullopt,
+                            .history_generation_    = 0,
+                            .parent_command_key_    = std::nullopt,
+                            .input_json_            = workflow_input,
+                            .policy_snapshot_json_  = "{}",
+                            .budget_snapshot_json_  = "{}",
+                            .auto_resume_           = true,
+                            .event_id_              = event_id,
+                            .correlation_id_        = run_id,
+                            .started_payload_json_  = started_payload(**definition, workflow_input),
+                            .created_at_            = now}},
+        ledger);
+    if (!admitted)
+      return durable_error(domain_error(std::move(admitted.error())));
+    _notifications->notifier_.publish_key(console_notification_key(request.console_session_id_),
+                                          admitted->result_entry_.sequence_);
+    return submit_console_result{.disposition_  = console_input_disposition::command,
+                                 .input_entry_  = entry_value(admitted->request_entry_),
+                                 .result_entry_ = entry_value(admitted->result_entry_),
+                                 .turn_         = std::nullopt,
+                                 .run_links_    = {{.console_session_id_ = admitted->link_.console_session_id_,
+                                                    .run_id_             = admitted->link_.run_id_,
+                                                    .source_entry_id_    = admitted->link_.source_entry_id_,
+                                                    .relationship_       = console_run_relationship::workflow_command,
+                                                    .created_at_         = admitted->link_.created_at_}}};
+  }
+
+  return std::unexpected(console_error(console_error_code::unavailable, "interactive.chat.turn capability is unavailable"));
+}
+
+auto console_engine::reconcile() -> std::expected<void, console_error> {
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  static identity::uuid_v7_source identifiers;
+  const auto                      reconciled_at = _clock();
+  store::console_repository       repository(*database);
+  auto                            reconciled = repository.reconcile(
+      reconciled_at, [&](const store::console_turn& turn, store::console_turn_status status, store::timestamp committed_at) {
+        return store::new_console_entry{
+            .id_                 = identifiers(),
+            .console_session_id_ = turn.console_session_id_,
+            .kind_               = store::console_entry_kind::daemon_notice,
+            .commit_key_         = turn.terminal_notice_commit_key_,
+            .content_json_       = std::format(
+                "{{\"code\":{},\"run_id\":{},\"turn_id\":{}}}",
+                json_string(status == store::console_turn_status::cancelled ? "console_turn_cancelled" : "console_turn_failed"),
+                json_string(turn.run_id_), json_string(turn.id_)),
+            .created_at_ = committed_at,
+        };
+      });
+  if (!reconciled)
+    return std::unexpected(domain_error(std::move(reconciled.error())));
+  for (const auto& notice : reconciled->notice_entries_)
+    _notifications->notifier_.publish_key(console_notification_key(notice.console_session_id_), notice.sequence_);
+  return {};
+}
+
+auto console_engine::watch(const console_principal& principal, const watch_console_request& request,
+                           const console_entry_sink& sink, std::stop_token stop) const -> std::expected<void, console_error> {
+  if (auto valid = validate_principal(principal); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (auto valid = validate_id(request.console_session_id_, "console_session_id"); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  if (!sink) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "console entry sink is required"));
+  }
+  if (_active_watchers.fetch_add(1U, std::memory_order_acq_rel) >= maximum_watchers) {
+    _active_watchers.fetch_sub(1U, std::memory_order_acq_rel);
+    return std::unexpected(console_error(console_error_code::resource_exhausted, "console watcher capacity is exhausted"));
+  }
+  struct watcher_scope {
+    std::atomic_size_t& count_;
+    ~watcher_scope() {
+      count_.fetch_sub(1U, std::memory_order_acq_rel);
+    }
+  } watcher{_active_watchers};
+
+  const auto key = console_notification_key(request.console_session_id_);
+  // Subscription precedes the first durable read. A commit in the handoff
+  // window advances this key's HWM, and every wake is followed by another
+  // authoritative SQLite replay.
+  auto subscription = _notifications->notifier_.subscribe_key(key, [](std::string_view, std::uint64_t) {});
+
+  auto database = open_database(_database_path);
+  if (!database) {
+    return std::unexpected(std::move(database.error()));
+  }
+  store::console_repository repository(*database);
+  std::uint64_t             cursor = request.after_sequence_;
+  while (true) {
+    if (stop.stop_requested()) {
+      return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
+    }
+    auto page = repository.watch_page(principal.id_, request.console_session_id_, cursor, watch_page_size);
+    if (!page) {
+      return std::unexpected(domain_error(std::move(page.error())));
+    }
+    for (const auto& entry : page->entries_) {
+      if (stop.stop_requested()) {
+        return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
+      }
+      auto value = hydrated_entry(repository, entry);
+      if (!value) {
+        return std::unexpected(std::move(value.error()));
+      }
+      if (!sink(*value)) {
+        return std::unexpected(
+            console_error(console_error_code::resource_exhausted,
+                          std::format("console consumer buffer is exhausted; resume after_sequence={}", cursor)));
+      }
+      cursor = entry.sequence_;
+    }
+    if (page->has_more_) {
+      continue;
+    }
+    if (request.replay_only_) {
+      return {};
+    }
+
+    static constexpr auto durable_recheck_interval = std::chrono::milliseconds{250};
+    if (!_notifications->notifier_.wait_key_for(key, cursor, stop, durable_recheck_interval) && stop.stop_requested()) {
+      return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
+    }
+  }
+}
+
+} // namespace centurion::service

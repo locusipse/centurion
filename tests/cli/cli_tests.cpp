@@ -1,3 +1,4 @@
+#include "console_engine.hpp"
 #include "ingress.hpp"
 #include "tcp_listener.hpp"
 
@@ -21,6 +22,7 @@ class cli_fixture {
   centurion::async::thread_executor                    _writer_executor;
   std::optional<centurion::store::database>            _database;
   std::optional<centurion::store::workflow_repository> _repository;
+  std::unique_ptr<centurion::service::console_engine>  _console_engine;
   std::unique_ptr<centurion::service::tcp_listener>    _listener;
 
 public:
@@ -44,6 +46,8 @@ public:
     REQUIRE(centurion::store::ensure_builtin_workflow_definition(
                 *_repository, std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()))
                 .has_value());
+    _console_engine = std::make_unique<centurion::service::console_engine>(database_path());
+    REQUIRE(_console_engine->reconcile().has_value());
 
     auto listener = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
         .database_path_     = database_path(),
@@ -54,6 +58,7 @@ public:
         .io_executor_       = &_io_executor,
         .blocking_executor_ = &_blocking_executor,
         .writer_executor_   = &_writer_executor,
+        .console_engine_    = _console_engine.get(),
     });
     INFO((listener.has_value() ? std::string_view{} : listener.error()));
     REQUIRE(listener.has_value());
@@ -74,6 +79,7 @@ public:
 
   ~cli_fixture() {
     _listener.reset();
+    _console_engine.reset();
     _repository.reset();
     _database.reset();
     std::error_code ignored;

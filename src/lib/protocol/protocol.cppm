@@ -14,6 +14,6 @@ export auto api_package() noexcept -> std::string_view;
  * @brief Names of the Protobuf source files compiled into the v1 schema.
  * @return Static file names in dependency order.
  */
-export auto schema_files() noexcept -> std::array<std::string_view, 5>;
+export auto schema_files() noexcept -> std::array<std::string_view, 6>;
 
 } // namespace centurion::protocol

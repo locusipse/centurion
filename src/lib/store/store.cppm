@@ -66,6 +66,7 @@ export struct options {
 export class migrator;
 export class workflow_repository;
 export class activity_repository;
+export class console_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -76,6 +77,7 @@ export class database {
   friend class migrator;
   friend class workflow_repository;
   friend class activity_repository;
+  friend class console_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -447,6 +449,288 @@ public:
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief Durable lifecycle of an operator console session. */
+export enum class console_session_status { open, closed };
+
+/** @brief Kind of one committed console transcript entry. */
+export enum class console_entry_kind { user_input, assistant_output, command_request, command_result, daemon_notice };
+
+/** @brief Durable projection state for one conversational turn. */
+export enum class console_turn_status { accepted, running, waiting, completed, failed, cancelled };
+
+/** @brief Relationship between a console entry and a workflow run. */
+export enum class console_run_relationship { chat_turn, workflow_command };
+
+/** @brief Durable operator console session. */
+export struct console_session {
+  std::string                id_;                  /**< Canonical UUIDv7 identifier. */
+  std::string                owner_principal_;     /**< Authorized owner principal. */
+  std::optional<std::string> title_;               /**< Optional display title. */
+  console_session_status     status_;              /**< Lifecycle state. */
+  std::uint64_t              last_entry_sequence_; /**< Latest committed cursor. */
+  timestamp                  created_at_;          /**< Creation time. */
+  timestamp                  updated_at_;          /**< Latest update time. */
+  std::optional<timestamp>   closed_at_;           /**< Terminal close time. */
+};
+
+/** @brief One append-only committed console transcript entry. */
+export struct console_entry {
+  std::string                 id_;                 /**< Canonical UUIDv7 identifier. */
+  std::string                 console_session_id_; /**< Owning session. */
+  std::uint64_t               sequence_;           /**< Gap-free session cursor. */
+  console_entry_kind          kind_;               /**< Structured entry kind. */
+  std::optional<std::int64_t> rpc_request_id_;     /**< Internal ledger row reference. */
+  std::optional<std::string>  commit_key_;         /**< Stable response or notice key. */
+  std::string                 content_json_;       /**< Normalized JSON content. */
+  timestamp                   created_at_;         /**< Commit time. */
+};
+
+/** @brief Append-only console-to-run relationship. */
+export struct console_run_link {
+  std::string              console_session_id_; /**< Owning session. */
+  std::string              run_id_;             /**< Linked workflow run. */
+  std::string              source_entry_id_;    /**< Entry creating the link. */
+  console_run_relationship relationship_;       /**< Link relationship. */
+  timestamp                created_at_;         /**< Commit time. */
+};
+
+/** @brief Durable conversational turn projection. */
+export struct console_turn {
+  std::string                id_;                         /**< Canonical UUIDv7 identifier. */
+  std::string                console_session_id_;         /**< Owning session. */
+  std::string                input_entry_id_;             /**< Accepted input entry. */
+  std::string                run_id_;                     /**< Authoritative workflow run. */
+  std::optional<std::string> response_entry_id_;          /**< Committed response entry. */
+  std::optional<std::string> terminal_notice_entry_id_;   /**< Optional terminal notice. */
+  std::string                response_commit_key_;        /**< Stable response key. */
+  std::string                terminal_notice_commit_key_; /**< Stable notice key. */
+  console_turn_status        status_;                     /**< Projection state. */
+  timestamp                  created_at_;                 /**< Admission time. */
+  timestamp                  updated_at_;                 /**< Latest update time. */
+  std::optional<timestamp>   completed_at_;               /**< Terminal time. */
+};
+
+/** @brief Input for creating one console session. */
+export struct new_console_session {
+  std::string                id_;              /**< Canonical UUIDv7 identifier. */
+  std::string                owner_principal_; /**< Authenticated owner. */
+  std::optional<std::string> title_;           /**< Optional title. */
+  timestamp                  created_at_;      /**< Creation time. */
+};
+
+/** @brief Input for appending one console entry. */
+export struct new_console_entry {
+  std::string                id_;                 /**< Canonical UUIDv7 identifier. */
+  std::string                console_session_id_; /**< Owning session. */
+  console_entry_kind         kind_;               /**< Entry kind. */
+  std::optional<std::string> commit_key_;         /**< Stable response or notice key. */
+  std::string                content_json_;       /**< Normalized JSON content. */
+  timestamp                  created_at_;         /**< Commit time. */
+};
+
+/** @brief Atomic conversational admission request. */
+export struct console_turn_admission {
+  std::string       principal_;                  /**< Authenticated owner. */
+  new_console_entry input_entry_;                /**< User entry to append. */
+  std::string       turn_id_;                    /**< New UUIDv7 turn identifier. */
+  std::string       response_commit_key_;        /**< Stable future response key. */
+  std::string       terminal_notice_commit_key_; /**< Stable future notice key. */
+  new_workflow_run  run_;                        /**< Root chat workflow run. */
+};
+
+/** @brief Atomic workflow-start command admission request. */
+export struct console_workflow_admission {
+  std::string       principal_;     /**< Authenticated session owner. */
+  new_console_entry request_entry_; /**< Durable command request entry. */
+  new_console_entry result_entry_;  /**< Durable structured command result entry. */
+  new_workflow_run  run_;           /**< Root workflow run created by the command. */
+};
+
+/** @brief Committed workflow-start command and linked durable work. */
+export struct console_workflow_admission_result {
+  console_entry    request_entry_; /**< Committed request entry. */
+  console_entry    result_entry_;  /**< Committed result entry. */
+  workflow_run     run_;           /**< Pending run projection. */
+  console_run_link link_;          /**< Console/run lineage. */
+};
+
+/** @brief Atomic transcript-only daemon command admission request. */
+export struct console_command_admission {
+  std::string       principal_;     /**< Authenticated session owner. */
+  new_console_entry request_entry_; /**< Durable normalized command request. */
+  new_console_entry result_entry_;  /**< Durable structured command result. */
+};
+
+/** @brief Committed transcript-only daemon command request and result. */
+export struct console_command_admission_result {
+  console_entry request_entry_; /**< Committed request entry. */
+  console_entry result_entry_;  /**< Committed result entry. */
+};
+
+/** @brief Atomic assistant-response commitment request. */
+export struct console_response_commit {
+  std::string       turn_id_;      /**< Turn receiving the response. */
+  std::string       run_id_;       /**< Authoritative run. */
+  new_console_entry response_;     /**< Assistant response entry. */
+  timestamp         completed_at_; /**< Terminal time. */
+};
+
+/** @brief Atomic failed or cancelled turn commitment request. */
+export struct console_terminal_commit {
+  std::string                      turn_id_;      /**< Turn receiving the outcome. */
+  std::string                      run_id_;       /**< Authoritative run. */
+  console_turn_status              status_;       /**< Failed or cancelled status. */
+  std::optional<new_console_entry> notice_;       /**< Optional idempotent notice. */
+  timestamp                        completed_at_; /**< Terminal time. */
+};
+
+/** @brief Bounded durable console replay page. */
+export struct console_watch_page {
+  console_session            session_;    /**< Authorized session snapshot. */
+  std::vector<console_entry> entries_;    /**< Increasing entries after the cursor. */
+  bool                       has_more_{}; /**< Whether more committed entries exist. */
+};
+
+/** @brief Startup projection reconciliation counts. */
+export struct console_reconciliation {
+  std::size_t                inspected_{};    /**< Non-terminal turns examined. */
+  std::size_t                updated_{};      /**< Projections changed. */
+  std::size_t                noticed_{};      /**< Terminal notices appended. */
+  std::vector<console_entry> notice_entries_; /**< Newly committed notices safe to publish as hints. */
+};
+
+/** @brief Non-suspending terminal-notice factory used by reconciliation. */
+export using console_notice_factory = std::function<new_console_entry(const console_turn&, console_turn_status, timestamp)>;
+
+/** @brief Typed transactional access to durable console state. */
+export class console_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit console_repository(database& target) noexcept;
+
+  /**
+   * @brief Create or replay a console session.
+   * @param request Session input.
+   * @param rpc_request Optional principal-scoped ledger identity.
+   * @return Created or replayed session, or an error.
+   */
+  auto create_session(const new_console_session& request, std::optional<rpc_request_identity> rpc_request = std::nullopt)
+      -> std::expected<console_session, error>;
+
+  /** @brief Read an authorized session. @param principal Caller principal. @param id Session id. @return Visible session or empty. */
+  [[nodiscard]] auto session(std::string_view principal, std::string_view id) const
+      -> std::expected<std::optional<console_session>, error>;
+
+  /** @brief List authorized sessions. @param principal Caller principal. @param include_closed Include terminal rows. @return Sessions or an error. */
+  [[nodiscard]] auto sessions(std::string_view principal, bool include_closed = true) const
+      -> std::expected<std::vector<console_session>, error>;
+
+  /**
+   * @brief Read a bounded authorized session page without an unbounded intermediate allocation.
+   * @param principal Caller principal.
+   * @param include_open Include open sessions.
+   * @param include_closed Include closed sessions.
+   * @param offset Ordered visible-row offset.
+   * @param limit Maximum rows, from one through 101.
+   * @return At most `limit` sessions or a classified error.
+   */
+  [[nodiscard]] auto sessions_page(std::string_view principal, bool include_open, bool include_closed, std::size_t offset,
+                                   std::size_t limit) const -> std::expected<std::vector<console_session>, error>;
+
+  /**
+   * @brief Idempotently close a session without cancelling linked runs.
+   * @param principal Caller principal.
+   * @param id Session id.
+   * @param closed_at Requested close time.
+   * @param rpc_request Optional ledger identity.
+   * @return Closed session, empty for absent or unauthorized targets, or an error.
+   */
+  auto close_session(std::string_view principal, std::string_view id, timestamp closed_at,
+                     std::optional<rpc_request_identity> rpc_request = std::nullopt)
+      -> std::expected<std::optional<console_session>, error>;
+
+  /** @brief Append an authorized entry with writer-allocated sequence. @param principal Caller principal. @param request Entry input. @return Committed entry or an error. */
+  auto append_entry(std::string_view principal, const new_console_entry& request) -> std::expected<console_entry, error>;
+
+  /**
+   * @brief Read one authorized committed entry by session and entry identity.
+   * @param principal Caller principal.
+   * @param session_id Authorized owning session.
+   * @param entry_id Entry identifier.
+   * @return Visible entry, empty for absent or unauthorized targets, or an error.
+   */
+  [[nodiscard]] auto entry(std::string_view principal, std::string_view session_id, std::string_view entry_id) const
+      -> std::expected<std::optional<console_entry>, error>;
+
+  /** @brief Read the turn associated with an input, response, or terminal-notice entry. @param entry_id Entry identity. @return Associated turn or empty. */
+  [[nodiscard]] auto turn_for_entry(std::string_view entry_id) const -> std::expected<std::optional<console_turn>, error>;
+
+  /** @brief Read every durable run link sourced by an entry. @param entry_id Source entry identity. @return Ordered links. */
+  [[nodiscard]] auto run_links_for_entry(std::string_view entry_id) const -> std::expected<std::vector<console_run_link>, error>;
+
+  /** @brief Link an existing run to an authorized session. @param principal Caller principal. @param request Link input. @return Committed or matching link. */
+  auto link_run(std::string_view principal, const console_run_link& request) -> std::expected<console_run_link, error>;
+
+  /** @brief Atomically admit input, run, history, link, turn, and ledger outcome. @param request Admission input. @param rpc_request Required ledger identity. @return Created or replayed turn. */
+  auto admit_turn(const console_turn_admission& request, const rpc_request_identity& rpc_request)
+      -> std::expected<console_turn, error>;
+
+  /**
+   * @brief Atomically admit or replay a workflow-start command and linked work.
+   * @param request Command entries and root workflow run.
+   * @param rpc_request Required principal-scoped ledger identity.
+   * @return Committed or replayed entries, run, and link, or an error.
+   */
+  auto admit_workflow(const console_workflow_admission& request, const rpc_request_identity& rpc_request)
+      -> std::expected<console_workflow_admission_result, error>;
+
+  /**
+   * @brief Atomically admit or replay a transcript-only daemon command.
+   * @param request Structured request and result entries.
+   * @param rpc_request Required principal-scoped ledger identity.
+   * @return Committed or replayed entries, or an error.
+   */
+  auto admit_command(const console_command_admission& request, const rpc_request_identity& rpc_request)
+      -> std::expected<console_command_admission_result, error>;
+
+  /**
+   * @brief Replay-protect a blank submission without transcript or workflow rows.
+   * @param principal Caller principal.
+   * @param session_id Authorized open session.
+   * @param admitted_at Ledger admission time.
+   * @param rpc_request Required principal-scoped ledger identity.
+   * @return Success or an authorization, state, replay, or persistence error.
+   */
+  auto admit_noop(std::string_view principal, std::string_view session_id, timestamp admitted_at,
+                  const rpc_request_identity& rpc_request) -> std::expected<void, error>;
+
+  /** @brief Commit or replay a deterministic console mutation failure. @param rpc_request Authenticated operation identity. @param failure Stable redacted failure. @param completed_at Decision time. @return The durable failure as an error. */
+  auto fail_request(const rpc_request_identity& rpc_request, const rpc_failure_outcome& failure, timestamp completed_at)
+      -> std::expected<void, error>;
+
+  /** @brief Commit or replay one final assistant response. @param request Response input. @return Completed turn or an error. */
+  auto commit_response(const console_response_commit& request) -> std::expected<console_turn, error>;
+
+  /** @brief Commit or replay one failed/cancelled outcome. @param request Terminal input. @return Terminal turn or an error. */
+  auto commit_terminal(const console_terminal_commit& request) -> std::expected<console_turn, error>;
+
+  /**
+   * @brief Read a bounded authorized page after a durable cursor.
+   * @param principal Caller principal.
+   * @param session_id Target session.
+   * @param after_sequence Exclusive cursor.
+   * @param limit Entry limit from one through 1000.
+   * @return Session snapshot and committed entries.
+   */
+  [[nodiscard]] auto watch_page(std::string_view principal, std::string_view session_id, std::uint64_t after_sequence,
+                                std::size_t limit) const -> std::expected<console_watch_page, error>;
+
+  /** @brief Reconcile startup turn projections. @param now Reconciliation time. @param notice_factory Terminal notice factory. @return Reconciliation counts. */
+  auto reconcile(timestamp now, console_notice_factory notice_factory) -> std::expected<console_reconciliation, error>;
 };
 
 /**

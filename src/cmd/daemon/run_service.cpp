@@ -211,6 +211,12 @@ auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode
     return ::centurion::v1::ERROR_CODE_CONFLICT;
   case error_code::failed_precondition:
     return ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION;
+  case error_code::resource_exhausted:
+    return ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED;
+  case error_code::unavailable:
+    return ::centurion::v1::ERROR_CODE_UNAVAILABLE;
+  case error_code::cancelled:
+    return ::centurion::v1::ERROR_CODE_CANCELLED;
   case error_code::internal:
     return ::centurion::v1::ERROR_CODE_INTERNAL;
   }
@@ -650,8 +656,13 @@ auto run_service::watch_run(const watch_run_request& request) const -> std::expe
     // short-lived runs.
     std::vector<watch_run_response> collected;
     std::stop_source                follow_stop;
-    auto                            followed =
-        follow_run(request, [&collected](const watch_run_response& r) { collected.push_back(r); }, follow_stop.get_token());
+    auto                            followed = follow_run(
+        request,
+        [&collected](const watch_run_response& r) {
+          collected.push_back(r);
+          return true;
+        },
+        follow_stop.get_token());
     if (!followed) {
       return std::unexpected(std::move(followed.error()));
     }
@@ -736,7 +747,10 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
       }
       watch_run_response response;
       *response.mutable_event() = std::move(*event_proto);
-      sink(response);
+      if (!sink(response)) {
+        return std::unexpected(error(error_code::resource_exhausted,
+                                     std::format("run consumer buffer is exhausted; resume after_sequence={}", cursor)));
+      }
       cursor = stored_event.sequence_;
       if (is_terminal_event(stored_event.event_type_)) {
         return {};

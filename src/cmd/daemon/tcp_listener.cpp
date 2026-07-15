@@ -1,16 +1,21 @@
 #include "tcp_listener.hpp"
 
+#include "console_service.hpp"
 #include "run_service.hpp"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
 #include <centurion/v1/common.pb.h>
+#include <centurion/v1/console.pb.h>
+#include <centurion/v1/health.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <future>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -35,14 +40,23 @@ import centurion.store;
 namespace centurion::service {
 namespace {
 
-constexpr std::size_t  frame_header_size = 5;
-constexpr std::size_t  token_prefix_size = 64;
-constexpr std::uint8_t method_start_run  = 1;
-constexpr std::uint8_t method_get_run    = 2;
-constexpr std::uint8_t method_watch_run  = 3;
-constexpr std::uint8_t frame_message     = 1;
-constexpr std::uint8_t frame_end         = 2;
-constexpr std::uint8_t frame_error       = 3;
+constexpr std::size_t  frame_header_size                 = 5;
+constexpr std::size_t  token_prefix_size                 = 64;
+constexpr std::uint8_t method_start_run                  = 1;
+constexpr std::uint8_t method_get_run                    = 2;
+constexpr std::uint8_t method_watch_run                  = 3;
+constexpr std::uint8_t method_create_console             = 4;
+constexpr std::uint8_t method_get_console                = 5;
+constexpr std::uint8_t method_list_consoles              = 6;
+constexpr std::uint8_t method_close_console              = 7;
+constexpr std::uint8_t method_check_health               = 8;
+constexpr std::uint8_t method_submit_console             = 9;
+constexpr std::uint8_t method_watch_console              = 10;
+constexpr std::uint8_t method_command_catalog            = 11;
+constexpr std::uint8_t frame_message                     = 1;
+constexpr std::uint8_t frame_end                         = 2;
+constexpr std::uint8_t frame_error                       = 3;
+constexpr std::size_t  maximum_serialized_response_bytes = 1024U * 1024U;
 
 auto decode_length(const unsigned char* header) -> std::uint32_t {
   return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
@@ -75,9 +89,24 @@ auto encode_error(error_code code, std::string message) -> std::string {
 
 template <typename Message>
 auto encode_message(const Message& message) -> std::string {
+  if (message.ByteSizeLong() > maximum_serialized_response_bytes) {
+    return encode_error(error_code::resource_exhausted, "serialized response exceeds the maximum frame size");
+  }
   std::string payload;
   if (!message.SerializeToString(&payload)) {
     return {};
+  }
+  return encode_frame(frame_message, payload);
+}
+
+template <typename Message>
+auto encode_stream_message(const Message& message) -> std::optional<std::string> {
+  if (message.ByteSizeLong() > maximum_serialized_response_bytes) {
+    return std::nullopt;
+  }
+  std::string payload;
+  if (!message.SerializeToString(&payload)) {
+    return std::nullopt;
   }
   return encode_frame(frame_message, payload);
 }
@@ -120,6 +149,7 @@ struct tcp_listener::impl {
     uv_write_t  request_{};
     std::string bytes_;
     connection* connection_{};
+    bool        counted_stream_frame_{};
   };
 
   struct connection {
@@ -127,7 +157,9 @@ struct tcp_listener::impl {
     impl*                   owner_{};
     std::vector<char>       input_;
     std::deque<std::string> pending_output_;
+    std::deque<bool>        pending_output_counted_;
     std::stop_source        stop_;
+    std::atomic_size_t      pending_stream_frames_{};
     bool                    busy_{};
     bool                    writing_{};
     bool                    closing_{};
@@ -139,6 +171,7 @@ struct tcp_listener::impl {
   };
 
   config                                 configuration_;
+  console_engine*                        console_engine_{};
   uv_tcp_t                               listener_{};
   std::uint16_t                          port_{};
   bool                                   loopback_only_{true};
@@ -150,18 +183,32 @@ struct tcp_listener::impl {
   bool                                   listener_initialized_{};
   bool                                   listener_closed_{};
 
-  explicit impl(config configuration) : configuration_(std::move(configuration)) {
+  explicit impl(config configuration)
+      : configuration_(std::move(configuration)), console_engine_(configuration_.console_engine_) {
     listener_.data = this;
   }
 
-  static auto allocate(uv_handle_t*, std::size_t suggested, uv_buf_t* buffer) -> void {
-    auto* bytes = new char[std::max<std::size_t>(suggested, 4096U)];
-    *buffer     = uv_buf_init(bytes, static_cast<unsigned int>(std::max<std::size_t>(suggested, 4096U)));
+  static auto allocate(uv_handle_t* handle, std::size_t suggested, uv_buf_t* buffer) -> void {
+    auto*      entry      = static_cast<connection*>(handle->data);
+    const auto maximum    = frame_header_size + entry->owner_->configuration_.max_frame_bytes_;
+    const auto remaining  = entry->input_.size() < maximum ? maximum - entry->input_.size() : 1U;
+    const auto requested  = std::max<std::size_t>(suggested, 4096U);
+    const auto allocation = std::min({requested, remaining, static_cast<std::size_t>(std::numeric_limits<unsigned int>::max())});
+    auto*      bytes      = new char[allocation];
+    *buffer               = uv_buf_init(bytes, static_cast<unsigned int>(allocation));
   }
 
   static auto on_read(uv_stream_t* stream, ssize_t count, const uv_buf_t* buffer) -> void {
     auto* entry = static_cast<connection*>(stream->data);
     if (count > 0) {
+      const auto incoming = static_cast<std::size_t>(count);
+      const auto maximum  = frame_header_size + entry->owner_->configuration_.max_frame_bytes_;
+      if (entry->input_.size() > maximum || incoming > maximum - entry->input_.size()) {
+        delete[] buffer->base;
+        entry->owner_->queue_output(
+            *entry, encode_error(error_code::resource_exhausted, "connection input buffer exceeds the maximum size"), true);
+        return;
+      }
       entry->input_.insert(entry->input_.end(), buffer->base, buffer->base + count);
     }
     delete[] buffer->base;
@@ -193,6 +240,9 @@ struct tcp_listener::impl {
   static auto on_written(uv_write_t* request, int status) -> void {
     auto* write = reinterpret_cast<write_request*>(request);
     auto* entry = write->connection_;
+    if (write->counted_stream_frame_) {
+      entry->pending_stream_frames_.fetch_sub(1U, std::memory_order_acq_rel);
+    }
     delete write;
     if (entry->closing_) {
       return;
@@ -268,7 +318,7 @@ struct tcp_listener::impl {
     }
     const auto length = decode_length(reinterpret_cast<const unsigned char*>(entry.input_.data()));
     if (length > configuration_.max_frame_bytes_) {
-      queue_output(entry, encode_error(error_code::invalid_argument, "frame exceeds the maximum accepted size"), true);
+      queue_output(entry, encode_error(error_code::resource_exhausted, "frame exceeds the maximum accepted size"), true);
       return;
     }
     const auto total = frame_header_size + static_cast<std::size_t>(length);
@@ -289,12 +339,14 @@ struct tcp_listener::impl {
     // A live WatchRun must keep its loop-owned read watcher active while the
     // blocking follower waits, so EOF/reset cancels it without a helper
     // thread. Unary calls pause reads until their completion returns.
-    if (method != method_watch_run) {
+    if (method != method_watch_run && method != method_watch_console) {
       uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
     }
     ++active_jobs_;
-    auto*      executor = method == method_start_run ? static_cast<async::executor*>(configuration_.writer_executor_)
-                                                     : static_cast<async::executor*>(configuration_.blocking_executor_);
+    const auto mutating = method == method_start_run || method == method_create_console || method == method_close_console ||
+                          method == method_submit_console;
+    auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
+                                   : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted =
         executor->try_post([this, entry_ptr = std::addressof(entry), method, request = std::move(request)]() mutable {
           dispatch(*entry_ptr, method, std::move(request));
@@ -321,11 +373,13 @@ struct tcp_listener::impl {
       }
       store::workflow_repository repository(*database, std::move(hook));
       run_service                service(repository, {}, notifier, configuration_.poll_interval_);
+      console_service            consoles(*console_engine_);
+      const auto                 principal = loopback_token_principal(configuration_.expected_token_);
       if (method == method_start_run) {
         start_run_request request;
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
-        } else if (auto result = service.start_run(request, loopback_token_principal(configuration_.expected_token_)); !result) {
+        } else if (auto result = service.start_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));
@@ -349,21 +403,140 @@ struct tcp_listener::impl {
           if (auto result = service.watch_run(request); !result) {
             output.push_back(encode_error(result.error()));
           } else {
+            auto cursor               = request.after_sequence();
+            bool serialization_failed = false;
             for (const auto& response : *result) {
-              output.push_back(encode_message(response));
+              auto encoded = encode_stream_message(response);
+              if (!encoded) {
+                output.push_back(
+                    encode_error(error_code::resource_exhausted,
+                                 std::format("run response exceeds the serialization bound; resume after_sequence={}", cursor)));
+                serialization_failed = true;
+                break;
+              }
+              output.push_back(std::move(*encoded));
+              cursor = response.event().sequence();
             }
-            output.push_back(encode_frame(frame_end, {}));
+            if (!serialization_failed) {
+              output.push_back(encode_frame(frame_end, {}));
+            }
           }
         } else {
-          const auto sink = [this, entry_ptr = std::addressof(entry)](const watch_run_response& response) {
-            post_output(*entry_ptr, encode_message(response), false);
+          auto       accepted_cursor      = request.after_sequence();
+          bool       serialization_failed = false;
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_cursor,
+                                             &serialization_failed](const watch_run_response& response) {
+            auto encoded = encode_stream_message(response);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            accepted_cursor = response.event().sequence();
+            return true;
           };
           if (auto result = service.follow_run(request, sink, entry.stop_.get_token()); !result) {
-            output.push_back(encode_error(result.error()));
+            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+              output.push_back(serialization_failed
+                                   ? encode_error(error_code::resource_exhausted,
+                                                  std::format("run response exceeds the serialization bound; resume "
+                                                              "after_sequence={}",
+                                                              accepted_cursor))
+                                   : encode_error(result.error()));
+            }
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
           close_after = true;
+        }
+      } else if (method == method_create_console) {
+        ::centurion::v1::CreateConsoleSessionRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.create(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_get_console) {
+        ::centurion::v1::GetConsoleSessionRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.get(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_list_consoles) {
+        ::centurion::v1::ListConsoleSessionsRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.list(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_close_console) {
+        ::centurion::v1::CloseConsoleSessionRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.close(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_submit_console) {
+        ::centurion::v1::SubmitConsoleInputRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.submit(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_watch_console) {
+        ::centurion::v1::WatchConsoleRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else {
+          const auto sink = [this, entry_ptr = std::addressof(entry)](const ::centurion::v1::WatchConsoleResponse& response) {
+            return post_output(*entry_ptr, encode_message(response), false);
+          };
+          if (auto result = consoles.watch(request, principal, sink, entry.stop_.get_token()); !result) {
+            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+              output.push_back(encode_error(result.error()));
+            }
+          } else if (!entry.stop_.stop_requested()) {
+            output.push_back(encode_frame(frame_end, {}));
+          }
+          close_after = !request.replay_only();
+        }
+      } else if (method == method_check_health) {
+        ::centurion::v1::CheckRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService") {
+          output.push_back(encode_error(error_code::not_found, "service does not exist"));
+        } else {
+          output.push_back(encode_message(console_service::health()));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_command_catalog) {
+        ::centurion::v1::GetConsoleCommandCatalogRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.command_catalog(request); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
         }
       } else {
         output.push_back(encode_error(error_code::invalid_argument, "unknown method tag"));
@@ -391,20 +564,37 @@ struct tcp_listener::impl {
     configuration_.io_executor_->post(std::move(completion));
   }
 
-  auto post_output(connection& entry, std::string bytes, bool close_after) -> void {
+  auto post_output(connection& entry, std::string bytes, bool close_after) -> bool {
+    auto pending = entry.pending_stream_frames_.load(std::memory_order_acquire);
+    while (true) {
+      if (pending >= configuration_.max_stream_output_frames_) {
+        return false;
+      }
+      if (entry.pending_stream_frames_.compare_exchange_weak(pending, pending + 1U, std::memory_order_acq_rel)) {
+        break;
+      }
+    }
     auto work = [this, entry_ptr = std::addressof(entry), bytes = std::move(bytes), close_after]() mutable {
       if (!entry_ptr->closing_) {
-        queue_output(*entry_ptr, std::move(bytes), close_after);
+        queue_output(*entry_ptr, std::move(bytes), close_after, true);
+      } else {
+        entry_ptr->pending_stream_frames_.fetch_sub(1U, std::memory_order_acq_rel);
       }
     };
     if (configuration_.io_executor_->try_post(std::move(work)) != async::schedule_status::accepted) {
+      entry.pending_stream_frames_.fetch_sub(1U, std::memory_order_acq_rel);
       entry.stop_.request_stop();
+      return false;
     }
+    return true;
   }
 
-  auto queue_output(connection& entry, std::string bytes, bool close_after) -> void {
+  auto queue_output(connection& entry, std::string bytes, bool close_after, bool counted_stream_frame = false) -> void {
     if (!bytes.empty()) {
       entry.pending_output_.push_back(std::move(bytes));
+      entry.pending_output_counted_.push_back(counted_stream_frame);
+    } else if (counted_stream_frame) {
+      entry.pending_stream_frames_.fetch_sub(1U, std::memory_order_acq_rel);
     }
     if (close_after) {
       entry.stop_.request_stop();
@@ -422,16 +612,21 @@ struct tcp_listener::impl {
       }
       return;
     }
-    auto* write        = new write_request;
-    write->bytes_      = std::move(entry.pending_output_.front());
-    write->connection_ = std::addressof(entry);
+    auto* write                  = new write_request;
+    write->bytes_                = std::move(entry.pending_output_.front());
+    write->connection_           = std::addressof(entry);
+    write->counted_stream_frame_ = entry.pending_output_counted_.front();
     entry.pending_output_.pop_front();
+    entry.pending_output_counted_.pop_front();
     uv_buf_t buffer   = uv_buf_init(write->bytes_.data(), static_cast<unsigned int>(write->bytes_.size()));
     entry.writing_    = true;
     const auto status = uv_write(std::addressof(write->request_), reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)),
                                  &buffer, 1, on_written);
     if (status != 0) {
       entry.writing_ = false;
+      if (write->counted_stream_frame_) {
+        entry.pending_stream_frames_.fetch_sub(1U, std::memory_order_acq_rel);
+      }
       delete write;
       close_connection(entry);
     }
@@ -490,6 +685,9 @@ auto tcp_listener::create(config configuration) -> std::expected<std::unique_ptr
   if (configuration.database_path_.empty()) {
     return std::unexpected(std::string("loopback listener requires a database path"));
   }
+  if (configuration.max_stream_output_frames_ == 0U) {
+    return std::unexpected(std::string("loopback listener requires a positive stream output frame bound"));
+  }
   if (configuration.notifier_ == nullptr && configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
     return std::unexpected(std::string("loopback listener requires a notifier or a positive poll interval"));
   }
@@ -500,10 +698,24 @@ auto tcp_listener::create(config configuration) -> std::expected<std::unique_ptr
       configuration.writer_executor_ == nullptr) {
     return std::unexpected(std::string("loopback listener requires daemon-owned I/O, writer, and blocking executors"));
   }
-  auto       state    = std::make_unique<impl>(std::move(configuration));
+  if (configuration.console_engine_ == nullptr) {
+    return std::unexpected(std::string("loopback listener requires an injected console engine"));
+  }
+  auto       state              = std::make_unique<impl>(std::move(configuration));
+  auto       reconciled         = std::make_shared<std::promise<std::expected<void, console_error>>>();
+  auto       reconcile_future   = reconciled->get_future();
+  auto*      raw                = state.get();
+  const auto reconcile_admitted = raw->configuration_.writer_executor_->try_post(
+      [raw, reconciled] { reconciled->set_value(raw->console_engine_->reconcile()); });
+  if (reconcile_admitted != async::schedule_status::accepted) {
+    return std::unexpected(std::string("loopback listener console reconciliation admission failed"));
+  }
+  auto reconciliation = reconcile_future.get();
+  if (!reconciliation) {
+    return std::unexpected(std::format("loopback listener console reconciliation failed: {}", reconciliation.error().message()));
+  }
   auto       ready    = std::make_shared<std::promise<std::expected<void, std::string>>>();
   auto       future   = ready->get_future();
-  auto*      raw      = state.get();
   const auto admitted = raw->configuration_.io_executor_->try_post([raw, ready] { ready->set_value(raw->initialize_on_loop()); });
   if (admitted != async::schedule_status::accepted) {
     return std::unexpected(std::string("loopback listener I/O admission failed"));

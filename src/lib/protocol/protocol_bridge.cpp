@@ -1,5 +1,6 @@
 #include <centurion/v1/activity.pb.h>
 #include <centurion/v1/common.pb.h>
+#include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workflow.pb.h>
@@ -19,6 +20,8 @@ extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const
   case 3:
     return ::centurion::v1::Run::descriptor()->file()->name().data();
   case 4:
+    return ::centurion::v1::ConsoleSession::descriptor()->file()->name().data();
+  case 5:
     return ::centurion::v1::CheckResponse::descriptor()->file()->name().data();
   default:
     return "";

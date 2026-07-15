@@ -85,3 +85,9 @@ outcomes.
 
 `0004_rpc_requests` adds the durable authenticated request ledger, with one
 idempotency namespace per opaque principal and normalized terminal outcomes.
+
+`0005_console_sessions` adds durable operator console sessions, append-only
+gap-free transcript entries, workflow-run links, single-active-turn admission,
+and stable response/notice commitment keys. Its downgrade intentionally removes
+all console transcript and projection data while preserving workflow runs and
+the RPC request ledger.

@@ -58,6 +58,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0008 — Unified dot-directory installation](0008-unified-dot-directory-installation.md) (accepted; supersedes ADR-0007's installed-root and daemon-bind decisions)
 - [0009 — Dedicated CLIProxyAPI API port and ephemeral OAuth callbacks](0009-dedicated-cliproxyapi-host-ports.md) (accepted)
 - [0010 — Command-owned application layers](0010-command-owned-application-layers.md) (accepted)
+- [0011 — Durable console transaction boundaries](0011-durable-console-transaction-boundaries.md) (accepted)
+- [0012 — Backward-compatible `centurion.v1.ConsoleService`](0012-console-service-v1-contract.md) (accepted)
 
 ## Retroactive backlog
 

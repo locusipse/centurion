@@ -9,11 +9,13 @@ transaction invariants are architectural requirements.
 Implemented so far (see `migrations/`): `workflow_definitions`,
 `workflow_runs`, and `workflow_events` (0001); `activities` and
 `activity_attempts` (0002); `durable_timers` (0003); and the authenticated
-`rpc_requests` ledger (0004) — with the immutability triggers, sequence
-enforcement, lease/generation fields, and indexes described below. All other domains (signals, agent sessions, model attempts/turns/usage,
-prompts, messages, skills, context, tools, workspaces, integration sagas,
-interactions, RPC audit, configuration, budgets, logs, schedules) are
-design only.
+`rpc_requests` ledger (0004); and `console_sessions`, `console_entries`,
+`console_run_links`, and `console_turns` (0005) — with the immutability
+triggers, sequence enforcement, active-turn admission, lease/generation fields,
+and indexes described below. All other domains (signals, agent sessions, model
+attempts/turns/usage, prompts, messages, skills, context, tools, workspaces,
+integration sagas, interactions, RPC audit, configuration, budgets, logs,
+schedules) are design only.
 
 ## Scope
 
@@ -94,6 +96,14 @@ erDiagram
     WORKFLOW_RUNS ||--o{ LOG_ENTRIES : emits
     WORKFLOW_RUNS ||--o{ WORKFLOW_SIGNALS : receives
     WORKFLOW_RUNS ||--o{ INTEGRATION_OPERATIONS : coordinates
+
+    CONSOLE_SESSIONS ||--o{ CONSOLE_ENTRIES : contains
+    CONSOLE_SESSIONS ||--o{ CONSOLE_TURNS : admits
+    CONSOLE_SESSIONS ||--o{ CONSOLE_RUN_LINKS : links
+    CONSOLE_ENTRIES ||--o| CONSOLE_TURNS : accepts_input_for
+    CONSOLE_ENTRIES ||--o| CONSOLE_TURNS : commits_response_for
+    WORKFLOW_RUNS ||--o| CONSOLE_RUN_LINKS : referenced_by
+    CONSOLE_RUN_LINKS ||--o| CONSOLE_TURNS : executes_as
 
     ACTIVITIES ||--o{ ACTIVITY_ATTEMPTS : attempts
     ACTIVITIES ||--o{ ACTIVITY_RECONCILIATIONS : reconciles
@@ -277,6 +287,137 @@ budget.reserved                  budget.consumed
 
 Unique `(run_id, signal_id)`. Signal consumption follows event ordering, not
 network arrival order.
+
+### Operator console
+
+The console schema is an operator-facing durable transcript, not an alias for
+an agent session or a workflow run. Migration `0005_console_sessions` implements
+the four normalized entities below. Closing or deleting a client connection has
+no effect on linked runs.
+
+#### `console_sessions`
+
+| Column | Meaning |
+|---|---|
+| `id` | Canonical UUIDv7 console-session identifier |
+| `owner_principal` | Opaque authenticated principal authorized to mutate the session |
+| `title` | Optional non-empty operator-visible title |
+| `status` | `open` or `closed` |
+| `last_entry_sequence` | Latest committed transcript sequence; zero means no entry has committed |
+| `created_at`, `updated_at`, `closed_at` | Lifecycle timestamps |
+
+`closed_at` is present exactly when the session is `closed`. Once closed, the
+authorization target, title, creation time, close time, and close state are
+immutable. A close does not cancel or delete linked runs. It rejects new
+`user_input` and `command_request` entries and new run links, while permitting
+an already accepted turn to append its eventual `assistant_output` or
+`daemon_notice`.
+
+`owner_principal` is the durable mutation-authorization scope. An identifier is
+never a bearer capability: every get, list, watch, and mutation still performs
+an invocation-time authorization decision. A future explicit read policy may
+grant additional viewers without changing ownership. Authentication secrets
+and unredacted secret-bearing diagnostics are not stored in this table or its
+entries.
+
+Index `(owner_principal, status, updated_at)` supports authorized session lists
+and lifecycle queries.
+
+#### `console_entries`
+
+| Column | Meaning |
+|---|---|
+| `id` | Canonical UUIDv7 entry identifier |
+| `console_session_id` | Owning console session |
+| `sequence` | Positive, strictly increasing, gap-free session-local cursor |
+| `kind` | `user_input`, `assistant_output`, `command_request`, `command_result`, or `daemon_notice` |
+| `rpc_request_id` | Optional internal reference to the principal-scoped mutation ledger row |
+| `commit_key` | Optional stable response/notice activity idempotency key |
+| `content_json` | Validated normalized structured content without terminal formatting; at most 128 KiB encoded |
+| `created_at` | Commit timestamp |
+
+Entries are append-only. A before-insert trigger requires
+`sequence = console_sessions.last_entry_sequence + 1`; an after-insert trigger
+advances the session cursor and update timestamp in the same writer
+transaction. Unique `(console_session_id, sequence)` is both the replay order
+and the index for `sequence > after_sequence` reads. The unique
+`(console_session_id, id)` key supports same-session composite foreign keys.
+
+`rpc_request_id` preserves provenance without copying a bare request ID out of
+its authorization namespace. External mutation idempotency remains uniquely
+defined by `rpc_requests(principal, request_id)`, and the ledger's normalized
+outcome reconstructs the committed entry, turn, and run identities. A trigger
+requires a referenced ledger principal to equal the session owner; it is an
+integrity backstop in addition to invocation-time authorization. A partial
+unique index on `(console_session_id, commit_key)` makes an internal response or
+terminal-notice commitment independently idempotent. A different payload found
+under an existing key is an invariant conflict resolved by repository code; it
+never replaces the append-only row. An index on non-null `rpc_request_id`
+supports operation audits.
+
+Only committed entries advance this cursor. Transient model bytes,
+notifications, keepalives, and linked-run progress do not. `after_sequence = 0`
+means the client has reduced no entry. A cursor is valid only for its named
+authorized session and when it does not exceed `last_entry_sequence`; no
+server-side watcher cursor is persisted by this schema.
+
+#### `console_run_links`
+
+| Column | Meaning |
+|---|---|
+| `console_session_id` | Console in which the run was created or referenced |
+| `run_id` | Ordinary durable workflow run, unique across console links |
+| `source_entry_id` | Same-session input or command entry that created the link |
+| `relationship` | `chat_turn` or `workflow_command` |
+| `created_at` | Link commit time |
+
+Links are append-only and use primary key `(console_session_id, run_id)` plus a
+unique `run_id`, so one workflow run cannot acquire conflicting console
+ownership. Composite foreign keys require the source entry and link to name the
+same console. A trigger requires `chat_turn` links to originate from a
+`user_input` and `workflow_command` links from a `command_request`. Index
+`(console_session_id, created_at)` supports linked-run reconstruction.
+
+Deleting or closing a console never cascades into `workflow_runs`. Link
+admission still performs operation and target authorization in the same writer
+transaction; a foreign key is lineage integrity, not an authorization check.
+
+#### `console_turns`
+
+| Column | Meaning |
+|---|---|
+| `id` | Canonical UUIDv7 chat-turn identifier |
+| `console_session_id` | Owning console session |
+| `input_entry_id` | Unique same-session accepted `user_input` entry |
+| `run_id` | Unique linked `chat_turn` workflow run |
+| `response_entry_id` | Optional unique committed `assistant_output` entry |
+| `terminal_notice_entry_id` | Optional unique idempotent `daemon_notice` for a failed/cancelled run |
+| `response_commit_key` | Stable non-empty key derived for response commitment |
+| `terminal_notice_commit_key` | Distinct stable non-empty key derived for terminal-notice commitment |
+| `status` | `accepted`, `running`, `waiting`, `completed`, `failed`, or `cancelled` |
+| `created_at`, `updated_at`, `completed_at` | Projection lifecycle timestamps |
+
+Input, run, commitment keys, and creation identity are immutable. A partial
+unique index on `console_session_id` for `accepted`, `running`, and `waiting`
+rows is the durable active-turn admission arbiter. It is exercised inside the
+serialized writer transaction rather than preceded by a check in client or
+process memory. Independently linked `workflow_command` runs do not participate
+in that index.
+
+Composite foreign keys and triggers require the input entry, run link, response
+entry, and notice entry to belong to the same console. The input must be a
+`user_input` and the linked run relationship must be `chat_turn` sourced by
+that input. A response must be `assistant_output` carrying the turn's
+`response_commit_key`; a notice must be `daemon_notice` carrying its
+`terminal_notice_commit_key`. The two keys are distinct and each is unique per
+session.
+
+Active turns have no response, notice, or completion time. A `completed` turn
+has exactly one response and a completion time. A `failed` or `cancelled` turn
+has no response, has a completion time, and may have at most one terminal
+notice. Terminal rows are immutable. The authoritative workflow and committed
+entries cause projection transitions in the same repository transaction; the
+schema does not infer run state asynchronously.
 
 ### Activities
 
@@ -900,6 +1041,35 @@ In one transaction:
 4. Store the durable response reference and completed request status.
 5. Commit before returning a successful Protobuf response.
 
+### Admit a conversational console turn
+
+In one non-suspending serialized writer transaction:
+
+1. Insert or replay the authenticated `(principal, request_id)` ledger row.
+2. Authorize the principal against the target `console_session` and require it
+   to be `open`.
+3. Insert the next `user_input` entry; its trigger advances the session cursor.
+4. Create the ordinary workflow run and initial workflow history.
+5. Insert the `chat_turn` run link and `console_turn`; the partial unique index
+   atomically wins or rejects active-turn admission.
+6. Complete the ledger row with the normalized entry, turn, and run outcome.
+7. Commit before dispatching workflow execution or publishing a notification.
+
+A uniqueness conflict from a different active turn rolls back the entry, run,
+history, link, and ledger mutation together. A matching ledger replay creates
+nothing and returns the existing identities. Blank input is a successful ledger
+outcome with no console entry, turn, run, link, or cursor advance.
+
+### Commit a console response
+
+In one writer transaction, verify the turn/run relationship and stable response
+commit key, insert the next `assistant_output` entry if the key is absent, set
+the turn's `response_entry_id`, and move the turn to `completed`. A matching
+replay returns the existing entry. Existing content under the same key with a
+different semantic result is an invariant conflict. A failed or cancelled run
+uses the distinct terminal-notice key to append at most one `daemon_notice` and
+converge the terminal projection; partial model output is never inserted.
+
 ### Continue a workflow as new
 
 In one transaction, validate a safe command boundary, create the successor run
@@ -993,6 +1163,15 @@ The latter transition increments `resume_count`. A crash between the two leaves
 a durable `suspended` row that the next startup can safely reconsider. Paused,
 user-waiting, activity-waiting, retry-waiting, and terminal rows are never
 promoted by this scan.
+
+Before console service readiness, scan active `console_turns` and join their
+same-session `console_run_links`, `workflow_runs`, response entries, and notice
+entries. A committed response converges to `completed`; a non-terminal linked
+run restores the derived active projection; and a terminal linked run without a
+response converges to `failed` or `cancelled` with at most one entry under its
+terminal-notice commitment key. Missing, cross-session, or conflicting lineage
+is an invariant error. Recovery never reconstructs client connections,
+notification buffers, coroutine frames, or partial model output.
 
 ## Retention and privacy
 

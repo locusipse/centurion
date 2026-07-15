@@ -26,17 +26,19 @@ class thread_executor;
 } // namespace centurion::async
 
 namespace centurion::service {
+class console_engine;
 
 /**
  * @brief Loopback TCP transport slice for the embedded `centurion.v1` service.
  *
  * ADR-0003 selects a minimal loopback TCP framing of the existing
- * `centurion.v1` application service as the sole cross-boundary transport
+ * `centurion.v1` application services as the sole cross-boundary transport
  * between a host `centurion` CLI and a containerized `centuriond`, ahead of
  * the fuller Phase 2 gRPC socket adapter (tech-spec 468, decision "the
  * narrowest framing first"). This listener is that slice: it binds loopback
- * only and frames `StartRun`, `GetRun`, and `WatchRun` (replay and live
- * follow) over TCP with semantics identical to the in-process adapter.
+ * only and frames run operations plus console lifecycle/query and health
+ * capability operations over TCP with semantics identical to the in-process
+ * adapters.
  *
  * ## Threading
  *
@@ -99,11 +101,13 @@ public:
     notify::run_notifier*     notifier_{};         /**< Shared in-process notifier for live follow; null selects poll fallback. */
     std::chrono::milliseconds poll_interval_{250}; /**< Follow poll interval used only when no notifier is attached. */
     std::size_t max_frame_bytes_{8U * 1024U * 1024U}; /**< Largest accepted frame payload; larger is a classified rejection. */
+    std::size_t max_stream_output_frames_{32};        /**< Maximum live responses admitted per connection but not yet written. */
     std::string expected_token_; /**< Required 64-character lowercase hex bearer token every request frame must present. */
     async::io_executor*       io_executor_{};       /**< Daemon-owned readiness executor; must outlive the listener. */
     async::blocking_executor* blocking_executor_{}; /**< Bounded synchronous service/store executor. */
     async::thread_executor*   writer_executor_{};   /**< Process-owned serialized queue for every mutating SQLite transaction. */
-    bool                      bind_all_interfaces_{
+    console_engine* console_engine_{}; /**< Required daemon-owned console operations, reconciled before socket readiness. */
+    bool            bind_all_interfaces_{
         false}; /**< ADR-0004 container-only opt-in; see the class doc comment. Never set from a CLI flag. */
   };
 

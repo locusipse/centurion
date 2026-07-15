@@ -195,6 +195,14 @@ public:
   auto publish(std::string_view run_id, std::uint64_t sequence) -> void;
 
   /**
+   * @brief Publish a commit hint for an arbitrary durable sequence key.
+   * @param key Command-neutral durable stream key.
+   * @param sequence Last committed sequence for the key.
+   * @note Keys from different domains must be namespaced by the caller.
+   */
+  auto publish_key(std::string_view key, std::uint64_t sequence) -> void;
+
+  /**
    * @brief Subscribe to hints for all runs.
    *
    * The returned registration removes the callback when it is destroyed.
@@ -213,6 +221,14 @@ public:
    * @return RAII registration that keeps the subscription alive.
    */
   auto subscribe_run(std::string_view run_id, hint_callback callback) -> registration;
+
+  /**
+   * @brief Subscribe to hints for one arbitrary durable sequence key.
+   * @param key Command-neutral durable stream key.
+   * @param callback Invoked with (key, sequence) for matching publishes.
+   * @return RAII registration that keeps the subscription alive.
+   */
+  auto subscribe_key(std::string_view key, hint_callback callback) -> registration;
 
   /**
    * @brief Block until a hint with sequence greater than @p after_sequence arrives.
@@ -242,6 +258,27 @@ public:
       -> std::optional<std::uint64_t>;
 
   /**
+   * @brief Wait for an arbitrary durable sequence key to advance.
+   * @param key Command-neutral durable stream key.
+   * @param after_sequence Exclusive lower bound.
+   * @param token Cancellation token.
+   * @return New high-water mark, or empty on cancellation or quiescence.
+   */
+  [[nodiscard]] auto wait_key(std::string_view key, std::uint64_t after_sequence, std::stop_token token)
+      -> std::optional<std::uint64_t>;
+
+  /**
+   * @brief Wait up to a bounded interval for a durable sequence key to advance.
+   * @param key Command-neutral durable stream key.
+   * @param after_sequence Exclusive lower bound.
+   * @param token Cancellation token.
+   * @param timeout Maximum wait interval; required to be positive.
+   * @return New high-water mark, or empty on timeout, cancellation, or quiescence.
+   */
+  [[nodiscard]] auto wait_key_for(std::string_view key, std::uint64_t after_sequence, std::stop_token token,
+                                  std::chrono::milliseconds timeout) -> std::optional<std::uint64_t>;
+
+  /**
    * @brief Quiesce the notifier for shutdown.
    *
    * Wakes all blocked waiters (they observe cancellation), clears the
@@ -264,5 +301,8 @@ public:
    */
   [[nodiscard]] auto tracked_runs() const noexcept -> std::size_t;
 };
+
+/** @brief Command-neutral name for the coalescing durable-sequence hint substrate. */
+export using sequence_notifier = run_notifier;
 
 } // namespace centurion::notify

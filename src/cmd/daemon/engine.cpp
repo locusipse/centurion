@@ -1,5 +1,6 @@
 module;
 
+#include "console_engine.hpp"
 #include "ingress.hpp"
 
 #include <spdlog/spdlog.h>
@@ -254,6 +255,7 @@ class engine::state {
   std::unique_ptr<notify::run_notifier>                                _notifier;
   std::unique_ptr<store::workflow_repository>                          _workflows;
   std::unique_ptr<store::activity_repository>                          _activities;
+  std::unique_ptr<service::console_engine>                             _consoles;
   identity::uuid_v7_source                                             _identifiers;
   std::unique_ptr<workflow::evaluator_registry>                        _evaluators;
   std::unique_ptr<activity::activity_registry>                         _registry;
@@ -314,8 +316,8 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(error(std::string(migrated.error().message())));
     }
     spdlog::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
-
     runtime._notifier = std::make_unique<notify::run_notifier>();
+    runtime._consoles = std::make_unique<service::console_engine>(configuration.database_path_);
     auto make_hook    = [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
       notifier->publish(run_id, sequence);
     };
@@ -350,6 +352,10 @@ auto engine::initialize() -> std::expected<void, error> {
     spdlog::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
                  recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
                  recovery->deferred_);
+    if (auto reconciled = runtime._consoles->reconcile(); !reconciled) {
+      return std::unexpected(error(std::format("reconcile console projections: {}", reconciled.error().message())));
+    }
+    spdlog::info("Console projections reconciled before service readiness");
 
     runtime._activities = std::make_unique<store::activity_repository>(*runtime._database, make_hook);
     runtime._evaluators = std::make_unique<workflow::evaluator_registry>();
@@ -510,6 +516,7 @@ auto engine::initialize() -> std::expected<void, error> {
           .io_executor_         = runtime._io_executor.get(),
           .blocking_executor_   = runtime._blocking_executor.get(),
           .writer_executor_     = runtime._executor.get(),
+          .console_engine_      = runtime._consoles.get(),
           .bind_all_interfaces_ = container_bind_opt_in(),
       });
       if (!listener) {
@@ -595,6 +602,7 @@ auto engine::shutdown() -> std::expected<void, error> {
   runtime._activities.reset();
   runtime._workflows.reset();
   runtime._notifier.reset();
+  runtime._consoles.reset();
   runtime._database.reset();
   runtime._activity_outcome.reset();
   runtime._workflow_outcome.reset();

@@ -1,0 +1,723 @@
+#include "console_engine.hpp"
+#include "console_service.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/console.pb.h>
+#include <centurion/v1/run.pb.h>
+#include <chrono>
+#include <filesystem>
+#include <format>
+#include <future>
+#include <google/protobuf/util/json_util.h>
+#include <sqlite3.h>
+#include <thread>
+
+import centurion.store;
+
+namespace {
+
+class workspace {
+  std::filesystem::path _root;
+
+public:
+  explicit workspace(std::string_view name)
+      : _root(std::filesystem::temp_directory_path() /
+              std::format("centurion-console-service-{}-{}", name, std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_root);
+  }
+  ~workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_root, ignored);
+  }
+  [[nodiscard]] auto database_path() const -> std::filesystem::path {
+    return _root / "centurion.db";
+  }
+};
+
+constexpr auto now() -> centurion::store::timestamp {
+  return centurion::store::timestamp(std::chrono::milliseconds(1'750'000'000'123));
+}
+
+auto prepare(const workspace& target) -> void {
+  auto database = centurion::store::database::open({.path_ = target.database_path()});
+  REQUIRE(database.has_value());
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  auto applied = migrations->run(*database);
+  REQUIRE(applied.has_value());
+  centurion::store::workflow_repository workflows(*database);
+  REQUIRE(centurion::store::ensure_builtin_workflow_definition(workflows, now()).has_value());
+}
+
+auto row_count(const workspace& target, std::string_view table) -> std::int64_t {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(target.database_path().c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  const auto    sql = std::format("SELECT count(*) FROM {}", table);
+  REQUIRE(sqlite3_prepare_v2(connection, sql.c_str(), -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  sqlite3_finalize(statement);
+  sqlite3_close(connection);
+  return result;
+}
+
+constexpr std::string_view alice = "principal:alice";
+constexpr std::string_view bob   = "principal:bob";
+
+} // namespace
+
+TEST_CASE("console lifecycle operations authorize the transport principal without an existence oracle",
+          "[daemon][console][authorization]") {
+  workspace target("authorization");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005154");
+  create.set_title("operator console");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  CHECK(created->session().title() == "operator console");
+  CHECK(created->session().status() == ::centurion::v1::CONSOLE_SESSION_STATUS_OPEN);
+
+  auto replayed = adapter.create(create, alice);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->session().id() == created->session().id());
+
+  ::centurion::v1::GetConsoleSessionRequest get;
+  get.set_console_session_id(created->session().id());
+  auto owner_get = adapter.get(get, alice);
+  REQUIRE(owner_get.has_value());
+  CHECK(owner_get->session().id() == created->session().id());
+
+  auto foreign_get = adapter.get(get, bob);
+  REQUIRE_FALSE(foreign_get.has_value());
+  CHECK(foreign_get.error().code() == centurion::service::error_code::not_found);
+  CHECK(foreign_get.error().message() == "console session does not exist");
+
+  ::centurion::v1::ListConsoleSessionsRequest list;
+  auto                                        foreign_list = adapter.list(list, bob);
+  REQUIRE(foreign_list.has_value());
+  CHECK(foreign_list->sessions().empty());
+
+  ::centurion::v1::CloseConsoleSessionRequest close;
+  close.set_request_id("01990000-0000-7000-8000-000000005155");
+  close.set_console_session_id(created->session().id());
+  auto foreign_close = adapter.close(close, bob);
+  REQUIRE_FALSE(foreign_close.has_value());
+  CHECK(foreign_close.error().code() == centurion::service::error_code::not_found);
+  CHECK(foreign_close.error().message() == foreign_get.error().message());
+
+  auto still_open = adapter.get(get, alice);
+  REQUIRE(still_open.has_value());
+  CHECK(still_open->session().status() == ::centurion::v1::CONSOLE_SESSION_STATUS_OPEN);
+
+  close.set_request_id("01990000-0000-7000-8000-000000005156");
+  auto closed = adapter.close(close, alice);
+  REQUIRE(closed.has_value());
+  CHECK(closed->session().status() == ::centurion::v1::CONSOLE_SESSION_STATUS_CLOSED);
+  auto close_replay = adapter.close(close, alice);
+  REQUIRE(close_replay.has_value());
+  CHECK(close_replay->session().closed_at().seconds() == closed->session().closed_at().seconds());
+  CHECK(close_replay->session().closed_at().nanos() == closed->session().closed_at().nanos());
+}
+
+TEST_CASE("console adapter validates UUIDv7 fields, UTF-8, status enums, and page bounds", "[daemon][console][validation]") {
+  workspace target("validation");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("not-a-uuid");
+  auto invalid_id = adapter.create(create, alice);
+  REQUIRE_FALSE(invalid_id.has_value());
+  CHECK(invalid_id.error().code() == centurion::service::error_code::invalid_argument);
+
+  create.set_request_id("01990000-0000-7000-8000-000000005157");
+  create.set_title(std::string(257, 'x'));
+  auto oversized = adapter.create(create, alice);
+  REQUIRE_FALSE(oversized.has_value());
+  CHECK(oversized.error().code() == centurion::service::error_code::resource_exhausted);
+
+  ::centurion::v1::ListConsoleSessionsRequest list;
+  list.mutable_page()->set_page_size(101);
+  auto oversized_page = adapter.list(list, alice);
+  REQUIRE_FALSE(oversized_page.has_value());
+  CHECK(oversized_page.error().code() == centurion::service::error_code::resource_exhausted);
+
+  list.mutable_page()->set_page_size(1);
+  list.add_statuses(::centurion::v1::CONSOLE_SESSION_STATUS_UNSPECIFIED);
+  auto unspecified = adapter.list(list, alice);
+  REQUIRE_FALSE(unspecified.has_value());
+  CHECK(unspecified.error().code() == centurion::service::error_code::invalid_argument);
+}
+
+TEST_CASE("console list pagination is stable and health advertises versioned console capabilities",
+          "[daemon][console][pagination][health]") {
+  workspace target("pagination");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  for (const auto request_id : {"01990000-0000-7000-8000-000000005160", "01990000-0000-7000-8000-000000005161"}) {
+    ::centurion::v1::CreateConsoleSessionRequest create;
+    create.set_request_id(request_id);
+    REQUIRE(adapter.create(create, alice).has_value());
+  }
+  ::centurion::v1::ListConsoleSessionsRequest first;
+  first.mutable_page()->set_page_size(1);
+  auto first_page = adapter.list(first, alice);
+  REQUIRE(first_page.has_value());
+  REQUIRE(first_page->sessions_size() == 1);
+  REQUIRE_FALSE(first_page->page().next_page_token().empty());
+
+  ::centurion::v1::ListConsoleSessionsRequest second;
+  second.mutable_page()->set_page_size(1);
+  second.mutable_page()->set_page_token(first_page->page().next_page_token());
+  auto second_page = adapter.list(second, alice);
+  REQUIRE(second_page.has_value());
+  REQUIRE(second_page->sessions_size() == 1);
+  CHECK(second_page->sessions(0).id() != first_page->sessions(0).id());
+  CHECK(second_page->page().next_page_token().empty());
+
+  const auto health = centurion::service::console_service::health();
+  CHECK(health.status() == ::centurion::v1::HEALTH_STATUS_SERVING);
+  REQUIRE(health.capabilities().contains("centurion.console"));
+  CHECK(health.capabilities().at("centurion.console") == 1U);
+  REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 1U);
+  REQUIRE(health.capabilities().contains("centurion.console.chat"));
+  CHECK(health.capabilities().at("centurion.console.chat") == 0U);
+
+  ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
+  auto                                             catalog = adapter.command_catalog(catalog_request);
+  REQUIRE(catalog.has_value());
+  CHECK(catalog->catalog().version() == 1U);
+  REQUIRE(catalog->catalog().commands_size() == 16);
+  CHECK(catalog->catalog().commands(0).key() == "help");
+}
+
+TEST_CASE("plain console input fails capability gating without durable admission",
+          "[daemon][console][submit][capability][authorization]") {
+  workspace target("submit");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005170");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005171");
+  submit.set_console_session_id(created->session().id());
+  submit.set_input("hello console");
+  auto admitted = adapter.submit(submit, alice);
+  REQUIRE_FALSE(admitted.has_value());
+  CHECK(admitted.error().code() == centurion::service::error_code::unavailable);
+
+  submit.set_request_id("01990000-0000-7000-8000-000000005173");
+  auto forbidden = adapter.submit(submit, bob);
+  REQUIRE_FALSE(forbidden.has_value());
+  CHECK(forbidden.error().code() == centurion::service::error_code::unavailable);
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::console_repository consoles(*database);
+  auto                                 page = consoles.watch_page(alice, created->session().id(), 0, 10);
+  REQUIRE(page.has_value());
+  CHECK(page->entries_.empty());
+  CHECK(row_count(target, "console_turns") == 0);
+  CHECK(row_count(target, "console_run_links") == 0);
+  CHECK(row_count(target, "workflow_runs") == 0);
+  CHECK(row_count(target, "rpc_requests") == 1); // session creation only
+}
+
+TEST_CASE("console submission validates blank, malformed, oversized, closed, and workflow-start input",
+          "[daemon][console][submit][validation][command]") {
+  workspace target("submit-validation");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005180");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005181");
+  submit.set_console_session_id(created->session().id());
+  submit.set_input(" \t\r\n");
+  auto blank = adapter.submit(submit, alice);
+  REQUIRE(blank.has_value());
+  CHECK(blank->result().disposition() == ::centurion::v1::CONSOLE_INPUT_DISPOSITION_NO_OP);
+  CHECK_FALSE(blank->result().has_input_entry());
+
+  submit.set_request_id("01990000-0000-7000-8000-000000005182");
+  submit.set_input("/workflow nope");
+  auto malformed = adapter.submit(submit, alice);
+  REQUIRE_FALSE(malformed.has_value());
+  CHECK(malformed.error().code() == centurion::service::error_code::invalid_argument);
+
+  submit.set_request_id("01990000-0000-7000-8000-000000005183");
+  submit.set_input(std::string(centurion::service::console_engine::maximum_input_bytes + 1U, 'x'));
+  auto oversized = adapter.submit(submit, alice);
+  REQUIRE_FALSE(oversized.has_value());
+  CHECK(oversized.error().code() == centurion::service::error_code::resource_exhausted);
+
+  submit.set_request_id("01990000-0000-7000-8000-000000005187");
+  submit.set_input(std::string{"\xc3\x28", 2});
+  auto invalid_utf8 = adapter.submit(submit, alice);
+  REQUIRE_FALSE(invalid_utf8.has_value());
+  CHECK(invalid_utf8.error().code() == centurion::service::error_code::invalid_argument);
+
+  submit.set_request_id("01990000-0000-7000-8000-000000005184");
+  submit.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+  auto command = adapter.submit(submit, alice);
+  REQUIRE(command.has_value());
+  CHECK(command->result().disposition() == ::centurion::v1::CONSOLE_INPUT_DISPOSITION_COMMAND);
+  REQUIRE(command->result().has_input_entry());
+  REQUIRE(command->result().has_result_entry());
+  CHECK(command->result().input_entry().sequence() == 1);
+  CHECK(command->result().result_entry().sequence() == 2);
+  REQUIRE(command->result().input_entry().run_links_size() == 1);
+  CHECK(command->result().input_entry().run_links(0).relationship() ==
+        ::centurion::v1::CONSOLE_RUN_RELATIONSHIP_WORKFLOW_COMMAND);
+  auto replayed = adapter.submit(submit, alice);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->result().input_entry().id() == command->result().input_entry().id());
+  CHECK(replayed->result().result_entry().id() == command->result().result_entry().id());
+  CHECK(replayed->result().input_entry().run_links(0).run_id() == command->result().input_entry().run_links(0).run_id());
+
+  ::centurion::v1::CloseConsoleSessionRequest close;
+  close.set_request_id("01990000-0000-7000-8000-000000005185");
+  close.set_console_session_id(created->session().id());
+  REQUIRE(adapter.close(close, alice).has_value());
+  submit.set_request_id("01990000-0000-7000-8000-000000005186");
+  submit.set_input("new text");
+  auto closed = adapter.submit(submit, alice);
+  REQUIRE_FALSE(closed.has_value());
+  CHECK(closed.error().code() == centurion::service::error_code::unavailable);
+}
+
+TEST_CASE("session list command persists one bounded page with a stable continuation token",
+          "[daemon][console][command][session-list][pagination][bounds]") {
+  workspace target("session-list-command-bounds");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005190");
+  auto target_session = adapter.create(create, alice);
+  REQUIRE(target_session.has_value());
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::console_repository repository(*database);
+  for (std::uint64_t index = 0; index < 101U; ++index) {
+    REQUIRE(repository
+                .create_session({.id_              = std::format("01990000-0000-7000-8000-{:012x}", 0x600U + index),
+                                 .owner_principal_ = std::string(alice),
+                                 .title_           = std::string(centurion::service::console_engine::maximum_title_bytes, 'x'),
+                                 .created_at_      = now()})
+                .has_value());
+  }
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005191");
+  submit.set_console_session_id(target_session->session().id());
+  submit.set_input("/session list");
+  auto result = adapter.submit(submit, alice);
+  REQUIRE(result.has_value());
+  REQUIRE(result->result().has_result_entry());
+  const auto& content = result->result().result_entry().content();
+  CHECK(content.ByteSizeLong() <= centurion::service::console_engine::maximum_entry_bytes);
+  REQUIRE(content.fields().contains("sessions"));
+  CHECK(content.fields().at("sessions").list_value().values_size() ==
+        static_cast<int>(centurion::service::console_engine::maximum_page_size));
+  REQUIRE(content.fields().contains("next_page_token"));
+  CHECK(content.fields().at("next_page_token").string_value() == "100");
+}
+
+TEST_CASE("deterministic console failures replay after state changes and remain principal scoped",
+          "[daemon][console][submit][ledger][failure][authorization]") {
+  workspace target("failure-replay");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005188");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  constexpr std::string_view                 missing_definition = "01990000-0000-7000-8000-000000005189";
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-00000000518a");
+  submit.set_console_session_id(created->session().id());
+  submit.set_input(std::format("/workflow run {}", missing_definition));
+  auto failed = adapter.submit(submit, alice);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == centurion::service::error_code::not_found);
+  const auto original_message = std::string(failed.error().message());
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::workflow_repository workflows(*database);
+  REQUIRE(workflows
+              .insert_definition({.id_                    = std::string(missing_definition),
+                                  .name_                  = "now.available",
+                                  .version_               = 1,
+                                  .source_                = "return input",
+                                  .source_sha256_         = std::string(64, 'a'),
+                                  .lua_version_           = "5.4",
+                                  .engine_version_        = "lua-test",
+                                  .capabilities_json_     = "[]",
+                                  .default_policy_json_   = "{}",
+                                  .origin_                = centurion::store::workflow_origin::file,
+                                  .created_by_session_id_ = std::nullopt,
+                                  .created_at_            = now()})
+              .has_value());
+
+  auto replayed = adapter.submit(submit, alice);
+  REQUIRE_FALSE(replayed.has_value());
+  CHECK(replayed.error().code() == centurion::service::error_code::not_found);
+  CHECK(replayed.error().message() == original_message);
+  CHECK(row_count(target, "workflow_runs") == 0);
+  CHECK(row_count(target, "console_entries") == 0);
+
+  auto cross_principal = adapter.submit(submit, bob);
+  REQUIRE_FALSE(cross_principal.has_value());
+  CHECK(cross_principal.error().code() == centurion::service::error_code::not_found);
+  CHECK(row_count(target, "rpc_requests") == 3); // create plus isolated Alice/Bob failure outcomes
+}
+
+TEST_CASE("console watch replays then follows commits made while replay delivery is paused without gaps",
+          "[daemon][console][watch][race]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-handoff");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005190");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  auto submit_command = [&](std::string_view request_id) {
+    ::centurion::v1::SubmitConsoleInputRequest submit;
+    submit.set_request_id(request_id);
+    submit.set_console_session_id(created->session().id());
+    submit.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+    return adapter.submit(submit, alice);
+  };
+  REQUIRE(submit_command("01990000-0000-7000-8000-000000005191").has_value());
+
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+  std::promise<void>         replay_paused;
+  std::promise<void>         release_replay;
+  auto                       release = release_replay.get_future().share();
+  std::stop_source           handoff_stop;
+  std::vector<std::uint64_t> sequences;
+  std::vector<int>           run_link_counts;
+  auto                       watcher = std::async(std::launch::async, [&] {
+    return adapter.watch(
+        watch, alice,
+        [&](const ::centurion::v1::WatchConsoleResponse& response) {
+          sequences.push_back(response.entry().sequence());
+          run_link_counts.push_back(response.entry().run_links_size());
+          if (response.entry().sequence() == 2U) {
+            replay_paused.set_value();
+            release.wait();
+          }
+          if (response.entry().sequence() == 4U) {
+            handoff_stop.request_stop();
+          }
+          return true;
+        },
+        handoff_stop.get_token());
+  });
+  replay_paused.get_future().wait();
+  REQUIRE(submit_command("01990000-0000-7000-8000-000000005192").has_value());
+  release_replay.set_value();
+
+  REQUIRE(watcher.wait_for(2s) == std::future_status::ready);
+  auto handoff_result = watcher.get();
+  REQUIRE_FALSE(handoff_result.has_value());
+  CHECK(handoff_result.error().code() == centurion::service::error_code::cancelled);
+  CHECK(sequences == std::vector<std::uint64_t>{1, 2, 3, 4});
+  CHECK(run_link_counts == std::vector<int>{1, 0, 1, 0});
+
+  watch.set_after_sequence(2);
+  watch.set_replay_only(true);
+  std::vector<std::uint64_t> resumed;
+  REQUIRE(adapter
+              .watch(watch, alice,
+                     [&](const ::centurion::v1::WatchConsoleResponse& response) {
+                       resumed.push_back(response.entry().sequence());
+                       return true;
+                     })
+              .has_value());
+  CHECK(resumed == std::vector<std::uint64_t>{3, 4});
+}
+
+TEST_CASE("console watch validates authorization and cursors and classifies slow consumers",
+          "[daemon][console][watch][authorization][validation][backpressure]") {
+  workspace target("watch-validation");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005194");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005195");
+  submit.set_console_session_id(created->session().id());
+  submit.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+  REQUIRE(adapter.submit(submit, alice).has_value());
+
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+  watch.set_replay_only(true);
+  auto denied = adapter.watch(watch, bob, [](const auto&) { return true; });
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+
+  watch.set_after_sequence(3);
+  auto invalid = adapter.watch(watch, alice, [](const auto&) { return true; });
+  REQUIRE_FALSE(invalid.has_value());
+  CHECK(invalid.error().code() == centurion::service::error_code::invalid_argument);
+
+  watch.set_after_sequence(0);
+  std::uint64_t accepted{};
+  auto          slow = adapter.watch(watch, alice, [&](const auto& response) {
+    if (response.entry().sequence() == 1U) {
+      accepted = 1U;
+      return true;
+    }
+    return false;
+  });
+  REQUIRE_FALSE(slow.has_value());
+  CHECK(slow.error().code() == centurion::service::error_code::resource_exhausted);
+  CHECK(slow.error().message().find("resume after_sequence=1") != std::string_view::npos);
+  CHECK(accepted == 1U);
+}
+
+TEST_CASE("console watch cancellation ends attachments while session close leaves linked-work following possible",
+          "[daemon][console][watch][cancel][close]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-cancel-close");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005196");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+
+  std::stop_source cancellation;
+  auto             cancelled = std::async(std::launch::async, [&] {
+    return adapter.watch(watch, alice, [](const auto&) { return true; }, cancellation.get_token());
+  });
+  std::this_thread::sleep_for(10ms);
+  cancellation.request_stop();
+  REQUIRE(cancelled.wait_for(2s) == std::future_status::ready);
+  auto cancelled_result = cancelled.get();
+  REQUIRE_FALSE(cancelled_result.has_value());
+  CHECK(cancelled_result.error().code() == centurion::service::error_code::cancelled);
+
+  std::stop_source close_cancellation;
+  auto             closed_watch = std::async(std::launch::async, [&] {
+    return adapter.watch(watch, alice, [](const auto&) { return true; }, close_cancellation.get_token());
+  });
+  std::this_thread::sleep_for(10ms);
+  ::centurion::v1::CloseConsoleSessionRequest close;
+  close.set_request_id("01990000-0000-7000-8000-000000005197");
+  close.set_console_session_id(created->session().id());
+  REQUIRE(adapter.close(close, alice).has_value());
+  CHECK(closed_watch.wait_for(20ms) == std::future_status::timeout);
+  close_cancellation.request_stop();
+  REQUIRE(closed_watch.wait_for(2s) == std::future_status::ready);
+  auto closed_result = closed_watch.get();
+  REQUIRE_FALSE(closed_result.has_value());
+  CHECK(closed_result.error().code() == centurion::service::error_code::cancelled);
+}
+
+TEST_CASE("console watch enforces a fixed active-consumer bound", "[daemon][console][watch][capacity]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-capacity");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005200");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+
+  std::stop_source first_stop;
+  std::stop_source second_stop;
+  auto first  = std::async(std::launch::async,
+                           [&] { return adapter.watch(watch, alice, [](const auto&) { return true; }, first_stop.get_token()); });
+  auto second = std::async(
+      std::launch::async, [&] { return adapter.watch(watch, alice, [](const auto&) { return true; }, second_stop.get_token()); });
+  std::this_thread::sleep_for(20ms);
+
+  std::stop_source already_cancelled;
+  already_cancelled.request_stop();
+  auto saturated = adapter.watch(watch, alice, [](const auto&) { return true; }, already_cancelled.get_token());
+  REQUIRE_FALSE(saturated.has_value());
+  CHECK(saturated.error().code() == centurion::service::error_code::resource_exhausted);
+
+  first_stop.request_stop();
+  second_stop.request_stop();
+  REQUIRE(first.wait_for(2s) == std::future_status::ready);
+  REQUIRE(second.wait_for(2s) == std::future_status::ready);
+  CHECK(first.get().error().code() == centurion::service::error_code::cancelled);
+  CHECK(second.get().error().code() == centurion::service::error_code::cancelled);
+}
+
+TEST_CASE("console watch periodically rechecks durable sequence when a commit has no in-process hint",
+          "[daemon][console][watch][durable-recheck]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-durable-recheck");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005201");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+
+  std::stop_source stop;
+  std::uint64_t    delivered{};
+  auto             watcher = std::async(std::launch::async, [&] {
+    return adapter.watch(
+        watch, alice,
+        [&](const auto& response) {
+          delivered = response.entry().sequence();
+          stop.request_stop();
+          return true;
+        },
+        stop.get_token());
+  });
+  std::this_thread::sleep_for(20ms);
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::console_repository repository(*database);
+  auto committed = repository.append_entry(alice, {.id_                 = "01990000-0000-7000-8000-000000005202",
+                                                   .console_session_id_ = created->session().id(),
+                                                   .kind_               = centurion::store::console_entry_kind::daemon_notice,
+                                                   .commit_key_         = std::string{"durable-recheck"},
+                                                   .content_json_       = R"json({"message":"committed"})json",
+                                                   .created_at_         = now() + 1ms});
+  REQUIRE(committed.has_value());
+  REQUIRE(watcher.wait_for(2s) == std::future_status::ready);
+  auto result = watcher.get();
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == centurion::service::error_code::cancelled);
+  CHECK(delivered == 1U);
+}
+
+TEST_CASE("console replay hydrates complete turn and run lineage after reconnect",
+          "[daemon][console][watch][reconnect][lineage]") {
+  workspace target("watch-lineage");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005210");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::console_repository consoles(*database);
+  const auto                           admitted =
+      consoles.admit_turn({.principal_                  = std::string(alice),
+                           .input_entry_                = {.id_                 = "01990000-0000-7000-8000-000000005211",
+                                                           .console_session_id_ = created->session().id(),
+                                                           .kind_               = centurion::store::console_entry_kind::user_input,
+                                                           .commit_key_         = std::nullopt,
+                                                           .content_json_       = R"json({"text":"hello"})json",
+                                                           .created_at_         = now()},
+                           .turn_id_                    = "01990000-0000-7000-8000-000000005212",
+                           .response_commit_key_        = "response:lineage",
+                           .terminal_notice_commit_key_ = "notice:lineage",
+                           .run_ = {.id_                    = "01990000-0000-7000-8000-000000005213",
+                                    .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
+                                    .parent_run_id_         = std::nullopt,
+                                    .root_run_id_           = std::nullopt,
+                                    .continued_from_run_id_ = std::nullopt,
+                                    .history_generation_    = 0,
+                                    .parent_command_key_    = std::nullopt,
+                                    .input_json_            = "{}",
+                                    .policy_snapshot_json_  = "{}",
+                                    .budget_snapshot_json_  = "{}",
+                                    .auto_resume_           = true,
+                                    .event_id_              = "01990000-0000-7000-8000-000000005214",
+                                    .correlation_id_        = "01990000-0000-7000-8000-000000005213",
+                                    .started_payload_json_  = "{}",
+                                    .created_at_            = now()}},
+                          {.principal_      = std::string(alice),
+                           .request_id_     = "01990000-0000-7000-8000-000000005215",
+                           .api_version_    = "centurion.v1",
+                           .service_        = "centurion.v1.ConsoleService",
+                           .method_         = "SubmitConsoleInput",
+                           .request_sha256_ = std::string(64, 'a')});
+  REQUIRE(admitted.has_value());
+  const auto completed_at = now() + std::chrono::milliseconds(5);
+  auto       completed = consoles.commit_response({.turn_id_  = admitted->id_,
+                                                   .run_id_   = admitted->run_id_,
+                                                   .response_ = {.id_                 = "01990000-0000-7000-8000-000000005216",
+                                                                 .console_session_id_ = created->session().id(),
+                                                                 .kind_ = centurion::store::console_entry_kind::assistant_output,
+                                                                 .commit_key_   = admitted->response_commit_key_,
+                                                                 .content_json_ = R"json({"text":"answer"})json",
+                                                                 .created_at_   = completed_at},
+                                                   .completed_at_ = completed_at});
+  REQUIRE(completed.has_value());
+
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+  watch.set_replay_only(true);
+  std::vector<::centurion::v1::ConsoleEntry> replayed;
+  REQUIRE(adapter
+              .watch(watch, alice,
+                     [&](const auto& response) {
+                       replayed.push_back(response.entry());
+                       return true;
+                     })
+              .has_value());
+  REQUIRE(replayed.size() == 2);
+  REQUIRE(replayed[0].has_turn());
+  CHECK(replayed[0].turn().status() == ::centurion::v1::CONSOLE_TURN_STATUS_COMPLETED);
+  CHECK(replayed[0].turn().response_entry_id() == replayed[1].id());
+  CHECK(replayed[0].turn().has_completed_at());
+  REQUIRE(replayed[0].run_links_size() == 1);
+  CHECK(replayed[0].run_links(0).run_id() == admitted->run_id_);
+  REQUIRE(replayed[1].has_turn());
+  CHECK(replayed[1].turn().id() == admitted->id_);
+  CHECK(replayed[1].turn().input_entry_id() == replayed[0].id());
+  CHECK(replayed[1].turn().run_id() == admitted->run_id_);
+  CHECK(replayed[1].turn().response_entry_id() == replayed[1].id());
+  CHECK(replayed[1].turn().terminal_notice_entry_id().empty());
+  CHECK(replayed[1].turn().updated_at().seconds() == replayed[1].turn().completed_at().seconds());
+  CHECK(replayed[1].turn().updated_at().nanos() == replayed[1].turn().completed_at().nanos());
+  REQUIRE(replayed[1].run_links_size() == 1);
+  CHECK(replayed[1].run_links(0).run_id() == admitted->run_id_);
+  CHECK(replayed[1].run_links(0).source_entry_id() == replayed[0].id());
+  CHECK(replayed[1].run_links(0).relationship() == ::centurion::v1::CONSOLE_RUN_RELATIONSHIP_CHAT_TURN);
+}

@@ -9,12 +9,15 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 # header exception documented by the project style guide.
 target_sources(
   centurion_daemon_service
-  PRIVATE run_service.cpp tcp_listener.cpp
+  PRIVATE console_command.cpp console_engine.cpp console_service.cpp run_service.cpp tcp_listener.cpp
   PUBLIC FILE_SET
          HEADERS
          BASE_DIRS
          "${CMAKE_CURRENT_SOURCE_DIR}"
          FILES
+         console_command.hpp
+         console_engine.hpp
+         console_service.hpp
          run_service.hpp
          tcp_listener.hpp)
 

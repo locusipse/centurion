@@ -7,6 +7,41 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
+The daemon-owned interactive-console feature has completed its contract and
+schema foundation: accepted ADR-0011 fixes durable console transaction and
+replay boundaries, accepted ADR-0012 fixes the additive `centurion.v1` service
+shape, and migration 0005 implements console sessions, gap-free transcript
+entries, run links, and single-active-turn projections. The typed repository
+now implements session lifecycle and authorized reads, gap-free entry append and
+watch pages, atomic ledger/input/run/link/turn admission, idempotent response
+and notice commitment, and startup turn-projection reconciliation. The additive
+`ConsoleService` messages, health capability negotiation, generated C++
+integration, and compatibility/golden checks have also landed. The daemon now
+owns Protobuf-free console lifecycle/query operations for create, get, filtered
+and paginated list, and idempotent close. Both the generated-message adapter and
+loopback listener derive authorization exclusively from the authenticated
+transport principal, collapse missing and cross-principal targets to the same
+not-found result, enforce UUIDv7/title/page bounds, and advertise
+`centurion.console = 1` through health negotiation. Atomic input admission and
+bounded `WatchConsole` replay-then-follow now use committed session sequences,
+subscribe-before-replay notification handoff, resumable slow-consumer errors,
+and cooperative disconnect cancellation. The daemon now owns command catalog
+version 1, bounded deterministic slash-command lexing, catalog-derived help and
+completion metadata, and atomic transcript admission for read-only results and
+workflow-start commands. Health advertises
+`centurion.console.command_catalog = 1`, and the additive catalog RPC exposes
+stable keys plus explicit availability requirements; run controls,
+interactions, model explanation, session-close commands, workflow listing, and
+renderers remain future capability slices.
+
+Conversational submission remains explicitly unavailable in this landed slice:
+health advertises `centurion.console.chat = 0`, and ordinary text returns a
+structured `UNAVAILABLE` result before any request-ledger, transcript, turn, or
+workflow-run admission. The unrelated `builtin.fake-echo` workflow is never a
+chat fallback. Milestone 3 must install and gate the real
+`interactive.chat.turn` Lua/agent/model response path before enabling this
+capability; slash commands and console inspection remain available meanwhile.
+
 Implementation has satisfied the Phase 1 core exit gate and is now building
 the Phase 2 durable scheduler walking skeleton. The repository has versioned
 Protobuf run/workflow contracts, a configured SQLite connection and checked SQLx-style

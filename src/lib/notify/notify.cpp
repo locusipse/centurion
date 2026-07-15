@@ -28,8 +28,8 @@ registration::~registration() {
 }
 
 registration::registration(registration&& other) noexcept
-    : _notifier(std::exchange(other._notifier, nullptr)), _id(other._id),
-      _is_run_subscription(other._is_run_subscription), _run_id(std::move(other._run_id)) {
+    : _notifier(std::exchange(other._notifier, nullptr)), _id(other._id), _is_run_subscription(other._is_run_subscription),
+      _run_id(std::move(other._run_id)) {
 }
 
 auto registration::operator=(registration&& other) noexcept -> registration& {
@@ -41,10 +41,10 @@ auto registration::operator=(registration&& other) noexcept -> registration& {
         _notifier->remove_global(_id);
       }
     }
-    _notifier             = std::exchange(other._notifier, nullptr);
-    _id                   = other._id;
-    _is_run_subscription  = other._is_run_subscription;
-    _run_id               = std::move(other._run_id);
+    _notifier            = std::exchange(other._notifier, nullptr);
+    _id                  = other._id;
+    _is_run_subscription = other._is_run_subscription;
+    _run_id              = std::move(other._run_id);
   }
   return *this;
 }
@@ -97,7 +97,7 @@ auto run_notifier::remove_run(const std::string& run_id, subscription_id id) noe
   }
 }
 
-auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> void {
+auto run_notifier::publish_key(std::string_view run_id, std::uint64_t sequence) -> void {
   struct pending_invoke {
     hint_callback                   callback_;
     std::shared_ptr<callback_guard> guard_;
@@ -122,9 +122,8 @@ auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> v
     // per-run interest for this run, the hint is delivered exclusively via
     // the global callback and storing a HWM entry would accumulate unbounded
     // state in a long-running daemon as completed runs are never revisited.
-    bool should_notify = false;
-    const bool has_per_run_interest =
-        _waiters.count(run_key) > 0 || _per_run.count(run_key) > 0;
+    bool       should_notify         = false;
+    const bool has_per_run_interest  = _waiters.count(run_key) > 0 || _per_run.count(run_key) > 0;
     const bool no_subscribers_at_all = _global.empty() && _per_run.empty();
     if (has_per_run_interest || no_subscribers_at_all) {
       auto& current = _hwm[run_key];
@@ -184,7 +183,9 @@ auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> v
     struct tl_scope {
       callback_guard*& ref;
       callback_guard*  saved;
-      ~tl_scope() noexcept { ref = saved; }
+      ~tl_scope() noexcept {
+        ref = saved;
+      }
     } tl_guard{tl_active_guard, tl_active_guard};
     tl_active_guard = item.guard_.get();
 
@@ -212,6 +213,10 @@ auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> v
   }
 }
 
+auto run_notifier::publish(std::string_view run_id, std::uint64_t sequence) -> void {
+  publish_key(run_id, sequence);
+}
+
 auto run_notifier::subscribe(hint_callback callback) -> registration {
   std::scoped_lock lock(_mutex);
   const auto       id    = _next_id++;
@@ -220,8 +225,8 @@ auto run_notifier::subscribe(hint_callback callback) -> registration {
   return registration(*this, id, false, {});
 }
 
-auto run_notifier::subscribe_run(std::string_view run_id, hint_callback callback) -> registration {
-  const auto       key   = std::string(run_id);
+auto run_notifier::subscribe_key(std::string_view run_id, hint_callback callback) -> registration {
+  const auto       key = std::string(run_id);
   std::scoped_lock lock(_mutex);
   const auto       id    = _next_id++;
   auto             guard = std::make_shared<callback_guard>();
@@ -229,9 +234,13 @@ auto run_notifier::subscribe_run(std::string_view run_id, hint_callback callback
   return registration(*this, id, true, key);
 }
 
-auto run_notifier::wait(std::string_view run_id, std::uint64_t after_sequence, std::stop_token token)
+auto run_notifier::subscribe_run(std::string_view run_id, hint_callback callback) -> registration {
+  return subscribe_key(run_id, std::move(callback));
+}
+
+auto run_notifier::wait_key(std::string_view run_id, std::uint64_t after_sequence, std::stop_token token)
     -> std::optional<std::uint64_t> {
-  const auto           run_key = std::string(run_id);
+  const auto                   run_key = std::string(run_id);
   std::unique_lock<std::mutex> lock(_mutex);
   if (_quiesced) {
     return std::nullopt;
@@ -284,6 +293,46 @@ auto run_notifier::wait(std::string_view run_id, std::uint64_t after_sequence, s
     }
   }
   return result;
+}
+
+auto run_notifier::wait(std::string_view run_id, std::uint64_t after_sequence, std::stop_token token)
+    -> std::optional<std::uint64_t> {
+  return wait_key(run_id, after_sequence, token);
+}
+
+auto run_notifier::wait_key_for(std::string_view run_id, std::uint64_t after_sequence, std::stop_token token,
+                                std::chrono::milliseconds timeout) -> std::optional<std::uint64_t> {
+  if (timeout <= std::chrono::milliseconds::zero()) {
+    return std::nullopt;
+  }
+  const auto       key = std::string(run_id);
+  std::unique_lock lock(_mutex);
+  if (_quiesced || token.stop_requested()) {
+    return std::nullopt;
+  }
+  ++_waiters[key];
+  struct waiter_scope {
+    run_notifier* notifier_;
+    std::string   key_;
+    ~waiter_scope() {
+      auto entry = notifier_->_waiters.find(key_);
+      if (entry != notifier_->_waiters.end() && --entry->second == 0) {
+        notifier_->_waiters.erase(entry);
+        if (notifier_->_per_run.find(key_) == notifier_->_per_run.end()) {
+          notifier_->_hwm.erase(key_);
+        }
+      }
+    }
+  } waiter{this, key};
+  _condition.wait_for(lock, token, timeout, [&] {
+    const auto current = _hwm.find(key);
+    return _quiesced || (current != _hwm.end() && current->second > after_sequence);
+  });
+  const auto current = _hwm.find(key);
+  if (_quiesced || token.stop_requested() || current == _hwm.end() || current->second <= after_sequence) {
+    return std::nullopt;
+  }
+  return current->second;
 }
 
 auto run_notifier::quiesce() -> void {

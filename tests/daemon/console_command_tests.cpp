@@ -1,0 +1,69 @@
+#include "console_command.hpp"
+
+#include <algorithm>
+#include <catch2/catch_test_macros.hpp>
+#include <string>
+#include <vector>
+
+TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
+  const auto& catalog = centurion::service::daemon_command_catalog();
+  CHECK(catalog.version_ == 1U);
+  REQUIRE(catalog.commands_.size() == 16U);
+  CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
+  const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
+  REQUIRE(help != catalog.commands_.end());
+  CHECK(help->available_);
+  const auto interactions =
+      std::ranges::find(catalog.commands_, std::string{"interaction.answer"}, &centurion::service::command_descriptor::key_);
+  REQUIRE(interactions != catalog.commands_.end());
+  CHECK_FALSE(interactions->available_);
+  CHECK(interactions->required_capability_ == "centurion.interaction");
+}
+
+TEST_CASE("daemon command lexer handles deterministic whitespace quoting and escaping", "[daemon][console][command][lexer]") {
+  auto parsed = centurion::service::parse_daemon_command(
+      "/workflow\t run  01990000-0000-7000-8000-000000005157  \"{\\\"message\\\": \\\"hello world\\\"}\"");
+  REQUIRE(parsed.has_value());
+  CHECK(parsed->descriptor_->key_ == "workflow.run");
+  REQUIRE(parsed->arguments_.size() == 2U);
+  CHECK(parsed->arguments_[1] == R"json({"message": "hello world"})json");
+
+  auto escaped = centurion::service::parse_daemon_command("/interaction answer id answer\\ with\\ spaces");
+  REQUIRE(escaped.has_value());
+  CHECK(escaped->arguments_ == std::vector<std::string>{"id", "answer with spaces"});
+}
+
+TEST_CASE("daemon command parser classifies unknown ambiguous malformed forbidden and oversized input",
+          "[daemon][console][command][errors]") {
+  auto unknown = centurion::service::parse_daemon_command("/does-not-exist");
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(unknown.error().code_ == centurion::service::command_parse_error_code::unknown);
+
+  auto ambiguous = centurion::service::parse_daemon_command("/run");
+  REQUIRE_FALSE(ambiguous.has_value());
+  CHECK(ambiguous.error().code_ == centurion::service::command_parse_error_code::ambiguous);
+  CHECK(std::ranges::is_sorted(ambiguous.error().candidates_));
+
+  auto malformed = centurion::service::parse_daemon_command("/workflow run 'unterminated");
+  REQUIRE_FALSE(malformed.has_value());
+  CHECK(malformed.error().code_ == centurion::service::command_parse_error_code::malformed);
+
+  for (const auto input : {"/help $(whoami)", "/help `whoami`", "/help x;rm", "/help x|y"}) {
+    auto forbidden = centurion::service::parse_daemon_command(input);
+    REQUIRE_FALSE(forbidden.has_value());
+    CHECK(forbidden.error().code_ == centurion::service::command_parse_error_code::forbidden_syntax);
+  }
+
+  auto oversized = centurion::service::parse_daemon_command("/help " + std::string(4097U, 'x'));
+  REQUIRE_FALSE(oversized.has_value());
+  CHECK(oversized.error().code_ == centurion::service::command_parse_error_code::resource_exhausted);
+}
+
+TEST_CASE("daemon command completion is catalog-derived sorted and deterministic", "[daemon][console][command][completion]") {
+  const auto first  = centurion::service::complete_daemon_command("/wo");
+  const auto second = centurion::service::complete_daemon_command("/wo");
+  CHECK(first == second);
+  CHECK(std::ranges::is_sorted(first));
+  CHECK(first == std::vector<std::string>{"/workflow list", "/workflow run", "/workflow show"});
+  CHECK(centurion::service::complete_daemon_command("/run s") == std::vector<std::string>{"/run show"});
+}

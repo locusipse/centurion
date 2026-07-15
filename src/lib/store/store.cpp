@@ -3654,6 +3654,1790 @@ WHERE id = ?2 AND status = 'running' AND lease_generation = ?3
   return recovery;
 }
 
+namespace {
+
+auto console_entry_kind_name(console_entry_kind value) noexcept -> std::string_view {
+  switch (value) {
+  case console_entry_kind::user_input:
+    return "user_input";
+  case console_entry_kind::assistant_output:
+    return "assistant_output";
+  case console_entry_kind::command_request:
+    return "command_request";
+  case console_entry_kind::command_result:
+    return "command_result";
+  case console_entry_kind::daemon_notice:
+    return "daemon_notice";
+  }
+  std::unreachable();
+}
+
+auto console_turn_status_name(console_turn_status value) noexcept -> std::string_view {
+  switch (value) {
+  case console_turn_status::accepted:
+    return "accepted";
+  case console_turn_status::running:
+    return "running";
+  case console_turn_status::waiting:
+    return "waiting";
+  case console_turn_status::completed:
+    return "completed";
+  case console_turn_status::failed:
+    return "failed";
+  case console_turn_status::cancelled:
+    return "cancelled";
+  }
+  std::unreachable();
+}
+
+auto console_relationship_name(console_run_relationship value) noexcept -> std::string_view {
+  return value == console_run_relationship::chat_turn ? "chat_turn" : "workflow_command";
+}
+
+auto parse_console_session_status(std::string_view value) -> std::expected<console_session_status, error> {
+  if (value == "open") {
+    return console_session_status::open;
+  }
+  if (value == "closed") {
+    return console_session_status::closed;
+  }
+  return std::unexpected(error(error_code::sqlite, std::format("unknown console session status {}", value)));
+}
+
+auto parse_console_entry_kind(std::string_view value) -> std::expected<console_entry_kind, error> {
+  constexpr std::array values{
+      std::pair{std::string_view{"user_input"}, console_entry_kind::user_input},
+      std::pair{std::string_view{"assistant_output"}, console_entry_kind::assistant_output},
+      std::pair{std::string_view{"command_request"}, console_entry_kind::command_request},
+      std::pair{std::string_view{"command_result"}, console_entry_kind::command_result},
+      std::pair{std::string_view{"daemon_notice"}, console_entry_kind::daemon_notice},
+  };
+  const auto found = std::ranges::find(values, value, &decltype(values)::value_type::first);
+  if (found == values.end()) {
+    return std::unexpected(error(error_code::sqlite, std::format("unknown console entry kind {}", value)));
+  }
+  return found->second;
+}
+
+auto parse_console_turn_status(std::string_view value) -> std::expected<console_turn_status, error> {
+  constexpr std::array values{
+      std::pair{std::string_view{"accepted"}, console_turn_status::accepted},
+      std::pair{std::string_view{"running"}, console_turn_status::running},
+      std::pair{std::string_view{"waiting"}, console_turn_status::waiting},
+      std::pair{std::string_view{"completed"}, console_turn_status::completed},
+      std::pair{std::string_view{"failed"}, console_turn_status::failed},
+      std::pair{std::string_view{"cancelled"}, console_turn_status::cancelled},
+  };
+  const auto found = std::ranges::find(values, value, &decltype(values)::value_type::first);
+  if (found == values.end()) {
+    return std::unexpected(error(error_code::sqlite, std::format("unknown console turn status {}", value)));
+  }
+  return found->second;
+}
+
+auto read_console_session_row(sqlite3_stmt* row) -> std::expected<console_session, error> {
+  auto id        = required_text(row, 0, "console_sessions.id");
+  auto principal = required_text(row, 1, "console_sessions.owner_principal");
+  auto status    = required_text(row, 3, "console_sessions.status");
+  if (!id || !principal || !status) {
+    return std::unexpected(error(error_code::sqlite, "console session row is malformed"));
+  }
+  auto parsed = parse_console_session_status(*status);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return console_session{
+      .id_                  = std::move(*id),
+      .owner_principal_     = std::move(*principal),
+      .title_               = optional_text(row, 2),
+      .status_              = *parsed,
+      .last_entry_sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 4)),
+      .created_at_          = from_milliseconds(sqlite3_column_int64(row, 5)),
+      .updated_at_          = from_milliseconds(sqlite3_column_int64(row, 6)),
+      .closed_at_           = column_timestamp(row, 7),
+  };
+}
+
+auto read_console_entry_row(sqlite3_stmt* row) -> std::expected<console_entry, error> {
+  auto id         = required_text(row, 0, "console_entries.id");
+  auto session_id = required_text(row, 1, "console_entries.console_session_id");
+  auto kind       = required_text(row, 3, "console_entries.kind");
+  auto content    = required_text(row, 6, "console_entries.content_json");
+  if (!id || !session_id || !kind || !content) {
+    return std::unexpected(error(error_code::sqlite, "console entry row is malformed"));
+  }
+  auto parsed = parse_console_entry_kind(*kind);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return console_entry{
+      .id_                 = std::move(*id),
+      .console_session_id_ = std::move(*session_id),
+      .sequence_           = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
+      .kind_               = *parsed,
+      .rpc_request_id_ = sqlite3_column_type(row, 4) == SQLITE_NULL ? std::nullopt : std::optional{sqlite3_column_int64(row, 4)},
+      .commit_key_     = optional_text(row, 5),
+      .content_json_   = std::move(*content),
+      .created_at_     = from_milliseconds(sqlite3_column_int64(row, 7)),
+  };
+}
+
+auto read_console_turn_row(sqlite3_stmt* row) -> std::expected<console_turn, error> {
+  auto id           = required_text(row, 0, "console_turns.id");
+  auto session_id   = required_text(row, 1, "console_turns.console_session_id");
+  auto input_id     = required_text(row, 2, "console_turns.input_entry_id");
+  auto run_id       = required_text(row, 3, "console_turns.run_id");
+  auto response_key = required_text(row, 6, "console_turns.response_commit_key");
+  auto notice_key   = required_text(row, 7, "console_turns.terminal_notice_commit_key");
+  auto status       = required_text(row, 8, "console_turns.status");
+  if (!id || !session_id || !input_id || !run_id || !response_key || !notice_key || !status) {
+    return std::unexpected(error(error_code::sqlite, "console turn row is malformed"));
+  }
+  auto parsed = parse_console_turn_status(*status);
+  if (!parsed) {
+    return std::unexpected(std::move(parsed.error()));
+  }
+  return console_turn{
+      .id_                         = std::move(*id),
+      .console_session_id_         = std::move(*session_id),
+      .input_entry_id_             = std::move(*input_id),
+      .run_id_                     = std::move(*run_id),
+      .response_entry_id_          = optional_text(row, 4),
+      .terminal_notice_entry_id_   = optional_text(row, 5),
+      .response_commit_key_        = std::move(*response_key),
+      .terminal_notice_commit_key_ = std::move(*notice_key),
+      .status_                     = *parsed,
+      .created_at_                 = from_milliseconds(sqlite3_column_int64(row, 9)),
+      .updated_at_                 = from_milliseconds(sqlite3_column_int64(row, 10)),
+      .completed_at_               = column_timestamp(row, 11),
+  };
+}
+
+constexpr std::string_view console_session_columns =
+    "id, owner_principal, title, status, last_entry_sequence, created_at, updated_at, closed_at";
+constexpr std::string_view console_entry_columns =
+    "id, console_session_id, sequence, kind, rpc_request_id, commit_key, content_json, created_at";
+constexpr std::string_view console_turn_columns =
+    "id, console_session_id, input_entry_id, run_id, response_entry_id, terminal_notice_entry_id, "
+    "response_commit_key, terminal_notice_commit_key, status, created_at, updated_at, completed_at";
+
+class writer_transaction {
+  sqlite3* _connection{};
+  bool     _active{};
+
+public:
+  explicit writer_transaction(sqlite3* connection) : _connection(connection) {
+  }
+  ~writer_transaction() {
+    if (_active) {
+      rollback(_connection);
+    }
+  }
+  writer_transaction(const writer_transaction&)                    = delete;
+  auto operator=(const writer_transaction&) -> writer_transaction& = delete;
+
+  auto begin(std::string_view context) -> std::expected<void, error> {
+    auto result = execute_sql(_connection, "BEGIN IMMEDIATE", context);
+    _active     = result.has_value();
+    return result;
+  }
+
+  auto commit(std::string_view context) -> std::expected<void, error> {
+    auto result = execute_sql(_connection, "COMMIT", context);
+    if (result) {
+      _active = false;
+    }
+    return result;
+  }
+};
+
+struct ledger_admission {
+  std::optional<std::string> replay_ref;
+  std::int64_t               row_id{};
+};
+
+auto admit_ledger(sqlite3* connection, const rpc_request_identity& identity, timestamp created_at)
+    -> std::expected<ledger_admission, error> {
+  if (identity.principal_.empty() || identity.api_version_.empty() || identity.service_.empty() || identity.method_.empty() ||
+      !is_canonical_uuid_v7(identity.request_id_) || identity.request_sha256_.size() != 64U ||
+      !std::ranges::all_of(identity.request_sha256_, is_lower_hex)) {
+    return std::unexpected(error(error_code::invalid_data, "authenticated RPC operation identity is invalid"));
+  }
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, api_version, service, method, request_sha256, status, response_ref, error_code, error_message
+FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, identity.principal_, "bind ledger principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, identity.request_id_, "bind ledger request id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_ROW) {
+    auto api     = required_text(query.get(), 1, "rpc_requests.api_version");
+    auto service = required_text(query.get(), 2, "rpc_requests.service");
+    auto method  = required_text(query.get(), 3, "rpc_requests.method");
+    auto hash    = required_text(query.get(), 4, "rpc_requests.request_sha256");
+    auto status  = required_text(query.get(), 5, "rpc_requests.status");
+    if (!api || !service || !method || !hash || !status) {
+      return std::unexpected(error(error_code::sqlite, "durable RPC request row is malformed"));
+    }
+    if (*api != identity.api_version_ || *service != identity.service_ || *method != identity.method_ ||
+        *hash != identity.request_sha256_) {
+      return std::unexpected(error(error_code::conflict, "request_id was already used for a different operation"));
+    }
+    if (*status == "failed") {
+      auto code    = required_text(query.get(), 7, "rpc_requests.error_code");
+      auto message = required_text(query.get(), 8, "rpc_requests.error_message");
+      if (!code || !message) {
+        return std::unexpected(error(error_code::sqlite, "durable RPC failure outcome is malformed"));
+      }
+      return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", *code, *message)));
+    }
+    if (*status != "completed") {
+      return std::unexpected(error(error_code::invalid_state, "durable RPC request outcome is not replayable"));
+    }
+    auto response = required_text(query.get(), 6, "rpc_requests.response_ref");
+    if (!response) {
+      return std::unexpected(std::move(response.error()));
+    }
+    return ledger_admission{.replay_ref = std::move(*response), .row_id = sqlite3_column_int64(query.get(), 0)};
+  }
+  if (step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read durable RPC request"));
+  }
+
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO rpc_requests
+  (request_id, principal, api_version, service, method, request_sha256, status, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array values{
+      std::tuple{1, std::string_view(identity.request_id_), std::string_view("bind ledger request id")},
+      std::tuple{2, std::string_view(identity.principal_), std::string_view("bind ledger principal")},
+      std::tuple{3, std::string_view(identity.api_version_), std::string_view("bind ledger API version")},
+      std::tuple{4, std::string_view(identity.service_), std::string_view("bind ledger service")},
+      std::tuple{5, std::string_view(identity.method_), std::string_view("bind ledger method")},
+      std::tuple{6, std::string_view(identity.request_sha256_), std::string_view("bind ledger hash")},
+  };
+  for (const auto& [index, value, context] : values) {
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int64(insert.get(), 7, to_milliseconds(created_at)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "admit durable RPC request"));
+  }
+  return ledger_admission{.replay_ref = std::nullopt, .row_id = sqlite3_last_insert_rowid(connection)};
+}
+
+auto complete_ledger(sqlite3* connection, std::int64_t row_id, std::string_view response_type, std::string_view response_ref,
+                     timestamp completed_at) -> std::expected<void, error> {
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE rpc_requests
+SET status = 'completed', response_type = ?1, response_ref = ?2, completed_at = ?3
+WHERE id = ?4 AND status = 'running'
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, response_type, "bind ledger response type"); !bound) {
+    return bound;
+  }
+  if (auto bound = bind_text(connection, update.get(), 2, response_ref, "bind ledger response reference"); !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(update.get(), 3, to_milliseconds(completed_at)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 4, row_id) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "durable RPC request changed before completion"));
+  }
+  return {};
+}
+
+auto fail_ledger(sqlite3* connection, std::int64_t row_id, const rpc_failure_outcome& failure, timestamp completed_at)
+    -> std::expected<void, error> {
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE rpc_requests
+SET status = 'failed', error_code = ?1, error_message = ?2, completed_at = ?3
+WHERE id = ?4 AND status = 'running'
+)sql");
+      !prepared) {
+    return prepared;
+  }
+  if (failure.error_code_.empty() || failure.error_message_.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "durable RPC failure must be stable and redacted"));
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, failure.error_code_, "bind ledger failure code"); !bound) {
+    return bound;
+  }
+  if (auto bound = bind_text(connection, update.get(), 2, failure.error_message_, "bind ledger failure message"); !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(update.get(), 3, to_milliseconds(completed_at)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 4, row_id) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "durable RPC request changed before failure completion"));
+  }
+  return {};
+}
+
+auto find_console_session(sqlite3* connection, std::string_view principal, std::string_view id)
+    -> std::expected<std::optional<console_session>, error> {
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM console_sessions WHERE owner_principal = ?1 AND id = ?2",
+                                                console_session_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind console principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 2, id, "bind console session id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<console_session>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read console session"));
+  }
+  auto result = read_console_session_row(query.get());
+  if (!result) {
+    return std::unexpected(std::move(result.error()));
+  }
+  return std::optional<console_session>{std::move(*result)};
+}
+
+auto find_console_turn(sqlite3* connection, std::string_view id) -> std::expected<std::optional<console_turn>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM console_turns WHERE id = ?1", console_turn_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind console turn id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<console_turn>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read console turn"));
+  }
+  auto result = read_console_turn_row(query.get());
+  if (!result) {
+    return std::unexpected(std::move(result.error()));
+  }
+  return std::optional<console_turn>{std::move(*result)};
+}
+
+auto find_console_entry(sqlite3* connection, std::string_view id) -> std::expected<std::optional<console_entry>, error> {
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM console_entries WHERE id = ?1", console_entry_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind console entry id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<console_entry>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read console entry"));
+  }
+  auto result = read_console_entry_row(query.get());
+  if (!result) {
+    return std::unexpected(std::move(result.error()));
+  }
+  return std::optional<console_entry>{std::move(*result)};
+}
+
+auto workflow_admission_result(sqlite3* connection, std::string_view result_entry_id)
+    -> std::expected<console_workflow_admission_result, error> {
+  auto result_entry = find_console_entry(connection, result_entry_id);
+  if (!result_entry || !*result_entry) {
+    return std::unexpected(result_entry ? error(error_code::sqlite, "ledger references a missing command result entry")
+                                        : std::move(result_entry.error()));
+  }
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT l.console_session_id, l.run_id, l.source_entry_id, l.created_at
+FROM console_run_links l
+JOIN console_entries result ON result.console_session_id = l.console_session_id
+JOIN console_entries source ON source.id = l.source_entry_id
+WHERE result.id = ?1 AND l.relationship = 'workflow_command'
+  AND source.rpc_request_id = result.rpc_request_id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, result_entry_id, "bind command result entry id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(error(error_code::sqlite, "command result has no workflow link"));
+  }
+  auto session_id = required_text(query.get(), 0, "console_run_links.console_session_id");
+  auto run_id     = required_text(query.get(), 1, "console_run_links.run_id");
+  auto request_id = required_text(query.get(), 2, "console_run_links.source_entry_id");
+  if (!session_id || !run_id || !request_id) {
+    return std::unexpected(error(error_code::sqlite, "command workflow link is malformed"));
+  }
+  auto request_entry = find_console_entry(connection, *request_id);
+  auto run           = initial_run_projection(connection, *run_id);
+  if (!request_entry || !*request_entry || !run || !*run) {
+    return std::unexpected(error(error_code::sqlite, "command workflow admission is incomplete"));
+  }
+  return console_workflow_admission_result{
+      .request_entry_ = std::move(**request_entry),
+      .result_entry_  = std::move(**result_entry),
+      .run_           = std::move(**run),
+      .link_          = {.console_session_id_ = std::move(*session_id),
+                         .run_id_             = std::move(*run_id),
+                         .source_entry_id_    = std::move(*request_id),
+                         .relationship_       = console_run_relationship::workflow_command,
+                         .created_at_         = from_milliseconds(sqlite3_column_int64(query.get(), 3))},
+  };
+}
+
+auto insert_console_entry(sqlite3* connection, const new_console_entry& request, std::optional<std::int64_t> ledger_id)
+    -> std::expected<console_entry, error> {
+  constexpr std::size_t maximum_console_entry_content_bytes = 128U * 1024U;
+  if (request.content_json_.size() > maximum_console_entry_content_bytes) {
+    return std::unexpected(error(error_code::invalid_data, "console entry content exceeds the persistence bound"));
+  }
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO console_entries
+  (id, console_session_id, sequence, kind, rpc_request_id, commit_key, content_json, created_at)
+SELECT ?1, id, last_entry_sequence + 1, ?2, ?3, ?4, ?5, ?6
+FROM console_sessions WHERE id = ?7
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 1, request.id_, "bind console entry id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 2, console_entry_kind_name(request.kind_), "bind console entry kind");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if ((ledger_id ? sqlite3_bind_int64(insert.get(), 3, *ledger_id) : sqlite3_bind_null(insert.get(), 3)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind console entry ledger reference"));
+  }
+  if (auto bound = bind_optional_text(connection, insert.get(), 4, request.commit_key_, "bind console entry commit key");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 5, request.content_json_, "bind console entry content"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(insert.get(), 6, to_milliseconds(request.created_at_)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind console entry time"));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 7, request.console_session_id_, "bind console entry session"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "append console entry"));
+  }
+  if (sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::not_found, "console session does not exist"));
+  }
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM console_entries WHERE id = ?1", console_entry_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, request.id_, "bind appended console entry id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read appended console entry"));
+  }
+  return read_console_entry_row(query.get());
+}
+
+auto insert_root_run(sqlite3* connection, const new_workflow_run& request) -> std::expected<void, error> {
+  if (request.parent_run_id_ || request.continued_from_run_id_ || request.parent_command_key_ ||
+      (request.root_run_id_ && *request.root_run_id_ != request.id_) || request.history_generation_ != 0) {
+    return std::unexpected(error(error_code::invalid_data, "console chat workflow must be a root generation-zero run"));
+  }
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO workflow_runs
+  (id, definition_id, root_run_id, history_generation, status, input_json, policy_snapshot_json,
+   budget_snapshot_json, auto_resume, created_at, updated_at)
+VALUES (?1, ?2, ?1, 0, 'pending', ?3, ?4, ?5, ?6, ?7, ?7)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array values{
+      std::tuple{1, std::string_view(request.id_), std::string_view("bind console run id")},
+      std::tuple{2, std::string_view(request.definition_id_), std::string_view("bind console run definition")},
+      std::tuple{3, std::string_view(request.input_json_), std::string_view("bind console run input")},
+      std::tuple{4, std::string_view(request.policy_snapshot_json_), std::string_view("bind console run policy")},
+      std::tuple{5, std::string_view(request.budget_snapshot_json_), std::string_view("bind console run budget")},
+  };
+  for (const auto& [index, value, context] : values) {
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int(insert.get(), 6, request.auto_resume_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 7, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert console workflow run"));
+  }
+  return insert_event(connection, workflow_event{
+                                      .id_                 = request.event_id_,
+                                      .run_id_             = request.id_,
+                                      .sequence_           = 1,
+                                      .event_type_         = "workflow.started",
+                                      .command_key_        = std::nullopt,
+                                      .activity_id_        = std::nullopt,
+                                      .causation_event_id_ = std::nullopt,
+                                      .correlation_id_     = request.correlation_id_,
+                                      .payload_json_       = request.started_payload_json_,
+                                      .created_at_         = request.created_at_,
+                                  });
+}
+
+} // namespace
+
+console_repository::console_repository(database& target) noexcept : _database(&target) {
+}
+
+auto console_repository::session(std::string_view principal, std::string_view id) const
+    -> std::expected<std::optional<console_session>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a console session from a closed database"));
+  }
+  return find_console_session(_database->_impl->connection, principal, id);
+}
+
+auto console_repository::turn_for_entry(std::string_view entry_id) const -> std::expected<std::optional<console_turn>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot hydrate a console entry from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(
+          connection,
+          std::format(
+              "SELECT {} FROM console_turns WHERE input_entry_id = ?1 OR response_entry_id = ?1 OR terminal_notice_entry_id = ?1",
+              console_turn_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, entry_id, "bind hydrated console entry id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE) {
+    return std::optional<console_turn>{};
+  }
+  if (step != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "hydrate console entry turn"));
+  }
+  auto result = read_console_turn_row(query.get());
+  if (!result) {
+    return std::unexpected(std::move(result.error()));
+  }
+  return std::optional<console_turn>{std::move(*result)};
+}
+
+auto console_repository::run_links_for_entry(std::string_view entry_id) const
+    -> std::expected<std::vector<console_run_link>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot hydrate console run links from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT links.console_session_id, links.run_id, links.source_entry_id, links.relationship, links.created_at
+FROM console_run_links AS links
+LEFT JOIN console_turns AS turns ON turns.run_id = links.run_id
+WHERE links.source_entry_id = ?1 OR turns.response_entry_id = ?1 OR turns.terminal_notice_entry_id = ?1
+ORDER BY links.created_at, links.run_id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, entry_id, "bind hydrated console link source"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<console_run_link> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "hydrate console entry run links"));
+    }
+    auto session  = required_text(query.get(), 0, "console_run_links.console_session_id");
+    auto run      = required_text(query.get(), 1, "console_run_links.run_id");
+    auto source   = required_text(query.get(), 2, "console_run_links.source_entry_id");
+    auto relation = required_text(query.get(), 3, "console_run_links.relationship");
+    if (!session || !run || !source || !relation) {
+      return std::unexpected(error(error_code::sqlite, "console run link row is malformed"));
+    }
+    const auto relationship = *relation == "chat_turn"          ? console_run_relationship::chat_turn
+                              : *relation == "workflow_command" ? console_run_relationship::workflow_command
+                                                                : console_run_relationship::chat_turn;
+    if (*relation != "chat_turn" && *relation != "workflow_command") {
+      return std::unexpected(error(error_code::sqlite, "console run link relationship is invalid"));
+    }
+    result.push_back({.console_session_id_ = std::move(*session),
+                      .run_id_             = std::move(*run),
+                      .source_entry_id_    = std::move(*source),
+                      .relationship_       = relationship,
+                      .created_at_         = from_milliseconds(sqlite3_column_int64(query.get(), 4))});
+  }
+}
+
+auto console_repository::create_session(const new_console_session& request, std::optional<rpc_request_identity> rpc_request)
+    -> std::expected<console_session, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot create a console session in a closed database"));
+  }
+  if (request.owner_principal_.empty() || (rpc_request && rpc_request->principal_ != request.owner_principal_)) {
+    return std::unexpected(error(error_code::invalid_data, "console session owner must match the authenticated principal"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console session creation"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  std::optional<ledger_admission> ledger;
+  if (rpc_request) {
+    auto admitted = admit_ledger(connection, *rpc_request, request.created_at_);
+    if (!admitted) {
+      return std::unexpected(std::move(admitted.error()));
+    }
+    ledger = std::move(*admitted);
+    if (ledger->replay_ref) {
+      auto replayed = find_console_session(connection, request.owner_principal_, *ledger->replay_ref);
+      if (!replayed || !*replayed) {
+        return std::unexpected(replayed ? error(error_code::sqlite, "ledger references a missing console session")
+                                        : std::move(replayed.error()));
+      }
+      if (auto committed = transaction.commit("commit console session replay"); !committed) {
+        return std::unexpected(std::move(committed.error()));
+      }
+      return std::move(**replayed);
+    }
+  }
+
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO console_sessions
+  (id, owner_principal, title, status, last_entry_sequence, created_at, updated_at)
+VALUES (?1, ?2, ?3, 'open', 0, ?4, ?4)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 1, request.id_, "bind console session id"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, insert.get(), 2, request.owner_principal_, "bind console session owner"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_optional_text(connection, insert.get(), 3, request.title_, "bind console session title"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(insert.get(), 4, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert console session"));
+  }
+  if (ledger) {
+    if (auto completed =
+            complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleSession", request.id_, request.created_at_);
+        !completed) {
+      return std::unexpected(std::move(completed.error()));
+    }
+  }
+  auto created = find_console_session(connection, request.owner_principal_, request.id_);
+  if (!created || !*created) {
+    return std::unexpected(created ? error(error_code::sqlite, "created console session cannot be read")
+                                   : std::move(created.error()));
+  }
+  auto result = std::move(**created);
+  if (auto committed = transaction.commit("commit console session creation"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::sessions(std::string_view principal, bool include_closed) const
+    -> std::expected<std::vector<console_session>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot list console sessions from a closed database"));
+  }
+  auto*      connection = _database->_impl->connection;
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM console_sessions WHERE owner_principal = ?1 {} "
+                               "ORDER BY updated_at DESC, id ASC",
+                               console_session_columns, include_closed ? "" : "AND status = 'open'");
+  if (auto prepared = query.prepare(connection, sql); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind console list principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  std::vector<console_session> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "list console sessions"));
+    }
+    auto record = read_console_session_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    result.push_back(std::move(*record));
+  }
+}
+
+auto console_repository::sessions_page(std::string_view principal, bool include_open, bool include_closed, std::size_t offset,
+                                       std::size_t limit) const -> std::expected<std::vector<console_session>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot list console sessions from a closed database"));
+  }
+  if ((!include_open && !include_closed) || limit == 0U || limit > 101U ||
+      offset > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max())) {
+    return std::unexpected(error(error_code::invalid_data, "console session page parameters are invalid"));
+  }
+  const auto status_clause = include_open && include_closed ? std::string_view{}
+                             : include_open                 ? std::string_view{"AND status = 'open'"}
+                                                            : std::string_view{"AND status = 'closed'"};
+  auto*      connection    = _database->_impl->connection;
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM console_sessions WHERE owner_principal = ?1 {} "
+                               "ORDER BY updated_at DESC, id ASC LIMIT ?2 OFFSET ?3",
+                               console_session_columns, status_clause);
+  if (auto prepared = query.prepare(connection, sql); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind console list principal"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, static_cast<std::int64_t>(limit)) != SQLITE_OK ||
+      sqlite3_bind_int64(query.get(), 3, static_cast<std::int64_t>(offset)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind console page bounds"));
+  }
+  std::vector<console_session> result;
+  result.reserve(limit);
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      return result;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "list console session page"));
+    }
+    auto record = read_console_session_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    result.push_back(std::move(*record));
+  }
+}
+
+auto console_repository::close_session(std::string_view principal, std::string_view id, timestamp closed_at,
+                                       std::optional<rpc_request_identity> rpc_request)
+    -> std::expected<std::optional<console_session>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot close a console session in a closed database"));
+  }
+  if (rpc_request && rpc_request->principal_ != principal) {
+    return std::unexpected(error(error_code::invalid_data, "console close principal does not match ledger principal"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console session close"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  std::optional<ledger_admission> ledger;
+  if (rpc_request) {
+    auto admitted = admit_ledger(connection, *rpc_request, closed_at);
+    if (!admitted) {
+      return std::unexpected(std::move(admitted.error()));
+    }
+    ledger = std::move(*admitted);
+    if (ledger->replay_ref && *ledger->replay_ref != id) {
+      return std::unexpected(error(error_code::conflict, "close replay references a different console session"));
+    }
+  }
+  auto current = find_console_session(connection, principal, id);
+  if (!current) {
+    return std::unexpected(std::move(current.error()));
+  }
+  if (!*current) {
+    return std::optional<console_session>{};
+  }
+  if ((**current).status_ == console_session_status::open) {
+    statement update;
+    if (auto prepared = update.prepare(connection, R"sql(
+UPDATE console_sessions SET status = 'closed', closed_at = ?1, updated_at = ?1
+WHERE id = ?2 AND owner_principal = ?3 AND status = 'open'
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(closed_at)) != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind console close time"));
+    }
+    if (auto bound = bind_text(connection, update.get(), 2, id, "bind console close id"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_text(connection, update.get(), 3, principal, "bind console close principal"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      return std::unexpected(constraint_error(connection, "close console session"));
+    }
+  }
+  if (ledger && !ledger->replay_ref) {
+    if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleSession", id, closed_at);
+        !completed) {
+      return std::unexpected(std::move(completed.error()));
+    }
+  }
+  auto closed = find_console_session(connection, principal, id);
+  if (!closed || !*closed) {
+    return std::unexpected(closed ? error(error_code::sqlite, "closed console session cannot be read")
+                                  : std::move(closed.error()));
+  }
+  auto result = std::move(**closed);
+  if (auto committed = transaction.commit("commit console session close"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::optional<console_session>{std::move(result)};
+}
+
+auto console_repository::append_entry(std::string_view principal, const new_console_entry& request)
+    -> std::expected<console_entry, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot append a console entry in a closed database"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console entry append"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto target = find_console_session(connection, principal, request.console_session_id_);
+  if (!target) {
+    return std::unexpected(std::move(target.error()));
+  }
+  if (!*target) {
+    return std::unexpected(error(error_code::not_found, "console session does not exist"));
+  }
+  if ((request.kind_ == console_entry_kind::user_input || request.kind_ == console_entry_kind::command_request) &&
+      (**target).status_ == console_session_status::closed) {
+    return std::unexpected(error(error_code::invalid_state, "console session is closed"));
+  }
+  auto appended = insert_console_entry(connection, request, std::nullopt);
+  if (!appended) {
+    return std::unexpected(std::move(appended.error()));
+  }
+  auto result = std::move(*appended);
+  if (auto committed = transaction.commit("commit console entry append"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::entry(std::string_view principal, std::string_view session_id, std::string_view entry_id) const
+    -> std::expected<std::optional<console_entry>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot read a console entry from a closed database"));
+  }
+  auto target = find_console_session(_database->_impl->connection, principal, session_id);
+  if (!target)
+    return std::unexpected(std::move(target.error()));
+  if (!*target)
+    return std::optional<console_entry>{};
+  auto found = find_console_entry(_database->_impl->connection, entry_id);
+  if (!found)
+    return std::unexpected(std::move(found.error()));
+  if (!*found || (**found).console_session_id_ != session_id)
+    return std::optional<console_entry>{};
+  return found;
+}
+
+auto console_repository::link_run(std::string_view principal, const console_run_link& request)
+    -> std::expected<console_run_link, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot link a console run in a closed database"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console run link"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto target = find_console_session(connection, principal, request.console_session_id_);
+  if (!target) {
+    return std::unexpected(std::move(target.error()));
+  }
+  if (!*target) {
+    return std::unexpected(error(error_code::not_found, "console session does not exist"));
+  }
+  if ((**target).status_ == console_session_status::closed) {
+    return std::unexpected(error(error_code::invalid_state, "console session is closed"));
+  }
+  {
+    statement existing;
+    if (auto prepared = existing.prepare(connection, R"sql(
+SELECT console_session_id, source_entry_id, relationship, created_at
+FROM console_run_links WHERE run_id = ?1
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, existing.get(), 1, request.run_id_, "bind existing run-link run"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    const auto step = sqlite3_step(existing.get());
+    if (step == SQLITE_ROW) {
+      auto existing_session      = required_text(existing.get(), 0, "console_run_links.console_session_id");
+      auto existing_source       = required_text(existing.get(), 1, "console_run_links.source_entry_id");
+      auto existing_relationship = required_text(existing.get(), 2, "console_run_links.relationship");
+      if (!existing_session || !existing_source || !existing_relationship) {
+        return std::unexpected(error(error_code::sqlite, "console run link row is malformed"));
+      }
+      if (*existing_session != request.console_session_id_ || *existing_source != request.source_entry_id_ ||
+          *existing_relationship != console_relationship_name(request.relationship_)) {
+        return std::unexpected(error(error_code::conflict, "workflow run is already linked with different semantics"));
+      }
+      auto replayed        = request;
+      replayed.created_at_ = from_milliseconds(sqlite3_column_int64(existing.get(), 3));
+      if (auto committed = transaction.commit("commit console run-link replay"); !committed) {
+        return std::unexpected(std::move(committed.error()));
+      }
+      return replayed;
+    }
+    if (step != SQLITE_DONE) {
+      return std::unexpected(sqlite_error(connection, "read existing console run link"));
+    }
+  }
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array values{
+      std::tuple{1, std::string_view(request.console_session_id_), std::string_view("bind run-link session")},
+      std::tuple{2, std::string_view(request.run_id_), std::string_view("bind run-link run")},
+      std::tuple{3, std::string_view(request.source_entry_id_), std::string_view("bind run-link source")},
+      std::tuple{4, console_relationship_name(request.relationship_), std::string_view("bind run-link relationship")},
+  };
+  for (const auto& [index, value, context] : values) {
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int64(insert.get(), 5, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert console run link"));
+  }
+  if (auto committed = transaction.commit("commit console run link"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return request;
+}
+
+auto console_repository::admit_turn(const console_turn_admission& request, const rpc_request_identity& rpc_request)
+    -> std::expected<console_turn, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot admit a console turn in a closed database"));
+  }
+  if (request.principal_ != rpc_request.principal_ || request.input_entry_.kind_ != console_entry_kind::user_input ||
+      request.input_entry_.console_session_id_.empty() || request.response_commit_key_.empty() ||
+      request.terminal_notice_commit_key_.empty() || request.response_commit_key_ == request.terminal_notice_commit_key_) {
+    return std::unexpected(error(error_code::invalid_data, "console turn admission identity is invalid"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console turn admission"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto ledger = admit_ledger(connection, rpc_request, request.input_entry_.created_at_);
+  if (!ledger) {
+    return std::unexpected(std::move(ledger.error()));
+  }
+  if (ledger->replay_ref) {
+    auto replayed = find_console_turn(connection, *ledger->replay_ref);
+    if (!replayed || !*replayed) {
+      return std::unexpected(replayed ? error(error_code::sqlite, "ledger references a missing console turn")
+                                      : std::move(replayed.error()));
+    }
+    if ((**replayed).console_session_id_ != request.input_entry_.console_session_id_) {
+      return std::unexpected(error(error_code::conflict, "turn replay belongs to a different console session"));
+    }
+    if (auto committed = transaction.commit("commit console turn replay"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return std::move(**replayed);
+  }
+  auto target = find_console_session(connection, request.principal_, request.input_entry_.console_session_id_);
+  if (!target) {
+    return std::unexpected(std::move(target.error()));
+  }
+  if (!*target) {
+    return std::unexpected(error(error_code::not_found, "console session does not exist"));
+  }
+  if ((**target).status_ == console_session_status::closed) {
+    return std::unexpected(error(error_code::invalid_state, "console session is closed"));
+  }
+  auto input = insert_console_entry(connection, request.input_entry_, ledger->row_id);
+  if (!input) {
+    return std::unexpected(std::move(input.error()));
+  }
+  if (auto run = insert_root_run(connection, request.run_); !run) {
+    return std::unexpected(std::move(run.error()));
+  }
+  statement link;
+  if (auto prepared = link.prepare(connection, R"sql(
+INSERT INTO console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+VALUES (?1, ?2, ?3, 'chat_turn', ?4)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, link.get(), 1, request.input_entry_.console_session_id_, "bind turn-link session");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, link.get(), 2, request.run_.id_, "bind turn-link run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, link.get(), 3, request.input_entry_.id_, "bind turn-link source"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(link.get(), 4, to_milliseconds(request.input_entry_.created_at_)) != SQLITE_OK ||
+      sqlite3_step(link.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert chat-turn run link"));
+  }
+
+  statement turn;
+  if (auto prepared = turn.prepare(connection, R"sql(
+INSERT INTO console_turns
+  (id, console_session_id, input_entry_id, run_id, response_commit_key,
+   terminal_notice_commit_key, status, created_at, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted', ?7, ?7)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  const std::array values{
+      std::tuple{1, std::string_view(request.turn_id_), std::string_view("bind console turn id")},
+      std::tuple{2, std::string_view(request.input_entry_.console_session_id_), std::string_view("bind console turn session")},
+      std::tuple{3, std::string_view(request.input_entry_.id_), std::string_view("bind console turn input")},
+      std::tuple{4, std::string_view(request.run_.id_), std::string_view("bind console turn run")},
+      std::tuple{5, std::string_view(request.response_commit_key_), std::string_view("bind console response key")},
+      std::tuple{6, std::string_view(request.terminal_notice_commit_key_), std::string_view("bind console notice key")},
+  };
+  for (const auto& [index, value, context] : values) {
+    if (auto bound = bind_text(connection, turn.get(), index, value, context); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+  }
+  if (sqlite3_bind_int64(turn.get(), 7, to_milliseconds(request.input_entry_.created_at_)) != SQLITE_OK ||
+      sqlite3_step(turn.get()) != SQLITE_DONE) {
+    if (sqlite3_extended_errcode(connection) == SQLITE_CONSTRAINT_UNIQUE) {
+      return std::unexpected(error(error_code::conflict, "console session already has an active turn"));
+    }
+    return std::unexpected(constraint_error(connection, "insert console turn"));
+  }
+  if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleTurn", request.turn_id_,
+                                       request.input_entry_.created_at_);
+      !completed) {
+    return std::unexpected(std::move(completed.error()));
+  }
+  auto created = find_console_turn(connection, request.turn_id_);
+  if (!created || !*created) {
+    return std::unexpected(created ? error(error_code::sqlite, "created console turn cannot be read")
+                                   : std::move(created.error()));
+  }
+  auto result = std::move(**created);
+  if (auto committed = transaction.commit("commit console turn admission"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::admit_noop(std::string_view principal, std::string_view session_id, timestamp admitted_at,
+                                    const rpc_request_identity& rpc_request) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot admit console input in a closed database"));
+  }
+  if (principal != rpc_request.principal_) {
+    return std::unexpected(error(error_code::invalid_data, "console submission principal is invalid"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin blank console submission"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto ledger = admit_ledger(connection, rpc_request, admitted_at);
+  if (!ledger) {
+    return std::unexpected(std::move(ledger.error()));
+  }
+  if (ledger->replay_ref) {
+    if (*ledger->replay_ref != session_id) {
+      return std::unexpected(error(error_code::conflict, "blank submission replay belongs to a different console session"));
+    }
+  } else {
+    auto target = find_console_session(connection, principal, session_id);
+    if (!target || !*target) {
+      return std::unexpected(target ? error(error_code::not_found, "console session does not exist") : std::move(target.error()));
+    }
+    if ((**target).status_ == console_session_status::closed) {
+      return std::unexpected(error(error_code::invalid_state, "console session is closed"));
+    }
+    if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleNoOp", session_id, admitted_at);
+        !completed) {
+      return std::unexpected(std::move(completed.error()));
+    }
+  }
+  return transaction.commit("commit blank console submission");
+}
+
+auto console_repository::fail_request(const rpc_request_identity& rpc_request, const rpc_failure_outcome& failure,
+                                      timestamp completed_at) -> std::expected<void, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot record a console failure in a closed database"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin durable console failure"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto ledger = admit_ledger(connection, rpc_request, completed_at);
+  if (!ledger) {
+    return std::unexpected(std::move(ledger.error()));
+  }
+  if (ledger->replay_ref) {
+    return std::unexpected(error(error_code::conflict, "request_id already has a successful durable outcome"));
+  }
+  if (auto failed = fail_ledger(connection, ledger->row_id, failure, completed_at); !failed) {
+    return std::unexpected(std::move(failed.error()));
+  }
+  if (auto committed = transaction.commit("commit durable console failure"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", failure.error_code_, failure.error_message_)));
+}
+
+auto console_repository::admit_workflow(const console_workflow_admission& request, const rpc_request_identity& rpc_request)
+    -> std::expected<console_workflow_admission_result, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot admit a console workflow in a closed database"));
+  }
+  if (request.principal_ != rpc_request.principal_ || request.request_entry_.kind_ != console_entry_kind::command_request ||
+      request.result_entry_.kind_ != console_entry_kind::command_result ||
+      request.request_entry_.console_session_id_ != request.result_entry_.console_session_id_) {
+    return std::unexpected(error(error_code::invalid_data, "console workflow admission identity is invalid"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console workflow admission"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto ledger = admit_ledger(connection, rpc_request, request.request_entry_.created_at_);
+  if (!ledger) {
+    return std::unexpected(std::move(ledger.error()));
+  }
+  if (ledger->replay_ref) {
+    auto replayed = workflow_admission_result(connection, *ledger->replay_ref);
+    if (!replayed) {
+      return std::unexpected(std::move(replayed.error()));
+    }
+    if (replayed->request_entry_.console_session_id_ != request.request_entry_.console_session_id_) {
+      return std::unexpected(error(error_code::conflict, "workflow replay belongs to a different console session"));
+    }
+    if (auto committed = transaction.commit("commit console workflow replay"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return replayed;
+  }
+  auto target = find_console_session(connection, request.principal_, request.request_entry_.console_session_id_);
+  if (!target || !*target) {
+    return std::unexpected(target ? error(error_code::not_found, "console session does not exist") : std::move(target.error()));
+  }
+  if ((**target).status_ == console_session_status::closed) {
+    return std::unexpected(error(error_code::invalid_state, "console session is closed"));
+  }
+  auto request_entry = insert_console_entry(connection, request.request_entry_, ledger->row_id);
+  if (!request_entry) {
+    return std::unexpected(std::move(request_entry.error()));
+  }
+  if (auto run = insert_root_run(connection, request.run_); !run) {
+    return std::unexpected(std::move(run.error()));
+  }
+  statement link;
+  if (auto prepared = link.prepare(connection, R"sql(
+INSERT INTO console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+VALUES (?1, ?2, ?3, 'workflow_command', ?4)
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, link.get(), 1, request.request_entry_.console_session_id_, "bind workflow-link session");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, link.get(), 2, request.run_.id_, "bind workflow-link run"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, link.get(), 3, request.request_entry_.id_, "bind workflow-link source"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(link.get(), 4, to_milliseconds(request.request_entry_.created_at_)) != SQLITE_OK ||
+      sqlite3_step(link.get()) != SQLITE_DONE) {
+    return std::unexpected(constraint_error(connection, "insert command workflow link"));
+  }
+  auto result_entry = insert_console_entry(connection, request.result_entry_, ledger->row_id);
+  if (!result_entry) {
+    return std::unexpected(std::move(result_entry.error()));
+  }
+  if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleWorkflowCommand", result_entry->id_,
+                                       request.result_entry_.created_at_);
+      !completed) {
+    return std::unexpected(std::move(completed.error()));
+  }
+  auto result = workflow_admission_result(connection, result_entry->id_);
+  if (!result) {
+    return std::unexpected(std::move(result.error()));
+  }
+  if (auto committed = transaction.commit("commit console workflow admission"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::admit_command(const console_command_admission& request, const rpc_request_identity& rpc_request)
+    -> std::expected<console_command_admission_result, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot admit a console command in a closed database"));
+  }
+  if (request.principal_ != rpc_request.principal_ || request.request_entry_.kind_ != console_entry_kind::command_request ||
+      request.result_entry_.kind_ != console_entry_kind::command_result ||
+      request.request_entry_.console_session_id_ != request.result_entry_.console_session_id_) {
+    return std::unexpected(error(error_code::invalid_data, "console command admission identity is invalid"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console command admission"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto ledger = admit_ledger(connection, rpc_request, request.request_entry_.created_at_);
+  if (!ledger) {
+    return std::unexpected(std::move(ledger.error()));
+  }
+  if (ledger->replay_ref) {
+    auto result_entry = find_console_entry(connection, *ledger->replay_ref);
+    if (!result_entry || !*result_entry || !(**result_entry).rpc_request_id_) {
+      return std::unexpected(result_entry ? error(error_code::sqlite, "ledger references a missing console command result")
+                                          : std::move(result_entry.error()));
+    }
+    statement query;
+    if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM console_entries "
+                                                              "WHERE rpc_request_id = ?1 AND kind = 'command_request'",
+                                                              console_entry_columns));
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (sqlite3_bind_int64(query.get(), 1, *(**result_entry).rpc_request_id_) != SQLITE_OK ||
+        sqlite3_step(query.get()) != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read replayed console command request"));
+    }
+    auto request_entry = read_console_entry_row(query.get());
+    if (!request_entry) {
+      return std::unexpected(std::move(request_entry.error()));
+    }
+    if (request_entry->console_session_id_ != request.request_entry_.console_session_id_ ||
+        (**result_entry).console_session_id_ != request.request_entry_.console_session_id_) {
+      return std::unexpected(error(error_code::conflict, "command replay belongs to a different console session"));
+    }
+    auto result =
+        console_command_admission_result{.request_entry_ = std::move(*request_entry), .result_entry_ = std::move(**result_entry)};
+    if (auto committed = transaction.commit("commit console command replay"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return result;
+  }
+  auto target = find_console_session(connection, request.principal_, request.request_entry_.console_session_id_);
+  if (!target || !*target) {
+    return std::unexpected(target ? error(error_code::not_found, "console session does not exist") : std::move(target.error()));
+  }
+  if ((**target).status_ == console_session_status::closed) {
+    return std::unexpected(error(error_code::invalid_state, "console session is closed"));
+  }
+  auto request_entry = insert_console_entry(connection, request.request_entry_, ledger->row_id);
+  if (!request_entry) {
+    return std::unexpected(std::move(request_entry.error()));
+  }
+  auto result_entry = insert_console_entry(connection, request.result_entry_, ledger->row_id);
+  if (!result_entry) {
+    return std::unexpected(std::move(result_entry.error()));
+  }
+  if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleCommand", result_entry->id_,
+                                       request.result_entry_.created_at_);
+      !completed) {
+    return std::unexpected(std::move(completed.error()));
+  }
+  auto result =
+      console_command_admission_result{.request_entry_ = std::move(*request_entry), .result_entry_ = std::move(*result_entry)};
+  if (auto committed = transaction.commit("commit console command admission"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::commit_response(const console_response_commit& request) -> std::expected<console_turn, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot commit a console response in a closed database"));
+  }
+  if (request.response_.kind_ != console_entry_kind::assistant_output) {
+    return std::unexpected(error(error_code::invalid_data, "console response must be an assistant_output entry"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console response commitment"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto current = find_console_turn(connection, request.turn_id_);
+  if (!current) {
+    return std::unexpected(std::move(current.error()));
+  }
+  if (!*current) {
+    return std::unexpected(error(error_code::not_found, "console turn does not exist"));
+  }
+  auto& turn = **current;
+  if (turn.run_id_ != request.run_id_ || turn.console_session_id_ != request.response_.console_session_id_ ||
+      !request.response_.commit_key_ || *request.response_.commit_key_ != turn.response_commit_key_) {
+    return std::unexpected(error(error_code::conflict, "console response does not match turn lineage or commit key"));
+  }
+  if (turn.status_ == console_turn_status::completed) {
+    if (!turn.response_entry_id_) {
+      return std::unexpected(error(error_code::sqlite, "completed console turn has no response entry"));
+    }
+    statement entry;
+    if (auto prepared = entry.prepare(connection, "SELECT content_json FROM console_entries WHERE id = ?1"); !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, entry.get(), 1, *turn.response_entry_id_, "bind replayed response id"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(entry.get()) != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read replayed console response"));
+    }
+    auto content = required_text(entry.get(), 0, "console_entries.content_json");
+    if (!content || *content != request.response_.content_json_) {
+      return std::unexpected(error(error_code::conflict, "response commit key was already used for different content"));
+    }
+    if (auto committed = transaction.commit("commit console response replay"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return turn;
+  }
+  if (turn.status_ == console_turn_status::failed || turn.status_ == console_turn_status::cancelled) {
+    return std::unexpected(error(error_code::conflict, "terminal console turn cannot accept a response"));
+  }
+  auto response = insert_console_entry(connection, request.response_, std::nullopt);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE console_turns
+SET response_entry_id = ?1, status = 'completed', updated_at = ?2, completed_at = ?2
+WHERE id = ?3 AND run_id = ?4 AND status IN ('accepted', 'running', 'waiting')
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 1, response->id_, "bind console response entry"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(request.completed_at_)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind console response completion time"));
+  }
+  if (auto bound = bind_text(connection, update.get(), 3, request.turn_id_, "bind console response turn"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 4, request.run_id_, "bind console response run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "console turn changed during response commitment"));
+  }
+  auto completed = find_console_turn(connection, request.turn_id_);
+  if (!completed || !*completed) {
+    return std::unexpected(completed ? error(error_code::sqlite, "completed console turn cannot be read")
+                                     : std::move(completed.error()));
+  }
+  auto result = std::move(**completed);
+  if (auto committed = transaction.commit("commit console response"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::commit_terminal(const console_terminal_commit& request) -> std::expected<console_turn, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot commit a terminal console turn in a closed database"));
+  }
+  if (request.status_ != console_turn_status::failed && request.status_ != console_turn_status::cancelled) {
+    return std::unexpected(error(error_code::invalid_data, "terminal console outcome must be failed or cancelled"));
+  }
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin terminal console commitment"); !begun) {
+    return std::unexpected(std::move(begun.error()));
+  }
+  auto current = find_console_turn(connection, request.turn_id_);
+  if (!current) {
+    return std::unexpected(std::move(current.error()));
+  }
+  if (!*current) {
+    return std::unexpected(error(error_code::not_found, "console turn does not exist"));
+  }
+  auto& turn = **current;
+  if (turn.run_id_ != request.run_id_) {
+    return std::unexpected(error(error_code::conflict, "terminal outcome does not match the turn run"));
+  }
+  if (turn.status_ == console_turn_status::completed ||
+      ((turn.status_ == console_turn_status::failed || turn.status_ == console_turn_status::cancelled) &&
+       turn.status_ != request.status_)) {
+    return std::unexpected(error(error_code::conflict, "console turn already has a different terminal outcome"));
+  }
+  if (turn.status_ == request.status_) {
+    if (auto committed = transaction.commit("commit terminal console replay"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    return turn;
+  }
+  std::optional<std::string> notice_id;
+  if (request.notice_) {
+    if (request.notice_->kind_ != console_entry_kind::daemon_notice ||
+        request.notice_->console_session_id_ != turn.console_session_id_ || !request.notice_->commit_key_ ||
+        *request.notice_->commit_key_ != turn.terminal_notice_commit_key_) {
+      return std::unexpected(error(error_code::conflict, "terminal notice does not match turn lineage or commit key"));
+    }
+    auto notice = insert_console_entry(connection, *request.notice_, std::nullopt);
+    if (!notice) {
+      return std::unexpected(std::move(notice.error()));
+    }
+    notice_id = std::move(notice->id_);
+  }
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE console_turns
+SET terminal_notice_entry_id = ?1, status = ?2, updated_at = ?3, completed_at = ?3
+WHERE id = ?4 AND run_id = ?5 AND status IN ('accepted', 'running', 'waiting')
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_optional_text(connection, update.get(), 1, notice_id, "bind terminal notice entry"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 2, console_turn_status_name(request.status_), "bind terminal status");
+      !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(update.get(), 3, to_milliseconds(request.completed_at_)) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind terminal console time"));
+  }
+  if (auto bound = bind_text(connection, update.get(), 4, request.turn_id_, "bind terminal console turn"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_text(connection, update.get(), 5, request.run_id_, "bind terminal console run"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+    return std::unexpected(error(error_code::conflict, "console turn changed during terminal commitment"));
+  }
+  auto completed = find_console_turn(connection, request.turn_id_);
+  if (!completed || !*completed) {
+    return std::unexpected(completed ? error(error_code::sqlite, "terminal console turn cannot be read")
+                                     : std::move(completed.error()));
+  }
+  auto result = std::move(**completed);
+  if (auto committed = transaction.commit("commit terminal console outcome"); !committed) {
+    return std::unexpected(std::move(committed.error()));
+  }
+  return result;
+}
+
+auto console_repository::watch_page(std::string_view principal, std::string_view session_id, std::uint64_t after_sequence,
+                                    std::size_t limit) const -> std::expected<console_watch_page, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot watch a console in a closed database"));
+  }
+  if (limit == 0 || limit > 1000) {
+    return std::unexpected(error(error_code::invalid_data, "console watch page limit must be from one through 1000"));
+  }
+  auto* connection = _database->_impl->connection;
+  auto  target     = find_console_session(connection, principal, session_id);
+  if (!target) {
+    return std::unexpected(std::move(target.error()));
+  }
+  if (!*target) {
+    return std::unexpected(error(error_code::not_found, "console session does not exist"));
+  }
+  if (after_sequence > (**target).last_entry_sequence_) {
+    return std::unexpected(error(error_code::invalid_data, "console cursor exceeds the committed session sequence"));
+  }
+  auto sql_limit = sqlite_integer(limit + 1U, "console watch page limit");
+  if (!sql_limit) {
+    return std::unexpected(std::move(sql_limit.error()));
+  }
+  auto sql_cursor = sqlite_integer(after_sequence, "console watch cursor");
+  if (!sql_cursor) {
+    return std::unexpected(std::move(sql_cursor.error()));
+  }
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM console_entries WHERE console_session_id = ?1 "
+                                                            "AND sequence > ?2 ORDER BY sequence ASC LIMIT ?3",
+                                                            console_entry_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, session_id, "bind console watch session"); !bound) {
+    return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(query.get(), 2, *sql_cursor) != SQLITE_OK ||
+      sqlite3_bind_int64(query.get(), 3, *sql_limit) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind console watch cursor and limit"));
+  }
+  std::vector<console_entry> entries;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read console watch page"));
+    }
+    auto record = read_console_entry_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    entries.push_back(std::move(*record));
+  }
+  const bool has_more = entries.size() > limit;
+  if (has_more) {
+    entries.pop_back();
+  }
+  return console_watch_page{.session_ = std::move(**target), .entries_ = std::move(entries), .has_more_ = has_more};
+}
+
+auto console_repository::reconcile(timestamp now, console_notice_factory notice_factory)
+    -> std::expected<console_reconciliation, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot reconcile consoles in a closed database"));
+  }
+  if (!notice_factory) {
+    return std::unexpected(error(error_code::invalid_configuration, "console reconciliation requires a notice factory"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT console_turns.id, console_turns.console_session_id, console_turns.input_entry_id,
+       console_turns.run_id, console_turns.response_entry_id, console_turns.terminal_notice_entry_id,
+       console_turns.response_commit_key, console_turns.terminal_notice_commit_key,
+       console_turns.status, console_turns.created_at, console_turns.updated_at,
+       console_turns.completed_at, workflow_runs.status
+FROM console_turns
+JOIN workflow_runs ON workflow_runs.id = console_turns.run_id
+WHERE console_turns.status IN ('accepted', 'running', 'waiting')
+ORDER BY console_turns.created_at, console_turns.id
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  std::vector<std::pair<console_turn, run_status>> pending;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE) {
+      break;
+    }
+    if (step != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "scan console turns for reconciliation"));
+    }
+    auto turn = read_console_turn_row(query.get());
+    auto text = required_text(query.get(), 12, "workflow_runs.status");
+    if (!turn || !text) {
+      return std::unexpected(turn ? std::move(text.error()) : std::move(turn.error()));
+    }
+    auto status = parse_status(*text);
+    if (!status) {
+      return std::unexpected(std::move(status.error()));
+    }
+    pending.emplace_back(std::move(*turn), *status);
+  }
+
+  console_reconciliation result{.inspected_ = pending.size(), .updated_ = 0, .noticed_ = 0, .notice_entries_ = {}};
+  for (const auto& [turn, run_state] : pending) {
+    std::optional<std::string> committed_response;
+    {
+      statement response;
+      if (auto prepared = response.prepare(connection, R"sql(
+SELECT id, kind FROM console_entries WHERE console_session_id = ?1 AND commit_key = ?2
+)sql");
+          !prepared) {
+        return std::unexpected(std::move(prepared.error()));
+      }
+      if (auto bound = bind_text(connection, response.get(), 1, turn.console_session_id_, "bind reconcile session"); !bound) {
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (auto bound = bind_text(connection, response.get(), 2, turn.response_commit_key_, "bind reconcile response key");
+          !bound) {
+        return std::unexpected(std::move(bound.error()));
+      }
+      const auto step = sqlite3_step(response.get());
+      if (step == SQLITE_ROW) {
+        auto id   = required_text(response.get(), 0, "console_entries.id");
+        auto kind = required_text(response.get(), 1, "console_entries.kind");
+        if (!id || !kind || *kind != "assistant_output") {
+          return std::unexpected(error(error_code::invalid_state, "response commit key has conflicting durable content"));
+        }
+        committed_response = std::move(*id);
+      } else if (step != SQLITE_DONE) {
+        return std::unexpected(sqlite_error(connection, "read committed response during reconciliation"));
+      }
+    }
+    if (committed_response) {
+      writer_transaction transaction(connection);
+      if (auto begun = transaction.begin("begin committed response reconciliation"); !begun) {
+        return std::unexpected(std::move(begun.error()));
+      }
+      statement update;
+      if (auto prepared = update.prepare(connection, R"sql(
+UPDATE console_turns
+SET response_entry_id = ?1, status = 'completed', updated_at = ?2, completed_at = ?2
+WHERE id = ?3 AND status IN ('accepted', 'running', 'waiting')
+)sql");
+          !prepared) {
+        return std::unexpected(std::move(prepared.error()));
+      }
+      if (auto bound = bind_text(connection, update.get(), 1, *committed_response, "bind reconciled response"); !bound) {
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(now)) != SQLITE_OK) {
+        return std::unexpected(sqlite_error(connection, "bind response reconciliation time"));
+      }
+      if (auto bound = bind_text(connection, update.get(), 3, turn.id_, "bind reconciled response turn"); !bound) {
+        return std::unexpected(std::move(bound.error()));
+      }
+      if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+        return std::unexpected(error(error_code::conflict, "console turn changed during response reconciliation"));
+      }
+      if (auto committed = transaction.commit("commit response reconciliation"); !committed) {
+        return std::unexpected(std::move(committed.error()));
+      }
+      ++result.updated_;
+      continue;
+    }
+
+    const bool terminal = run_state == run_status::completed || run_state == run_status::failed ||
+                          run_state == run_status::cancelled || run_state == run_status::nondeterministic;
+    if (terminal) {
+      const auto terminal_status =
+          run_state == run_status::cancelled ? console_turn_status::cancelled : console_turn_status::failed;
+      auto notice  = notice_factory(turn, terminal_status, now);
+      auto outcome = commit_terminal(console_terminal_commit{
+          .turn_id_      = turn.id_,
+          .run_id_       = turn.run_id_,
+          .status_       = terminal_status,
+          .notice_       = std::move(notice),
+          .completed_at_ = now,
+      });
+      if (!outcome) {
+        return std::unexpected(std::move(outcome.error()));
+      }
+      ++result.updated_;
+      if (outcome->terminal_notice_entry_id_) {
+        ++result.noticed_;
+        auto committed_notice = find_console_entry(connection, *outcome->terminal_notice_entry_id_);
+        if (!committed_notice || !*committed_notice) {
+          return std::unexpected(committed_notice ? error(error_code::sqlite, "reconciled notice entry is missing")
+                                                  : std::move(committed_notice.error()));
+        }
+        result.notice_entries_.push_back(std::move(**committed_notice));
+      }
+      continue;
+    }
+
+    const auto derived = run_state == run_status::pending || run_state == run_status::runnable ? console_turn_status::accepted
+                         : run_state == run_status::running                                    ? console_turn_status::running
+                                                                                               : console_turn_status::waiting;
+    if (derived == turn.status_) {
+      continue;
+    }
+    writer_transaction transaction(connection);
+    if (auto begun = transaction.begin("begin active console projection reconciliation"); !begun) {
+      return std::unexpected(std::move(begun.error()));
+    }
+    statement update;
+    if (auto prepared = update.prepare(connection, R"sql(
+UPDATE console_turns SET status = ?1, updated_at = ?2
+WHERE id = ?3 AND status IN ('accepted', 'running', 'waiting')
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, update.get(), 1, console_turn_status_name(derived), "bind reconciled turn status");
+        !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(now)) != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind active reconciliation time"));
+    }
+    if (auto bound = bind_text(connection, update.get(), 3, turn.id_, "bind active reconciled turn"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
+      return std::unexpected(error(error_code::conflict, "console turn changed during active reconciliation"));
+    }
+    if (auto committed = transaction.commit("commit active console projection reconciliation"); !committed) {
+      return std::unexpected(std::move(committed.error()));
+    }
+    ++result.updated_;
+  }
+  return result;
+}
+
 auto workflow_repository::clear_event_hook() noexcept -> void {
   std::scoped_lock lock(_hook_mutex);
   _hook = {};

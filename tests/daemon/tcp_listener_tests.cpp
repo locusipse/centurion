@@ -1,3 +1,4 @@
+#include "console_engine.hpp"
 #include "run_service.hpp"
 #include "tcp_listener.hpp"
 
@@ -10,6 +11,8 @@ import centurion.async;
 #include <arpa/inet.h>
 #include <array>
 #include <centurion/v1/common.pb.h>
+#include <centurion/v1/console.pb.h>
+#include <centurion/v1/health.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <cerrno>
 #include <chrono>
@@ -43,12 +46,20 @@ import centurion.async;
 
 namespace {
 
-constexpr std::uint8_t method_start_run = 1;
-constexpr std::uint8_t method_get_run   = 2;
-constexpr std::uint8_t method_watch_run = 3;
-constexpr std::uint8_t frame_message    = 1;
-constexpr std::uint8_t frame_end        = 2;
-constexpr std::uint8_t frame_error      = 3;
+constexpr std::uint8_t method_start_run       = 1;
+constexpr std::uint8_t method_get_run         = 2;
+constexpr std::uint8_t method_watch_run       = 3;
+constexpr std::uint8_t method_create_console  = 4;
+constexpr std::uint8_t method_get_console     = 5;
+constexpr std::uint8_t method_list_consoles   = 6;
+constexpr std::uint8_t method_close_console   = 7;
+constexpr std::uint8_t method_check_health    = 8;
+constexpr std::uint8_t method_submit_console  = 9;
+constexpr std::uint8_t method_watch_console   = 10;
+constexpr std::uint8_t method_command_catalog = 11;
+constexpr std::uint8_t frame_message          = 1;
+constexpr std::uint8_t frame_end              = 2;
+constexpr std::uint8_t frame_error            = 3;
 
 // Fixed 64-character hex bearer token every fixture listener is configured
 // with (`tcp_listener::config::expected_token_`, task 4992). Every request
@@ -117,7 +128,8 @@ auto insert_definition(centurion::store::workflow_repository& repository) -> voi
   REQUIRE(inserted.has_value());
 }
 
-auto create_run(centurion::store::workflow_repository& repository, std::string_view run_id) -> void {
+auto create_run(centurion::store::workflow_repository& repository, std::string_view run_id, std::string started_payload = "{}")
+    -> void {
   auto created = repository.create_run(centurion::store::new_workflow_run{
       .id_                    = std::string(run_id),
       .definition_id_         = std::string(definition_id),
@@ -132,7 +144,7 @@ auto create_run(centurion::store::workflow_repository& repository, std::string_v
       .auto_resume_           = true,
       .event_id_              = std::string(run_id),
       .correlation_id_        = std::string(run_id),
-      .started_payload_json_  = "{}",
+      .started_payload_json_  = std::move(started_payload),
       .created_at_            = fixed_time(),
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
@@ -163,13 +175,13 @@ auto commit_status_changed(centurion::store::workflow_repository& repository, st
 }
 
 auto commit_completed(centurion::store::workflow_repository& repository, std::string_view run_id, std::uint64_t expected_seq,
-                      std::string_view event_id) -> void {
+                      std::string_view event_id, std::string result_json = R"json({"ok":true})json") -> void {
   auto trans = repository.transition_run(centurion::store::run_transition{
       .run_id_             = std::string(run_id),
       .expected_status_    = centurion::store::run_status::running,
       .expected_sequence_  = expected_seq,
       .target_status_      = centurion::store::run_status::completed,
-      .result_json_        = R"json({"ok":true})json",
+      .result_json_        = result_json,
       .error_json_         = std::nullopt,
       .event_id_           = std::string(event_id),
       .event_type_         = "workflow.completed",
@@ -177,7 +189,7 @@ auto commit_completed(centurion::store::workflow_repository& repository, std::st
       .activity_id_        = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = std::string(run_id),
-      .payload_json_       = R"json({"result":{"ok":true}})json",
+      .payload_json_       = std::format(R"json({{"result":{}}})json", result_json),
       .created_at_         = fixed_time() + std::chrono::milliseconds(static_cast<int>(expected_seq) + 10),
   });
   INFO((trans.has_value() ? std::string_view{} : trans.error().message()));
@@ -344,6 +356,7 @@ struct fixture {
   centurion::async::thread_executor                    writer_executor;
   std::optional<centurion::store::database>            writer_database;
   std::optional<centurion::store::workflow_repository> writer;
+  std::unique_ptr<centurion::service::console_engine>  console_engine;
   std::unique_ptr<centurion::service::tcp_listener>    listener;
 
   explicit fixture(std::string_view name) : workspace(name) {
@@ -358,6 +371,8 @@ struct fixture {
     };
     writer.emplace(*writer_database, std::move(hook));
     insert_definition(*writer);
+    console_engine = std::make_unique<centurion::service::console_engine>(workspace.database_path());
+    REQUIRE(console_engine->reconcile().has_value());
 
     auto created = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
         .database_path_     = workspace.database_path(),
@@ -368,6 +383,7 @@ struct fixture {
         .io_executor_       = &io_executor,
         .blocking_executor_ = &blocking_executor,
         .writer_executor_   = &writer_executor,
+        .console_engine_    = console_engine.get(),
     });
     INFO((created.has_value() ? std::string_view{} : created.error()));
     REQUIRE(created.has_value());
@@ -415,6 +431,148 @@ TEST_CASE("loopback listener round-trips StartRun and GetRun over a real socket"
   ::close(fd);
 }
 
+TEST_CASE("loopback listener round-trips authorized console lifecycle queries and health capabilities",
+          "[service][tcp][listener][console][authorization]") {
+  fixture    harness("console-lifecycle");
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005170");
+  create.set_title("tcp console");
+  send_message(method_create_console, create);
+  auto created_frame = read_frame(fd);
+  REQUIRE(created_frame.has_value());
+  REQUIRE(created_frame->kind_ == frame_message);
+  ::centurion::v1::CreateConsoleSessionResponse created;
+  REQUIRE(created.ParseFromString(created_frame->payload_));
+  CHECK(created.session().title() == "tcp console");
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::GetConsoleSessionRequest get;
+  get.set_console_session_id(created.session().id());
+  send_message(method_get_console, get);
+  auto get_frame = read_frame(fd);
+  REQUIRE(get_frame.has_value());
+  ::centurion::v1::GetConsoleSessionResponse got;
+  REQUIRE(got.ParseFromString(get_frame->payload_));
+  CHECK(got.session().id() == created.session().id());
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::ListConsoleSessionsRequest list;
+  list.mutable_page()->set_page_size(10);
+  send_message(method_list_consoles, list);
+  auto list_frame = read_frame(fd);
+  REQUIRE(list_frame.has_value());
+  ::centurion::v1::ListConsoleSessionsResponse listed;
+  REQUIRE(listed.ParseFromString(list_frame->payload_));
+  REQUIRE(listed.sessions_size() == 1);
+  CHECK(listed.sessions(0).id() == created.session().id());
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005172");
+  submit.set_console_session_id(created.session().id());
+  submit.set_input(std::format("/workflow run {}", definition_id));
+  send_message(method_submit_console, submit);
+  auto submit_frame = read_frame(fd);
+  REQUIRE(submit_frame.has_value());
+  REQUIRE(submit_frame->kind_ == frame_message);
+  ::centurion::v1::SubmitConsoleInputResponse submitted;
+  REQUIRE(submitted.ParseFromString(submit_frame->payload_));
+  CHECK(submitted.result().disposition() == ::centurion::v1::CONSOLE_INPUT_DISPOSITION_COMMAND);
+  REQUIRE(submitted.result().has_input_entry());
+  REQUIRE(submitted.result().has_result_entry());
+  CHECK(submitted.result().input_entry().run_links_size() == 1);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::CloseConsoleSessionRequest close;
+  close.set_request_id("01990000-0000-7000-8000-000000005171");
+  close.set_console_session_id(created.session().id());
+  send_message(method_close_console, close);
+  auto close_frame = read_frame(fd);
+  REQUIRE(close_frame.has_value());
+  ::centurion::v1::CloseConsoleSessionResponse closed;
+  REQUIRE(closed.ParseFromString(close_frame->payload_));
+  CHECK(closed.session().status() == ::centurion::v1::CONSOLE_SESSION_STATUS_CLOSED);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::CheckRequest check;
+  check.set_service("centurion.v1.ConsoleService");
+  send_message(method_check_health, check);
+  auto health_frame = read_frame(fd);
+  REQUIRE(health_frame.has_value());
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_frame->payload_));
+  REQUIRE(health.capabilities().contains("centurion.console"));
+  CHECK(health.capabilities().at("centurion.console") == 1U);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
+  send_message(method_command_catalog, catalog_request);
+  auto catalog_frame = read_frame(fd);
+  REQUIRE(catalog_frame.has_value());
+  ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
+  REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
+  CHECK(catalog.catalog().version() == 1U);
+  CHECK(catalog.catalog().commands_size() == 16);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::close(fd);
+}
+
+TEST_CASE("loopback listener streams committed console entries live over a real TCP connection",
+          "[service][tcp][listener][console][watch][stream]") {
+  using namespace std::chrono_literals;
+  fixture    harness("console-watch-live");
+  const int  control_fd   = connect_loopback(harness.port());
+  const auto send_message = [](int fd, std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005198");
+  send_message(control_fd, method_create_console, create);
+  auto created_frame = read_frame(control_fd);
+  REQUIRE(created_frame.has_value());
+  ::centurion::v1::CreateConsoleSessionResponse created;
+  REQUIRE(created.ParseFromString(created_frame->payload_));
+  REQUIRE(read_frame(control_fd)->kind_ == frame_end);
+
+  const int                            watch_fd = connect_loopback(harness.port());
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created.session().id());
+  send_message(watch_fd, method_watch_console, watch);
+  std::this_thread::sleep_for(20ms);
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005199");
+  submit.set_console_session_id(created.session().id());
+  submit.set_input(std::format("/workflow run {}", definition_id));
+  send_message(control_fd, method_submit_console, submit);
+  REQUIRE(read_frame(control_fd)->kind_ == frame_message);
+  REQUIRE(read_frame(control_fd)->kind_ == frame_end);
+
+  for (std::uint64_t expected = 1; expected <= 2; ++expected) {
+    auto frame = read_frame(watch_fd);
+    REQUIRE(frame.has_value());
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::WatchConsoleResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    CHECK(response.entry().console_session_id() == created.session().id());
+    CHECK(response.entry().sequence() == expected);
+  }
+
+  ::close(watch_fd);
+  ::close(control_fd);
+}
+
 TEST_CASE("loopback listener validates explicit bearer-token format before serving", "[service][tcp][listener][auth]") {
   fixture harness("token-format-boundary");
 
@@ -428,6 +586,7 @@ TEST_CASE("loopback listener validates explicit bearer-token format before servi
         .io_executor_       = &harness.io_executor,
         .blocking_executor_ = &harness.blocking_executor,
         .writer_executor_   = &harness.writer_executor,
+        .console_engine_    = harness.console_engine.get(),
     });
   };
 
@@ -457,6 +616,21 @@ TEST_CASE("loopback listener validates explicit bearer-token format before servi
     auto created = create_with_token(std::string(valid_token));
     REQUIRE(created.has_value());
     CHECK((*created)->port() != 0);
+  }
+
+  SECTION("missing injected console engine") {
+    auto created = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
+        .database_path_     = harness.workspace.database_path(),
+        .port_              = 0,
+        .notifier_          = &harness.notifier,
+        .poll_interval_     = std::chrono::milliseconds(50),
+        .expected_token_    = std::string(valid_token),
+        .io_executor_       = &harness.io_executor,
+        .blocking_executor_ = &harness.blocking_executor,
+        .writer_executor_   = &harness.writer_executor,
+    });
+    REQUIRE_FALSE(created.has_value());
+    CHECK(created.error() == "loopback listener requires an injected console engine");
   }
 }
 
@@ -645,6 +819,105 @@ TEST_CASE("loopback listener follows a live WatchRun to its terminal event", "[s
   ::close(fd);
 }
 
+TEST_CASE("loopback WatchRun slow consumers resume at the last accepted frame without losing a committed event",
+          "[service][tcp][listener][watch][backpressure][resume]") {
+  fixture                    harness("watch-slow-consumer");
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000401";
+  create_run(*harness.writer, run_id, std::format("{{\"padding\":\"{}\"}}", std::string(900U * 1024U, 'x')));
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-0000000004a1");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-0000000004a2");
+  commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000004a3");
+
+  auto bounded = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
+      .database_path_            = harness.workspace.database_path(),
+      .port_                     = 0,
+      .notifier_                 = &harness.notifier,
+      .poll_interval_            = std::chrono::milliseconds(50),
+      .max_stream_output_frames_ = 1,
+      .expected_token_           = std::string(valid_token),
+      .io_executor_              = &harness.io_executor,
+      .blocking_executor_        = &harness.blocking_executor,
+      .writer_executor_          = &harness.writer_executor,
+      .console_engine_           = harness.console_engine.get(),
+  });
+  REQUIRE(bounded.has_value());
+
+  const int fd             = connect_loopback((*bounded)->port());
+  int       receive_buffer = 4096;
+  REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)) == 0);
+  REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, 0, false)));
+
+  auto accepted = read_frame(fd);
+  REQUIRE(accepted.has_value());
+  REQUIRE(accepted->kind_ == frame_message);
+  ::centurion::v1::WatchRunResponse first;
+  REQUIRE(first.ParseFromString(accepted->payload_));
+  REQUIRE(first.event().sequence() == 1U);
+
+  auto rejected = read_frame(fd);
+  REQUIRE(rejected.has_value());
+  REQUIRE(rejected->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(rejected->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+  CHECK(detail.message().find("resume after_sequence=1") != std::string::npos);
+  ::close(fd);
+
+  const int resumed_fd = connect_loopback(harness.port());
+  REQUIRE(send_request(resumed_fd, method_watch_run, watch_run_payload(run_id, 1, true)));
+  for (std::uint64_t sequence = 2; sequence <= 4; ++sequence) {
+    auto frame = read_frame(resumed_fd);
+    REQUIRE(frame.has_value());
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::WatchRunResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    CHECK(response.event().sequence() == sequence);
+  }
+  REQUIRE(read_frame(resumed_fd)->kind_ == frame_end);
+  ::close(resumed_fd);
+}
+
+TEST_CASE("loopback WatchRun serialization exhaustion preserves the last delivered cursor",
+          "[service][tcp][listener][watch][serialization][resume]") {
+  fixture                    harness("watch-serialization-bound");
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000402";
+  create_run(*harness.writer, run_id);
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-0000000004b1");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-0000000004b2");
+  commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000004b3",
+                   std::format("{{\"padding\":\"{}\"}}", std::string(1024U * 1024U, 'x')));
+
+  const auto assert_resumable_exhaustion = [&harness, run_id](std::uint64_t cursor, bool replay_only) {
+    const int fd = connect_loopback(harness.port());
+    REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, cursor, replay_only)));
+
+    for (auto sequence = cursor + 1U; sequence <= 3U; ++sequence) {
+      auto frame = read_frame(fd);
+      REQUIRE(frame.has_value());
+      REQUIRE(frame->kind_ == frame_message);
+      ::centurion::v1::WatchRunResponse response;
+      REQUIRE(response.ParseFromString(frame->payload_));
+      REQUIRE(response.event().sequence() == sequence);
+    }
+
+    auto rejected = read_frame(fd);
+    REQUIRE(rejected.has_value());
+    REQUIRE(rejected->kind_ == frame_error);
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(rejected->payload_));
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+    CHECK(detail.message().find("resume after_sequence=3") != std::string::npos);
+    ::close(fd);
+  };
+
+  assert_resumable_exhaustion(0, false);
+  assert_resumable_exhaustion(3, true);
+}
+
 TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener]") {
   fixture harness("oversized");
   // The default 8 MiB cap is impractical to overflow in a unit test, so bind a
@@ -659,6 +932,7 @@ TEST_CASE("loopback listener rejects an oversized frame with a classified error"
       .io_executor_       = &harness.io_executor,
       .blocking_executor_ = &harness.blocking_executor,
       .writer_executor_   = &harness.writer_executor,
+      .console_engine_    = harness.console_engine.get(),
   });
   REQUIRE(small.has_value());
 
@@ -669,9 +943,23 @@ TEST_CASE("loopback listener rejects an oversized frame with a classified error"
   REQUIRE(frame->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
 
   ::close(fd);
+
+  const int                    streaming_fd = connect_loopback((*small)->port());
+  std::array<unsigned char, 5> header{};
+  header[0] = method_watch_console;
+  header[4] = 64; // individually valid declaration, followed by adversarial excess bytes
+  REQUIRE(send_all(streaming_fd, header.data(), header.size()));
+  const std::string excess(256, 'x');
+  REQUIRE(send_all(streaming_fd, excess.data(), excess.size()));
+  auto streaming_frame = read_frame(streaming_fd);
+  REQUIRE(streaming_frame.has_value());
+  REQUIRE(streaming_frame->kind_ == frame_error);
+  REQUIRE(detail.ParseFromString(streaming_frame->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  ::close(streaming_fd);
 }
 
 TEST_CASE("loopback listener rejects an unknown method tag with a classified error", "[service][tcp][listener]") {
@@ -759,6 +1047,7 @@ TEST_CASE("a bind conflict drains the failed listener handle before returning", 
       .io_executor_       = &harness.io_executor,
       .blocking_executor_ = &harness.blocking_executor,
       .writer_executor_   = &harness.writer_executor,
+      .console_engine_    = harness.console_engine.get(),
   });
   REQUIRE_FALSE(conflicted.has_value());
   CHECK(conflicted.error().find("bind/listen failed") != std::string::npos);
@@ -772,6 +1061,132 @@ TEST_CASE("a bind conflict drains the failed listener handle before returning", 
   REQUIRE(response.has_value());
   CHECK(response->kind_ == frame_error);
   ::close(fd);
+}
+
+TEST_CASE("loopback listener reconciles stale console turns before becoming reachable",
+          "[service][tcp][listener][console][readiness][recovery]") {
+  fixture                              harness("console-readiness-reconcile");
+  constexpr std::string_view           session_id = "01990000-0000-7000-8000-000000005401";
+  constexpr std::string_view           entry_id   = "01990000-0000-7000-8000-000000005402";
+  constexpr std::string_view           turn_id    = "01990000-0000-7000-8000-000000005403";
+  constexpr std::string_view           run_id     = "01990000-0000-7000-8000-000000005404";
+  const auto                           principal  = centurion::service::loopback_token_principal(valid_token);
+  centurion::store::console_repository consoles(*harness.writer_database);
+  REQUIRE(consoles
+              .create_session({.id_              = std::string(session_id),
+                               .owner_principal_ = principal,
+                               .title_           = "stale turn",
+                               .created_at_      = fixed_time()})
+              .has_value());
+  const auto admission = centurion::store::console_turn_admission{
+      .principal_                  = principal,
+      .input_entry_                = {.id_                 = std::string(entry_id),
+                                      .console_session_id_ = std::string(session_id),
+                                      .kind_               = centurion::store::console_entry_kind::user_input,
+                                      .commit_key_         = std::nullopt,
+                                      .content_json_       = R"json({"text":"hello"})json",
+                                      .created_at_         = fixed_time()},
+      .turn_id_                    = std::string(turn_id),
+      .response_commit_key_        = "response:listener-readiness",
+      .terminal_notice_commit_key_ = "notice:listener-readiness",
+      .run_                        = {.id_                    = std::string(run_id),
+                                      .definition_id_         = std::string(definition_id),
+                                      .parent_run_id_         = std::nullopt,
+                                      .root_run_id_           = std::nullopt,
+                                      .continued_from_run_id_ = std::nullopt,
+                                      .history_generation_    = 0,
+                                      .parent_command_key_    = std::nullopt,
+                                      .input_json_            = "{}",
+                                      .policy_snapshot_json_  = "{}",
+                                      .budget_snapshot_json_  = "{}",
+                                      .auto_resume_           = true,
+                                      .event_id_              = "01990000-0000-7000-8000-000000005405",
+                                      .correlation_id_        = std::string(run_id),
+                                      .started_payload_json_  = "{}",
+                                      .created_at_            = fixed_time()},
+  };
+  REQUIRE(consoles
+              .admit_turn(admission, {.principal_      = principal,
+                                      .request_id_     = "01990000-0000-7000-8000-000000005406",
+                                      .api_version_    = "centurion.v1",
+                                      .service_        = "centurion.v1.ConsoleService",
+                                      .method_         = "SubmitConsoleInput",
+                                      .request_sha256_ = std::string(64, 'a')})
+              .has_value());
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-000000005407");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-000000005408");
+  REQUIRE(harness.writer
+              ->transition_run({.run_id_             = std::string(run_id),
+                                .expected_status_    = centurion::store::run_status::running,
+                                .expected_sequence_  = 3,
+                                .target_status_      = centurion::store::run_status::failed,
+                                .result_json_        = std::nullopt,
+                                .error_json_         = R"json({"code":"failed"})json",
+                                .event_id_           = "01990000-0000-7000-8000-000000005409",
+                                .event_type_         = "workflow.failed",
+                                .command_key_        = std::nullopt,
+                                .activity_id_        = std::nullopt,
+                                .causation_event_id_ = std::nullopt,
+                                .correlation_id_     = std::string(run_id),
+                                .payload_json_       = R"json({"error":{"code":"failed"}})json",
+                                .created_at_         = fixed_time() + std::chrono::milliseconds(1)})
+              .has_value());
+
+  centurion::service::console_engine unreconciled(harness.workspace.database_path());
+  auto                               ready = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
+      .database_path_     = harness.workspace.database_path(),
+      .port_              = 0,
+      .notifier_          = &harness.notifier,
+      .poll_interval_     = std::chrono::milliseconds(50),
+      .expected_token_    = std::string(valid_token),
+      .io_executor_       = &harness.io_executor,
+      .blocking_executor_ = &harness.blocking_executor,
+      .writer_executor_   = &harness.writer_executor,
+      .console_engine_    = &unreconciled,
+  });
+  REQUIRE(ready.has_value());
+  const int                            fd = connect_loopback((*ready)->port());
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(std::string(session_id));
+  watch.set_replay_only(true);
+  std::string watch_payload;
+  REQUIRE(watch.SerializeToString(&watch_payload));
+  REQUIRE(send_request(fd, method_watch_console, watch_payload));
+  for (const auto expected_kind :
+       {::centurion::v1::CONSOLE_ENTRY_KIND_USER_INPUT, ::centurion::v1::CONSOLE_ENTRY_KIND_DAEMON_NOTICE}) {
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::WatchConsoleResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    CHECK(response.entry().kind() == expected_kind);
+    REQUIRE(response.entry().has_turn());
+    CHECK(response.entry().turn().id() == turn_id);
+    CHECK(response.entry().turn().input_entry_id() == entry_id);
+    CHECK(response.entry().turn().run_id() == run_id);
+    CHECK(response.entry().turn().status() == ::centurion::v1::CONSOLE_TURN_STATUS_FAILED);
+    CHECK_FALSE(response.entry().turn().terminal_notice_entry_id().empty());
+    if (expected_kind == ::centurion::v1::CONSOLE_ENTRY_KIND_DAEMON_NOTICE) {
+      CHECK(response.entry().turn().terminal_notice_entry_id() == response.entry().id());
+    }
+    REQUIRE(response.entry().run_links_size() == 1);
+    CHECK(response.entry().run_links(0).run_id() == run_id);
+    CHECK(response.entry().run_links(0).source_entry_id() == entry_id);
+    CHECK(response.entry().run_links(0).relationship() == ::centurion::v1::CONSOLE_RUN_RELATIONSHIP_CHAT_TURN);
+  }
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+  ::close(fd);
+
+  auto reconciled_turn = consoles.turn_for_entry(entry_id);
+  REQUIRE(reconciled_turn.has_value());
+  REQUIRE(reconciled_turn->has_value());
+  CHECK((**reconciled_turn).status_ == centurion::store::console_turn_status::failed);
+  auto transcript = consoles.watch_page(principal, session_id, 0, 10);
+  REQUIRE(transcript.has_value());
+  REQUIRE(transcript->entries_.size() == 2U);
+  CHECK(transcript->entries_.back().kind_ == centurion::store::console_entry_kind::daemon_notice);
 }
 
 // ---------------------------------------------------------------------------
@@ -1073,6 +1488,8 @@ TEST_CASE("loopback listener's bind_all_interfaces_ opt-in widens the actually b
       centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = true});
   REQUIRE(connection.has_value());
   prepare_database(*connection);
+  centurion::service::console_engine console_engine(workspace.database_path());
+  REQUIRE(console_engine.reconcile().has_value());
 
   auto default_bind = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
       .database_path_     = workspace.database_path(),
@@ -1083,6 +1500,7 @@ TEST_CASE("loopback listener's bind_all_interfaces_ opt-in widens the actually b
       .io_executor_       = &io_executor,
       .blocking_executor_ = &blocking_executor,
       .writer_executor_   = &writer_executor,
+      .console_engine_    = &console_engine,
   });
   REQUIRE(default_bind.has_value());
   CHECK((*default_bind)->loopback_only());
@@ -1096,6 +1514,7 @@ TEST_CASE("loopback listener's bind_all_interfaces_ opt-in widens the actually b
       .io_executor_         = &io_executor,
       .blocking_executor_   = &blocking_executor,
       .writer_executor_     = &writer_executor,
+      .console_engine_      = &console_engine,
       .bind_all_interfaces_ = true,
   });
   REQUIRE(widened_bind.has_value());

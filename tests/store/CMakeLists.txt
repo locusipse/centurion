@@ -1,4 +1,6 @@
-add_executable(centurion_store_tests activity_repository_tests.cpp store_tests.cpp
+add_executable(centurion_store_tests activity_repository_tests.cpp
+                                     console_repository_tests.cpp
+                                     console_schema_tests.cpp store_tests.cpp
                                      workflow_repository_tests.cpp)
 
 set_target_properties(centurion_store_tests PROPERTIES CXX_MODULE_STD ON)
@@ -10,7 +12,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_store_tests
-  PRIVATE centurion::store centurion::options centurion::warnings
+  PRIVATE centurion::store centurion::options centurion::warnings SQLite::SQLite3
           Catch2::Catch2 centurion_catch2_compat)
 
 catch_discover_tests(

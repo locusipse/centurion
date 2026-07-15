@@ -27,6 +27,7 @@ set_tests_properties(
              ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
 add_subdirectory(architecture)
+add_subdirectory(protocol)
 
 add_subdirectory(config)
 add_subdirectory(store)

@@ -13,10 +13,10 @@ auto api_package() noexcept -> std::string_view {
   return centurion_protocol_api_package();
 }
 
-auto schema_files() noexcept -> std::array<std::string_view, 5> {
+auto schema_files() noexcept -> std::array<std::string_view, 6> {
   return {
       centurion_protocol_schema_file(0), centurion_protocol_schema_file(1), centurion_protocol_schema_file(2),
-      centurion_protocol_schema_file(3), centurion_protocol_schema_file(4),
+      centurion_protocol_schema_file(3), centurion_protocol_schema_file(4), centurion_protocol_schema_file(5),
   };
 }
 

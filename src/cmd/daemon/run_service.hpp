@@ -3,11 +3,14 @@
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <chrono>
+#include <concepts>
 #include <expected>
 #include <functional>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace centurion::store {
@@ -48,6 +51,9 @@ enum class error_code {
   already_exists,      /**< A requested durable identity already exists. */
   conflict,            /**< Idempotency or optimistic expectations conflict. */
   failed_precondition, /**< The operation is not available in the current state. */
+  resource_exhausted,  /**< A configured request or response bound was exceeded. */
+  unavailable,         /**< A required daemon service is not ready. */
+  cancelled,           /**< The operation was cancelled before completion. */
   internal,            /**< Durable data or an internal dependency failed. */
 };
 
@@ -89,8 +95,42 @@ using timestamp = std::chrono::sys_time<std::chrono::milliseconds>;
 /** @brief Source of millisecond UTC timestamps used for durable service writes. */
 using clock_source = std::function<timestamp()>;
 
-/** @brief Sink callback for incremental event delivery in follow_run. */
-using event_sink = std::function<void(const watch_run_response&)>;
+/** @brief Bounded sink callback for incremental event delivery in follow_run. */
+class event_sink {
+  std::function<bool(const watch_run_response&)> _sink;
+
+public:
+  /** @brief Construct an empty sink. */
+  event_sink() = default;
+
+  /**
+   * @brief Adapt a delivery callback; boolean callbacks may reject and legacy void callbacks always accept.
+   * @tparam Sink Callback type invocable with one watch response.
+   * @param sink Callback to own.
+   */
+  template <typename Sink>
+    requires(!std::same_as<std::remove_cvref_t<Sink>, event_sink> && std::invocable<Sink&, const watch_run_response&>)
+  event_sink(Sink sink) {
+    _sink = [sink = std::move(sink)](const watch_run_response& response) mutable {
+      if constexpr (std::same_as<std::invoke_result_t<Sink&, const watch_run_response&>, bool>) {
+        return std::invoke(sink, response);
+      } else {
+        std::invoke(sink, response);
+        return true;
+      }
+    };
+  }
+
+  /** @brief Report whether a callback is present. @return True when delivery can be attempted. */
+  explicit operator bool() const noexcept {
+    return static_cast<bool>(_sink);
+  }
+
+  /** @brief Deliver one response. @param response Committed event projection. @return True only when accepted. */
+  auto operator()(const watch_run_response& response) const -> bool {
+    return _sink(response);
+  }
+};
 
 /**
  * @brief Derive the non-secret opaque ledger principal for an authenticated loopback token.
