@@ -559,9 +559,19 @@ auto discover_models(http::client& client, std::string url, std::optional<std::s
   });
 }
 
+auto throw_model_child() -> async::task<void> {
+  co_await async::reschedule();
+  throw std::runtime_error("injected model child exception");
+}
+
+auto omit_model_child_outcome() -> async::task<void> {
+  co_await async::reschedule();
+  co_return;
+}
+
 auto execute_agent_run(activity::activity_context context, const std::filesystem::path& database_path,
                        service::console_engine& consoles, http::client* client, async::io_executor* io_executor,
-                       std::optional<std::string> base_url, std::optional<std::string> api_key,
+                       std::optional<std::string> base_url, std::optional<std::string> api_key, engine_model_child_fault fault,
                        identity::uuid_v7_source& identifiers) -> async::task<activity::execution_result> {
   co_await async::reschedule();
   const auto cancellation = co_await async::current_stop_token();
@@ -651,6 +661,14 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     co_return agent_failure("ambiguous_external_effect");
   }
 
+  if (!attempts.empty() && attempts.back().attempt_.status_ == store::model_attempt_status::ambiguous) {
+    auto finished =
+        repository.finish_agent_session(session.id_, store::agent_session_status::failed, "ambiguous_external_effect", utc_now());
+    if (!finished)
+      co_return agent_failure("ambiguous_reconciliation_failed", std::string(finished.error().message()));
+    co_return agent_failure("ambiguous_external_effect");
+  }
+
   if (auto checkpoint = exact_checkpoint()) {
     auto finished = repository.finish_agent_session(session.id_, store::agent_session_status::completed, std::nullopt, utc_now());
     if (!finished)
@@ -712,15 +730,10 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     const auto                                                began = std::chrono::steady_clock::now();
     std::optional<std::expected<http::response, http::error>> response;
     async::task_scope                                         model_scope(*io_executor);
-    if (!model_scope.spawn(fetch_model(*client, *base_url, api_key, request_id, std::move(*body), response)) ||
-        !model_scope.join().failures_.empty() || !response) {
-      co_return agent_failure("model_dispatch_failed");
-    }
-    const auto latency = static_cast<std::size_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
-    const auto terminal_effect_id = identifiers();
-    const auto usage_id           = identifiers();
-    const auto finish_failure     = [&](std::string code, store::model_effect_kind kind) -> std::expected<void, std::string> {
+    const auto                                                terminal_effect_id = identifiers();
+    const auto                                                usage_id           = identifiers();
+    const auto finish_failure = [&](std::string code, store::model_effect_kind kind,
+                                    std::size_t latency) -> std::expected<void, std::string> {
       auto finished = repository.finish_model_attempt({.effect_ = {.id_                  = terminal_effect_id,
                                                                    .attempt_id_          = attempt_id,
                                                                    .ordinal_             = 2U,
@@ -742,9 +755,51 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         return std::unexpected(std::string(finished.error().message()));
       return {};
     };
+    const auto finish_dispatch_failure = [&](std::string code, store::model_effect_kind kind,
+                                             std::size_t latency) -> std::expected<void, std::string> {
+      if (auto finished = finish_failure(code, kind, latency); !finished)
+        return finished;
+      auto terminal = repository.finish_agent_session(
+          session.id_, store::agent_session_status::failed,
+          kind == store::model_effect_kind::response_ambiguous ? "ambiguous_external_effect" : std::string_view(code), utc_now());
+      if (!terminal)
+        return std::unexpected(std::string(terminal.error().message()));
+      return {};
+    };
+    if (fault == engine_model_child_fault::rejected)
+      static_cast<void>(model_scope.request_stop());
+    auto child = [&]() -> async::task<void> {
+      switch (fault) {
+      case engine_model_child_fault::none:
+      case engine_model_child_fault::rejected:
+        return fetch_model(*client, *base_url, api_key, request_id, std::move(*body), response);
+      case engine_model_child_fault::exception:
+        return throw_model_child();
+      case engine_model_child_fault::no_outcome:
+        return omit_model_child_outcome();
+      }
+      std::unreachable();
+    }();
+    const auto spawned = model_scope.spawn(std::move(child));
+    const auto joined  = spawned ? model_scope.join() : async::scope_result{};
+    const auto latency = static_cast<std::size_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
+    if (!spawned) {
+      if (auto reconciled = finish_dispatch_failure("model_dispatch_rejected", store::model_effect_kind::request_failed, latency);
+          !reconciled)
+        co_return agent_failure("model_dispatch_reconciliation_failed", reconciled.error());
+      co_return agent_failure("model_dispatch_rejected");
+    }
+    if (!joined.failures_.empty() || !response) {
+      const auto code = joined.failures_.empty() ? "model_dispatch_no_outcome" : "model_dispatch_exception";
+      if (auto reconciled = finish_dispatch_failure(code, store::model_effect_kind::response_ambiguous, latency); !reconciled)
+        co_return agent_failure("model_dispatch_reconciliation_failed", reconciled.error());
+      co_return agent_failure("ambiguous_external_effect");
+    }
     if (!*response) {
       auto classified = model::classify_transport(response->error());
-      auto finished = finish_failure(std::string(failure_name(classified.class_)), store::model_effect_kind::response_ambiguous);
+      auto finished =
+          finish_failure(std::string(failure_name(classified.class_)), store::model_effect_kind::response_ambiguous, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
@@ -755,7 +810,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       auto classified =
           model::classify_provider_error(response->value().status_, response->value().headers_, response->value().body_);
       const auto code     = std::string(failure_name(classified.class_));
-      auto       finished = finish_failure(code, store::model_effect_kind::request_failed);
+      auto       finished = finish_failure(code, store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       if (classified.recovery_ == model::recovery_hint::stop || attempts.size() >= input->maximum_attempts_) {
@@ -769,7 +824,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     }
     auto decoded = decode_model_response(response->value().body_);
     if (!decoded) {
-      auto finished = finish_failure(decoded.error(), store::model_effect_kind::response_ambiguous);
+      auto finished = finish_failure(decoded.error(), store::model_effect_kind::response_ambiguous, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
@@ -779,7 +834,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     if ((!decoded->model_.empty() && decoded->model_ != route.model_) ||
         decoded->finish_reason_ != model::openai_chat::finish_reason::stop || !decoded->tool_calls_.empty()) {
       auto finished = finish_failure(decoded->tool_calls_.empty() ? "non_terminal_finish" : "unsupported_tool_call",
-                                     store::model_effect_kind::request_failed);
+                                     store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
@@ -798,7 +853,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     const auto output_tokens =
         static_cast<std::size_t>(decoded->usage_.output_tokens_.value_or((decoded->content_.size() + 3U) / 4U));
     if (input_tokens + output_tokens > input->maximum_tokens_) {
-      auto finished = finish_failure("model_token_budget_exceeded", store::model_effect_kind::request_failed);
+      auto finished = finish_failure("model_token_budget_exceeded", store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
@@ -1190,7 +1245,7 @@ auto engine::initialize() -> std::expected<void, error> {
           co_return co_await execute_agent_run(std::move(context), runtime._configuration.database_path_, *runtime._consoles,
                                                runtime._model_client.get(), runtime._io_executor.get(),
                                                runtime._configuration.model_base_url_, runtime._configuration.model_api_key_,
-                                               runtime._identifiers);
+                                               runtime._configuration.model_child_fault_, runtime._identifiers);
         },
     });
     if (!activity_registered) {

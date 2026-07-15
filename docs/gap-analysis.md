@@ -48,7 +48,7 @@ than optimistic retry.
 | GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
 | GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
 
-## Implementation status snapshot (2026-07-11)
+## Implementation status snapshot (2026-07-15)
 
 Design-level closure (contract present in the specs above) is distinct from
 implementation. Where the P0 contracts stand in code today; only GAP-004's
@@ -81,7 +81,36 @@ are not yet recorded:
   time, injected clocks and UUIDv7 sources, real-DB crash/restart tests). The
   transaction-boundary fault injector, property tests, and fuzz targets do not.
 
-P1/P2 gaps are unstarted in code except GAP-013 (partial: `centurion.v1`
+The P1/P2 implementation remains partial. The daemon-owned interactive-chat
+milestone materially advances two P1 gaps without closing either one:
+
+- **GAP-009** — the frozen version-1 zero-tool chat profile now durably records
+  qualified route selection, ordered provider attempts, dispatch and terminal
+  effects, usage, and the exact accepted `agent.run` result checkpoint. A
+  completed effect and checkpoint commit atomically; restart reuses those exact
+  bytes without contacting the provider again. A dispatched attempt recovered
+  without a terminal effect becomes `response_ambiguous` and is never retried
+  or failed over automatically. The response activity accepts only a completed,
+  checkpointed result and never promotes partial output. This slice is governed
+  by [ADR-0014](adr/0014-redacted-chat-agent-lineage-ledger.md) and
+  [ADR-0015](adr/0015-agent-result-checkpoint-and-ambiguous-model-recovery.md).
+  Still open: the general multi-turn/tool-call state machine, accepted and
+  committed tool-result semantics, broader fallback handoff/checkpoint rules,
+  and complete per-attempt capability/prompt-adapter snapshotting described by
+  the GAP-009 contract.
+- **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
+  and migration 0006 implement an authority-preserving console-context slice:
+  each `agent.run` freezes compiler/tokenizer versions and entry, byte, and token
+  limits; records ordered authoritative console-entry identities and content
+  hashes; selects only authorized committed conversation entries through the
+  current input; and rehydrates and verifies the source bytes on replay without
+  copying transcript content into derived tables. Still open: generalized typed
+  context records carrying trust, sensitivity, source revision, validity, and
+  required/optional metadata; model-generated provenance-preserving capsules;
+  and the context-selection, compaction, and prompt-injection regression fixtures
+  required for full GAP-010 closure.
+
+Other P1/P2 gaps are unstarted in code except GAP-013 (partial: `centurion.v1`
 error-detail and pagination messages, idempotent `StartRun`, embedded daemon
 ingress, and gap-free cursor-based live following now exist. The follow path
 uses in-process post-commit hints when available and a configurable SQLite poll

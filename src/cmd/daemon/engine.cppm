@@ -13,6 +13,14 @@ export enum class engine_mode {
   migrate_only, /**< Initialize the durable store without constructing workers. */
 };
 
+/** @brief Internal model-child fault disposition forwarded by embedded daemon tests. */
+export enum class engine_model_child_fault {
+  none,       /**< Execute the model child normally. */
+  rejected,   /**< Reject the child before executor admission. */
+  exception,  /**< Complete the admitted child with an observed exception. */
+  no_outcome, /**< Complete the admitted child without publishing an outcome. */
+};
+
 /** @brief Daemon-private configuration consumed by the engine composition root. */
 export struct engine_configuration {
   std::filesystem::path                database_path_;                 /**< SQLite database path. */
@@ -31,6 +39,7 @@ export struct engine_configuration {
   std::optional<std::string>           model_base_url_;                /**< Optional CLIProxyAPI base URL. */
   std::vector<std::string>             trusted_http_hostnames_;        /**< DNS names allowed by the model transport. */
   std::optional<std::string>           model_api_key_;                 /**< Optional CLIProxyAPI bearer credential. */
+  engine_model_child_fault             model_child_fault_{engine_model_child_fault::none}; /**< Deterministic recovery fault. */
 };
 
 /** @brief A single agent session tracked by the daemon engine. */

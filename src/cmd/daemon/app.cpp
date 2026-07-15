@@ -159,6 +159,20 @@ auto to_engine_mode(run_mode mode) -> engine_mode {
   std::unreachable();
 }
 
+auto to_engine_model_child_fault(model_child_fault fault) -> engine_model_child_fault {
+  switch (fault) {
+  case model_child_fault::none:
+    return engine_model_child_fault::none;
+  case model_child_fault::rejected:
+    return engine_model_child_fault::rejected;
+  case model_child_fault::exception:
+    return engine_model_child_fault::exception;
+  case model_child_fault::no_outcome:
+    return engine_model_child_fault::no_outcome;
+  }
+  std::unreachable();
+}
+
 } // namespace
 
 auto run(configuration configuration) -> std::expected<void, std::string> {
@@ -193,6 +207,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
       .model_base_url_            = std::move(configuration.model_base_url_),
       .trusted_http_hostnames_    = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_             = std::move(configuration.model_api_key_),
+      .model_child_fault_         = to_engine_model_child_fault(configuration.model_child_fault_),
   });
   if (auto initialized = runtime.initialize(); !initialized) {
     return std::unexpected(std::string(initialized.error().message()));

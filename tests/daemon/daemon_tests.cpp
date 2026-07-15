@@ -1449,6 +1449,36 @@ public:
     return _base_url;
   }
 
+  [[nodiscard]] auto chat_request_count() const -> std::size_t {
+    const auto authority_begin = _base_url.find("//") + 2U;
+    const auto port_separator  = _base_url.find(':', authority_begin);
+    const auto path_separator  = _base_url.find('/', port_separator);
+    REQUIRE(port_separator != std::string::npos);
+    REQUIRE(path_separator != std::string::npos);
+    const auto host = _base_url.substr(authority_begin, port_separator - authority_begin);
+    const auto port =
+        static_cast<std::uint16_t>(std::stoul(_base_url.substr(port_separator + 1U, path_separator - port_separator - 1U)));
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    ::sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port   = htons(port);
+    REQUIRE(::inet_pton(AF_INET, host.c_str(), &address.sin_addr) == 1);
+    REQUIRE(::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+    const auto request = std::format("GET /__fake/requests HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", host);
+    REQUIRE(::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()));
+    std::string            response;
+    std::array<char, 4096> buffer{};
+    auto                   received = ::recv(fd, buffer.data(), buffer.size(), 0);
+    while (received > 0) {
+      response.append(buffer.data(), static_cast<std::size_t>(received));
+      received = ::recv(fd, buffer.data(), buffer.size(), 0);
+    }
+    ::close(fd);
+    constexpr std::string_view chat_path = R"json("path":"/v1/chat/completions")json";
+    return static_cast<std::size_t>(std::ranges::distance(response | std::views::split(chat_path)) - 1);
+  }
+
 private:
   auto stop() noexcept -> void {
     if (_pid > 0) {
@@ -2164,7 +2194,7 @@ TEST_CASE("terminal run committed before lagging response projection converges o
   REQUIRE(outcome->has_value());
 }
 
-TEST_CASE("daemon restart classifies post-dispatch ambiguity once and releases turn admission",
+TEST_CASE("daemon restart closes a terminal child-fault attempt before provider redispatch",
           "[daemon][console][chat][ambiguity][restart][recovery]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_recovered_ambiguity.json");
@@ -2196,6 +2226,42 @@ TEST_CASE("daemon restart classifies post-dispatch ambiguity once and releases t
   REQUIRE(table_row_count(workspace.database_path(), "model_effects") == 1);
   REQUIRE(::kill(child, SIGKILL) == 0);
   REQUIRE(::waitpid(child, nullptr, 0) == child);
+
+  {
+    auto                                 database = open_database(workspace.database_path());
+    centurion::store::console_repository repository(database);
+    const auto attempt_id = database_text(workspace.database_path(), "SELECT id FROM model_attempts LIMIT 1");
+    const auto provider_request_id =
+        database_text(workspace.database_path(), "SELECT provider_request_id FROM model_attempts LIMIT 1");
+    REQUIRE(attempt_id.has_value());
+    REQUIRE(provider_request_id.has_value());
+    REQUIRE(repository
+                .finish_model_attempt({
+                    .effect_ = {.id_                  = "019c0000-0000-7000-8000-00000000e304",
+                                .attempt_id_          = *attempt_id,
+                                .ordinal_             = 2U,
+                                .kind_                = centurion::store::model_effect_kind::response_ambiguous,
+                                .provider_request_id_ = *provider_request_id,
+                                .content_sha256_      = std::nullopt,
+                                .finish_reason_       = std::nullopt,
+                                .failure_class_       = "model_dispatch_exception",
+                                .created_at_          = daemon_time(200)},
+                    .usage_  = {.id_            = "019c0000-0000-7000-8000-00000000e305",
+                                .attempt_id_    = *attempt_id,
+                                .effect_id_     = "019c0000-0000-7000-8000-00000000e304",
+                                .input_tokens_  = 0U,
+                                .output_tokens_ = 0U,
+                                .cached_tokens_ = 0U,
+                                .latency_ms_    = 0U,
+                                .created_at_    = daemon_time(200)},
+                })
+                .has_value());
+  }
+  REQUIRE(database_text(workspace.database_path(), "SELECT status FROM model_attempts LIMIT 1") == "ambiguous");
+  REQUIRE(database_text(workspace.database_path(), "SELECT status FROM agent_sessions LIMIT 1") == "running");
+  REQUIRE(table_row_count(workspace.database_path(), "model_effects") == 2);
+  REQUIRE(table_row_count(workspace.database_path(), "model_usage") == 1);
+  REQUIRE(provider.chat_request_count() == 1);
   expire_activity_leases(workspace.database_path());
 
   std::optional<std::expected<void, std::string>> outcome;
@@ -2209,6 +2275,8 @@ TEST_CASE("daemon restart classifies post-dispatch ambiguity once and releases t
         .enable_listener_          = true,
         .listener_port_            = port,
         .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
     });
   });
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
@@ -2217,14 +2285,102 @@ TEST_CASE("daemon restart classifies post-dispatch ambiguity once and releases t
   CHECK(table_row_count(workspace.database_path(), "model_usage") == 1);
   CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
   CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_effects ORDER BY ordinal DESC LIMIT 1") ==
-        "daemon_restart_after_dispatch");
-
-  const auto unavailable =
-      submit_chat_error_over_tcp(port, "019c0000-0000-7000-8000-00000000e303", session, "new turn after reconciliation");
-  CHECK(unavailable.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+        "model_dispatch_exception");
+  CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_sessions LIMIT 1") == "failed");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
   CHECK(table_row_count(workspace.database_path(), "console_turns") == 1);
+  CHECK(provider.chat_request_count() == 1);
   daemon.request_stop();
   daemon.join();
   REQUIRE(outcome.has_value());
   REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("model child dispatch faults terminalize durable lineage and replay without duplicate notices",
+          "[daemon][console][chat][model][dispatch][fault][restart][recovery]") {
+  struct fault_case {
+    centurion::daemon::model_child_fault fault_;
+    std::string_view                     attempt_status_;
+    std::string_view                     effect_kind_;
+    std::string_view                     failure_class_;
+  };
+  constexpr auto cases = std::array{
+      fault_case{centurion::daemon::model_child_fault::rejected, "failed", "request_failed", "model_dispatch_rejected"},
+      fault_case{centurion::daemon::model_child_fault::exception, "ambiguous", "response_ambiguous", "model_dispatch_exception"},
+      fault_case{centurion::daemon::model_child_fault::no_outcome, "ambiguous", "response_ambiguous",
+                 "model_dispatch_no_outcome"},
+  };
+  fake_model_server provider("chat_success.json");
+  std::uint16_t     port = 47983;
+  for (const auto& test_case : cases) {
+    DYNAMIC_SECTION(test_case.failure_class_) {
+      daemon_workspace                                workspace;
+      std::optional<std::expected<void, std::string>> outcome;
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome = centurion::daemon::run(centurion::daemon::configuration{
+            .database_path_            = workspace.database_path(),
+            .mode_                     = centurion::daemon::run_mode::continuous,
+            .max_activity_concurrency_ = 1,
+            .activity_poll_interval_   = std::chrono::milliseconds(1),
+            .shutdown_token_           = token,
+            .enable_listener_          = true,
+            .listener_port_            = port,
+            .listener_token_           = std::string(tcp_test_token),
+            .model_base_url_           = std::string(provider.base_url()),
+            .model_api_key_            = "test-key",
+            .model_child_fault_        = test_case.fault_,
+        });
+      });
+
+      const auto session = create_console_over_tcp(port, std::format("019c0000-0000-7000-8000-00000000f{:03}", port - 47982));
+      static_cast<void>(submit_chat_over_tcp(port, std::format("019c0000-0000-7000-8000-00000000f{:03}", port - 47979), session,
+                                             "exercise child fault"));
+      wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
+      CHECK(database_text(workspace.database_path(), "SELECT status FROM model_attempts LIMIT 1") == test_case.attempt_status_);
+      CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_sessions LIMIT 1") == "failed");
+      CHECK(database_text(workspace.database_path(), "SELECT kind FROM model_effects ORDER BY ordinal DESC LIMIT 1") ==
+            test_case.effect_kind_);
+      CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_effects ORDER BY ordinal DESC LIMIT 1") ==
+            test_case.failure_class_);
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT CAST(count(*) AS TEXT) FROM model_attempts WHERE status = 'running'") == "0");
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT CAST(count(*) AS TEXT) FROM agent_sessions WHERE status = 'running'") == "0");
+      CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+      CHECK(table_row_count(workspace.database_path(), "model_effects") == 2);
+      CHECK(table_row_count(workspace.database_path(), "model_usage") == 1);
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "0");
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
+
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+
+      std::optional<std::expected<void, std::string>> restarted_outcome;
+      std::jthread                                    restarted([&](std::stop_token token) {
+        restarted_outcome = centurion::daemon::run(centurion::daemon::configuration{
+            .database_path_            = workspace.database_path(),
+            .mode_                     = centurion::daemon::run_mode::continuous,
+            .max_activity_concurrency_ = 1,
+            .activity_poll_interval_   = std::chrono::milliseconds(1),
+            .shutdown_token_           = token,
+        });
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      restarted.request_stop();
+      restarted.join();
+      REQUIRE(restarted_outcome.has_value());
+      REQUIRE(restarted_outcome->has_value());
+      CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+      CHECK(table_row_count(workspace.database_path(), "model_effects") == 2);
+      CHECK(table_row_count(workspace.database_path(), "model_usage") == 1);
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
+      ++port;
+    }
+  }
 }

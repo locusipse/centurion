@@ -12,6 +12,14 @@ export enum class run_mode {
   healthcheck,  /**< Socket-accept probe against an already-running daemon's listener, then exit (task daemon-healthcheck). */
 };
 
+/** @brief Deterministic model-child fault used to verify durable dispatch recovery. */
+export enum class model_child_fault {
+  none,       /**< Execute the model child normally. */
+  rejected,   /**< Reject the child before executor admission. */
+  exception,  /**< Complete the admitted child with an observed exception. */
+  no_outcome, /**< Complete the admitted child without publishing an outcome. */
+};
+
 /** @brief Minimal daemon configuration used before the full configuration layer. */
 export struct configuration {
   std::filesystem::path      database_path_;               /**< SQLite database path. */
@@ -42,6 +50,7 @@ export struct configuration {
   std::optional<std::string> model_base_url_{};         /**< Optional CLIProxyAPI base URL probed during startup. */
   std::vector<std::string>   trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
   std::optional<std::string> model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
+  model_child_fault          model_child_fault_{model_child_fault::none}; /**< Optional deterministic recovery fault. */
 };
 
 /**
