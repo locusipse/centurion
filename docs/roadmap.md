@@ -38,7 +38,50 @@ bounded reconnect, daemon-derived help and completion, structured safe
 rendering, linked-run following, interactive-terminal editing, and an explicit
 local close control that durably closes the selected daemon session before
 stopping local observers. Local detach remains distinct from close. The
-full-screen TUI is shipped; installed-stack validation remains unfinished.
+full-screen TUI is shipped with session, transcript, linked-run,
+pending-interaction, daemon-status, and input panes; compact terminals retain
+the transcript, connection/session/run summary, and input editor. Its controls
+include catalog completion, pane/session/run selection, Unicode grapheme-safe
+editing, transcript scrolling, and catalog-gated run-control/interaction
+intents. Installed-bundle publication now probes the
+checkout-independent `centurion repl` and `centurion tui` entry points and
+requires the exact daemon image selected for `~/.centurion` to advertise
+compiled `centurion.console` version 1 support before release selection.
+An isolated black-box installed-artifact gate now drives the real installer,
+the installed `centurion-stack` launcher, its recorded immutable daemon image,
+and the installed Compose service/network boundary. It uses a deterministic
+CLIProxyAPI-compatible provider container because a live shared provider would
+make the release gate credential-dependent and mutate the operator's provider
+lifecycle; the synthetic provider retains the same Compose hostname, port,
+OpenAI-compatible discovery/chat surface, and persistent auth/log mounts. The
+gate covers model-backed chat, workflow-command admission, abrupt
+disconnect/reconnect, REPL-to-TUI handoff, Compose daemon restart, and
+asset-only uninstall preservation under a synthetic install root, Compose
+project, database volume, and host ports without opening or changing the
+canonical shared CLIProxyAPI/auth tree or its containers. A deterministic
+console fault matrix now proves atomic rollback and idempotent recovery at
+submission, workflow-run creation, and response commitment, and ties those
+store failpoints to the existing model-dispatch ambiguity, replay/live handoff,
+and ordered-shutdown cases. Malformed/auth/limit coverage is complete, and the
+aggregate release matrix now passes debug, uniformly instrumented unsuppressed
+ASan/UBSan, release, Doxygen, migration and Protobuf compatibility, Linux
+container/runtime, and isolated installed-distribution gates.
+
+Operator entry points are now stable for this slice:
+
+```text
+centurion repl [--config-dir <path>] [--session <uuidv7>]
+centurion tui  [--config-dir <path>] [--session <uuidv7>]
+```
+
+Without `--session`, each command creates a new durable console. Supplying a
+session reconnects from its committed cursor. In the REPL, `:quit` detaches and
+`:close` closes the selected daemon session before detaching; slash commands
+come from the daemon catalog, not a CLI-owned parser. TUI Escape/Ctrl-Q detaches,
+Ctrl-C cancels the local client, Tab completes, Ctrl-F/Ctrl-B move pane focus,
+and Ctrl-P/Ctrl-R/Ctrl-K prepare catalog-gated pause/resume/cancel intents for a
+selected linked run. These shortcuts do not widen the currently advertised
+daemon capabilities.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog
 contains at least one explicitly capability-qualified streaming chat route for

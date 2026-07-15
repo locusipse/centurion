@@ -3,14 +3,14 @@
 ## Status
 
 Draft. This document captures the intended product direction for Centurion's
-durable, Lua-driven agent harness. It is not a description of the current
-implementation. As of 2026-07-11 the durable kernel exists — SQLite store and
-checked migrations, coroutine runtime, durable activity and workflow workers
-with lease-fenced recovery, daemon lifecycle with startup auto-resume, and a
-minimal sandboxed Lua evaluator — while everything model-facing (agent runtime,
-model routing, prompts, skills, tools, context) and the client surface (CLI
-commands, RPC transport) remain unimplemented. The authoritative status lives
-in [roadmap.md](roadmap.md).
+durable, Lua-driven agent harness; the authoritative implementation status lives
+in [roadmap.md](roadmap.md). As of 2026-07-15 the durable kernel, authenticated
+loopback run and console services, one bounded zero-tool interactive-chat turn,
+and daemon-backed `centurion repl` and `centurion tui` clients are implemented.
+The clients share one durable console contract and never execute workflows or
+models locally. General tools, skills, typed context/capsules, multi-turn tool
+loops, broad model failover, remote gRPC/TLS, and the complete workflow-command
+surface remain roadmap work.
 
 ## Product summary
 
@@ -308,10 +308,16 @@ centurion run answer <interaction-id> --response <json>
 centurion session show <session-id>
 ```
 
-Exact command names remain a design decision, but the concepts must be
-independently addressable. Protocol Buffers are the canonical contract; gRPC is
-the initial socket transport, with Unix-domain-socket and TLS TCP listeners
-selected by configuration.
+The current walking skeleton exposes `run start`, `run show`, `run watch`,
+`repl`, and `tui`. A REPL or TUI may create a durable console or attach with
+`--session <uuidv7>`; ordinary text starts the builtin chat workflow when chat
+readiness is available, and slash-prefixed input is classified by the daemon's
+versioned command catalog. `:quit` is a REPL-local detach, while `:close`
+durably closes the selected console before detaching. Exact names for the
+remaining target commands above are still design decisions. Protocol Buffers
+are the canonical contract; the implemented local adapter is authenticated
+loopback TCP, while gRPC, Unix-domain sockets, and remote TLS remain later
+transport slices.
 
 ## Success criteria
 

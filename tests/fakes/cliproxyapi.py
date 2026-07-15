@@ -74,9 +74,15 @@ class ScriptedCLIProxyAPIServer(ThreadingHTTPServer):
 
     daemon_threads = True
 
-    def __init__(self, host: str, port: int, scenario: JsonObject):
+    def __init__(
+        self, host: str, port: int, scenario: JsonObject, *, allow_non_loopback: bool = False
+    ):
         _validate_scenario(scenario)
-        if host != "localhost" and not ipaddress.ip_address(host).is_loopback:
+        if (
+            not allow_non_loopback
+            and host != "localhost"
+            and not ipaddress.ip_address(host).is_loopback
+        ):
             raise ScenarioError("the fake CLIProxyAPI may bind only to loopback")
         super().__init__((host, port), _CLIProxyAPIHandler)
         self.models = scenario.get("models", [])
@@ -349,9 +355,19 @@ def _main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", default=0, type=int)
     parser.add_argument("--ready-file", type=pathlib.Path)
+    parser.add_argument(
+        "--allow-non-loopback",
+        action="store_true",
+        help="permit a container-network bind; use only in an isolated test namespace",
+    )
     arguments = parser.parse_args()
     scenario = json.loads(arguments.scenario.read_text(encoding="utf-8"))
-    server = ScriptedCLIProxyAPIServer(arguments.host, arguments.port, scenario)
+    server = ScriptedCLIProxyAPIServer(
+        arguments.host,
+        arguments.port,
+        scenario,
+        allow_non_loopback=arguments.allow_non_loopback,
+    )
     if arguments.ready_file:
         temporary = arguments.ready_file.with_name(
             f".{arguments.ready_file.name}.{os.getpid()}.tmp"

@@ -161,7 +161,7 @@ TEST_CASE("console response activity rejects partial and intermediate model effe
 }
 
 TEST_CASE("console lifecycle operations authorize the transport principal without an existence oracle",
-          "[daemon][console][authorization]") {
+          "[daemon][console][authorization][security-gate]") {
   workspace target("authorization");
   prepare(target);
   centurion::service::console_engine  operations(target.database_path(), now);
@@ -206,6 +206,17 @@ TEST_CASE("console lifecycle operations authorize the transport principal withou
   auto still_open = adapter.get(get, alice);
   REQUIRE(still_open.has_value());
   CHECK(still_open->session().status() == ::centurion::v1::CONSOLE_SESSION_STATUS_OPEN);
+
+  ::centurion::v1::SubmitConsoleInputRequest foreign_submit;
+  foreign_submit.set_request_id("01990000-0000-7000-8000-000000005157");
+  foreign_submit.set_console_session_id(created->session().id());
+  foreign_submit.set_input("/help");
+  auto denied_submit = adapter.submit(foreign_submit, bob);
+  REQUIRE_FALSE(denied_submit.has_value());
+  CHECK(denied_submit.error().code() == centurion::service::error_code::not_found);
+  CHECK(denied_submit.error().message() == foreign_get.error().message());
+  CHECK(row_count(target, "console_entries") == 0);
+  CHECK(row_count(target, "workflow_runs") == 0);
 
   close.set_request_id("01990000-0000-7000-8000-000000005156");
   auto closed = adapter.close(close, alice);
@@ -408,7 +419,7 @@ TEST_CASE("plain console input fails capability gating without durable admission
 }
 
 TEST_CASE("console submission validates blank, malformed, oversized, closed, and workflow-start input",
-          "[daemon][console][submit][validation][command]") {
+          "[daemon][console][submit][validation][command][security-gate]") {
   workspace target("submit-validation");
   prepare(target);
   centurion::service::console_engine           operations(target.database_path(), now);
@@ -444,6 +455,11 @@ TEST_CASE("console submission validates blank, malformed, oversized, closed, and
   auto invalid_utf8 = adapter.submit(submit, alice);
   REQUIRE_FALSE(invalid_utf8.has_value());
   CHECK(invalid_utf8.error().code() == centurion::service::error_code::invalid_argument);
+  CHECK(row_count(target, "console_entries") == 0);
+  CHECK(row_count(target, "console_turns") == 0);
+  CHECK(row_count(target, "console_run_links") == 0);
+  CHECK(row_count(target, "workflow_runs") == 0);
+  CHECK(row_count(target, "rpc_requests") == 3); // create, blank no-op, and durable malformed-command failure only
 
   submit.set_request_id("01990000-0000-7000-8000-000000005184");
   submit.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
@@ -567,7 +583,7 @@ TEST_CASE("deterministic console failures replay after state changes and remain 
 }
 
 TEST_CASE("console watch replays then follows commits made while replay delivery is paused without gaps",
-          "[daemon][console][watch][race]") {
+          "[daemon][console][watch][race][fault-matrix][recovery]") {
   using namespace std::chrono_literals;
   workspace target("watch-handoff");
   prepare(target);
@@ -638,7 +654,7 @@ TEST_CASE("console watch replays then follows commits made while replay delivery
 }
 
 TEST_CASE("console watch validates authorization and cursors and classifies slow consumers",
-          "[daemon][console][watch][authorization][validation][backpressure]") {
+          "[daemon][console][watch][authorization][validation][backpressure][security-gate]") {
   workspace target("watch-validation");
   prepare(target);
   centurion::service::console_engine           operations(target.database_path(), now);
@@ -722,7 +738,7 @@ TEST_CASE("console watch cancellation ends attachments while session close leave
   CHECK(closed_result.error().code() == centurion::service::error_code::cancelled);
 }
 
-TEST_CASE("console watch enforces a fixed active-consumer bound", "[daemon][console][watch][capacity]") {
+TEST_CASE("console watch enforces a fixed active-consumer bound", "[daemon][console][watch][capacity][security-gate]") {
   using namespace std::chrono_literals;
   workspace target("watch-capacity");
   prepare(target);

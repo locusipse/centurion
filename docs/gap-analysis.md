@@ -79,7 +79,11 @@ are not yet recorded:
   `continue_as_new` behavior itself is unimplemented.
 - **GAP-015** — deterministic foundations exist (manual executor with virtual
   time, injected clocks and UUIDv7 sources, real-DB crash/restart tests). The
-  transaction-boundary fault injector, property tests, and fuzz targets do not.
+  interactive-console slice adds SQLite-trigger failpoints at submission,
+  workflow-run creation, and response commitment and connects them to the
+  existing dispatch, stream-handoff, and shutdown recovery cases. A reusable
+  system-wide transaction-boundary injector, property tests, and fuzz targets
+  do not yet exist.
 
 The P1/P2 implementation remains partial. The daemon-owned interactive-chat
 milestone materially advances two P1 gaps without closing either one:
@@ -121,7 +125,14 @@ principal through the shared `run_service`. Migration 0004 supplies the
 durable `(principal, request_id)` ledger; matching success and canonical
 redacted failure outcomes replay without another mutation, while a changed
 operation tuple conflicts. Concurrent TCP mutations are serialized by the
-daemon-owned writer queue. The wire `centurion.v1.ErrorCode` enum still
+daemon-owned writer queue. The same authenticated adapter now exposes the
+additive `ConsoleService` lifecycle, catalog, submit, and replay/follow methods.
+The REPL and TUI consume that one contract, reconnect by durable session cursor,
+and keep workflow execution and command classification in the daemon. Bounded
+console watcher queues, subscribe-before-replay handoff, terminal-safe
+rendering, idempotent client retry, capability negotiation, and terminal-mode
+restoration have deterministic and pseudo-terminal coverage. The wire
+`centurion.v1.ErrorCode` enum still
 has no dedicated unauthenticated/permission-denied value, so an untokened call
 is rejected as `invalid_argument`. Bounded streaming adapters, keepalives, and
 the fuller gRPC socket transport (Phase 2) remain) and GAP-011/GAP-019

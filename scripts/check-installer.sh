@@ -14,6 +14,7 @@ docker_state=$tmp/docker-state
 docker_log=$tmp/docker-invocations
 revision=0123456789abcdef0123456789abcdef01234567
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+replacement_image_id=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 cli_invoked=$tmp/cli-invoked
 mkdir -p "$fixture/scripts" "$fixture/packaging/installed" "$fixture/docker" "$home" "$fake_bin"
 cp "$repo_root/scripts/install.sh" "$fixture/scripts/install.sh"
@@ -122,7 +123,18 @@ if [ -n "${TEST_CMAKE_BLOCK_DIR:-}" ]; then
   while [ ! -e "$TEST_CMAKE_BLOCK_DIR/continue" ]; do sleep 0.05; done
 fi
 case "$*" in
-  *--build*) mkdir -p build/release/bin; printf '#!/bin/sh\n' >build/release/bin/centurion; chmod 0755 build/release/bin/centurion ;;
+  *--build*)
+    mkdir -p build/release/bin
+    cat >build/release/bin/centurion <<'CLI'
+#!/bin/sh
+case "${1:-}" in
+  repl) echo 'usage: centurion repl [--config-dir <path>] [--session <id>]' >&2 ;;
+  tui) echo 'usage: centurion tui [--config-dir <path>] [--session <id>]' >&2 ;;
+esac
+exit 2
+CLI
+    chmod 0755 build/release/bin/centurion
+    ;;
   *) : ;;
 esac
 EOF
@@ -175,9 +187,22 @@ case "${1:-} ${2:-}" in
         fi
         ;;
     esac
-    value=$(awk -F= -v tag="$last" '$1 == tag { value=$2 } END { if (value != "") print value }' "$state" 2>/dev/null || :)
+    if [ "${TEST_SWAP_DAEMON_TAG_ON_CAPABILITY:-0}" = 1 ]; then
+      case "$*" in
+        *io.centurion.capability.console*)
+          echo "centuriond:local-${TEST_REVISION:-0123456789abcdef0123456789abcdef01234567}=${TEST_REPLACEMENT_IMAGE_ID:?}" >>"$state"
+          ;;
+      esac
+    fi
+    case $last in
+      "$TEST_IMAGE_ID"|"${TEST_REPLACEMENT_IMAGE_ID:-}") value=$last ;;
+      *) value=$(awk -F= -v tag="$last" '$1 == tag { value=$2 } END { if (value != "") print value }' "$state" 2>/dev/null || :) ;;
+    esac
     [ -n "$value" ] || exit 1
-    echo "$value"
+    case "$*" in
+      *io.centurion.capability.console*) echo "${TEST_DAEMON_CONSOLE_CAPABILITY:-1}" ;;
+      *) echo "$value" ;;
+    esac
     ;;
   "image tag")
     source=$3
@@ -197,7 +222,17 @@ case "${1:-} ${2:-}" in
       case $argument in *:/output) output=${argument%:/output} ;; esac
     done
     mkdir -p "$output/lib"
-    printf '#!/bin/sh\ntest -f "$(dirname "$0")/../lib/libc++.so.1"\n: >"${TEST_CLI_INVOKED:?}"\necho centurion fixture\nexit 2\n' >"$output/centurion"
+    cat >"$output/centurion" <<'CLI'
+#!/bin/sh
+test -f "$(dirname "$0")/../lib/libc++.so.1"
+: >"${TEST_CLI_INVOKED:?}"
+case "${1:-}" in
+  repl) echo 'usage: centurion repl [--config-dir <path>] [--session <id>]' >&2 ;;
+  tui) echo 'usage: centurion tui [--config-dir <path>] [--session <id>]' >&2 ;;
+  *) echo centurion fixture ;;
+esac
+exit 2
+CLI
     printf 'runtime\n' >"$output/lib/libc++.so.1.0"
     ln -s libc++.so.1.0 "$output/lib/libc++.so.1"
     chmod 0755 "$output/centurion"
@@ -224,6 +259,9 @@ run_installer() {
     TEST_STALE_RACE_DIR=${TEST_STALE_RACE_DIR:-} \
     TEST_STALE_RACE_ROLE=${TEST_STALE_RACE_ROLE:-} \
     TEST_DOCKER_REENTER_RESULT=${TEST_DOCKER_REENTER_RESULT:-} \
+    TEST_DAEMON_CONSOLE_CAPABILITY=${TEST_DAEMON_CONSOLE_CAPABILITY:-1} \
+    TEST_SWAP_DAEMON_TAG_ON_CAPABILITY=${TEST_SWAP_DAEMON_TAG_ON_CAPABILITY:-0} \
+    TEST_REPLACEMENT_IMAGE_ID=$replacement_image_id \
     TEST_INSTALLER_SCRIPT=$fixture/scripts/install.sh \
     TEST_CLI_INVOKED=$cli_invoked \
     "$fixture/scripts/install.sh"
@@ -343,6 +381,30 @@ printf '%s\n' "$output" | grep -F "shell startup files were not modified" >/dev/
 echo "OK: failed config seeding leaves no partial config and retry publishes the complete seed"
 echo "OK: missing daemon config/token are securely seeded and the stable bin/current release layout is selected"
 echo "OK: macOS install creates and atomically selects the expected release layout, including empty lib"
+
+if TEST_DAEMON_CONSOLE_CAPABILITY=0 run_installer >"$tmp/missing-console-capability.out" 2>&1; then
+  echo "expected a daemon image without console capability metadata to fail" >&2
+  exit 1
+fi
+unset TEST_DAEMON_CONSOLE_CAPABILITY
+grep -F "does not advertise console capability version 1" \
+  "$tmp/missing-console-capability.out" >/dev/null
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
+echo "OK: install selection fails closed when the exact daemon image lacks console capability metadata"
+
+# The diagnostic tag is mutable and therefore cannot be the authority for the
+# capability check. Simulate a concurrent retag after the explicit tag/ID
+# comparison: installation must inspect the already-recorded immutable ID.
+: >"$docker_log"
+TEST_SWAP_DAEMON_TAG_ON_CAPABILITY=1 run_installer >"$tmp/tag-swap.out"
+unset TEST_SWAP_DAEMON_TAG_ON_CAPABILITY
+grep -F "image inspect --format {{ index .Config.Labels \"io.centurion.capability.console\" }} $image_id" \
+  "$docker_log" >/dev/null
+test "$(awk -F= -v tag="centuriond:local-$revision" '$1 == tag { value=$2 } END { print value }' "$docker_state")" = \
+  "$replacement_image_id"
+# Restore the diagnostic fixture tag for the remaining installer cases.
+printf '%s=%s\n' "centuriond:local-$revision" "$image_id" >>"$docker_state"
+echo "OK: capability inspection remains bound to the recorded immutable image ID across a diagnostic-tag swap"
 
 existing_home=$tmp/existing-home
 mkdir "$existing_home"

@@ -166,13 +166,16 @@ if(CENTURION_WARNINGS_AS_ERRORS)
       $<$<CXX_COMPILER_ID:MSVC>:/WX>)
 endif()
 
-# Optional sanitizers, scoped to the options target so everything inherits them.
+# Optional sanitizers. Apply them to the configured directory tree so vendored
+# C++ runtimes and generated implementation code use the same instrumentation
+# as their header consumers. In particular, Protobuf's inline contiguous-
+# container annotations are invalid when libprotobuf is built unsanitized but
+# Centurion is sanitized.
 if(CENTURION_ENABLE_SANITIZERS)
-  set(_sanitizers
-      $<$<OR:$<CXX_COMPILER_ID:Clang>,$<CXX_COMPILER_ID:AppleClang>,$<CXX_COMPILER_ID:GNU>>:-fsanitize=address,undefined;-fno-omit-frame-pointer>
-  )
-  target_compile_options(centurion_options INTERFACE ${_sanitizers})
-  target_link_options(centurion_options INTERFACE ${_sanitizers})
+  if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang|GNU)$")
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  endif()
 endif()
 
 # ------------------------------------------------------------------------------

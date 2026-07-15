@@ -460,6 +460,16 @@ source is missing or changed. This context preparation seam feeds the
 implemented chat-owned `agent_sessions` and bounded provider loop. Generalized
 `prompt_snapshots` remain design-only.
 
+The shipped REPL and TUI persist no client cursor, draft input, focus, scroll,
+completion, or terminal-layout rows. On attach they reconstruct the authorized
+projection from `console_sessions.last_entry_sequence`, ordered
+`console_entries`, `console_turns`, and `console_run_links`; run status remains
+authoritative in ordinary workflow rows and events. Consequently detaching
+either client cannot close a session, cancel a run, or discard a committed
+entry. `centurion repl --session <id>` and `centurion tui --session <id>`
+exercise the same repository and request-ledger invariants; their presentation
+state is ephemeral by design.
+
 ### Activities
 
 #### `activities`

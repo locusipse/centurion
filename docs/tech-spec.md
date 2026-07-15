@@ -5,10 +5,14 @@
 Draft architecture for the durable Lua workflow and agent runtime. This
 specification defines the target boundaries and invariants so they can be
 implemented incrementally. The durable kernel subsystems (`centurion.store`,
-`centurion.async`, the activity and workflow workers/supervisors, and the
-daemon lifecycle) are implemented; paragraphs beginning "The implemented …"
-describe the current slice of each subsystem. The agent, model, context,
-skills, tools, and RPC-transport subsystems remain design only.
+`centurion.async`, activity and workflow workers/supervisors, and daemon
+lifecycle) are implemented. Implemented vertical slices also include
+authenticated loopback run and console services, a bounded zero-tool chat
+agent/model path, authority-preserving console context snapshots, and
+CLI-private REPL/TUI clients. Paragraphs beginning "The implemented …"
+describe the current slice of each subsystem. General tools, skills, context
+capsules, multi-turn model/tool behavior, and gRPC/local-socket/remote
+transports remain design or later roadmap work.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
@@ -116,6 +120,26 @@ Application and substrate APIs use typed handles and values. Do not revive
 iteration0's untyped `void* user_data` boundary. Extensibility should use
 explicit interfaces, registries, capability objects, or type-erased values with
 runtime type checks.
+
+The implemented interactive clients share one CLI-private
+`console_controller`. It negotiates `centurion.console` and command-catalog
+versions, creates or selects an authorized durable session, replays committed
+entries after a session-local cursor, follows new commits, and follows linked
+runs through `RunService`. The line REPL and FTXUI TUI are presentation
+adapters over that state. Their reducers may retain input, focus, scroll, and
+completion state, but they do not invent durable state or execute daemon
+commands. Submitted text always returns through `ConsoleService` with a
+principal-scoped UUIDv7 request ID, including retries after an ambiguous client
+transport outcome.
+
+Terminal text is untrusted. Both clients render structured fields rather than
+terminal-ready daemon strings; controls, invalid UTF-8, bidi overrides, and
+oversized text are escaped or bounded before display. The full-screen adapter
+owns its alternate-screen and terminal-mode lifetime and restores it on normal
+exit, cancellation, connection loss, and handled signals. These constraints are
+the implementation of [ADR-0010](adr/0010-command-owned-application-layers.md),
+[ADR-0012](adr/0012-console-service-v1-contract.md), and
+[ADR-0016](adr/0016-ftxui-cli-terminal-renderer.md).
 
 ### Coroutine runtime
 

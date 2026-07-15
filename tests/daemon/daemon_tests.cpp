@@ -1854,7 +1854,8 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
   CHECK(outcome->has_value());
 }
 
-TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower", "[daemon][tcp][shutdown]") {
+TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower",
+          "[daemon][tcp][shutdown][fault-matrix][recovery]") {
   daemon_workspace workspace;
   REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
                                      .database_path_ = workspace.database_path(),
@@ -2195,7 +2196,7 @@ TEST_CASE("terminal run committed before lagging response projection converges o
 }
 
 TEST_CASE("daemon restart closes a terminal child-fault attempt before provider redispatch",
-          "[daemon][console][chat][ambiguity][restart][recovery]") {
+          "[daemon][console][chat][ambiguity][restart][recovery][fault-matrix]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_recovered_ambiguity.json");
   constexpr auto    port  = std::uint16_t{47982};
@@ -2298,7 +2299,7 @@ TEST_CASE("daemon restart closes a terminal child-fault attempt before provider 
 }
 
 TEST_CASE("model child dispatch faults terminalize durable lineage and replay without duplicate notices",
-          "[daemon][console][chat][model][dispatch][fault][restart][recovery]") {
+          "[daemon][console][chat][model][dispatch][fault][restart][recovery][fault-matrix]") {
   struct fault_case {
     centurion::daemon::model_child_fault fault_;
     std::string_view                     attempt_status_;

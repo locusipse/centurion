@@ -21,10 +21,10 @@ candidate_state=$tmp/candidate-present
 auth_state=$tmp/auth-state
 
 mkdir -p "$release/bin" "$release/lib" "$root/cli-proxy-api/auth" \
-  "$root/cli-proxy-api/logs" "$home/.centurion" "$fake_bin"
+  "$root/cli-proxy-api/logs" "$home/.centurion" "$tmp/seam-home" "$fake_bin"
 chmod 0700 "$home" "$root" "$root/releases" "$release" \
   "$root/cli-proxy-api" "$root/cli-proxy-api/auth" \
-  "$root/cli-proxy-api/logs" "$home/.centurion"
+  "$root/cli-proxy-api/logs" "$home/.centurion" "$tmp/seam-home"
 chmod 0755 "$release/bin" "$release/lib"
 cp "$repo_root/packaging/installed/centurion-stack" "$release/bin/centurion-stack"
 cp "$repo_root/packaging/installed/compose.yaml" "$release/compose.yaml"
@@ -261,7 +261,7 @@ chmod 0755 "$fake_bin/uname" "$fake_bin/id" "$fake_bin/docker"
 
 launcher=$release/bin/centurion-stack
 run_launcher() {
-  HOME=$home PATH="$fake_bin:$PATH" \
+  HOME=${TEST_HOME:-$home} PATH="$fake_bin:$PATH" \
     TEST_DOCKER_LOG=$docker_log TEST_IMAGE_ID=$image_id \
     TEST_PLATFORM=${TEST_PLATFORM:-Darwin} \
     TEST_UID=${TEST_UID:-501} TEST_GID=${TEST_GID:-20} \
@@ -428,6 +428,27 @@ fi
 grep -F ' ps --all' "$docker_log" >/dev/null
 grep -F ' logs --tail 25 centuriond' "$docker_log" >/dev/null
 echo "OK: restart, status, and logs use the stable installed Compose project"
+
+for restricted_command in auth purge-state; do
+  : >"$docker_log"
+  case $restricted_command in
+    auth) set -- auth codex ;;
+    purge-state) set -- purge-state --confirm 'DELETE CENTURION AUTH LOGS AND DATABASE' ;;
+  esac
+  if (TEST_HOME=$tmp/seam-home CENTURION_TEST_COMPOSE_PROJECT=centurion-e2e \
+      run_launcher "$@") >"$tmp/restricted-$restricted_command.out" 2>&1; then
+    echo "synthetic Compose project unexpectedly reached $restricted_command" >&2
+    exit 1
+  fi
+  grep -F 'CENTURION_TEST_COMPOSE_PROJECT is unavailable for canonical auth and purge-state operations' \
+    "$tmp/restricted-$restricted_command.out" >/dev/null
+  test ! -s "$docker_log" || {
+    echo "synthetic Compose project reached Docker during $restricted_command" >&2
+    cat "$docker_log" >&2
+    exit 1
+  }
+done
+echo "OK: synthetic project seam rejects auth and purge before canonical Docker resources are inspected or mutated"
 
 : >"$docker_log"
 TEST_PROXY_EXISTS=1 TEST_PROXY_RUNNING=1 run_launcher auth codex
@@ -974,4 +995,4 @@ rm -rf "$root"
 mv "$detached" "$root"
 echo "OK: purge detects whole install-root replacement without deleting either tree"
 
-echo "All 18 installed stack launcher checks passed"
+echo "All 19 installed stack launcher checks passed"

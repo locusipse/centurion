@@ -45,7 +45,11 @@ case "$*" in
     mkdir -p build/release/bin
     cat >build/release/bin/centurion <<'CLI'
 #!/bin/sh
-echo "centurion integration fixture"
+case "${1:-}" in
+  repl) echo 'usage: centurion repl [--config-dir <path>] [--session <id>]' >&2 ;;
+  tui) echo 'usage: centurion tui [--config-dir <path>] [--session <id>]' >&2 ;;
+  *) echo "centurion integration fixture" ;;
+esac
 exit 2
 CLI
     chmod 0755 build/release/bin/centurion
@@ -100,7 +104,11 @@ if args[:2] == ["build", "--file"]:
 if args[:2] == ["image", "inspect"]:
     value = image_for(args[-1])
     if not value: raise SystemExit(1)
-    print(value); raise SystemExit(0)
+    if any("io.centurion.capability.console" in argument for argument in args):
+        print(1)
+    else:
+        print(value)
+    raise SystemExit(0)
 if args[:2] == ["image", "tag"]:
     value = image_for(args[2])
     if not value: raise SystemExit(1)

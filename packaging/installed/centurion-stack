@@ -29,6 +29,27 @@ case ${CENTURION_INSTALL_ROOT:-$derived_root} in
   *) fail "CENTURION_INSTALL_ROOT must be an absolute path" ;;
 esac
 
+# Black-box distribution tests need a Docker namespace that cannot collide
+# with the operator's canonical `centurion` project. Keep this seam unavailable
+# for the canonical install root and reject names outside Compose's conservative
+# portable subset. Ordinary operator invocations always retain `centurion`.
+compose_project_name=centurion
+if [ -n "${CENTURION_TEST_COMPOSE_PROJECT:-}" ]; then
+  [ "$install_root" != "$user_home/.centurion" ] ||
+    fail "CENTURION_TEST_COMPOSE_PROJECT requires a non-canonical install root"
+  case $CENTURION_TEST_COMPOSE_PROJECT in
+    ''|*[!a-z0-9_-]*|[-_]*)
+      fail "CENTURION_TEST_COMPOSE_PROJECT must start with a lowercase letter or digit and use only lowercase letters, digits, underscores, or hyphens"
+      ;;
+    *) compose_project_name=$CENTURION_TEST_COMPOSE_PROJECT ;;
+  esac
+  case ${1:-} in
+    auth|purge-state)
+      fail "CENTURION_TEST_COMPOSE_PROJECT is unavailable for canonical auth and purge-state operations"
+      ;;
+  esac
+fi
+
 case $(uname -s) in
   Linux)
     host_platform=linux; host_uid=$(id -u); host_gid=$(id -g)
@@ -397,7 +418,7 @@ compose_project() {
       --project-directory "$install_root" \
       --file "$release_dir/compose.yaml" "$@"
 }
-compose() { compose_project centurion "$@"; }
+compose() { compose_project "$compose_project_name" "$@"; }
 
 verify_image() {
   actual_id=$(docker image inspect --format '{{.Id}}' "$daemon_image_id" 2>/dev/null) ||
@@ -436,7 +457,7 @@ PY
     ''|*[!0-9a-f]*) fail "could not generate a safe verification project identity" ;;
   esac
   [ "${#candidate_nonce}" -eq 32 ] || fail "could not generate a 128-bit verification project identity"
-  candidate_project=centurion-verify-$candidate_nonce
+  candidate_project=$compose_project_name-verify-$candidate_nonce
   # Compose's pinned default naming uses a hyphen before the replica number.
   # A pre-existing container from compatibility mode uses an underscore there;
   # reject both so cleanup can never adopt either foreign container.

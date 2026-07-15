@@ -1354,7 +1354,8 @@ TEST_CASE("TUI frame renders the authorized session catalog and keyboard selecti
   CHECK(frame.contains("title=second"));
 }
 
-TEST_CASE("TUI rendering makes hostile and malformed terminal content inert and bounded", "[cli][tui][security][unit]") {
+TEST_CASE("TUI rendering makes hostile and malformed terminal content inert and bounded",
+          "[cli][tui][security][unit][security-gate]") {
   const auto hostile = std::string("title\x1b]52;c;secret\x07\n") + "\xc2\x9b" + "31m" + "\xe2\x80\xae" + "abc" +
                        std::string("\xf0\x28\x8c\x28", 4);
   const auto safe    = centurion::cli::terminal_safe_text(hostile);

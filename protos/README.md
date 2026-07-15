@@ -50,6 +50,21 @@ paths, usage, argument completions, mutation flags, and explicit availability
 requirements from the same versioned daemon catalog used to parse submissions.
 Clients render this metadata; they do not infer or execute command semantics.
 
+Both shipped terminal adapters consume this contract through the same
+CLI-private controller. For example:
+
+```sh
+centurion repl                    # create and attach to a durable console
+centurion repl --session <uuidv7> # reconstruct and follow an existing console
+centurion tui --session <uuidv7>  # same durable projection, full-screen view
+```
+
+The clients negotiate `centurion.console = 1` and the catalog version before
+using the service. They reduce only committed `ConsoleEntry.sequence` values,
+follow linked workflow progress with `RunService`, and submit every mutation
+with a principal-scoped request ID. REPL/TUI focus, scroll, completion, input,
+and terminal-mode state are deliberately absent from this wire contract.
+
 Create, close, and submit put the client-generated UUIDv7 `request_id` at field
 1. Request identity is scoped by the authenticated principal in the durable RPC
 ledger. Authentication and principal identity are supplied by the transport or

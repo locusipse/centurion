@@ -820,7 +820,7 @@ TEST_CASE("loopback listener follows a live WatchRun to its terminal event", "[s
 }
 
 TEST_CASE("loopback WatchRun slow consumers resume at the last accepted frame without losing a committed event",
-          "[service][tcp][listener][watch][backpressure][resume]") {
+          "[service][tcp][listener][watch][backpressure][resume][security-gate]") {
   fixture                    harness("watch-slow-consumer");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000401";
   create_run(*harness.writer, run_id, std::format("{{\"padding\":\"{}\"}}", std::string(900U * 1024U, 'x')));
@@ -918,7 +918,7 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
   assert_resumable_exhaustion(3, true);
 }
 
-TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener]") {
+TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener][security-gate]") {
   fixture harness("oversized");
   // The default 8 MiB cap is impractical to overflow in a unit test, so bind a
   // second listener with a tiny cap and declare a payload larger than it.
@@ -960,6 +960,48 @@ TEST_CASE("loopback listener rejects an oversized frame with a classified error"
   REQUIRE(detail.ParseFromString(streaming_frame->payload_));
   CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
   ::close(streaming_fd);
+}
+
+TEST_CASE("loopback listener rejects malformed protobuf and secret-bearing authentication without echo or instability",
+          "[service][tcp][listener][auth][protobuf][redaction][security-gate]") {
+  fixture harness("hostile-wire-input");
+
+  constexpr std::string_view secret_fixture = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+  const int                  denied_fd      = connect_loopback(harness.port());
+  REQUIRE(send_request_with_token(denied_fd, method_submit_console, secret_fixture, "secret-bearing-malformed-payload"));
+  auto denied = read_frame(denied_fd);
+  REQUIRE(denied.has_value());
+  REQUIRE(denied->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(denied->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK_FALSE(detail.message().contains(secret_fixture));
+  CHECK_FALSE(detail.message().contains("secret-bearing-malformed-payload"));
+  ::close(denied_fd);
+
+  const int malformed_fd = connect_loopback(harness.port());
+  REQUIRE(send_request(malformed_fd, method_submit_console, std::string{"\x0f\xff\x7f", 3}));
+  auto malformed = read_frame(malformed_fd);
+  REQUIRE(malformed.has_value());
+  REQUIRE(malformed->kind_ == frame_error);
+  REQUIRE(detail.ParseFromString(malformed->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.message() == "malformed request payload");
+  ::close(malformed_fd);
+
+  const int                     probe_fd = connect_loopback(harness.port());
+  ::centurion::v1::CheckRequest check;
+  std::string                   payload;
+  REQUIRE(check.SerializeToString(&payload));
+  REQUIRE(send_request(probe_fd, method_check_health, payload));
+  auto healthy = read_frame(probe_fd);
+  REQUIRE(healthy.has_value());
+  REQUIRE(healthy->kind_ == frame_message);
+  ::centurion::v1::CheckResponse response;
+  REQUIRE(response.ParseFromString(healthy->payload_));
+  CHECK(response.status() == ::centurion::v1::HEALTH_STATUS_SERVING);
+  REQUIRE(read_frame(probe_fd)->kind_ == frame_end);
+  ::close(probe_fd);
 }
 
 TEST_CASE("loopback listener rejects an unknown method tag with a classified error", "[service][tcp][listener]") {
@@ -1452,7 +1494,8 @@ FROM rpc_requests
   sqlite3_close(raw);
 }
 
-TEST_CASE("loopback listener shutdown drains an admitted serialized writer job", "[service][tcp][listener][ledger][shutdown]") {
+TEST_CASE("loopback listener shutdown drains an admitted serialized writer job",
+          "[service][tcp][listener][ledger][shutdown][fault-matrix][recovery]") {
   using namespace std::chrono_literals;
   fixture            harness("ledger-shutdown-drain");
   std::promise<void> release;

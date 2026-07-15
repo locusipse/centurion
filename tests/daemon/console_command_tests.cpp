@@ -34,7 +34,7 @@ TEST_CASE("daemon command lexer handles deterministic whitespace quoting and esc
 }
 
 TEST_CASE("daemon command parser classifies unknown ambiguous malformed forbidden and oversized input",
-          "[daemon][console][command][errors]") {
+          "[daemon][console][command][errors][security-gate]") {
   auto unknown = centurion::service::parse_daemon_command("/does-not-exist");
   REQUIRE_FALSE(unknown.has_value());
   CHECK(unknown.error().code_ == centurion::service::command_parse_error_code::unknown);
@@ -48,6 +48,14 @@ TEST_CASE("daemon command parser classifies unknown ambiguous malformed forbidde
   REQUIRE_FALSE(malformed.has_value());
   CHECK(malformed.error().code_ == centurion::service::command_parse_error_code::malformed);
 
+  auto incomplete_escape = centurion::service::parse_daemon_command("/help trailing\\");
+  REQUIRE_FALSE(incomplete_escape.has_value());
+  CHECK(incomplete_escape.error().code_ == centurion::service::command_parse_error_code::malformed);
+
+  auto control = centurion::service::parse_daemon_command(std::string{"/help x\x01y", 9});
+  REQUIRE_FALSE(control.has_value());
+  CHECK(control.error().code_ == centurion::service::command_parse_error_code::malformed);
+
   for (const auto input : {"/help $(whoami)", "/help `whoami`", "/help x;rm", "/help x|y"}) {
     auto forbidden = centurion::service::parse_daemon_command(input);
     REQUIRE_FALSE(forbidden.has_value());
@@ -57,6 +65,12 @@ TEST_CASE("daemon command parser classifies unknown ambiguous malformed forbidde
   auto oversized = centurion::service::parse_daemon_command("/help " + std::string(4097U, 'x'));
   REQUIRE_FALSE(oversized.has_value());
   CHECK(oversized.error().code_ == centurion::service::command_parse_error_code::resource_exhausted);
+
+  const auto secret_fixture = std::string{"Bearer top-secret-test-credential"};
+  auto       secret_bearing = centurion::service::parse_daemon_command("/help " + secret_fixture + " | shell");
+  REQUIRE_FALSE(secret_bearing.has_value());
+  CHECK(secret_bearing.error().code_ == centurion::service::command_parse_error_code::forbidden_syntax);
+  CHECK_FALSE(secret_bearing.error().message_.contains(secret_fixture));
 }
 
 TEST_CASE("daemon command completion is catalog-derived sorted and deterministic", "[daemon][console][command][completion]") {

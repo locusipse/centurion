@@ -18,7 +18,8 @@ for check in \
   check-installed-compose-bundle.sh \
   check-installer.sh \
   check-installed-stack-launcher.sh \
-  check-installed-stack-integration.sh
+  check-installed-stack-integration.sh \
+  check-installed-console-e2e.sh
 do
   [ -x "$script_dir/$check" ] || fail "$script_dir/$check must be executable"
   "$script_dir/$check"
@@ -36,6 +37,7 @@ installer = (root / "scripts/install.sh").read_text(encoding="utf-8")
 launcher = (root / "packaging/installed/centurion-stack").read_text(encoding="utf-8")
 compose = (root / "packaging/installed/compose.yaml").read_text(encoding="utf-8")
 readme = (root / "README.md").read_text(encoding="utf-8")
+dockerfile = (root / "docker/centuriond.Dockerfile").read_text(encoding="utf-8")
 
 
 def require(condition: bool, message: str) -> None:
@@ -53,8 +55,17 @@ require("daemon_image_id" in installer and "daemon_image_id" in launcher,
         "exact daemon image identity is not carried from install to launch")
 require("CENTURIOND_IMAGE_ID" in compose and "pull_policy: never" in compose,
         "installed Compose no longer pins local image content")
+for command in ("repl", "tui"):
+    require(f'expected_probe="usage: centurion $interactive_command ' in installer
+            and 'for interactive_command in repl tui' in installer,
+            f"installer no longer proves the installed {command} entry point")
+require('io.centurion.capability.console="1"' in dockerfile and
+        'io.centurion.capability.console.command-catalog="1"' in dockerfile and
+        'io.centurion.capability.console' in installer,
+        "installed daemon console capability metadata is not published and verified")
 require('--project-name "$project"' in launcher and
-        "compose_project centurion" in launcher,
+        'compose_project_name=centurion' in launcher and
+        'compose_project "$compose_project_name"' in launcher,
         "launcher no longer pins the stable centurion Compose project")
 require("compose down" in launcher and "compose down -v" not in launcher,
         "ordinary down may remove persistent volumes")
@@ -85,8 +96,9 @@ require(not re.search(r"(?m)^\s*(build|context|dockerfile):", compose),
 
 print("OK: installer, launcher, Compose, and operator documentation share one installed-layout contract")
 print("OK: exact image selection, provider auth persistence, ordinary shutdown, and explicit purge remain distinct")
+print("OK: installed REPL/TUI entry points and daemon console capability are publication requirements")
 print("OK: authentication uses one-shot provider-fixed callbacks without a persistent callback publication")
-print("OK: aggregate validation uses only synthetic install roots and never addresses canonical Centurion state")
+print("OK: aggregate validation uses synthetic install roots and never opens or mutates canonical Centurion state")
 PY
 
 echo "All installed distribution checks passed"

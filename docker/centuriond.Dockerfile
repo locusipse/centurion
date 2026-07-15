@@ -196,6 +196,13 @@ CMD ["mkdir -p /output/lib; install -m 0755 /opt/centurion/centurion /output/cen
 FROM debian:trixie-slim@${DEBIAN_DIGEST} AS runtime
 ARG TARGETARCH
 
+# Installed-bundle publication verifies this immutable image metadata before
+# selecting a release.  The labels describe protocol support compiled into the
+# daemon; runtime readiness (including model-provider availability) continues
+# to come from HealthService.Check.
+LABEL io.centurion.capability.console="1" \
+      io.centurion.capability.console.command-catalog="1"
+
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends util-linux \
     && rm -rf /var/lib/apt/lists/*

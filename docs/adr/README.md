@@ -65,6 +65,13 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0015 — Agent result checkpoint and ambiguous model recovery](0015-agent-result-checkpoint-and-ambiguous-model-recovery.md) (accepted)
 - [0016 — FTXUI for the CLI full-screen terminal renderer](0016-ftxui-cli-terminal-renderer.md) (accepted)
 
+The interactive-console architecture is the combined contract of ADR-0010
+(command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
+(context authority), ADR-0014/0015 (redacted agent lineage and ambiguous model
+recovery), and ADR-0016 (CLI-only terminal rendering). No presentation adapter
+may bypass that chain by importing the daemon engine or persisting a second
+console projection.
+
 ## Retroactive backlog
 
 Phase 0 of [../roadmap.md](../roadmap.md) called for ADRs that predate this

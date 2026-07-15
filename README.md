@@ -132,6 +132,51 @@ owns live notification and its polling fallback. `run watch` follows until the
 run reaches a terminal event or a SIGINT is delivered, and exits 0 in both
 cases; `run show`/`run watch` on an unknown run id exit 3.
 
+### Interactive console
+
+The REPL and TUI are daemon clients, not workflow runtimes. Both negotiate the
+same `centurion.v1.ConsoleService`, command catalog, and health capabilities;
+both rebuild the same durable transcript and linked-run projection after a
+disconnect.
+
+```sh
+centurion repl
+# connected session 019f...
+# centurion> /help
+# centurion> /workflow run 00000000-0000-7000-8000-0000000000f1 {"goal":"demo"}
+# centurion> :quit
+
+centurion repl --session 019f...  # reconnect to that durable session
+centurion tui --session 019f...   # open the same session full-screen
+```
+
+Without `--session`, either client creates a new durable console. Ordinary
+non-blank text starts the builtin `interactive.chat.turn` workflow only when
+health reports a qualified streaming-chat route; an unavailable model provider
+does not disable console inspection or supported slash commands. `/help`,
+`/session list`, `/session show`, `/workflow show <definition-id>`, and
+`/workflow run <definition-id> [input-json]` are currently available. The
+catalog also advertises future commands with `[unavailable]` and their required
+capability instead of letting the client guess support. Press Tab in either
+client to use daemon-derived completion.
+
+In the REPL, `:quit` detaches without changing the daemon session and `:close`
+durably closes it before detaching. Ctrl-C clears the current edit; arrow,
+Home/End, Backspace/Delete, and history navigation operate on Unicode grapheme
+clusters. The full-screen TUI shows the committed transcript, authorized
+sessions, linked runs, pending interaction identifiers, daemon/turn status, and
+input editor. Ctrl-F/Ctrl-B move focus, arrows select or scroll, Page Up/Down
+scroll the transcript, Tab completes, and Enter selects/submits. Ctrl-P,
+Ctrl-R, and Ctrl-K request pause, resume, and cancel for the selected linked run
+only when the daemon catalog advertises those capabilities. Escape/Ctrl-Q
+detach; Ctrl-C cancels the local TUI. All exits restore terminal and
+alternate-screen modes.
+
+Daemon-provided text is treated as untrusted terminal data. Control bytes,
+invalid UTF-8, bidi controls, and oversized fields are escaped or bounded before
+rendering. A client disconnect never closes the console, cancels a linked run,
+or discards committed entries.
+
 ### Exit codes
 
 Every CLI error path — service failures, the failed-precondition database
@@ -167,6 +212,10 @@ the atomically selected release. The installer does not edit shell startup files
 `~/.centurion/bin` to your shell's persistent `PATH` configuration if
 desired. On Linux the installed CLI and its pinned libraries come from the
 container toolchain; on macOS the CLI is a native Homebrew LLVM/libc++ build.
+Before selecting a release, installation proves that the final executable
+exposes both `repl` and `tui` and that the exact recorded daemon image advertises
+compiled console contract version 1. This is a packaging compatibility check;
+live chat readiness still comes from `HealthService.Check` after startup.
 
 The installed release is deliberately independent of its source checkout:
 after installation, `centurion` and `centurion-stack` resolve all release

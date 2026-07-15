@@ -43,6 +43,56 @@ auto open_and_migrate(const std::filesystem::path& path) -> centurion::store::da
   return std::move(*database);
 }
 
+auto execute_raw_sql(const std::filesystem::path& path, std::string_view sql) -> void {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message = nullptr;
+  const auto result  = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  INFO((message == nullptr ? std::string_view{} : std::string_view(message)));
+  sqlite3_free(message);
+  REQUIRE(result == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+}
+
+auto table_rows(const std::filesystem::path& path, std::string_view table) -> std::int64_t {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  const auto    query     = std::format("SELECT count(*) FROM {}", table);
+  REQUIRE(sqlite3_prepare_v2(connection, query.c_str(), -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto count = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return count;
+}
+
+class sqlite_trigger_fault {
+  std::filesystem::path _path;
+  std::string           _name;
+  bool                  _armed{true};
+
+public:
+  sqlite_trigger_fault(std::filesystem::path path, std::string name, std::string_view trigger_sql)
+      : _path(std::move(path)), _name(std::move(name)) {
+    execute_raw_sql(_path, trigger_sql);
+  }
+
+  ~sqlite_trigger_fault() {
+    if (_armed) {
+      execute_raw_sql(_path, std::format("DROP TRIGGER {}", _name));
+    }
+  }
+
+  sqlite_trigger_fault(const sqlite_trigger_fault&)                    = delete;
+  auto operator=(const sqlite_trigger_fault&) -> sqlite_trigger_fault& = delete;
+
+  auto disarm() -> void {
+    execute_raw_sql(_path, std::format("DROP TRIGGER {}", _name));
+    _armed = false;
+  }
+};
+
 auto definition() -> centurion::store::workflow_definition {
   return centurion::store::workflow_definition{
       .id_                    = "01990000-0000-7000-8000-000000000001",
@@ -667,6 +717,64 @@ TEST_CASE("turn admission rolls back the loser and ledger replay is semantic", "
   CHECK(page->entries_.front().id_ == first.input_entry_.id_);
 }
 
+TEST_CASE("chat admission recovers atomically from submission and run-creation transaction faults",
+          "[store][console][transaction][fault-matrix][recovery]") {
+  struct fault_case {
+    std::string_view name_;
+    std::string_view trigger_;
+  };
+  constexpr auto cases = std::array{
+      fault_case{"submission entry",
+                 R"sql(CREATE TRIGGER fault_submission_entry BEFORE INSERT ON console_entries
+                       WHEN NEW.kind = 'user_input'
+                       BEGIN SELECT RAISE(ABORT, 'injected submission entry fault'); END)sql"},
+      fault_case{"workflow run creation",
+                 R"sql(CREATE TRIGGER fault_workflow_run BEFORE INSERT ON workflow_runs
+                       BEGIN SELECT RAISE(ABORT, 'injected workflow run fault'); END)sql"},
+  };
+
+  for (const auto& fault : cases) {
+    DYNAMIC_SECTION(fault.name_) {
+      workspace                             test;
+      auto                                  database = open_and_migrate(test.database_path());
+      centurion::store::workflow_repository workflows(database);
+      REQUIRE(workflows.insert_definition(definition()).has_value());
+      centurion::store::console_repository repository(database);
+      create_session(repository);
+      const auto           request = admission("01990000-0000-7000-8000-000000000030", "01990000-0000-7000-8000-000000000040",
+                                               "01990000-0000-7000-8000-000000000050", "01990000-0000-7000-8000-000000000051",
+                                               "01990000-0000-7000-8000-000000000052", 10);
+      const auto           rpc     = identity("01990000-0000-7000-8000-000000000090");
+      sqlite_trigger_fault injected(test.database_path(),
+                                    fault.name_ == "submission entry" ? "fault_submission_entry" : "fault_workflow_run",
+                                    fault.trigger_);
+
+      const auto failed = repository.admit_turn(request, rpc);
+      REQUIRE_FALSE(failed.has_value());
+      CHECK(failed.error().code() == centurion::store::error_code::conflict);
+      CHECK(table_rows(test.database_path(), "rpc_requests") == 0);
+      CHECK(table_rows(test.database_path(), "console_entries") == 0);
+      CHECK(table_rows(test.database_path(), "workflow_runs") == 0);
+      CHECK(table_rows(test.database_path(), "workflow_events") == 0);
+      CHECK(table_rows(test.database_path(), "console_run_links") == 0);
+      CHECK(table_rows(test.database_path(), "console_turns") == 0);
+
+      injected.disarm();
+      const auto retried = repository.admit_turn(request, rpc);
+      REQUIRE(retried.has_value());
+      const auto replayed = repository.admit_turn(request, rpc);
+      REQUIRE(replayed.has_value());
+      CHECK(replayed->id_ == retried->id_);
+      CHECK(table_rows(test.database_path(), "rpc_requests") == 1);
+      CHECK(table_rows(test.database_path(), "console_entries") == 1);
+      CHECK(table_rows(test.database_path(), "workflow_runs") == 1);
+      CHECK(table_rows(test.database_path(), "workflow_events") == 1);
+      CHECK(table_rows(test.database_path(), "console_run_links") == 1);
+      CHECK(table_rows(test.database_path(), "console_turns") == 1);
+    }
+  }
+}
+
 TEST_CASE("workflow command admission rolls back every row when run creation fails",
           "[store][console][transaction][fault-boundary]") {
   workspace                            test;
@@ -779,6 +887,56 @@ TEST_CASE("closed sessions reject input but accept one idempotent terminal outpu
     CHECK(links->front().source_entry_id_ == turn_request.input_entry_.id_);
     CHECK(links->front().relationship_ == centurion::store::console_run_relationship::chat_turn);
   }
+}
+
+TEST_CASE("response commitment fault rolls back its entry and recovers idempotently",
+          "[store][console][response][transaction][fault-matrix][recovery]") {
+  workspace                             test;
+  auto                                  database = open_and_migrate(test.database_path());
+  centurion::store::workflow_repository workflows(database);
+  REQUIRE(workflows.insert_definition(definition()).has_value());
+  centurion::store::console_repository repository(database);
+  create_session(repository);
+  const auto turn_request = admission("01990000-0000-7000-8000-000000000030", "01990000-0000-7000-8000-000000000040",
+                                      "01990000-0000-7000-8000-000000000050", "01990000-0000-7000-8000-000000000051",
+                                      "01990000-0000-7000-8000-000000000052", 10);
+  REQUIRE(repository.admit_turn(turn_request, identity("01990000-0000-7000-8000-000000000090")).has_value());
+  const auto response = centurion::store::console_response_commit{
+      .turn_id_ = turn_request.turn_id_,
+      .run_id_  = turn_request.run_.id_,
+      .response_ =
+          {
+              .id_                 = "01990000-0000-7000-8000-000000000033",
+              .console_session_id_ = turn_request.input_entry_.console_session_id_,
+              .kind_               = centurion::store::console_entry_kind::assistant_output,
+              .commit_key_         = turn_request.response_commit_key_,
+              .content_json_       = R"json({"text":"answer"})json",
+              .created_at_         = at(13),
+          },
+      .completed_at_ = at(13),
+  };
+  sqlite_trigger_fault injected(test.database_path(), "fault_response_projection",
+                                R"sql(CREATE TRIGGER fault_response_projection BEFORE UPDATE ON console_turns
+            WHEN NEW.status = 'completed'
+            BEGIN SELECT RAISE(ABORT, 'injected response projection fault'); END)sql");
+
+  const auto failed = repository.commit_response(response);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == centurion::store::error_code::conflict);
+  CHECK(table_rows(test.database_path(), "console_entries") == 1);
+  auto still_active = repository.turn_for_entry(turn_request.input_entry_.id_);
+  REQUIRE(still_active.has_value());
+  REQUIRE(still_active->has_value());
+  CHECK((**still_active).status_ == centurion::store::console_turn_status::accepted);
+  CHECK_FALSE((**still_active).response_entry_id_.has_value());
+
+  injected.disarm();
+  const auto completed = repository.commit_response(response);
+  REQUIRE(completed.has_value());
+  const auto replayed = repository.commit_response(response);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->response_entry_id_ == completed->response_entry_id_);
+  CHECK(table_rows(test.database_path(), "console_entries") == 2);
 }
 
 TEST_CASE("activity completion preserves a verified model checkpoint across restart",

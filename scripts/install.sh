@@ -771,6 +771,23 @@ PY
     cp "$repo_root/build/release/bin/centurion" "$stage/bin/centurion"
   fi
 
+  # Prove that the final installed executable includes both interactive entry
+  # points.  Deliberately malformed invocations stop at argument parsing, so
+  # this probe never connects to or mutates an operator daemon/session.
+  for interactive_command in repl tui; do
+    set +e
+    interactive_probe=$(
+      "$stage/bin/centurion" "$interactive_command" --centurion-install-probe 2>&1
+    )
+    interactive_probe_status=$?
+    set -e
+    [ "$interactive_probe_status" = 2 ] ||
+      fail "installed $interactive_command command probe returned $interactive_probe_status instead of its expected usage status"
+    expected_probe="usage: centurion $interactive_command [--config-dir <path>] [--session <id>]"
+    [ "$interactive_probe" = "$expected_probe" ] ||
+      fail "installed CLI does not expose the expected $interactive_command command"
+  done
+
   launcher_source=$repo_root/packaging/installed/centurion-stack
   [ -f "$launcher_source" ] && [ ! -L "$launcher_source" ] ||
     fail "installed stack launcher source is missing or unsafe: $launcher_source"
@@ -834,6 +851,14 @@ tag_id=$(docker image inspect --format '{{.Id}}' "$daemon_tag" 2>/dev/null) ||
   fail "the installed daemon image $daemon_tag disappeared before selection"
 [ "$tag_id" = "$recorded_id" ] ||
   fail "$daemon_tag changed before selection ($tag_id instead of $recorded_id)"
+
+# The image ID is the runtime authority; after proving the diagnostic tag still
+# names that exact content, verify its compiled console protocol metadata.
+# Provider/chat readiness remains dynamic and is not asserted by this label.
+console_capability=$(docker image inspect --format '{{ index .Config.Labels "io.centurion.capability.console" }}' "$recorded_id" 2>/dev/null) ||
+  fail "could not inspect console capability metadata on installed daemon image $recorded_id"
+[ "$console_capability" = 1 ] ||
+  fail "installed daemon image $recorded_id does not advertise console capability version 1"
 
 ln -s "releases/$revision" "$current_tmp"
 current_tmp_owned=1

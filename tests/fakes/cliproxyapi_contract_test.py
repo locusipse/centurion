@@ -204,6 +204,12 @@ class CLIProxyAPIFakeContractTest(unittest.TestCase):
         with self.assertRaises(ScenarioError):
             ScriptedCLIProxyAPIServer("0.0.0.0", 0, {"responses": []})
 
+    def test_allows_explicit_isolated_container_binding(self) -> None:
+        server = ScriptedCLIProxyAPIServer(
+            "0.0.0.0", 0, {"responses": []}, allow_non_loopback=True
+        )
+        server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
