@@ -9,11 +9,14 @@ transaction invariants are architectural requirements.
 Implemented so far (see `migrations/`): `workflow_definitions`,
 `workflow_runs`, and `workflow_events` (0001); `activities` and
 `activity_attempts` (0002); `durable_timers` (0003); and the authenticated
-`rpc_requests` ledger (0004); and `console_sessions`, `console_entries`,
+`rpc_requests` ledger (0004); `console_sessions`, `console_entries`,
 `console_run_links`, and `console_turns` (0005) — with the immutability
 triggers, sequence enforcement, active-turn admission, lease/generation fields,
-and indexes described below. All other domains (signals, agent sessions, model
-attempts/turns/usage, prompts, messages, skills, context, tools, workspaces,
+and indexes described below; immutable `agent_context_snapshots` plus ordered
+`agent_context_snapshot_entries` authority lineage (0006); and the redacted
+`agent_sessions`, `model_attempts`, `model_effects`, and `model_usage` chat
+lineage ledger (0007). All other domains (signals, generalized model turns,
+prompts, messages, skills, context, tools, workspaces,
 integration sagas, interactions, RPC audit, configuration, budgets, logs,
 schedules) are design only.
 
@@ -419,6 +422,44 @@ notice. Terminal rows are immutable. The authoritative workflow and committed
 entries cause projection transitions in the same repository transaction; the
 schema does not infer run state asynchronously.
 
+#### `agent_context_snapshots`
+
+| Column | Meaning |
+|---|---|
+| `id` | Canonical UUIDv7 snapshot identifier |
+| `console_session_id`, `turn_id`, `run_id`, `activity_id` | Authorized console-to-`agent.run` lineage; activity is unique |
+| `model_profile` | Frozen logical model-routing profile |
+| `compiler_name`, `compiler_version`, `tokenizer_version` | Frozen deterministic compiler and estimator contract |
+| `maximum_entries`, `maximum_bytes`, `maximum_tokens` | Per-turn selection ceilings |
+| `selected_entry_count`, `selected_bytes`, `selected_tokens` | Exact bounded selection usage |
+| `truncated` | Whether older eligible history was omitted |
+| `snapshot_sha256` | SHA-256 of the canonical metadata and ordered authority-reference manifest |
+| `created_at` | First successful compilation time |
+
+One immutable row is recorded per durable `agent.run` activity. Invocation-time
+authorization proves that the principal owns `console_session_id`, that
+`turn_id` belongs to it, and that `activity_id` is the frozen chat agent command
+for the turn's `run_id`. The compiler selects a contiguous newest suffix of
+committed `user_input` and `assistant_output` entries no later than the turn's
+input, always includes that current input, and renders the result in increasing
+session sequence. Byte limits count the exact canonical rendered JSON and the
+version-1 token estimate is `ceil(bytes / 4)`.
+
+#### `agent_context_snapshot_entries`
+
+| Column | Meaning |
+|---|---|
+| `snapshot_id`, `ordinal` | Owning snapshot and stable prompt order |
+| `entry_id`, `sequence`, `kind` | Authoritative committed console-entry identity and ordering evidence |
+| `content_sha256` | Digest of the exact authoritative `content_json` bytes |
+
+These immutable rows deliberately do not copy transcript content. Replay reads
+content from authorized `console_entries`, verifies identity, sequence, kind,
+per-entry hash, aggregate usage, and `snapshot_sha256`, and fails closed if any
+source is missing or changed. This context preparation seam feeds the
+implemented chat-owned `agent_sessions` and bounded provider loop. Generalized
+`prompt_snapshots` remain design-only.
+
 ### Activities
 
 #### `activities`
@@ -549,8 +590,26 @@ events can follow without changing workflow-run identity.
 | `workspace_id` | Optional workspace association |
 | `started_at`, `checkpointed_at`, `completed_at` | Lifecycle timestamps |
 
+Migration 0007 implements the chat-owned subset now justified by the durable
+`agent.run` and context-compilation seams: `id`, `run_id`, unique `activity_id`,
+unique `context_snapshot_id`, `model_profile`, status, frozen maximum attempt
+and token budgets, a stable redacted terminal code, and lifecycle timestamps.
+The activity, run, context snapshot, and profile must agree. Terminal sessions
+are immutable. Session identity, activity/run/context lineage, model profile,
+frozen attempt/token ceilings, and start time cannot change while the session
+is running; only the documented lifecycle fields may advance. Objective,
+response-schema, checkpoint, workspace, and parent session fields remain
+design-only until their runtime owners land.
+
 Model failover does not create a new `agent_sessions` row. It creates another
 `model_attempts` row under the same logical session.
+
+For `interactive.chat.turn` version 1, the authoritative workflow input also
+freezes the sorted capability-qualified route list, logical profile, empty
+authorized tool-capability list, and zero tool-call ceiling before admission.
+Recovery therefore continues the recorded candidate order rather than
+re-reading a changed provider catalog. The concrete chosen route remains in
+`model_attempts` as execution evidence.
 
 #### `model_attempts`
 
@@ -576,6 +635,20 @@ Model failover does not create a new `agent_sessions` row. It creates another
 | `started_at`, `completed_at` | Timing |
 
 Unique `(session_id, ordinal)`.
+
+Migration 0007 implements the concrete identity, gap-free ordinal, provider,
+model, endpoint adapter, controlled initial/retry/failover/repair reason,
+status, stable failure class, provider request correlation, and timestamps.
+Attempt identity, owning session, ordinal, route, routing reason, and start time
+are frozen from insertion even before the attempt becomes terminal; only
+provider correlation and terminal lifecycle fields may advance.
+Capability-registry snapshots and richer scoring evidence remain design-only.
+
+All primary identifiers introduced by migration 0007 (`agent_sessions`,
+`model_attempts`, `model_effects`, and `model_usage`) are canonical lowercase
+UUIDv7 text enforced by SQLite, consistently with the database-wide identifier
+rule. Foreign-key lineage therefore cannot introduce an alternate identifier
+representation.
 
 Attempt states include `running`, `completed`, `rate_limited`, `unavailable`,
 `invalid_response`, `failed`, and `cancelled`.
@@ -612,6 +685,39 @@ Turn states are `prepared`, `sent`, `streaming`, `tool_calls_pending`,
 | `created_at` | Record time |
 
 Usage is append-only and drives budget consumption.
+
+Migration 0007 records one usage row for each terminal model effect, including
+non-negative input, output, cached-token, and latency counters. Inspection sums
+input plus output across ordered attempts and fails closed when the session's
+frozen attempt or token ceiling is exceeded.
+
+#### `model_effects` (implemented chat lineage seam)
+
+| Column | Meaning |
+|---|---|
+| `id`, `attempt_id`, `ordinal` | Stable identity and gap-free request-effect order |
+| `kind` | `request_dispatched`, `request_failed`, `response_complete`, or `response_ambiguous` |
+| `provider_request_id` | Optional provider/proxy correlation identifier |
+| `content_sha256` | Digest required only for a complete accepted response |
+| `finish_reason`, `failure_class` | Mutually applicable provider-neutral terminal facts |
+| `created_at` | Durable observation time |
+
+Effects are append-only and deliberately exclude prompt text, response text,
+reasoning, tool arguments/results, credentials, and raw provider errors.
+Transcript content remains authoritative in `console_entries`; an activity
+result remains authoritative at its activity boundary. These records explain
+ordering and correlation without creating another content authority.
+
+ADR-0015 permits a completed model-effect transaction to checkpoint the exact
+final `agent.run` result in the owning activity's existing `result_json` before
+the fenced activity completion advances its status and workflow. Thus a
+`running` agent activity may have non-null `result_json`; recovery returns
+those exact bytes without another provider dispatch. The generic fenced
+activity-completion transaction preserves a non-null checkpoint and succeeds
+only when the worker supplies byte-identical result bytes; a mismatch rolls
+back without closing the activity attempt or advancing the workflow. A running
+attempt with `request_dispatched` but no terminal effect is instead closed as
+`response_ambiguous` and never replayed automatically.
 
 ### Prompt and conversation records
 
@@ -1068,7 +1174,30 @@ the turn's `response_entry_id`, and move the turn to `completed`. A matching
 replay returns the existing entry. Existing content under the same key with a
 different semantic result is an invariant conflict. A failed or cancelled run
 uses the distinct terminal-notice key to append at most one `daemon_notice` and
-converge the terminal projection; partial model output is never inserted.
+converge the terminal projection. That projection transaction reads the
+authoritative workflow-run status itself and rejects a caller-declared terminal
+outcome that does not match it; partial model output is never inserted. This is
+the response-side seam used by startup repair and continuous daemon execution.
+
+The builtin `console.response.commit` activity additionally proves in that same
+transaction that its own durable input is the exact result of the completed
+`interactive.chat.turn.agent`/`agent.run` activity on the authoritative run.
+Its version-1 input names the turn, console, run, agent activity, response commit
+key, agent session, concrete model attempt, and final model-effect record. The
+model terminal transaction validates before checkpointing that the result JSON
+cites the exact owning session, activity, attempt, and newly inserted effect,
+and that both its cited digest and the SHA-256 of its canonical content equal
+the effect's `content_sha256`. The response transaction re-proves those joins
+through the completed logical session and upstream `agent.run`, requires the
+attempt to be completed and the effect kind to be `response_complete`, and
+requires its digest to equal the SHA-256 of the exact canonical assistant
+content being appended. Before the first response insertion it also reads the
+authoritative `workflow_runs.status` in the same writer transaction and
+rejects terminal runs even when the console-turn projection has not caught up.
+Streaming, partial, intermediate, cross-attempt, cross-session, ambiguous, and
+late-after-terminal model effects fail before any entry is inserted. Worker
+loss after this domain commit is safe: redelivery returns the exact committed
+entry identity and sequence.
 
 ### Continue a workflow as new
 
@@ -1172,6 +1301,13 @@ response converges to `failed` or `cancelled` with at most one entry under its
 terminal-notice commitment key. Missing, cross-session, or conflicting lineage
 is an invariant error. Recovery never reconstructs client connections,
 notification buffers, coroutine frames, or partial model output.
+
+For `agent.run`, lease recovery additionally inspects the redacted session
+lineage. An authoritative rejection may consume the next frozen retry or
+failover candidate. A completed effect with an activity-result checkpoint
+resumes at activity completion without provider I/O. A dispatched attempt with
+no terminal effect becomes an ambiguous terminal session; availability never
+overrides the at-most-once dispatch decision.
 
 ## Retention and privacy
 

@@ -4,7 +4,10 @@ set_target_properties(centurion_daemon_tests PROPERTIES CXX_MODULE_STD ON)
 
 target_compile_definitions(
   centurion_daemon_tests
-  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations"
+          CENTURION_PYTHON_EXECUTABLE="${CENTURION_PYTHON_EXECUTABLE}"
+          CENTURION_FAKE_CLIPROXYAPI="${PROJECT_SOURCE_DIR}/tests/fakes/cliproxyapi.py"
+          CENTURION_DAEMON_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
 
 target_link_libraries(
   centurion_daemon_tests

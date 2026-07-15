@@ -304,14 +304,21 @@ auto console_service::command_catalog(const ::centurion::v1::GetConsoleCommandCa
   return response;
 }
 
-auto console_service::health() -> ::centurion::v1::CheckResponse {
+auto console_service::health() const -> ::centurion::v1::CheckResponse {
   ::centurion::v1::CheckResponse response;
   response.set_status(::centurion::v1::HEALTH_STATUS_SERVING);
   response.set_version("centurion.v1");
-  response.set_message("serving");
+  const auto readiness = _engine->chat_readiness();
+  response.set_message(readiness.ready()
+                           ? "serving; conversational submission path is executable"
+                           : "serving; conversational prerequisites unavailable: " + readiness.unavailable_summary());
   (*response.mutable_capabilities())["centurion.console"]                 = 1U;
   (*response.mutable_capabilities())["centurion.console.command_catalog"] = daemon_command_catalog().version_;
-  (*response.mutable_capabilities())["centurion.console.chat"]            = 0U;
+  (*response.mutable_capabilities())["centurion.console.chat"]            = readiness.ready() ? 1U : 0U;
+  for (const auto& capability : readiness.capabilities_) {
+    (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
+                                       std::string(chat_prerequisite_key(capability.capability_))] = capability.ready_ ? 1U : 0U;
+  }
   return response;
 }
 

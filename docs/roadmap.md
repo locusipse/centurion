@@ -34,13 +34,61 @@ stable keys plus explicit availability requirements; run controls,
 interactions, model explanation, session-close commands, workflow listing, and
 renderers remain future capability slices.
 
-Conversational submission remains explicitly unavailable in this landed slice:
-health advertises `centurion.console.chat = 0`, and ordinary text returns a
-structured `UNAVAILABLE` result before any request-ledger, transcript, turn, or
-workflow-run admission. The unrelated `builtin.fake-echo` workflow is never a
-chat fallback. Milestone 3 must install and gate the real
-`interactive.chat.turn` Lua/agent/model response path before enabling this
-capability; slash commands and console inspection remain available meanwhile.
+Conversational submission is enabled only when a configured CLIProxyAPI catalog
+contains at least one explicitly capability-qualified streaming chat route for
+the frozen version-1 zero-tool profile. A non-empty raw model catalog remains
+insufficient.
+The daemon now executes a fail-closed prerequisite gate and reports independent
+readiness for deterministic Lua activities, durable model routing, agent
+sessions, prompt compilation, the bounded model/tool loop, the built-in chat
+workflow, and its console-response activity. The production composition root
+currently proves the `lua-5.5-v1` durable evaluator/worker seam, the frozen
+built-in workflow, authority-preserving prompt-context compilation, the
+registered `console.response.commit` activity, and a bounded `agent.run`
+provider loop. Qualified routes are sorted and frozen into each run input with
+the logical profile and an explicit empty tool-capability set; each selected
+route, dispatch, terminal effect, usage record, and exact result checkpoint is
+then durable. Raw `/models` discovery is not treated as capability evidence.
+The response activity accepts only the
+exact durable result of the completed upstream `agent.run`, rejects non-final
+model effects, atomically commits or replays one assistant entry, and publishes
+its transcript hint only after commit; model transport discovery is not
+mistaken for durable routing. Migration 0006 records
+immutable per-`agent.run` selection metadata and ordered console-entry hashes,
+while transcript content remains authoritative only in `console_entries` and is
+rehydrated and verified on replay. Migration 0007 and the typed store API now
+provide an authorized, restart-safe inspection aggregate spanning the console
+turn, workflow run, agent activity, context snapshot, logical agent session,
+gap-free provider attempts/effects, usage against frozen budgets, and terminal
+response or notice. The lineage ledger stores stable classifications,
+correlation identifiers, and accepted-content hashes, never copied prompt,
+response, reasoning, tool, credential, or raw-error content. The accepted
+initial capability set deliberately exposes no tools: requests carry
+`tools: []`, the frozen tool-call budget is zero, and any provider tool request
+fails closed rather than being advertised as executable. Provider
+absence, transport failure, non-success HTTP status, and malformed catalog
+responses therefore degrade only chat readiness; daemon startup, console
+inspection, and explicit commands continue serving. ADR-0015 checkpoints an
+exact result atomically with the completed model effect; a dispatched attempt
+lost before a terminal effect becomes ambiguous and is never blindly replayed.
+The daemon also registers immutable builtin
+definition `interactive.chat.turn` version 1 under stable definition ID
+`00000000-0000-7000-8000-0000000000c1`. Its frozen `lua-5.5-v1` source
+(`aed198afc277af8a442d4a8164912fec2be234a6b899e0216793178c250aa66a`)
+emits explicit `interactive.chat.turn.agent`/`agent.run` and
+`interactive.chat.turn.response`/`console.response.commit` durable commands.
+The definition manifest freezes those capabilities, the
+`interactive.chat.default` model profile, an empty tool-capability set, and
+ceilings of 8,192 model tokens, zero tool calls, three model attempts, and 120
+seconds. Startup verifies the exact persisted version. Health advertises chat,
+routing, agent-session, and model-loop readiness only while qualified route
+evidence and executable activity registrations exist; otherwise ordinary text
+returns structured `UNAVAILABLE` before transcript, turn, or workflow-run
+admission. Provider rejection, budget/capability failure, cancellation, and
+recovered post-dispatch ambiguity continuously converge the console turn and
+one durable notice, releasing later-turn admission without a daemon restart.
+The unrelated `builtin.fake-echo` workflow is never a chat fallback. Slash
+commands and console inspection remain available when chat is disabled.
 
 Implementation has satisfied the Phase 1 core exit gate and is now building
 the Phase 2 durable scheduler walking skeleton. The repository has versioned

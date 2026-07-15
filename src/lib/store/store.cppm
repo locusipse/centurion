@@ -577,6 +577,21 @@ export struct console_response_commit {
   timestamp         completed_at_; /**< Terminal time. */
 };
 
+/** @brief Durable activity proof required to commit one final assistant response. */
+export struct console_response_activity_commit {
+  std::string             response_activity_id_; /**< Running `console.response.commit` activity. */
+  std::string             agent_activity_id_;    /**< Completed upstream `agent.run` activity. */
+  std::string             model_effect_id_;      /**< Completed model effect cited by the agent result. */
+  std::string             agent_result_json_;    /**< Exact durable result passed between the activities. */
+  console_response_commit response_;             /**< Transcript mutation performed after proof validation. */
+};
+
+/** @brief Committed response activity outcome, including its publishable transcript cursor. */
+export struct console_response_activity_result {
+  console_turn  turn_;  /**< Completed turn projection. */
+  console_entry entry_; /**< Exact committed or replayed assistant entry. */
+};
+
 /** @brief Atomic failed or cancelled turn commitment request. */
 export struct console_terminal_commit {
   std::string                      turn_id_;      /**< Turn receiving the outcome. */
@@ -599,6 +614,200 @@ export struct console_reconciliation {
   std::size_t                updated_{};      /**< Projections changed. */
   std::size_t                noticed_{};      /**< Terminal notices appended. */
   std::vector<console_entry> notice_entries_; /**< Newly committed notices safe to publish as hints. */
+};
+
+/** @brief Frozen bounds applied while selecting one agent turn's console context. */
+export struct agent_context_limits {
+  std::size_t maximum_entries_; /**< Maximum selected committed entries. */
+  std::size_t maximum_bytes_;   /**< Maximum canonical rendered UTF-8 bytes. */
+  std::size_t maximum_tokens_;  /**< Maximum deterministic estimated tokens. */
+};
+
+/** @brief Immutable reference to one authoritative entry selected into a context snapshot. */
+export struct agent_context_entry_ref {
+  std::string        entry_id_;       /**< Authoritative console entry identity. */
+  std::uint64_t      sequence_;       /**< Session-local transcript order. */
+  console_entry_kind kind_;           /**< User or assistant role source. */
+  std::string        content_sha256_; /**< Digest of exact authoritative content JSON bytes. */
+};
+
+/** @brief Durable metadata for one deterministic agent-context compilation. */
+export struct agent_context_snapshot {
+  std::string                          id_;                 /**< Snapshot identity. */
+  std::string                          console_session_id_; /**< Authorized transcript authority. */
+  std::string                          turn_id_;            /**< Conversational turn being prepared. */
+  std::string                          run_id_;             /**< Owning workflow run. */
+  std::string                          activity_id_;        /**< Unique owning `agent.run` activity. */
+  std::string                          model_profile_;      /**< Frozen logical model profile. */
+  std::string                          compiler_name_;      /**< Stable compiler implementation name. */
+  std::string                          compiler_version_;   /**< Frozen compiler behavior version. */
+  std::string                          tokenizer_version_;  /**< Frozen deterministic estimator version. */
+  agent_context_limits                 limits_;             /**< Frozen selection ceilings. */
+  std::size_t                          selected_bytes_;     /**< Exact canonical rendered byte count. */
+  std::size_t                          selected_tokens_;    /**< Deterministic estimated token count. */
+  bool                                 truncated_;          /**< Whether older eligible history was omitted. */
+  std::string                          snapshot_sha256_;    /**< Canonical compilation manifest digest. */
+  timestamp                            created_at_;         /**< First successful compilation time. */
+  std::vector<agent_context_entry_ref> entries_;            /**< Ordered immutable authority references. */
+};
+
+/** @brief Input for compiling or replaying one durable `agent.run` context. */
+export struct prepare_agent_context_request {
+  std::string          snapshot_id_;        /**< Fresh UUIDv7 used only on first compilation. */
+  std::string          principal_;          /**< Invocation-time authorized console owner. */
+  std::string          console_session_id_; /**< Target console session. */
+  std::string          turn_id_;            /**< Target chat turn. */
+  std::string          activity_id_;        /**< Owning durable `agent.run` activity. */
+  std::string          model_profile_;      /**< Frozen logical routing profile. */
+  std::string          compiler_name_;      /**< Stable compiler name. */
+  std::string          compiler_version_;   /**< Stable compiler version. */
+  std::string          tokenizer_version_;  /**< Stable estimator version. */
+  agent_context_limits limits_;             /**< Frozen entry, byte, and token limits. */
+  timestamp            created_at_;         /**< First-compilation timestamp. */
+};
+
+/** @brief Rehydrated context ready for the durable `agent.run` input seam. */
+export struct prepared_agent_context {
+  agent_context_snapshot     snapshot_;              /**< Durable verified lineage metadata. */
+  std::vector<console_entry> entries_;               /**< Authorized authoritative entry values. */
+  std::string                rendered_context_json_; /**< Canonical ephemeral model context. */
+};
+
+/** @brief Durable logical lifecycle of one chat-owned agent session. */
+export enum class agent_session_status { running, completed, failed, cancelled };
+
+/** @brief Durable outcome of one concrete provider/model attempt. */
+export enum class model_attempt_status { running, completed, failed, cancelled, ambiguous };
+
+/** @brief Stable reason why a concrete model attempt followed its predecessor. */
+export enum class model_routing_reason { initial, retry, failover, repair };
+
+/** @brief Redacted durable fact emitted while executing one model request. */
+export enum class model_effect_kind { request_dispatched, request_failed, response_complete, response_ambiguous };
+
+/** @brief Logical agent session uniquely owned by one durable `agent.run` activity. */
+export struct agent_session {
+  std::string                id_;                     /**< Logical session identity. */
+  std::string                run_id_;                 /**< Owning chat workflow run. */
+  std::string                activity_id_;            /**< Unique owning `agent.run` activity. */
+  std::string                context_snapshot_id_;    /**< Immutable authority-preserving prompt context. */
+  std::string                model_profile_;          /**< Frozen logical routing profile. */
+  agent_session_status       status_;                 /**< Logical lifecycle state. */
+  std::size_t                maximum_model_attempts_; /**< Frozen concrete-attempt ceiling. */
+  std::size_t                maximum_model_tokens_;   /**< Frozen input-plus-output token ceiling. */
+  std::optional<std::string> terminal_code_;          /**< Stable redacted terminal classification. */
+  timestamp                  started_at_;             /**< Lifecycle start. */
+  std::optional<timestamp>   completed_at_;           /**< Terminal time. */
+};
+
+/** @brief Input for starting one logical chat agent session. */
+export struct new_agent_session {
+  std::string id_;                     /**< Fresh logical session identity. */
+  std::string activity_id_;            /**< Owning durable `agent.run` activity. */
+  std::string context_snapshot_id_;    /**< Prepared context snapshot. */
+  std::string model_profile_;          /**< Frozen logical routing profile. */
+  std::size_t maximum_model_attempts_; /**< Frozen concrete-attempt ceiling. */
+  std::size_t maximum_model_tokens_;   /**< Frozen input-plus-output token ceiling. */
+  timestamp   started_at_;             /**< Lifecycle start. */
+};
+
+/** @brief One ordered concrete provider/model attempt. */
+export struct model_attempt {
+  std::string                id_;                  /**< Concrete attempt identity. */
+  std::string                session_id_;          /**< Owning logical session. */
+  std::size_t                ordinal_;             /**< Gap-free session-local order. */
+  std::string                provider_;            /**< Resolved provider identifier. */
+  std::string                model_;               /**< Resolved concrete model. */
+  std::string                endpoint_adapter_;    /**< Frozen endpoint adapter version. */
+  model_routing_reason       routing_reason_;      /**< Initial/retry/failover/repair rationale. */
+  model_attempt_status       status_;              /**< Attempt lifecycle state. */
+  std::optional<std::string> failure_class_;       /**< Stable redacted failure classification. */
+  std::optional<std::string> provider_request_id_; /**< Provider/proxy correlation identity. */
+  timestamp                  started_at_;          /**< Dispatch preparation time. */
+  std::optional<timestamp>   completed_at_;        /**< Terminal time. */
+};
+
+/** @brief Input for atomically starting an attempt and recording dispatch. */
+export struct start_model_attempt_request {
+  std::string                attempt_id_;          /**< Fresh concrete attempt identity. */
+  std::string                dispatch_effect_id_;  /**< Fresh initial effect identity. */
+  std::string                session_id_;          /**< Running logical session. */
+  std::string                provider_;            /**< Resolved provider identifier. */
+  std::string                model_;               /**< Resolved concrete model. */
+  std::string                endpoint_adapter_;    /**< Frozen endpoint adapter version. */
+  model_routing_reason       routing_reason_;      /**< Initial/retry/failover/repair rationale. */
+  std::optional<std::string> provider_request_id_; /**< Known provider correlation identity. */
+  timestamp                  started_at_;          /**< Shared attempt/effect start time. */
+};
+
+/** @brief One append-only redacted model request/response effect. */
+export struct model_effect {
+  std::string                id_;                  /**< Effect identity. */
+  std::string                attempt_id_;          /**< Owning concrete attempt. */
+  std::size_t                ordinal_;             /**< Gap-free attempt-local order. */
+  model_effect_kind          kind_;                /**< Durable request/response fact. */
+  std::optional<std::string> provider_request_id_; /**< Provider/proxy correlation identity. */
+  std::optional<std::string> content_sha256_;      /**< Accepted response digest, never response content. */
+  std::optional<std::string> finish_reason_;       /**< Provider-neutral terminal reason. */
+  std::optional<std::string> failure_class_;       /**< Stable failure class without raw diagnostic. */
+  timestamp                  created_at_;          /**< Durable observation time. */
+};
+
+/** @brief Append-only token and latency accounting for one terminal request effect. */
+export struct model_usage {
+  std::string id_;            /**< Usage identity. */
+  std::string attempt_id_;    /**< Owning concrete attempt. */
+  std::string effect_id_;     /**< Terminal effect being accounted. */
+  std::size_t input_tokens_;  /**< Provider-reported or adapter-counted input tokens. */
+  std::size_t output_tokens_; /**< Provider-reported or adapter-counted output tokens. */
+  std::size_t cached_tokens_; /**< Cached subset of input tokens. */
+  std::size_t latency_ms_;    /**< Request latency. */
+  timestamp   created_at_;    /**< Accounting time. */
+};
+
+/** @brief Atomic terminal effect, usage, and attempt transition. */
+export struct finish_model_attempt_request {
+  model_effect effect_; /**< Terminal redacted effect to append. */
+  model_usage  usage_;  /**< Accounting bound to that effect. */
+};
+
+/** @brief One attempt with ordered effects and accounting. */
+export struct inspected_model_attempt {
+  model_attempt             attempt_; /**< Concrete attempt projection. */
+  std::vector<model_effect> effects_; /**< Increasing append-only effects. */
+  std::vector<model_usage>  usage_;   /**< Accounting records in effect order. */
+};
+
+/** @brief Authorized durable terminal transcript outcome for a chat turn. */
+export struct chat_terminal_outcome {
+  console_turn_status          status_;         /**< Current or terminal turn projection. */
+  std::optional<console_entry> response_entry_; /**< Authoritative committed assistant response. */
+  std::optional<console_entry> notice_entry_;   /**< Authoritative terminal notice. */
+};
+
+/** @brief Complete authorized audit aggregate for one chat turn. */
+export struct chat_agent_activity {
+  std::string                id_;            /**< Durable activity identity. */
+  std::string                run_id_;        /**< Scheduling workflow run. */
+  std::string                command_key_;   /**< Stable chat agent command key. */
+  std::string                activity_type_; /**< Registered `agent.run` type. */
+  std::string                status_;        /**< Current durable activity state. */
+  std::optional<std::string> result_json_;   /**< Authoritative terminal activity result. */
+  std::optional<std::string> error_json_;    /**< Authoritative classified activity failure. */
+};
+
+/** @brief Complete authorized audit aggregate for one chat turn. */
+export struct chat_lineage {
+  console_turn                          turn_;                    /**< Console chat-turn projection. */
+  console_entry                         input_entry_;             /**< Authoritative accepted user input. */
+  workflow_run                          run_;                     /**< Authoritative workflow run. */
+  chat_agent_activity                   agent_activity_;          /**< Durable `agent.run` activity. */
+  std::optional<agent_context_snapshot> context_snapshot_;        /**< Immutable prompt-context evidence. */
+  std::optional<agent_session>          agent_session_;           /**< Logical model lifecycle when started. */
+  std::vector<inspected_model_attempt>  model_attempts_;          /**< Concrete attempts in exact order. */
+  std::size_t                           consumed_model_tokens_{}; /**< Aggregated input plus output tokens. */
+  chat_terminal_outcome                 outcome_;                 /**< Response, notice, or active state. */
+  std::vector<std::string>              incomplete_links_;        /**< Expected lifecycle rows not yet present. */
 };
 
 /** @brief Non-suspending terminal-notice factory used by reconciliation. */
@@ -680,6 +889,15 @@ public:
       -> std::expected<console_turn, error>;
 
   /**
+   * @brief Replay a completed chat-turn admission without creating a ledger row.
+   * @param rpc_request Principal-scoped ledger identity to inspect.
+   * @param console_session_id Expected owning console session.
+   * @return Replayed turn, empty when the request id is unused, or an error for conflicting/non-replayable reuse.
+   */
+  [[nodiscard]] auto replay_turn(const rpc_request_identity& rpc_request, std::string_view console_session_id) const
+      -> std::expected<std::optional<console_turn>, error>;
+
+  /**
    * @brief Atomically admit or replay a workflow-start command and linked work.
    * @param request Command entries and root workflow run.
    * @param rpc_request Required principal-scoped ledger identity.
@@ -715,7 +933,19 @@ public:
   /** @brief Commit or replay one final assistant response. @param request Response input. @return Completed turn or an error. */
   auto commit_response(const console_response_commit& request) -> std::expected<console_turn, error>;
 
-  /** @brief Commit or replay one failed/cancelled outcome. @param request Terminal input. @return Terminal turn or an error. */
+  /**
+   * @brief Commit or replay a response only after atomically proving its durable activity lineage.
+   * @param request Running response activity, completed agent result, and transcript mutation.
+   * @return Exact committed/replayed entry and completed turn.
+   */
+  auto commit_activity_response(const console_response_activity_commit& request)
+      -> std::expected<console_response_activity_result, error>;
+
+  /**
+   * @brief Commit or replay one failed/cancelled outcome after proving the authoritative run is terminal.
+   * @param request Terminal projection and optional durable notice.
+   * @return Terminal turn or an error.
+   */
   auto commit_terminal(const console_terminal_commit& request) -> std::expected<console_turn, error>;
 
   /**
@@ -731,6 +961,44 @@ public:
 
   /** @brief Reconcile startup turn projections. @param now Reconciliation time. @param notice_factory Terminal notice factory. @return Reconciliation counts. */
   auto reconcile(timestamp now, console_notice_factory notice_factory) -> std::expected<console_reconciliation, error>;
+
+  /**
+   * @brief Compile or immutably replay authorized committed context for one `agent.run` activity.
+   * @param request Principal, turn/activity lineage, compiler versions, and frozen limits.
+   * @return Verified durable snapshot plus ephemeral authoritative content, or a fail-closed error.
+   */
+  auto prepare_agent_context(const prepare_agent_context_request& request) -> std::expected<prepared_agent_context, error>;
+
+  /**
+   * @brief Prove that the durable context snapshot schema is present and queryable.
+   * @return Success only when both snapshot tables are available.
+   */
+  [[nodiscard]] auto agent_context_ready() const -> std::expected<void, error>;
+
+  /** @brief Start or exactly replay one logical session after validating its activity/context lineage. @param request Session identity and frozen budgets. @return Created or matching session. */
+  auto start_agent_session(const new_agent_session& request) -> std::expected<agent_session, error>;
+
+  /** @brief Atomically start the next concrete attempt and append its dispatch effect. @param request Resolved route and dispatch identities. @return Running attempt. */
+  auto start_model_attempt(const start_model_attempt_request& request) -> std::expected<model_attempt, error>;
+
+  /**
+   * @brief Atomically append a terminal redacted effect and usage then close its running attempt.
+   * @param request Terminal effect and accounting.
+   * @param activity_result_json Optional exact owning-activity result checkpoint for a completed response effect.
+   * @return Terminal attempt.
+   */
+  auto finish_model_attempt(const finish_model_attempt_request& request,
+                            std::optional<std::string_view>     activity_result_json = std::nullopt)
+      -> std::expected<model_attempt, error>;
+
+  /** @brief Terminally complete a running logical session. @param session_id Session identity. @param status Completed, failed, or cancelled state. @param terminal_code Stable redacted code for failure/cancellation. @param completed_at Terminal time. @return Terminal session. */
+  auto finish_agent_session(std::string_view session_id, agent_session_status status,
+                            std::optional<std::string_view> terminal_code, timestamp completed_at)
+      -> std::expected<agent_session, error>;
+
+  /** @brief Inspect exact authorized chat lineage without exposing duplicated prompts, responses, or raw failures. @param principal Authorized console owner. @param turn_id Chat turn identity. @return Complete or explicitly incomplete lineage, empty when absent/unauthorized. */
+  [[nodiscard]] auto inspect_chat_lineage(std::string_view principal, std::string_view turn_id) const
+      -> std::expected<std::optional<chat_lineage>, error>;
 };
 
 /**
@@ -755,6 +1023,52 @@ export constexpr std::string_view builtin_workflow_definition_engine_version = "
  * @return Success (including the already-seeded case) or a classified store error.
  */
 export auto ensure_builtin_workflow_definition(workflow_repository& workflows, timestamp created_at)
+    -> std::expected<void, error>;
+
+/** @brief Stable definition-version identity of builtin `interactive.chat.turn` version 1. */
+export constexpr std::string_view interactive_chat_workflow_definition_id = identity::interactive_chat_workflow_definition_id;
+/** @brief Stable workflow lookup key shared by every chat-turn version. */
+export constexpr std::string_view interactive_chat_workflow_name = "interactive.chat.turn";
+/** @brief Frozen first version of the builtin chat workflow. */
+export constexpr std::uint64_t interactive_chat_workflow_version = 1;
+/** @brief Stable command key for the chat workflow's durable agent activity. */
+export constexpr std::string_view interactive_chat_agent_command_key = "interactive.chat.turn.agent";
+/** @brief Registered activity type required for the chat workflow's durable agent step. */
+export constexpr std::string_view interactive_chat_agent_activity_type = "agent.run";
+/** @brief Stable command key for the chat workflow's response-commit activity. */
+export constexpr std::string_view interactive_chat_response_command_key = "interactive.chat.turn.response";
+/** @brief Registered activity type required to commit one console response. */
+export constexpr std::string_view interactive_chat_response_activity_type = "console.response.commit";
+/** @brief Exact deterministic Lua source frozen for `interactive.chat.turn` version 1. */
+export constexpr std::string_view interactive_chat_workflow_source = "local input = workflow.input()\n"
+                                                                     "local agent_result = workflow.activity(\n"
+                                                                     "  \"interactive.chat.turn.agent\",\n"
+                                                                     "  \"agent.run\",\n"
+                                                                     "  input\n"
+                                                                     ")\n"
+                                                                     "local response_result = workflow.activity(\n"
+                                                                     "  \"interactive.chat.turn.response\",\n"
+                                                                     "  \"console.response.commit\",\n"
+                                                                     "  agent_result\n"
+                                                                     ")\n"
+                                                                     "workflow.complete(response_result)\n";
+/** @brief SHA-256 of `interactive_chat_workflow_source`. */
+export constexpr std::string_view interactive_chat_workflow_source_sha256 =
+    "aed198afc277af8a442d4a8164912fec2be234a6b899e0216793178c250aa66a";
+/** @brief Frozen host capabilities used to validate and audit chat workflow version 1. */
+export constexpr std::string_view interactive_chat_workflow_capabilities =
+    R"json({"activities":[{"activity_type":"agent.run","command_key":"interactive.chat.turn.agent"},{"activity_type":"console.response.commit","command_key":"interactive.chat.turn.response"}],"host_api":"durable_v1"})json";
+/** @brief Definition defaults frozen below operator ceilings for each chat turn. */
+export constexpr std::string_view interactive_chat_workflow_default_policy =
+    R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0},"model_profile":"interactive.chat.default","tool_capabilities":[]})json";
+
+/**
+ * @brief Idempotently register and verify builtin `interactive.chat.turn` version 1.
+ * @param workflows Repository containing immutable workflow definitions.
+ * @param created_at Creation time used only on first registration.
+ * @return Success when the exact frozen version exists, or a conflict/store error.
+ */
+export auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows, timestamp created_at)
     -> std::expected<void, error>;
 
 /** @brief External-effect safety class governing activity recovery. */

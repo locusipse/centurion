@@ -9,12 +9,13 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 # header exception documented by the project style guide.
 target_sources(
   centurion_daemon_service
-  PRIVATE console_command.cpp console_engine.cpp console_service.cpp run_service.cpp tcp_listener.cpp
+  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp run_service.cpp tcp_listener.cpp
   PUBLIC FILE_SET
          HEADERS
          BASE_DIRS
          "${CMAKE_CURRENT_SOURCE_DIR}"
          FILES
+         chat_prerequisites.hpp
          console_command.hpp
          console_engine.hpp
          console_service.hpp
@@ -25,7 +26,7 @@ target_link_libraries(
   centurion_daemon_service
   PUBLIC centurion_protocol_generated
   PRIVATE centurion::identity centurion::options centurion::warnings centurion::store
-          centurion::notify centurion::async uv_a)
+          centurion::notify centurion::async simdjson uv_a)
 
 add_library(centurion_daemon_app STATIC)
 add_library(centurion::daemon_app ALIAS centurion_daemon_app)
@@ -53,7 +54,7 @@ target_link_libraries(
   PUBLIC centurion::activity centurion::async centurion::protocol
          centurion::store centurion::workflow centurion::lua
   PRIVATE centurion::daemon_service centurion::config centurion::identity centurion::options
-          centurion::http centurion::warnings spdlog::spdlog)
+          centurion::http centurion::model centurion::warnings simdjson spdlog::spdlog)
 
 add_executable(centuriond main.cpp)
 

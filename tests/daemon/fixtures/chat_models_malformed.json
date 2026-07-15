@@ -1,0 +1,13 @@
+{
+  "required_api_key": "test-key",
+  "responses": [
+    {
+      "request": {"method": "GET", "path": "/v1/models"},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "application/json"},
+        "body": "{\"object\":\"list\",\"data\":[{\"id\":17}]}"
+      }
+    }
+  ]
+}

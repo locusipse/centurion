@@ -1,0 +1,6 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "chat-primary-test", "object": "model", "owned_by": "test-provider"}
+  ]
+}

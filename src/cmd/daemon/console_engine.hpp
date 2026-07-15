@@ -1,5 +1,7 @@
 #pragma once
 
+#include "chat_prerequisites.hpp"
+
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -157,6 +159,59 @@ struct watch_console_request {
   bool          replay_only_{};
 };
 
+/** @brief Frozen bounds for one daemon-owned agent context compilation. */
+struct agent_context_limits {
+  std::size_t maximum_entries_{64};         /**< Maximum selected transcript entries. */
+  std::size_t maximum_bytes_{256U * 1024U}; /**< Maximum canonical rendered bytes. */
+  std::size_t maximum_tokens_{64U * 1024U}; /**< Maximum deterministic estimated tokens. */
+};
+
+/** @brief Durable-lineage request used to prepare one `agent.run` input. */
+struct prepare_agent_run_context_request {
+  std::string          console_session_id_; /**< Authorized owning console. */
+  std::string          turn_id_;            /**< Conversational turn being executed. */
+  std::string          activity_id_;        /**< Owning durable `agent.run` activity. */
+  std::string          model_profile_;      /**< Frozen logical model profile. */
+  agent_context_limits limits_;             /**< Frozen selection ceilings. */
+};
+
+/** @brief One selected authority reference returned to an `agent.run` handler. */
+struct agent_context_entry_value {
+  std::string        entry_id_;       /**< Authoritative console entry identity. */
+  std::uint64_t      sequence_{};     /**< Session-local transcript order. */
+  console_entry_kind kind_;           /**< User or assistant source role. */
+  std::string        content_sha256_; /**< Exact authoritative content digest. */
+};
+
+/** @brief Verified ephemeral context plus its immutable durable snapshot evidence. */
+struct prepared_agent_run_context {
+  std::string                            snapshot_id_;           /**< Durable context snapshot identity. */
+  std::string                            snapshot_sha256_;       /**< Canonical compilation manifest digest. */
+  std::string                            rendered_context_json_; /**< Ephemeral canonical context containing transcript data. */
+  std::vector<agent_context_entry_value> entries_;               /**< Ordered authority references without copied content. */
+  std::size_t                            selected_bytes_{};      /**< Canonical rendered bytes. */
+  std::size_t                            selected_tokens_{};     /**< Versioned deterministic estimate. */
+  bool                                   truncated_{};           /**< Whether older eligible history was omitted. */
+};
+
+/** @brief Claimed durable response activity input. */
+struct commit_console_response_activity_request {
+  std::string activity_id_;       /**< Claimed `console.response.commit` identity. */
+  std::string run_id_;            /**< Scheduling workflow run. */
+  std::string agent_result_json_; /**< Exact completed `agent.run` result used as activity input. */
+  std::string response_entry_id_; /**< Fresh entry identity used only if no response exists. */
+};
+
+/** @brief Exact durable success replayed by the response activity. */
+struct committed_console_response_activity {
+  std::string   turn_id_;             /**< Completed conversational turn. */
+  std::string   console_session_id_;  /**< Owning console session. */
+  std::string   run_id_;              /**< Authoritative workflow run. */
+  std::string   response_entry_id_;   /**< Committed assistant entry. */
+  std::uint64_t response_sequence_{}; /**< Publishable durable transcript cursor. */
+  std::string   result_json_;         /**< Stable activity success JSON. */
+};
+
 /** @brief Non-blocking consumer for one committed console entry. */
 using console_entry_sink = std::function<bool(const console_entry_value&)>;
 
@@ -183,6 +238,14 @@ public:
   static constexpr std::size_t   maximum_entry_bytes = 128U * 1024U;
 
   explicit console_engine(std::filesystem::path database_path, clock_source clock = {});
+  /**
+   * @brief Construct console operations with an executable conversational prerequisite gate.
+   * @param database_path Migrated SQLite database path opened per operation.
+   * @param chat_gate Shared daemon-owned readiness probes; null selects a fail-closed empty gate.
+   * @param clock Durable timestamp source.
+   */
+  explicit console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
+                          clock_source clock = {});
   ~console_engine();
 
   auto create(const console_principal& principal, const create_console_request& request)
@@ -195,15 +258,35 @@ public:
       -> std::expected<console_session_value, console_error>;
   auto submit(const console_principal& principal, const submit_console_request& request)
       -> std::expected<submit_console_result, console_error>;
-  auto               reconcile() -> std::expected<void, console_error>;
+  auto reconcile() -> std::expected<void, console_error>;
+  /** @brief Execute and return every conversational prerequisite probe. */
+  [[nodiscard]] auto chat_readiness() const -> chat_readiness_report;
+  /**
+   * @brief Prepare or replay the durable prompt-context input for one `agent.run` activity.
+   * @param principal Authenticated invocation principal.
+   * @param request Authorized turn/activity lineage, model profile, and frozen limits.
+   * @return Verified ephemeral context and immutable snapshot evidence.
+   */
+  auto prepare_agent_run_context(const console_principal& principal, const prepare_agent_run_context_request& request)
+      -> std::expected<prepared_agent_run_context, console_error>;
+  /**
+   * @brief Validate and atomically commit a completed agent result as one assistant response.
+   * @param request Claimed response activity and exact durable upstream result.
+   * @return Exact success, including replay after worker loss or restart.
+   */
+  auto commit_console_response_activity(const commit_console_response_activity_request& request)
+      -> std::expected<committed_console_response_activity, console_error>;
+  /** @brief Execute the durable prompt-compilation readiness probe. @return Success only when the schema seam is queryable. */
+  [[nodiscard]] auto prompt_compilation_ready() const -> std::expected<void, console_error>;
   [[nodiscard]] auto watch(const console_principal& principal, const watch_console_request& request,
                            const console_entry_sink& sink, std::stop_token stop) const -> std::expected<void, console_error>;
 
 private:
-  std::filesystem::path               _database_path;
-  clock_source                        _clock;
-  std::unique_ptr<notification_state> _notifications;
-  mutable std::atomic_size_t          _active_watchers{};
+  std::filesystem::path                   _database_path;
+  clock_source                            _clock;
+  std::shared_ptr<chat_prerequisite_gate> _chat_gate;
+  std::unique_ptr<notification_state>     _notifications;
+  mutable std::atomic_size_t              _active_watchers{};
 };
 
 } // namespace centurion::service

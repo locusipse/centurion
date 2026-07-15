@@ -60,6 +60,9 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0010 — Command-owned application layers](0010-command-owned-application-layers.md) (accepted)
 - [0011 — Durable console transaction boundaries](0011-durable-console-transaction-boundaries.md) (accepted)
 - [0012 — Backward-compatible `centurion.v1.ConsoleService`](0012-console-service-v1-contract.md) (accepted)
+- [0013 — Authority-preserving console context snapshots](0013-authority-preserving-console-context-snapshots.md) (accepted)
+- [0014 — Redacted chat-agent lineage ledger](0014-redacted-chat-agent-lineage-ledger.md) (accepted)
+- [0015 — Agent result checkpoint and ambiguous model recovery](0015-agent-result-checkpoint-and-ambiguous-model-recovery.md) (accepted)
 
 ## Retroactive backlog
 

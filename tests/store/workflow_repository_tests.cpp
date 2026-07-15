@@ -121,11 +121,23 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 5U);
+  CHECK(*applied == 7U);
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
   CHECK(*repeated == 0U);
+
+  auto reverted_seven = migrations->revert(connection);
+  INFO((reverted_seven.has_value() ? std::string_view{} : reverted_seven.error().message()));
+  REQUIRE(reverted_seven.has_value());
+  REQUIRE(reverted_seven->has_value());
+  CHECK(**reverted_seven == 7);
+
+  auto reverted_six = migrations->revert(connection);
+  INFO((reverted_six.has_value() ? std::string_view{} : reverted_six.error().message()));
+  REQUIRE(reverted_six.has_value());
+  REQUIRE(reverted_six->has_value());
+  CHECK(**reverted_six == 6);
 
   auto reverted_five = migrations->revert(connection);
   INFO((reverted_five.has_value() ? std::string_view{} : reverted_five.error().message()));
@@ -160,7 +172,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 5U);
+  CHECK(*reapplied == 7U);
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {
@@ -195,6 +207,62 @@ TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][
   auto invalid                = repository.insert_definition(invalid_hash);
   REQUIRE_FALSE(invalid.has_value());
   CHECK(invalid.error().code() == error_code::invalid_data);
+}
+
+TEST_CASE("builtin interactive chat workflow registration is exact and restart-safe", "[store][workflow][chat][builtin]") {
+  repository_workspace workspace("interactive-chat-definition");
+  const auto           database_path = workspace.path() / "centurion.db";
+  {
+    auto connection = open_database(database_path);
+    migrate_database(connection);
+    centurion::store::workflow_repository repository(connection);
+    REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time()).has_value());
+    REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time(1)).has_value());
+
+    auto definition = repository.definition(centurion::store::interactive_chat_workflow_definition_id);
+    REQUIRE(definition.has_value());
+    REQUIRE(definition->has_value());
+    CHECK((**definition).name_ == centurion::store::interactive_chat_workflow_name);
+    CHECK((**definition).version_ == 1U);
+    CHECK((**definition).source_ == centurion::store::interactive_chat_workflow_source);
+    CHECK((**definition).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
+    CHECK((**definition).lua_version_ == "5.5");
+    CHECK((**definition).engine_version_ == "lua-5.5-v1");
+    CHECK((**definition).capabilities_json_ == centurion::store::interactive_chat_workflow_capabilities);
+    CHECK((**definition).default_policy_json_ == centurion::store::interactive_chat_workflow_default_policy);
+    CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
+    CHECK((**definition).created_at_ == test_time());
+  }
+  {
+    auto                                  connection = open_database(database_path, false);
+    centurion::store::workflow_repository repository(connection);
+    REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time(2)).has_value());
+    auto definition = repository.definition(centurion::store::interactive_chat_workflow_definition_id);
+    REQUIRE(definition.has_value());
+    REQUIRE(definition->has_value());
+    CHECK((**definition).created_at_ == test_time());
+  }
+}
+
+TEST_CASE("builtin interactive chat workflow refuses a conflicting frozen source", "[store][workflow][chat][immutable]") {
+  using centurion::store::error_code;
+
+  repository_workspace workspace("interactive-chat-conflict");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  auto conflicting                   = sample_definition(std::string(centurion::store::interactive_chat_workflow_definition_id));
+  conflicting.name_                  = std::string(centurion::store::interactive_chat_workflow_name);
+  conflicting.source_                = "workflow.complete({})";
+  conflicting.source_sha256_         = std::string(64, 'b');
+  conflicting.engine_version_        = "lua-5.5-v1";
+  conflicting.origin_                = centurion::store::workflow_origin::builtin;
+  conflicting.created_by_session_id_ = std::nullopt;
+  REQUIRE(repository.insert_definition(conflicting).has_value());
+
+  auto rejected = centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time(1));
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::conflict);
 }
 
 TEST_CASE("authenticated ledger compares the complete operation identity tuple", "[store][workflow][ledger]") {

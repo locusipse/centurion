@@ -8,6 +8,7 @@
 #include <charconv>
 #include <format>
 #include <limits>
+#include <simdjson.h>
 
 import centurion.identity;
 import centurion.notify;
@@ -237,6 +238,18 @@ auto json_string(std::string_view value) -> std::string {
   }
   result.push_back('"');
   return result;
+}
+
+auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string {
+  std::string routes{"["};
+  for (std::size_t index = 0; index < evidence.routes_.size(); ++index) {
+    if (index != 0U)
+      routes.push_back(',');
+    routes += std::format(R"json({{"model":{},"provider":{}}})json", json_string(evidence.routes_[index].model_),
+                          json_string(evidence.routes_[index].provider_));
+  }
+  routes.push_back(']');
+  return routes;
 }
 
 auto blank(std::string_view value) noexcept -> bool {
@@ -488,7 +501,15 @@ auto console_error::message() const noexcept -> std::string_view {
 }
 
 console_engine::console_engine(std::filesystem::path database_path, clock_source clock)
-    : _database_path(std::move(database_path)), _clock(std::move(clock)), _notifications(std::make_unique<notification_state>()) {
+    : console_engine(std::move(database_path), std::make_shared<chat_prerequisite_gate>(), std::move(clock)) {
+}
+
+console_engine::console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
+                               clock_source clock)
+    : _database_path(std::move(database_path)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
+      _notifications(std::make_unique<notification_state>()) {
+  if (!_chat_gate)
+    _chat_gate = std::make_shared<chat_prerequisite_gate>();
   if (!_clock)
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
 }
@@ -649,9 +670,6 @@ auto console_engine::submit(const console_principal& principal, const submit_con
   if (!is_valid_utf8(request.input_)) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "input must be valid UTF-8"));
   }
-  if (!blank(request.input_) && request.input_.front() != '/') {
-    return std::unexpected(console_error(console_error_code::unavailable, "interactive.chat.turn capability is unavailable"));
-  }
   auto database = open_database(_database_path);
   if (!database)
     return std::unexpected(std::move(database.error()));
@@ -664,7 +682,31 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                                     .method_         = "SubmitConsoleInput",
                                                                     .request_sha256_ = sha256(canonical)};
   store::console_repository consoles(*database);
-  const auto                durable_error = [&](console_error failure) -> std::expected<submit_console_result, console_error> {
+  const auto turn_result = [&](const store::console_turn& turn) -> std::expected<submit_console_result, console_error> {
+    auto input = consoles.entry(principal.id_, turn.console_session_id_, turn.input_entry_id_);
+    if (!input || !*input) {
+      return std::unexpected(input ? console_error(console_error_code::internal, "admitted chat input is missing")
+                                   : domain_error(std::move(input.error())));
+    }
+    auto links = consoles.run_links_for_entry(turn.input_entry_id_);
+    if (!links) {
+      return std::unexpected(domain_error(std::move(links.error())));
+    }
+    submit_console_result result{.disposition_  = console_input_disposition::conversational,
+                                 .input_entry_  = entry_value(**input),
+                                 .result_entry_ = std::nullopt,
+                                 .turn_         = turn_value(turn),
+                                 .run_links_    = {}};
+    for (const auto& link : *links) {
+      result.run_links_.push_back({.console_session_id_ = link.console_session_id_,
+                                   .run_id_             = link.run_id_,
+                                   .source_entry_id_    = link.source_entry_id_,
+                                   .relationship_       = console_run_relationship::chat_turn,
+                                   .created_at_         = link.created_at_});
+    }
+    return result;
+  };
+  const auto durable_error = [&](console_error failure) -> std::expected<submit_console_result, console_error> {
     const auto stable_code = stable_failure_code(failure.code());
     if (!stable_code)
       return std::unexpected(std::move(failure));
@@ -674,6 +716,24 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       return std::unexpected(domain_error(std::move(recorded.error())));
     std::unreachable();
   };
+  if (!blank(request.input_) && request.input_.front() != '/') {
+    auto replayed = consoles.replay_turn(ledger, request.console_session_id_);
+    if (!replayed) {
+      return std::unexpected(domain_error(std::move(replayed.error())));
+    }
+    if (*replayed) {
+      return turn_result(**replayed);
+    }
+    const auto readiness = _chat_gate->inspect();
+    if (!readiness.ready()) {
+      return std::unexpected(console_error(console_error_code::unavailable, "interactive.chat.turn prerequisites unavailable: " +
+                                                                                readiness.unavailable_summary()));
+    }
+    if (!_chat_gate->runtime_evidence()) {
+      return std::unexpected(
+          console_error(console_error_code::unavailable, "interactive.chat.turn executable routing evidence is unavailable"));
+    }
+  }
   auto authorized = consoles.session(principal.id_, request.console_session_id_);
   if (!authorized)
     return std::unexpected(domain_error(std::move(authorized.error())));
@@ -885,7 +945,224 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                     .created_at_         = admitted->link_.created_at_}}};
   }
 
-  return std::unexpected(console_error(console_error_code::unavailable, "interactive.chat.turn capability is unavailable"));
+  const auto input_entry_id = identifiers();
+  const auto turn_id        = identifiers();
+  const auto run_id         = identifiers();
+  const auto response_key   = std::format("chat-response:{}", turn_id);
+  const auto notice_key     = std::format("chat-notice:{}", turn_id);
+  const auto evidence       = _chat_gate->runtime_evidence();
+  if (!evidence) {
+    return std::unexpected(
+        console_error(console_error_code::unavailable, "interactive.chat.turn executable routing evidence is unavailable"));
+  }
+  const auto workflow_input = std::format(
+      R"json({{"budget":{{"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":[],"turn_id":{}}})json",
+      json_string(request.console_session_id_), json_string(input_entry_id), json_string(principal.id_),
+      json_string(response_key), routing_snapshot_json(*evidence), json_string(turn_id));
+  store::workflow_repository workflows(*database);
+  auto                       definition = workflows.definition(store::interactive_chat_workflow_definition_id);
+  if (!definition)
+    return std::unexpected(domain_error(std::move(definition.error())));
+  if (!*definition)
+    return std::unexpected(
+        console_error(console_error_code::failed_precondition, "interactive.chat.turn frozen definition is missing"));
+  auto admitted = consoles.admit_turn(
+      {.principal_                  = principal.id_,
+       .input_entry_                = {.id_                 = input_entry_id,
+                                       .console_session_id_ = request.console_session_id_,
+                                       .kind_               = store::console_entry_kind::user_input,
+                                       .commit_key_         = std::nullopt,
+                                       .content_json_       = std::format(R"json({{"text":{}}})json", json_string(request.input_)),
+                                       .created_at_         = now},
+       .turn_id_                    = turn_id,
+       .response_commit_key_        = response_key,
+       .terminal_notice_commit_key_ = notice_key,
+       .run_ = {.id_                    = run_id,
+                .definition_id_         = std::string(store::interactive_chat_workflow_definition_id),
+                .parent_run_id_         = std::nullopt,
+                .root_run_id_           = std::nullopt,
+                .continued_from_run_id_ = std::nullopt,
+                .history_generation_    = 0,
+                .parent_command_key_    = std::nullopt,
+                .input_json_            = workflow_input,
+                .policy_snapshot_json_  = std::string(store::interactive_chat_workflow_default_policy),
+                .budget_snapshot_json_ =
+                    R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0})json",
+                .auto_resume_          = true,
+                .event_id_             = identifiers(),
+                .correlation_id_       = run_id,
+                .started_payload_json_ = started_payload(**definition, workflow_input),
+                .created_at_           = now}},
+      ledger);
+  if (!admitted)
+    return durable_error(domain_error(std::move(admitted.error())));
+  auto result = turn_result(*admitted);
+  if (result && result->input_entry_) {
+    _notifications->notifier_.publish_key(console_notification_key(admitted->console_session_id_),
+                                          result->input_entry_->sequence_);
+  }
+  return result;
+}
+
+auto console_engine::chat_readiness() const -> chat_readiness_report {
+  return _chat_gate->inspect();
+}
+
+auto console_engine::prepare_agent_run_context(const console_principal&                 principal,
+                                               const prepare_agent_run_context_request& request)
+    -> std::expected<prepared_agent_run_context, console_error> {
+  if (auto valid = validate_principal(principal); !valid) {
+    return std::unexpected(std::move(valid.error()));
+  }
+  auto database = open_database(_database_path);
+  if (!database) {
+    return std::unexpected(std::move(database.error()));
+  }
+  static identity::uuid_v7_source identifiers;
+  store::console_repository       repository(*database);
+  auto                            prepared = repository.prepare_agent_context({
+      .snapshot_id_        = identifiers(),
+      .principal_          = principal.id_,
+      .console_session_id_ = request.console_session_id_,
+      .turn_id_            = request.turn_id_,
+      .activity_id_        = request.activity_id_,
+      .model_profile_      = request.model_profile_,
+      .compiler_name_      = "console-history",
+      .compiler_version_   = "1",
+      .tokenizer_version_  = "utf8-bytes-ceil-div-4-v1",
+      .limits_             = {.maximum_entries_ = request.limits_.maximum_entries_,
+                              .maximum_bytes_   = request.limits_.maximum_bytes_,
+                              .maximum_tokens_  = request.limits_.maximum_tokens_},
+      .created_at_         = _clock(),
+  });
+  if (!prepared) {
+    return std::unexpected(domain_error(std::move(prepared.error())));
+  }
+  prepared_agent_run_context result{
+      .snapshot_id_           = prepared->snapshot_.id_,
+      .snapshot_sha256_       = prepared->snapshot_.snapshot_sha256_,
+      .rendered_context_json_ = std::move(prepared->rendered_context_json_),
+      .entries_               = {},
+      .selected_bytes_        = prepared->snapshot_.selected_bytes_,
+      .selected_tokens_       = prepared->snapshot_.selected_tokens_,
+      .truncated_             = prepared->snapshot_.truncated_,
+  };
+  result.entries_.reserve(prepared->snapshot_.entries_.size());
+  for (const auto& reference : prepared->snapshot_.entries_) {
+    console_entry_kind kind{};
+    switch (reference.kind_) {
+    case store::console_entry_kind::user_input:
+      kind = console_entry_kind::user_input;
+      break;
+    case store::console_entry_kind::assistant_output:
+      kind = console_entry_kind::assistant_output;
+      break;
+    case store::console_entry_kind::command_request:
+    case store::console_entry_kind::command_result:
+    case store::console_entry_kind::daemon_notice:
+      return std::unexpected(console_error(console_error_code::internal, "prompt snapshot contains a forbidden entry kind"));
+    }
+    result.entries_.push_back({.entry_id_       = reference.entry_id_,
+                               .sequence_       = reference.sequence_,
+                               .kind_           = kind,
+                               .content_sha256_ = reference.content_sha256_});
+  }
+  return result;
+}
+
+auto console_engine::commit_console_response_activity(const commit_console_response_activity_request& request)
+    -> std::expected<committed_console_response_activity, console_error> {
+  if (!is_uuid_v7(request.activity_id_) || !is_uuid_v7(request.run_id_) || !is_uuid_v7(request.response_entry_id_)) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "response activity identities must be UUIDv7"));
+  }
+  if (request.agent_result_json_.empty() || request.agent_result_json_.size() > maximum_entry_bytes) {
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "response activity input is empty or exceeds the maximum size"));
+  }
+  simdjson::dom::parser  parser;
+  simdjson::dom::element document;
+  if (parser.parse(request.agent_result_json_).get(document) || !document.is_object()) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "response activity input must be a JSON object"));
+  }
+  std::uint64_t          schema_version{};
+  std::string_view       turn_id;
+  std::string_view       console_session_id;
+  std::string_view       input_run_id;
+  std::string_view       agent_activity_id;
+  std::string_view       response_commit_key;
+  simdjson::dom::element model_effect;
+  if (document["schema_version"].get(schema_version) || schema_version != 1U || document["turn_id"].get(turn_id) ||
+      document["console_session_id"].get(console_session_id) || document["run_id"].get(input_run_id) ||
+      document["agent_activity_id"].get(agent_activity_id) || document["response_commit_key"].get(response_commit_key) ||
+      document["model_effect"].get(model_effect) || !model_effect.is_object()) {
+    return std::unexpected(console_error(console_error_code::invalid_argument,
+                                         "response activity input lacks its versioned turn/run/agent/effect contract"));
+  }
+  std::string_view       effect_record_id;
+  std::string_view       effect_status;
+  bool                   final{};
+  simdjson::dom::element content;
+  if (model_effect["record_id"].get(effect_record_id) || model_effect["status"].get(effect_status) ||
+      model_effect["final"].get(final) || model_effect["content"].get(content) || !content.is_object() || !final ||
+      effect_status != "response_complete") {
+    return std::unexpected(console_error(
+        console_error_code::failed_precondition,
+        "response activity requires a completed final model effect; partial, streamed, and intermediate output is forbidden"));
+  }
+  if (!is_uuid_v7(turn_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(input_run_id) || !is_uuid_v7(agent_activity_id) ||
+      !is_uuid_v7(effect_record_id) || response_commit_key.empty() || input_run_id != request.run_id_) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "response activity durable lineage is invalid"));
+  }
+  const auto content_json = simdjson::minify(content);
+  auto       database     = open_database(_database_path);
+  if (!database) {
+    return std::unexpected(std::move(database.error()));
+  }
+  store::console_repository repository(*database);
+  auto                      committed = repository.commit_activity_response({
+      .response_activity_id_ = request.activity_id_,
+      .agent_activity_id_    = std::string(agent_activity_id),
+      .model_effect_id_      = std::string(effect_record_id),
+      .agent_result_json_    = request.agent_result_json_,
+      .response_             = {.turn_id_      = std::string(turn_id),
+                                .run_id_       = request.run_id_,
+                                .response_     = {.id_                 = request.response_entry_id_,
+                                                  .console_session_id_ = std::string(console_session_id),
+                                                  .kind_               = store::console_entry_kind::assistant_output,
+                                                  .commit_key_         = std::string(response_commit_key),
+                                                  .content_json_       = content_json,
+                                                  .created_at_         = _clock()},
+                                .completed_at_ = _clock()},
+  });
+  if (!committed) {
+    return std::unexpected(domain_error(std::move(committed.error())));
+  }
+  const auto result_json = std::format(
+      R"json({{"console_session_id":{},"response_entry_id":{},"response_sequence":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
+      json_string(committed->turn_.console_session_id_), json_string(committed->entry_.id_), committed->entry_.sequence_,
+      json_string(committed->turn_.run_id_), json_string(committed->turn_.id_));
+  _notifications->notifier_.publish_key(console_notification_key(committed->entry_.console_session_id_),
+                                        committed->entry_.sequence_);
+  return committed_console_response_activity{
+      .turn_id_            = committed->turn_.id_,
+      .console_session_id_ = committed->turn_.console_session_id_,
+      .run_id_             = committed->turn_.run_id_,
+      .response_entry_id_  = committed->entry_.id_,
+      .response_sequence_  = committed->entry_.sequence_,
+      .result_json_        = result_json,
+  };
+}
+
+auto console_engine::prompt_compilation_ready() const -> std::expected<void, console_error> {
+  auto database = open_database(_database_path);
+  if (!database) {
+    return std::unexpected(std::move(database.error()));
+  }
+  store::console_repository repository(*database);
+  if (auto ready = repository.agent_context_ready(); !ready) {
+    return std::unexpected(domain_error(std::move(ready.error())));
+  }
+  return {};
 }
 
 auto console_engine::reconcile() -> std::expected<void, console_error> {

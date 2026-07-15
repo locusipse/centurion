@@ -160,6 +160,51 @@ return workflow.complete(result))lua",
   CHECK(result.replayed_commands_.size() == 1U);
 }
 
+TEST_CASE("builtin interactive chat workflow replays its two explicit durable commands", "[lua][chat][replay]") {
+  constexpr std::string_view turn_input   = R"json({"turn_id":"turn-1"})json";
+  constexpr std::string_view agent_result = R"json({"response":"hello"})json";
+  constexpr std::string_view response     = R"json({"entry_id":"entry-1"})json";
+
+  auto first = evaluate(std::string(centurion::store::interactive_chat_workflow_source), {}, centurion::lua::host_api::durable_v1,
+                        std::string(turn_input));
+  REQUIRE(first.status_ == centurion::workflow::evaluation_status::schedule_activity);
+  REQUIRE(first.activity_.has_value());
+  CHECK(first.activity_->command_key_ == centurion::store::interactive_chat_agent_command_key);
+  CHECK(first.activity_->activity_type_ == centurion::store::interactive_chat_agent_activity_type);
+  CHECK(first.activity_->input_json_ == turn_input);
+  CHECK(first.activity_->input_sha256_ == "7132fe7ee4f1e076badb12b76414043c4f7c00eb72bbcdbdeec9c17229b6f731");
+
+  auto agent           = completed_activity(std::string(agent_result));
+  agent.command_key_   = std::string(centurion::store::interactive_chat_agent_command_key);
+  agent.activity_type_ = std::string(centurion::store::interactive_chat_agent_activity_type);
+  agent.input_json_    = turn_input;
+  agent.input_sha256_  = "7132fe7ee4f1e076badb12b76414043c4f7c00eb72bbcdbdeec9c17229b6f731";
+  auto second          = evaluate(std::string(centurion::store::interactive_chat_workflow_source), {},
+                                  centurion::lua::host_api::durable_v1, std::string(turn_input), {agent});
+  REQUIRE(second.status_ == centurion::workflow::evaluation_status::schedule_activity);
+  REQUIRE(second.replayed_commands_.size() == 1U);
+  REQUIRE(second.activity_.has_value());
+  CHECK(second.activity_->command_key_ == centurion::store::interactive_chat_response_command_key);
+  CHECK(second.activity_->activity_type_ == centurion::store::interactive_chat_response_activity_type);
+  CHECK(second.activity_->input_json_ == agent_result);
+  CHECK(second.activity_->input_sha256_ == "59eb1fd6360a9b1b7a8a1077962e244b5886d37b8974993624b6c55eb5fa4c58");
+
+  auto response_activity           = completed_activity(std::string(response));
+  response_activity.id_            = "019e0000-0000-7000-8000-000000000021";
+  response_activity.command_key_   = std::string(centurion::store::interactive_chat_response_command_key);
+  response_activity.activity_type_ = std::string(centurion::store::interactive_chat_response_activity_type);
+  response_activity.input_json_    = agent_result;
+  response_activity.input_sha256_  = "59eb1fd6360a9b1b7a8a1077962e244b5886d37b8974993624b6c55eb5fa4c58";
+  auto completed =
+      evaluate(std::string(centurion::store::interactive_chat_workflow_source), {}, centurion::lua::host_api::durable_v1,
+               std::string(turn_input), {std::move(agent), std::move(response_activity)});
+  REQUIRE(completed.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(completed.result_json_ == response);
+  REQUIRE(completed.replayed_commands_.size() == 2U);
+  CHECK(completed.replayed_commands_[0].command_key_ == centurion::store::interactive_chat_agent_command_key);
+  CHECK(completed.replayed_commands_[1].command_key_ == centurion::store::interactive_chat_response_command_key);
+}
+
 } // namespace
 
 TEST_CASE("sandboxed Lua completes with validated JSON", "[lua][sandbox][complete]") {

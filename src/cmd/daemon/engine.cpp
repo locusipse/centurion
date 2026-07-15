@@ -3,6 +3,8 @@ module;
 #include "console_engine.hpp"
 #include "ingress.hpp"
 
+#include <chat_prerequisites.hpp>
+#include <simdjson.h>
 #include <spdlog/spdlog.h>
 #include <tcp_listener.hpp>
 
@@ -13,8 +15,11 @@ import centurion.async;
 import centurion.config;
 import centurion.daemon.error;
 import centurion.http;
+import centurion.http.sse;
 import centurion.identity;
 import centurion.lua;
+import centurion.model;
+import centurion.model.openai_chat;
 import centurion.notify;
 import centurion.store;
 import centurion.workflow;
@@ -22,6 +27,117 @@ import std;
 
 namespace centurion::daemon {
 namespace {
+
+struct chat_activity_input {
+  std::string                            principal_;
+  std::string                            console_session_id_;
+  std::string                            turn_id_;
+  std::string                            model_profile_;
+  std::string                            response_commit_key_;
+  std::size_t                            maximum_attempts_{};
+  std::size_t                            maximum_tokens_{};
+  std::size_t                            maximum_tool_calls_{};
+  std::vector<service::chat_model_route> routes_;
+};
+
+auto json_string(std::string_view value) -> std::string {
+  std::string result{"\""};
+  for (const char raw_character : value) {
+    const auto character = static_cast<unsigned char>(raw_character);
+    switch (character) {
+    case '"':
+      result += "\\\"";
+      break;
+    case '\\':
+      result += "\\\\";
+      break;
+    case '\b':
+      result += "\\b";
+      break;
+    case '\f':
+      result += "\\f";
+      break;
+    case '\n':
+      result += "\\n";
+      break;
+    case '\r':
+      result += "\\r";
+      break;
+    case '\t':
+      result += "\\t";
+      break;
+    default:
+      if (character < 0x20U)
+        result += std::format("\\u{:04x}", character);
+      else
+        result.push_back(static_cast<char>(character));
+    }
+  }
+  result.push_back('"');
+  return result;
+}
+
+constexpr auto sha256_constants =
+    std::array{0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
+               0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
+               0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
+               0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
+               0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
+               0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
+               0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
+               0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U};
+
+auto sha256(std::string_view input) -> std::string {
+  auto       bytes     = std::vector<std::uint8_t>(input.begin(), input.end());
+  const auto bit_count = static_cast<std::uint64_t>(bytes.size()) * 8U;
+  bytes.push_back(0x80U);
+  while (bytes.size() % 64U != 56U)
+    bytes.push_back(0U);
+  for (int shift = 56; shift >= 0; shift -= 8)
+    bytes.push_back(static_cast<std::uint8_t>(bit_count >> shift));
+  auto hash = std::array{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
+  for (std::size_t block = 0; block < bytes.size(); block += 64U) {
+    std::array<std::uint32_t, 64> words{};
+    for (std::size_t index = 0; index < 16U; ++index) {
+      const auto offset = block + index * 4U;
+      words[index]      = (static_cast<std::uint32_t>(bytes[offset]) << 24U) |
+                          (static_cast<std::uint32_t>(bytes[offset + 1U]) << 16U) |
+                          (static_cast<std::uint32_t>(bytes[offset + 2U]) << 8U) | bytes[offset + 3U];
+    }
+    for (std::size_t index = 16U; index < words.size(); ++index) {
+      const auto s0 = std::rotr(words[index - 15U], 7) ^ std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
+      const auto s1 = std::rotr(words[index - 2U], 17) ^ std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
+      words[index]  = words[index - 16U] + s0 + words[index - 7U] + s1;
+    }
+    auto [a, b, c, d, e, f, g, h] = hash;
+    for (std::size_t index = 0; index < words.size(); ++index) {
+      const auto sum1       = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
+      const auto choose     = (e & f) ^ (~e & g);
+      const auto temporary1 = h + sum1 + choose + sha256_constants[index] + words[index];
+      const auto sum0       = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
+      const auto majority   = (a & b) ^ (a & c) ^ (b & c);
+      const auto temporary2 = sum0 + majority;
+      h                     = g;
+      g                     = f;
+      f                     = e;
+      e                     = d + temporary1;
+      d                     = c;
+      c                     = b;
+      b                     = a;
+      a                     = temporary1 + temporary2;
+    }
+    hash[0] += a;
+    hash[1] += b;
+    hash[2] += c;
+    hash[3] += d;
+    hash[4] += e;
+    hash[5] += f;
+    hash[6] += g;
+    hash[7] += h;
+  }
+  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}", hash[0], hash[1], hash[2], hash[3], hash[4], hash[5],
+                     hash[6], hash[7]);
+}
 
 auto utc_now() -> store::timestamp {
   return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
@@ -37,6 +153,234 @@ auto fake_echo(activity::activity_context context) -> async::task<activity::exec
       .error_json_    = std::nullopt,
       .retry_after_   = std::nullopt,
   };
+}
+
+auto console_error_class(service::console_error_code code) -> std::string_view {
+  switch (code) {
+  case service::console_error_code::invalid_argument:
+    return "invalid_argument";
+  case service::console_error_code::not_found:
+    return "not_found";
+  case service::console_error_code::conflict:
+    return "conflict";
+  case service::console_error_code::failed_precondition:
+    return "failed_precondition";
+  case service::console_error_code::resource_exhausted:
+    return "resource_exhausted";
+  case service::console_error_code::unavailable:
+    return "unavailable";
+  case service::console_error_code::cancelled:
+    return "cancelled";
+  case service::console_error_code::internal:
+    return "internal";
+  }
+  std::unreachable();
+}
+
+auto response_failure(const service::console_error& failure) -> activity::execution_result {
+  const auto error_class = console_error_class(failure.code());
+  return activity::execution_result{
+      .status_        = activity::execution_status::failed,
+      .result_json_   = std::nullopt,
+      .error_class_   = std::string(error_class),
+      .error_message_ = std::string(failure.message()),
+      .error_json_    = std::format(R"json({{"code":"{}","retryable":false}})json", error_class),
+      .retry_after_   = std::nullopt,
+  };
+}
+
+auto agent_failure(std::string code, std::string message = "agent.run failed") -> activity::execution_result {
+  return activity::execution_result{
+      .status_        = activity::execution_status::failed,
+      .result_json_   = std::nullopt,
+      .error_class_   = code,
+      .error_message_ = std::move(message),
+      .error_json_    = std::format(R"json({{"code":{},"retryable":false}})json", json_string(code)),
+      .retry_after_   = std::nullopt,
+  };
+}
+
+auto failure_name(model::failure_class value) -> std::string_view {
+  using enum model::failure_class;
+  switch (value) {
+  case authentication:
+    return "authentication";
+  case permission_denied:
+    return "permission_denied";
+  case rate_limited:
+    return "rate_limited";
+  case quota_exhausted:
+    return "quota_exhausted";
+  case unavailable:
+    return "unavailable";
+  case model_not_found:
+    return "model_not_found";
+  case context_exceeded:
+    return "context_exceeded";
+  case safety_refusal:
+    return "safety_refusal";
+  case invalid_request:
+    return "invalid_request";
+  case invalid_response:
+    return "invalid_response";
+  case transport:
+    return "transport";
+  case cancelled:
+    return "cancelled";
+  case deadline_exceeded:
+    return "deadline_exceeded";
+  }
+  std::unreachable();
+}
+
+auto parse_chat_activity_input(std::string_view json) -> std::expected<chat_activity_input, std::string> {
+  simdjson::dom::parser  parser;
+  simdjson::dom::element document;
+  if (parser.parse(json).get(document) || !document.is_object())
+    return std::unexpected("agent.run input must be a JSON object");
+  std::uint64_t          version{};
+  std::string_view       principal;
+  std::string_view       session;
+  std::string_view       turn;
+  std::string_view       profile;
+  std::string_view       response_key;
+  simdjson::dom::element budget;
+  simdjson::dom::element routing_snapshot;
+  simdjson::dom::element tool_capabilities;
+  std::uint64_t          attempts{};
+  std::uint64_t          tokens{};
+  std::uint64_t          tools{};
+  if (document["schema_version"].get(version) || version != 1U || document["principal"].get(principal) ||
+      document["console_session_id"].get(session) || document["turn_id"].get(turn) || document["model_profile"].get(profile) ||
+      document["response_commit_key"].get(response_key) || document["budget"].get(budget) || !budget.is_object() ||
+      document["routing_snapshot"].get(routing_snapshot) || !routing_snapshot.is_array() ||
+      document["tool_capabilities"].get(tool_capabilities) || !tool_capabilities.is_array() ||
+      budget["max_model_attempts"].get(attempts) || budget["max_model_tokens"].get(tokens) ||
+      budget["max_tool_calls"].get(tools) || principal.empty() || session.empty() || turn.empty() ||
+      profile != "interactive.chat.default" || response_key.empty() || attempts == 0U || attempts > 3U || tokens == 0U ||
+      tokens > 8192U || tools != 0U ||
+      simdjson::dom::array(tool_capabilities).begin() != simdjson::dom::array(tool_capabilities).end())
+    return std::unexpected("agent.run input violates the frozen interactive chat contract");
+  std::vector<service::chat_model_route> routes;
+  for (const auto route : simdjson::dom::array(routing_snapshot)) {
+    std::string_view provider;
+    std::string_view model;
+    if (!route.is_object() || route["provider"].get(provider) || route["model"].get(model) || provider.empty() || model.empty()) {
+      return std::unexpected("agent.run routing snapshot is invalid");
+    }
+    routes.push_back({.provider_ = std::string(provider), .model_ = std::string(model)});
+  }
+  if (routes.empty() ||
+      !std::ranges::is_sorted(routes, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); })) {
+    return std::unexpected("agent.run routing snapshot is empty or non-deterministic");
+  }
+  return chat_activity_input{.principal_           = std::string(principal),
+                             .console_session_id_  = std::string(session),
+                             .turn_id_             = std::string(turn),
+                             .model_profile_       = std::string(profile),
+                             .response_commit_key_ = std::string(response_key),
+                             .maximum_attempts_    = static_cast<std::size_t>(attempts),
+                             .maximum_tokens_      = static_cast<std::size_t>(tokens),
+                             .maximum_tool_calls_  = static_cast<std::size_t>(tools),
+                             .routes_              = std::move(routes)};
+}
+
+auto parse_model_routes(std::string_view json) -> std::expected<std::vector<service::chat_model_route>, std::string> {
+  simdjson::dom::parser  parser;
+  simdjson::dom::element document;
+  simdjson::dom::element data;
+  if (parser.parse(json).get(document) || !document.is_object() || document["data"].get(data) || !data.is_array())
+    return std::unexpected("CLIProxyAPI model discovery returned an invalid catalog");
+  std::vector<service::chat_model_route> routes;
+  for (const auto item : simdjson::dom::array(data)) {
+    std::string_view id;
+    if (!item.is_object() || item["id"].get(id) || id.empty() || id.size() > 256U)
+      return std::unexpected("CLIProxyAPI model discovery contained an invalid model identity");
+    std::string_view provider{"cliproxyapi"};
+    const auto       provider_status = item["owned_by"].get(provider);
+    if (provider_status != simdjson::SUCCESS && provider_status != simdjson::NO_SUCH_FIELD)
+      return std::unexpected("CLIProxyAPI model discovery contained an invalid provider identity");
+    if (provider.empty() || provider.size() > 128U)
+      provider = "cliproxyapi";
+    simdjson::dom::element capabilities;
+    bool                   chat_completions{};
+    bool                   streaming{};
+    bool                   tool_calls{true};
+    if (item["capabilities"].get(capabilities) || !capabilities.is_object() ||
+        capabilities["chat_completions"].get(chat_completions) || capabilities["streaming"].get(streaming) ||
+        capabilities["tool_calls"].get(tool_calls) || !chat_completions || !streaming || tool_calls) {
+      continue;
+    }
+    routes.push_back({.provider_ = std::string(provider), .model_ = std::string(id)});
+  }
+  std::ranges::sort(routes, [](const auto& left, const auto& right) {
+    return std::tie(left.provider_, left.model_) < std::tie(right.provider_, right.model_);
+  });
+  routes.erase(std::ranges::unique(routes, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); }).begin(),
+               routes.end());
+  if (routes.empty())
+    return std::unexpected("CLIProxyAPI model discovery returned no qualified zero-tool streaming chat routes");
+  return routes;
+}
+
+auto model_request_body(std::string_view model_name, std::string_view context_json) -> std::expected<std::string, std::string> {
+  simdjson::dom::parser  parser;
+  simdjson::dom::element context;
+  if (parser.parse(context_json).get(context) || !context.is_array())
+    return std::unexpected("compiled agent context is invalid");
+  std::string messages{"["};
+  bool        first = true;
+  for (const auto item : simdjson::dom::array(context)) {
+    std::string_view       role;
+    simdjson::dom::element content;
+    std::string_view       text;
+    if (!item.is_object() || item["role"].get(role) || item["content"].get(content) || !content.is_object() ||
+        content["text"].get(text) || (role != "user" && role != "assistant"))
+      return std::unexpected("compiled console context contains an unsupported message shape");
+    if (!first)
+      messages.push_back(',');
+    first = false;
+    messages += std::format(R"json({{"content":{},"role":{}}})json", json_string(text), json_string(role));
+  }
+  messages.push_back(']');
+  return std::format(R"json({{"messages":{},"model":{},"stream":true,"stream_options":{{"include_usage":true}},"tools":[]}})json",
+                     messages, json_string(model_name));
+}
+
+auto fetch_model(http::client& client, std::string url, std::optional<std::string> api_key, std::string request_id,
+                 std::string body, std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
+  std::vector<http::header> headers{{.name_ = "Content-Type", .value_ = "application/json"},
+                                    {.name_ = "X-Request-ID", .value_ = std::move(request_id)}};
+  if (api_key && !api_key->empty())
+    headers.push_back({.name_ = "Authorization", .value_ = std::format("Bearer {}", *api_key)});
+  outcome = co_await client.fetch(
+      {.method_             = http::method::post,
+       .url_                = std::format("{}/chat/completions", url.ends_with('/') ? url.substr(0, url.size() - 1U) : url),
+       .headers_            = std::move(headers),
+       .body_               = std::move(body),
+       .timeout_            = std::chrono::seconds(30),
+       .max_response_bytes_ = 4U * 1024U * 1024U,
+       .max_header_bytes_   = 64U * 1024U});
+}
+
+auto decode_model_response(std::string_view body) -> std::expected<model::openai_chat::response, std::string> {
+  http::sse::parser           framing;
+  model::openai_chat::decoder decoder;
+  auto                        events = framing.push(body);
+  if (!events)
+    return std::unexpected("invalid_sse");
+  auto trailing = framing.finish();
+  if (!trailing)
+    return std::unexpected("invalid_sse");
+  events->insert(events->end(), std::make_move_iterator(trailing->begin()), std::make_move_iterator(trailing->end()));
+  for (const auto& event : *events) {
+    if (auto accepted = decoder.push(event); !accepted)
+      return std::unexpected("invalid_model_stream");
+  }
+  auto result = decoder.finish();
+  if (!result)
+    return std::unexpected("incomplete_model_stream");
+  return std::move(*result);
 }
 
 auto fake_workflow(workflow::evaluation_context context) -> async::task<workflow::evaluation_result> {
@@ -190,6 +534,17 @@ auto run_supervisor(workflow::workflow_supervisor&                              
   *outcome = std::move(result);
 }
 
+auto run_console_projection(service::console_engine& consoles, std::chrono::milliseconds poll_interval) -> async::task<void> {
+  const auto cancellation = co_await async::current_stop_token();
+  while (!cancellation.stop_requested()) {
+    if (auto reconciled = consoles.reconcile(); !reconciled) {
+      spdlog::error("continuous console terminal projection failed: {}", reconciled.error().message());
+    }
+    if (co_await async::sleep_for(poll_interval) == async::wait_status::cancelled)
+      break;
+  }
+}
+
 auto discover_models(http::client& client, std::string url, std::optional<std::string> api_key,
                      std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
   std::vector<http::header> headers;
@@ -202,6 +557,289 @@ auto discover_models(http::client& client, std::string url, std::optional<std::s
       .headers_ = std::move(headers),
       .body_    = "",
   });
+}
+
+auto execute_agent_run(activity::activity_context context, const std::filesystem::path& database_path,
+                       service::console_engine& consoles, http::client* client, async::io_executor* io_executor,
+                       std::optional<std::string> base_url, std::optional<std::string> api_key,
+                       identity::uuid_v7_source& identifiers) -> async::task<activity::execution_result> {
+  co_await async::reschedule();
+  const auto cancellation = co_await async::current_stop_token();
+  auto       input        = parse_chat_activity_input(context.claim_.activity_.input_json_);
+  if (!input)
+    co_return agent_failure("invalid_agent_input", input.error());
+  const auto& routes = input->routes_;
+
+  auto prepared = consoles.prepare_agent_run_context(
+      {.id_ = input->principal_},
+      {.console_session_id_ = input->console_session_id_,
+       .turn_id_            = input->turn_id_,
+       .activity_id_        = context.claim_.activity_.id_,
+       .model_profile_      = input->model_profile_,
+       .limits_ = {.maximum_entries_ = 64U, .maximum_bytes_ = 256U * 1024U, .maximum_tokens_ = input->maximum_tokens_}});
+  if (!prepared)
+    co_return agent_failure("prompt_compilation_failed", std::string(prepared.error().message()));
+
+  auto database = store::database::open({.path_ = database_path});
+  if (!database)
+    co_return agent_failure("store_unavailable", std::string(database.error().message()));
+  store::console_repository repository(*database);
+  auto                      lineage = repository.inspect_chat_lineage(input->principal_, input->turn_id_);
+  if (!lineage || !*lineage)
+    co_return agent_failure("lineage_unavailable",
+                            lineage ? "chat lineage is unavailable" : std::string(lineage.error().message()));
+
+  store::agent_session session;
+  if ((**lineage).agent_session_) {
+    session = *(**lineage).agent_session_;
+  } else {
+    auto started = repository.start_agent_session({.id_                     = identifiers(),
+                                                   .activity_id_            = context.claim_.activity_.id_,
+                                                   .context_snapshot_id_    = prepared->snapshot_id_,
+                                                   .model_profile_          = input->model_profile_,
+                                                   .maximum_model_attempts_ = input->maximum_attempts_,
+                                                   .maximum_model_tokens_   = input->maximum_tokens_,
+                                                   .started_at_             = utc_now()});
+    if (!started)
+      co_return agent_failure("agent_session_start_failed", std::string(started.error().message()));
+    session = std::move(*started);
+    lineage = repository.inspect_chat_lineage(input->principal_, input->turn_id_);
+    if (!lineage || !*lineage)
+      co_return agent_failure("lineage_unavailable", "agent session lineage cannot be reloaded");
+  }
+
+  auto exact_checkpoint = [&]() -> std::optional<std::string> { return (**lineage).agent_activity_.result_json_; };
+  if (session.status_ == store::agent_session_status::completed) {
+    if (auto checkpoint = exact_checkpoint())
+      co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                           .result_json_   = std::move(checkpoint),
+                                           .error_class_   = {},
+                                           .error_message_ = {},
+                                           .error_json_    = std::nullopt,
+                                           .retry_after_   = std::nullopt};
+    co_return agent_failure("completed_result_missing");
+  }
+  if (session.status_ == store::agent_session_status::failed || session.status_ == store::agent_session_status::cancelled)
+    co_return agent_failure(session.terminal_code_.value_or("agent_session_terminal"));
+
+  auto attempts = (**lineage).model_attempts_;
+  if (!attempts.empty() && attempts.back().attempt_.status_ == store::model_attempt_status::running) {
+    const auto& running   = attempts.back().attempt_;
+    const auto  now       = utc_now();
+    const auto  effect_id = identifiers();
+    auto        ambiguous = repository.finish_model_attempt({.effect_ = {.id_         = effect_id,
+                                                                         .attempt_id_ = running.id_,
+                                                                         .ordinal_    = 2U,
+                                                                         .kind_ = store::model_effect_kind::response_ambiguous,
+                                                                         .provider_request_id_ = running.provider_request_id_,
+                                                                         .content_sha256_      = std::nullopt,
+                                                                         .finish_reason_       = std::nullopt,
+                                                                         .failure_class_       = "daemon_restart_after_dispatch",
+                                                                         .created_at_          = now},
+                                                             .usage_  = {.id_            = identifiers(),
+                                                                         .attempt_id_    = running.id_,
+                                                                         .effect_id_     = effect_id,
+                                                                         .input_tokens_  = 0U,
+                                                                         .output_tokens_ = 0U,
+                                                                         .cached_tokens_ = 0U,
+                                                                         .latency_ms_    = 0U,
+                                                                         .created_at_    = now}});
+    if (!ambiguous)
+      co_return agent_failure("ambiguous_reconciliation_failed", std::string(ambiguous.error().message()));
+    static_cast<void>(
+        repository.finish_agent_session(session.id_, store::agent_session_status::failed, "ambiguous_external_effect", now));
+    co_return agent_failure("ambiguous_external_effect");
+  }
+
+  if (auto checkpoint = exact_checkpoint()) {
+    auto finished = repository.finish_agent_session(session.id_, store::agent_session_status::completed, std::nullopt, utc_now());
+    if (!finished)
+      co_return agent_failure("agent_session_finish_failed", std::string(finished.error().message()));
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = std::move(checkpoint),
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+
+  if (!client || !io_executor || !base_url) {
+    static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                      "model_transport_unavailable", utc_now()));
+    co_return agent_failure("model_transport_unavailable");
+  }
+
+  std::size_t route_index{};
+  if (!attempts.empty()) {
+    const auto& previous = attempts.back().attempt_;
+    const auto  found    = std::ranges::find_if(
+        routes, [&](const auto& route) { return route.provider_ == previous.provider_ && route.model_ == previous.model_; });
+    route_index = found == routes.end() ? 0U : static_cast<std::size_t>(std::distance(routes.begin(), found));
+    if (previous.failure_class_ &&
+        (*previous.failure_class_ == "quota_exhausted" || *previous.failure_class_ == "model_not_found" ||
+         *previous.failure_class_ == "rate_limited" || attempts.size() > 1U))
+      route_index = std::min(route_index + 1U, routes.size());
+  }
+
+  while (attempts.size() < input->maximum_attempts_ && route_index < routes.size()) {
+    if (cancellation.stop_requested()) {
+      static_cast<void>(
+          repository.finish_agent_session(session.id_, store::agent_session_status::cancelled, "cancelled", utc_now()));
+      co_return agent_failure("cancelled");
+    }
+    const auto& route      = routes[route_index];
+    const auto  attempt_id = identifiers();
+    const auto  request_id = identifiers();
+    const auto reason = attempts.empty() ? store::model_routing_reason::initial
+                        : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
+                            ? store::model_routing_reason::retry
+                            : store::model_routing_reason::failover;
+    auto       started = repository.start_model_attempt({.attempt_id_          = attempt_id,
+                                                         .dispatch_effect_id_  = identifiers(),
+                                                         .session_id_          = session.id_,
+                                                         .provider_            = route.provider_,
+                                                         .model_               = route.model_,
+                                                         .endpoint_adapter_    = "openai-chat-sse-v1",
+                                                         .routing_reason_      = reason,
+                                                         .provider_request_id_ = request_id,
+                                                         .started_at_          = utc_now()});
+    if (!started)
+      co_return agent_failure("model_attempt_start_failed", std::string(started.error().message()));
+    attempts.push_back({.attempt_ = *started, .effects_ = {}, .usage_ = {}});
+    auto body = model_request_body(route.model_, prepared->rendered_context_json_);
+    if (!body)
+      co_return agent_failure("prompt_render_failed", body.error());
+    const auto                                                began = std::chrono::steady_clock::now();
+    std::optional<std::expected<http::response, http::error>> response;
+    async::task_scope                                         model_scope(*io_executor);
+    if (!model_scope.spawn(fetch_model(*client, *base_url, api_key, request_id, std::move(*body), response)) ||
+        !model_scope.join().failures_.empty() || !response) {
+      co_return agent_failure("model_dispatch_failed");
+    }
+    const auto latency = static_cast<std::size_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count());
+    const auto terminal_effect_id = identifiers();
+    const auto usage_id           = identifiers();
+    const auto finish_failure     = [&](std::string code, store::model_effect_kind kind) -> std::expected<void, std::string> {
+      auto finished = repository.finish_model_attempt({.effect_ = {.id_                  = terminal_effect_id,
+                                                                   .attempt_id_          = attempt_id,
+                                                                   .ordinal_             = 2U,
+                                                                   .kind_                = kind,
+                                                                   .provider_request_id_ = request_id,
+                                                                   .content_sha256_      = std::nullopt,
+                                                                   .finish_reason_       = std::nullopt,
+                                                                   .failure_class_       = code,
+                                                                   .created_at_          = utc_now()},
+                                                       .usage_  = {.id_            = usage_id,
+                                                                   .attempt_id_    = attempt_id,
+                                                                   .effect_id_     = terminal_effect_id,
+                                                                   .input_tokens_  = 0U,
+                                                                   .output_tokens_ = 0U,
+                                                                   .cached_tokens_ = 0U,
+                                                                   .latency_ms_    = latency,
+                                                                   .created_at_    = utc_now()}});
+      if (!finished)
+        return std::unexpected(std::string(finished.error().message()));
+      return {};
+    };
+    if (!*response) {
+      auto classified = model::classify_transport(response->error());
+      auto finished = finish_failure(std::string(failure_name(classified.class_)), store::model_effect_kind::response_ambiguous);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "ambiguous_external_effect", utc_now()));
+      co_return agent_failure("ambiguous_external_effect");
+    }
+    if (response->value().status_ < 200L || response->value().status_ >= 300L) {
+      auto classified =
+          model::classify_provider_error(response->value().status_, response->value().headers_, response->value().body_);
+      const auto code     = std::string(failure_name(classified.class_));
+      auto       finished = finish_failure(code, store::model_effect_kind::request_failed);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      if (classified.recovery_ == model::recovery_hint::stop || attempts.size() >= input->maximum_attempts_) {
+        static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed, code, utc_now()));
+        co_return agent_failure(code);
+      }
+      if (classified.recovery_ == model::recovery_hint::failover ||
+          classified.recovery_ == model::recovery_hint::policy_rate_limit)
+        ++route_index;
+      continue;
+    }
+    auto decoded = decode_model_response(response->value().body_);
+    if (!decoded) {
+      auto finished = finish_failure(decoded.error(), store::model_effect_kind::response_ambiguous);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "ambiguous_external_effect", utc_now()));
+      co_return agent_failure("ambiguous_external_effect");
+    }
+    if ((!decoded->model_.empty() && decoded->model_ != route.model_) ||
+        decoded->finish_reason_ != model::openai_chat::finish_reason::stop || !decoded->tool_calls_.empty()) {
+      auto finished = finish_failure(decoded->tool_calls_.empty() ? "non_terminal_finish" : "unsupported_tool_call",
+                                     store::model_effect_kind::request_failed);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "unsupported_model_capability", utc_now()));
+      co_return agent_failure("unsupported_model_capability");
+    }
+    const auto provider_id       = decoded->provider_request_id_.empty() ? request_id : decoded->provider_request_id_;
+    const auto assistant_content = std::format(R"json({{"text":{}}})json", json_string(decoded->content_));
+    const auto assistant_digest  = sha256(assistant_content);
+    const auto result_json       = std::format(
+        R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"response_commit_key":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
+        json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
+        json_string(attempt_id), json_string(decoded->content_), json_string(assistant_digest), json_string(terminal_effect_id),
+        json_string(input->response_commit_key_), json_string(context.claim_.activity_.run_id_), json_string(input->turn_id_));
+    const auto input_tokens = static_cast<std::size_t>(decoded->usage_.input_tokens_.value_or(prepared->selected_tokens_));
+    const auto output_tokens =
+        static_cast<std::size_t>(decoded->usage_.output_tokens_.value_or((decoded->content_.size() + 3U) / 4U));
+    if (input_tokens + output_tokens > input->maximum_tokens_) {
+      auto finished = finish_failure("model_token_budget_exceeded", store::model_effect_kind::request_failed);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "model_token_budget_exceeded", utc_now()));
+      co_return agent_failure("model_token_budget_exceeded");
+    }
+    auto finished = repository.finish_model_attempt(
+        {.effect_ = {.id_                  = terminal_effect_id,
+                     .attempt_id_          = attempt_id,
+                     .ordinal_             = 2U,
+                     .kind_                = store::model_effect_kind::response_complete,
+                     .provider_request_id_ = provider_id,
+                     .content_sha256_      = assistant_digest,
+                     .finish_reason_       = "stop",
+                     .failure_class_       = std::nullopt,
+                     .created_at_          = utc_now()},
+         .usage_  = {.id_            = usage_id,
+                     .attempt_id_    = attempt_id,
+                     .effect_id_     = terminal_effect_id,
+                     .input_tokens_  = input_tokens,
+                     .output_tokens_ = output_tokens,
+                     .cached_tokens_ = static_cast<std::size_t>(decoded->usage_.cached_tokens_.value_or(0U)),
+                     .latency_ms_    = latency,
+                     .created_at_    = utc_now()}},
+        result_json);
+    if (!finished)
+      co_return agent_failure("model_effect_finish_failed", std::string(finished.error().message()));
+    auto completed =
+        repository.finish_agent_session(session.id_, store::agent_session_status::completed, std::nullopt, utc_now());
+    if (!completed)
+      co_return agent_failure("agent_session_finish_failed", std::string(completed.error().message()));
+    co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
+                                         .result_json_   = result_json,
+                                         .error_class_   = {},
+                                         .error_message_ = {},
+                                         .error_json_    = std::nullopt,
+                                         .retry_after_   = std::nullopt};
+  }
+  static_cast<void>(
+      repository.finish_agent_session(session.id_, store::agent_session_status::failed, "model_routes_exhausted", utc_now()));
+  co_return agent_failure("model_routes_exhausted");
 }
 
 auto resolve_listener_port(const engine_configuration& configuration) -> std::expected<std::uint16_t, error> {
@@ -250,23 +888,26 @@ auto container_bind_opt_in() -> bool {
 class engine::state {
   friend class engine;
 
-  engine_configuration                                                 _configuration;
-  std::unique_ptr<store::database>                                     _database;
-  std::unique_ptr<notify::run_notifier>                                _notifier;
-  std::unique_ptr<store::workflow_repository>                          _workflows;
-  std::unique_ptr<store::activity_repository>                          _activities;
-  std::unique_ptr<service::console_engine>                             _consoles;
-  identity::uuid_v7_source                                             _identifiers;
-  std::unique_ptr<workflow::evaluator_registry>                        _evaluators;
-  std::unique_ptr<activity::activity_registry>                         _registry;
-  std::unique_ptr<async::thread_executor>                              _executor;
-  std::unique_ptr<async::io_executor>                                  _io_executor;
-  std::unique_ptr<async::blocking_executor>                            _blocking_executor;
-  std::unique_ptr<http::client>                                        _model_client;
-  std::unique_ptr<workflow::workflow_worker>                           _workflow_worker;
-  std::unique_ptr<activity::activity_worker>                           _activity_worker;
-  std::unique_ptr<activity::activity_supervisor>                       _activity_supervisor;
-  std::unique_ptr<workflow::workflow_supervisor>                       _workflow_supervisor;
+  engine_configuration                             _configuration;
+  std::unique_ptr<store::database>                 _database;
+  std::unique_ptr<notify::run_notifier>            _notifier;
+  std::unique_ptr<store::workflow_repository>      _workflows;
+  std::unique_ptr<store::activity_repository>      _activities;
+  std::unique_ptr<service::console_engine>         _consoles;
+  std::shared_ptr<service::chat_prerequisite_gate> _chat_prerequisites;
+  identity::uuid_v7_source                         _identifiers;
+  std::unique_ptr<workflow::evaluator_registry>    _evaluators;
+  std::unique_ptr<activity::activity_registry>     _registry;
+  std::unique_ptr<async::thread_executor>          _executor;
+  std::unique_ptr<async::io_executor>              _io_executor;
+  std::unique_ptr<async::blocking_executor>        _blocking_executor;
+  std::unique_ptr<http::client>                    _model_client;
+  std::vector<service::chat_model_route>           _model_routes;
+  std::string                                      _model_discovery_detail{"CLIProxyAPI endpoint is not configured"};
+  std::unique_ptr<workflow::workflow_worker>       _workflow_worker;
+  std::unique_ptr<activity::activity_worker>       _activity_worker;
+  std::unique_ptr<activity::activity_supervisor>   _activity_supervisor;
+  std::unique_ptr<workflow::workflow_supervisor>   _workflow_supervisor;
   std::shared_ptr<std::optional<std::expected<void, activity::error>>> _activity_outcome;
   std::shared_ptr<std::optional<std::expected<void, workflow::error>>> _workflow_outcome;
   std::shared_ptr<std::mutex>                                          _outcome_mutex;
@@ -316,14 +957,24 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(error(std::string(migrated.error().message())));
     }
     spdlog::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
-    runtime._notifier = std::make_unique<notify::run_notifier>();
-    runtime._consoles = std::make_unique<service::console_engine>(configuration.database_path_);
-    auto make_hook    = [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
+    runtime._notifier           = std::make_unique<notify::run_notifier>();
+    runtime._chat_prerequisites = std::make_shared<service::chat_prerequisite_gate>();
+    runtime._consoles = std::make_unique<service::console_engine>(configuration.database_path_, runtime._chat_prerequisites);
+    auto make_hook    = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
+                                                                                                 std::uint64_t    sequence) {
       notifier->publish(run_id, sequence);
+      if (auto reconciled = consoles->reconcile(); !reconciled) {
+        spdlog::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
+                      reconciled.error().message());
+      }
     };
     runtime._workflows = std::make_unique<store::workflow_repository>(*runtime._database, make_hook);
     if (auto ensured = store::ensure_builtin_workflow_definition(*runtime._workflows, utc_now()); !ensured) {
       return std::unexpected(error(std::format("ensure builtin workflow definition: {}", ensured.error().message())));
+    }
+    if (auto ensured = store::ensure_interactive_chat_workflow_definition(*runtime._workflows, utc_now()); !ensured) {
+      return std::unexpected(
+          error(std::format("ensure builtin interactive.chat.turn definition: {}", ensured.error().message())));
     }
     if (configuration.mode_ == engine_mode::migrate_only) {
       return {};
@@ -379,6 +1030,49 @@ auto engine::initialize() -> std::expected<void, error> {
         return std::unexpected(error(std::string(registered.error().message())));
       }
     }
+    auto chat_workflow_probe = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::builtin_chat_workflow, [&runtime]() -> std::expected<void, std::string> {
+          if (!runtime._workflows) {
+            return std::unexpected("workflow repository is not registered");
+          }
+          auto definition = runtime._workflows->definition(store::interactive_chat_workflow_definition_id);
+          if (!definition) {
+            return std::unexpected(std::string(definition.error().message()));
+          }
+          if (!*definition) {
+            return std::unexpected("frozen workflow definition is missing");
+          }
+          const auto& frozen = **definition;
+          if (frozen.name_ != store::interactive_chat_workflow_name ||
+              frozen.version_ != store::interactive_chat_workflow_version ||
+              frozen.source_ != store::interactive_chat_workflow_source ||
+              frozen.source_sha256_ != store::interactive_chat_workflow_source_sha256 || frozen.lua_version_ != "5.5" ||
+              frozen.engine_version_ != lua::engine_version(lua::host_api::durable_v1) ||
+              frozen.capabilities_json_ != store::interactive_chat_workflow_capabilities ||
+              frozen.default_policy_json_ != store::interactive_chat_workflow_default_policy ||
+              frozen.origin_ != store::workflow_origin::builtin || frozen.created_by_session_id_) {
+            return std::unexpected("frozen workflow definition contract does not match version 1");
+          }
+          return {};
+        });
+    if (!chat_workflow_probe) {
+      return std::unexpected(error(std::format("register builtin chat workflow prerequisite: {}", chat_workflow_probe.error())));
+    }
+    auto prompt_compilation_probe = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::prompt_compilation, [&runtime]() -> std::expected<void, std::string> {
+          if (!runtime._consoles) {
+            return std::unexpected("console context compiler is not registered");
+          }
+          auto ready = runtime._consoles->prompt_compilation_ready();
+          if (!ready) {
+            return std::unexpected(std::string(ready.error().message()));
+          }
+          return {};
+        });
+    if (!prompt_compilation_probe) {
+      return std::unexpected(
+          error(std::format("register prompt compilation prerequisite: {}", prompt_compilation_probe.error())));
+    }
     auto workflow_worker = workflow::workflow_worker::create(*runtime._workflows, *runtime._activities, *runtime._evaluators,
                                                              utc_now, [&runtime] { return runtime._identifiers(); });
     if (!workflow_worker) {
@@ -395,27 +1089,144 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!activity_registered) {
       return std::unexpected(error(std::string(activity_registered.error().message())));
     }
+    activity_registered = runtime._registry->register_activity(activity::activity_registration{
+        .activity_type_ = std::string(store::interactive_chat_response_activity_type),
+        .effect_        = store::activity_effect::pure,
+        .handler_       = [&runtime](activity::activity_context context) -> async::task<activity::execution_result> {
+          co_await async::reschedule();
+          if (!runtime._consoles) {
+            co_return response_failure(
+                service::console_error(service::console_error_code::unavailable, "console response engine is unavailable"));
+          }
+          auto committed = runtime._consoles->commit_console_response_activity({
+              .activity_id_       = context.claim_.activity_.id_,
+              .run_id_            = context.claim_.activity_.run_id_,
+              .agent_result_json_ = context.claim_.activity_.input_json_,
+              .response_entry_id_ = runtime._identifiers(),
+          });
+          if (!committed) {
+            co_return response_failure(committed.error());
+          }
+          co_return activity::execution_result{
+              .status_        = activity::execution_status::succeeded,
+              .result_json_   = std::move(committed->result_json_),
+              .error_class_   = {},
+              .error_message_ = {},
+              .error_json_    = std::nullopt,
+              .retry_after_   = std::nullopt,
+          };
+        },
+    });
+    if (!activity_registered) {
+      return std::unexpected(error(std::string(activity_registered.error().message())));
+    }
+    auto response_activity_probe = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::console_response_activity, [&runtime]() -> std::expected<void, std::string> {
+          if (!runtime._registry) {
+            return std::unexpected("activity registry is not registered");
+          }
+          auto registration = runtime._registry->find(store::interactive_chat_response_activity_type);
+          if (!registration || registration->effect_ != store::activity_effect::pure || !registration->handler_) {
+            return std::unexpected("console response activity contract is not executable");
+          }
+          return {};
+        });
+    if (!response_activity_probe) {
+      return std::unexpected(
+          error(std::format("register console response activity prerequisite: {}", response_activity_probe.error())));
+    }
     runtime._executor    = std::make_unique<async::thread_executor>();
     runtime._io_executor = std::make_unique<async::io_executor>();
     if (configuration.model_base_url_) {
-      runtime._model_client = std::make_unique<http::client>(
-          *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.trusted_http_hostnames_});
-      async::task_scope                                         model_scope(*runtime._io_executor);
-      std::optional<std::expected<http::response, http::error>> discovery;
-      if (!model_scope.spawn(
-              discover_models(*runtime._model_client, *configuration.model_base_url_, configuration.model_api_key_, discovery))) {
-        return std::unexpected(error("CLIProxyAPI model discovery was rejected by the I/O executor"));
+      try {
+        runtime._model_client = std::make_unique<http::client>(
+            *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.trusted_http_hostnames_});
+        async::task_scope                                         model_scope(*runtime._io_executor);
+        std::optional<std::expected<http::response, http::error>> discovery;
+        if (!model_scope.spawn(discover_models(*runtime._model_client, *configuration.model_base_url_,
+                                               configuration.model_api_key_, discovery))) {
+          runtime._model_discovery_detail = "CLIProxyAPI model discovery was rejected by the I/O executor";
+        } else {
+          const auto joined = model_scope.join();
+          if (!joined.failures_.empty() || !discovery) {
+            runtime._model_discovery_detail = "CLIProxyAPI model discovery did not complete";
+          } else if (!*discovery) {
+            runtime._model_discovery_detail =
+                std::format("CLIProxyAPI model discovery transport failed: {}", discovery->error().message_);
+          } else if ((*discovery)->status_ < 200L || (*discovery)->status_ >= 300L) {
+            runtime._model_discovery_detail = std::format("CLIProxyAPI model discovery returned HTTP {}", (*discovery)->status_);
+          } else if (auto routes = parse_model_routes((*discovery)->body_); !routes) {
+            runtime._model_discovery_detail = std::format("CLIProxyAPI model catalog is invalid: {}", routes.error());
+          } else {
+            runtime._model_routes = std::move(*routes);
+            auto installed        = runtime._chat_prerequisites->install_runtime_evidence(
+                {.profile_ = "interactive.chat.default", .routes_ = runtime._model_routes, .maximum_tool_calls_ = 0U});
+            if (!installed) {
+              runtime._model_routes.clear();
+              runtime._model_discovery_detail = std::format("qualified route evidence was rejected: {}", installed.error());
+            } else {
+              runtime._model_discovery_detail = "qualified zero-tool streaming chat routes are executable";
+              spdlog::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", runtime._model_routes.size());
+            }
+          }
+        }
+      } catch (const std::exception& failure) {
+        runtime._model_discovery_detail = std::format("CLIProxyAPI model discovery failed: {}", failure.what());
+      } catch (...) {
+        runtime._model_discovery_detail = "CLIProxyAPI model discovery failed with a non-standard exception";
       }
-      if (const auto joined = model_scope.join(); !joined.failures_.empty() || !discovery || !*discovery) {
-        return std::unexpected(error(discovery && !*discovery
-                                         ? std::format("CLIProxyAPI model discovery failed: {}", discovery->error().message_)
-                                         : "CLIProxyAPI model discovery failed"));
+      if (runtime._model_routes.empty()) {
+        runtime._model_client.reset();
+        spdlog::warn("{}; daemon continuing without conversational chat", runtime._model_discovery_detail);
       }
-      if ((*discovery)->status_ < 200L || (*discovery)->status_ >= 300L) {
-        return std::unexpected(error(std::format("CLIProxyAPI model discovery returned HTTP {}", (*discovery)->status_)));
-      }
-      spdlog::info("CLIProxyAPI model discovery succeeded via configured transport profile");
     }
+    activity_registered = runtime._registry->register_activity(activity::activity_registration{
+        .activity_type_ = std::string(store::interactive_chat_agent_activity_type),
+        .effect_        = store::activity_effect::pure,
+        .handler_       = [&runtime](activity::activity_context context) -> async::task<activity::execution_result> {
+          if (!runtime._consoles) {
+            co_return agent_failure("console_engine_unavailable");
+          }
+          co_return co_await execute_agent_run(std::move(context), runtime._configuration.database_path_, *runtime._consoles,
+                                               runtime._model_client.get(), runtime._io_executor.get(),
+                                               runtime._configuration.model_base_url_, runtime._configuration.model_api_key_,
+                                               runtime._identifiers);
+        },
+    });
+    if (!activity_registered) {
+      return std::unexpected(error(std::string(activity_registered.error().message())));
+    }
+    auto routing_probe = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::durable_model_routing, [&runtime]() -> std::expected<void, std::string> {
+          const auto evidence = runtime._chat_prerequisites->runtime_evidence();
+          if (!runtime._model_client || !evidence || evidence->profile_ != "interactive.chat.default" ||
+              evidence->routes_.empty()) {
+            return std::unexpected(runtime._model_discovery_detail);
+          }
+          return {};
+        });
+    if (!routing_probe)
+      return std::unexpected(error(std::format("register model routing prerequisite: {}", routing_probe.error())));
+    auto session_probe = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::agent_sessions, [&runtime]() -> std::expected<void, std::string> {
+          if (!runtime._registry || !runtime._registry->find(store::interactive_chat_agent_activity_type)) {
+            return std::unexpected("durable agent.run activity is not registered");
+          }
+          return {};
+        });
+    if (!session_probe)
+      return std::unexpected(error(std::format("register agent session prerequisite: {}", session_probe.error())));
+    auto loop_probe = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::model_tool_loop, [&runtime]() -> std::expected<void, std::string> {
+          const auto evidence = runtime._chat_prerequisites->runtime_evidence();
+          if (!runtime._registry || !runtime._registry->find(store::interactive_chat_agent_activity_type) || !evidence ||
+              evidence->maximum_tool_calls_ != 0U) {
+            return std::unexpected("qualified bounded zero-tool model loop is unavailable");
+          }
+          return {};
+        });
+    if (!loop_probe)
+      return std::unexpected(error(std::format("register model loop prerequisite: {}", loop_probe.error())));
     runtime._blocking_executor = std::make_unique<async::blocking_executor>(async::blocking_executor_config{
         .worker_count_   = std::max<std::size_t>(2U, configuration.max_activity_concurrency_),
         .queue_capacity_ = std::max<std::size_t>(8U, configuration.max_activity_concurrency_ * 4U),
@@ -431,6 +1242,17 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(error(std::string(activity_worker.error().message())));
     }
     runtime._activity_worker = std::make_unique<activity::activity_worker>(std::move(*activity_worker));
+    auto lua_probe           = runtime._chat_prerequisites->register_probe(
+        service::chat_prerequisite::deterministic_lua_activities, [&runtime]() -> std::expected<void, std::string> {
+          if (!runtime._activities || !runtime._evaluators || !runtime._workflow_worker || !runtime._activity_worker ||
+              !runtime._evaluators->find("lua-5.5-v1")) {
+            return std::unexpected("durable Lua evaluator/activity runtime is not registered");
+          }
+          return {};
+        });
+    if (!lua_probe) {
+      return std::unexpected(error(std::format("register conversational Lua prerequisite: {}", lua_probe.error())));
+    }
 
     if (configuration.mode_ == engine_mode::once) {
       auto recovered = runtime._activities->recover_expired(utc_now());
@@ -496,6 +1318,9 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!runtime._daemon_scope->spawn(
             run_supervisor(*runtime._workflow_supervisor, runtime._workflow_outcome, runtime._outcome_mutex))) {
       return std::unexpected(error("daemon scope rejected the workflow supervisor"));
+    }
+    if (!runtime._daemon_scope->spawn(run_console_projection(*runtime._consoles, configuration.poll_interval_))) {
+      return std::unexpected(error("daemon scope rejected the continuous console terminal projector"));
     }
 
     if (configuration.enable_listener_) {
@@ -603,6 +1428,7 @@ auto engine::shutdown() -> std::expected<void, error> {
   runtime._workflows.reset();
   runtime._notifier.reset();
   runtime._consoles.reset();
+  runtime._chat_prerequisites.reset();
   runtime._database.reset();
   runtime._activity_outcome.reset();
   runtime._workflow_outcome.reset();

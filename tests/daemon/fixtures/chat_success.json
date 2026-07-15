@@ -1,0 +1,28 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "chat-primary-test", "object": "model", "owned_by": "test-provider", "capabilities": {"chat_completions": true, "streaming": true, "tool_calls": false}},
+    {"id": "chat-secondary-test", "object": "model", "owned_by": "test-provider", "capabilities": {"chat_completions": true, "streaming": true, "tool_calls": false}}
+  ],
+  "responses": [
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 429,
+        "headers": {"Retry-After": "1"},
+        "json": {"error": {"type": "rate_limit_error", "message": "fixture rate limit"}}
+      }
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/event-stream"},
+        "stream": [
+          {"id":"provider-request-2","model":"chat-secondary-test","choices":[{"index":0,"delta":{"content":"durable hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}},
+          "[DONE]"
+        ]
+      }
+    }
+  ]
+}

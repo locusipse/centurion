@@ -1,0 +1,11 @@
+-- Derived prompt-context lineage is intentionally discarded on downgrade;
+-- authoritative console transcript and workflow/activity state remain intact.
+drop trigger agent_context_snapshot_entries_are_not_deleted;
+drop trigger agent_context_snapshot_entries_are_not_updated;
+drop trigger agent_context_snapshot_entries_validate_authority;
+drop trigger agent_context_snapshots_are_not_deleted;
+drop trigger agent_context_snapshots_are_not_updated;
+drop trigger agent_context_snapshots_validate_lineage;
+drop table agent_context_snapshot_entries;
+drop index agent_context_snapshots_turn_created_at_idx;
+drop table agent_context_snapshots;

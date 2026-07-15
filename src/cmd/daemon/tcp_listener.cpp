@@ -525,7 +525,7 @@ struct tcp_listener::impl {
         } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService") {
           output.push_back(encode_error(error_code::not_found, "service does not exist"));
         } else {
-          output.push_back(encode_message(console_service::health()));
+          output.push_back(encode_message(consoles.health()));
           output.push_back(encode_frame(frame_end, {}));
         }
       } else if (method == method_command_catalog) {

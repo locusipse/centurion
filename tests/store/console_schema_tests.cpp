@@ -118,7 +118,7 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 5U);
+  CHECK(*applied == 7U);
 
   {
     raw_database raw(workspace.database_path());
@@ -127,6 +127,18 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
                      "'console_turns_one_active_per_session_idx';") == 1);
     CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'trigger' and name = "
                      "'console_entries_require_next_sequence';") == 1);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name = "
+                     "'agent_context_snapshots';") == 1);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name = "
+                     "'agent_context_snapshot_entries';") == 1);
+    CHECK(raw.scalar("select count(*) from pragma_table_info('agent_context_snapshots') "
+                     "where name like '%content%';") == 0);
+    CHECK(raw.scalar("select count(*) from pragma_table_info('agent_context_snapshot_entries') "
+                     "where name like '%content%' and name <> 'content_sha256';") == 0);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name in "
+                     "('agent_sessions', 'model_attempts', 'model_effects', 'model_usage');") == 4);
+    CHECK(raw.scalar("select count(*) from pragma_table_info('model_effects') where name in "
+                     "('content_json', 'prompt_json', 'response_json', 'reasoning_json', 'error_json');") == 0);
     REQUIRE(raw.execute(R"sql(
 insert into console_sessions (
   id, owner_principal, status, created_at, updated_at
@@ -142,11 +154,37 @@ insert into console_entries (
 )sql") == SQLITE_OK);
   }
 
-  auto reverted = migrations.revert(connection);
-  INFO((reverted.has_value() ? std::string_view{} : reverted.error().message()));
-  REQUIRE(reverted.has_value());
-  REQUIRE(reverted->has_value());
-  CHECK(**reverted == 5);
+  auto reverted_lineage = migrations.revert(connection);
+  INFO((reverted_lineage.has_value() ? std::string_view{} : reverted_lineage.error().message()));
+  REQUIRE(reverted_lineage.has_value());
+  REQUIRE(reverted_lineage->has_value());
+  CHECK(**reverted_lineage == 7);
+
+  {
+    raw_database raw(workspace.database_path());
+    CHECK(raw.scalar("select count(*) from sqlite_schema where name in "
+                     "('agent_sessions', 'model_attempts', 'model_effects', 'model_usage');") == 0);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name = "
+                     "'agent_context_snapshots';") == 1);
+  }
+
+  auto reverted_context = migrations.revert(connection);
+  INFO((reverted_context.has_value() ? std::string_view{} : reverted_context.error().message()));
+  REQUIRE(reverted_context.has_value());
+  REQUIRE(reverted_context->has_value());
+  CHECK(**reverted_context == 6);
+
+  {
+    raw_database raw(workspace.database_path());
+    CHECK(raw.scalar("select count(*) from sqlite_schema where name like 'agent_context_%';") == 0);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name = 'console_sessions';") == 1);
+  }
+
+  auto reverted_console = migrations.revert(connection);
+  INFO((reverted_console.has_value() ? std::string_view{} : reverted_console.error().message()));
+  REQUIRE(reverted_console.has_value());
+  REQUIRE(reverted_console->has_value());
+  CHECK(**reverted_console == 5);
 
   {
     raw_database raw(workspace.database_path());
@@ -158,7 +196,71 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 3U);
+}
+
+TEST_CASE("chat lineage identifiers and frozen fields are enforced by SQLite", "[store][console][schema][lineage]") {
+  schema_workspace workspace("chat-lineage-invariants");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  raw_database raw(workspace.database_path());
+  REQUIRE(raw.execute(seed_workflows) == SQLITE_OK);
+  REQUIRE(raw.execute(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000000100', 'centurion:test:owner', 'open', 200, 200);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('01980000-0000-7000-8000-000000000101', '01980000-0000-7000-8000-000000000100', 1,
+        'user_input', '{"text":"hello"}', 201);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('01980000-0000-7000-8000-000000000100', '01980000-0000-7000-8000-000000000010',
+        '01980000-0000-7000-8000-000000000101', 'chat_turn', 202);
+insert into console_turns (id, console_session_id, input_entry_id, run_id, response_commit_key,
+                           terminal_notice_commit_key, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000000102', '01980000-0000-7000-8000-000000000100',
+        '01980000-0000-7000-8000-000000000101', '01980000-0000-7000-8000-000000000010',
+        'response:102', 'notice:102', 'accepted', 202, 202);
+insert into activities (id, run_id, command_key, activity_type, effect_class,
+                        reconciliation_policy_json, late_result_policy_json, status, input_json,
+                        input_sha256, retry_policy_json, created_at)
+values ('01980000-0000-7000-8000-000000000103', '01980000-0000-7000-8000-000000000010',
+        'interactive.chat.turn.agent', 'agent.run', 'reconcilable', '{}', '{}', 'running', '{}',
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 203);
+insert into agent_context_snapshots (id, console_session_id, turn_id, run_id, activity_id, model_profile,
+  compiler_name, compiler_version, tokenizer_version, maximum_entries, maximum_bytes, maximum_tokens,
+  selected_entry_count, selected_bytes, selected_tokens, truncated, snapshot_sha256, created_at)
+values ('01980000-0000-7000-8000-000000000104', '01980000-0000-7000-8000-000000000100',
+  '01980000-0000-7000-8000-000000000102', '01980000-0000-7000-8000-000000000010',
+  '01980000-0000-7000-8000-000000000103', 'interactive.chat.default', 'compiler', '1', '1',
+  1, 1024, 256, 1, 16, 4, 0, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 204);
+insert into agent_sessions (id, run_id, activity_id, context_snapshot_id, model_profile, status,
+                            maximum_model_attempts, maximum_model_tokens, started_at)
+values ('01980000-0000-7000-8000-000000000105', '01980000-0000-7000-8000-000000000010',
+        '01980000-0000-7000-8000-000000000103', '01980000-0000-7000-8000-000000000104',
+        'interactive.chat.default', 'running', 2, 2048, 205);
+insert into model_attempts (id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason, status, started_at)
+values ('01980000-0000-7000-8000-000000000106', '01980000-0000-7000-8000-000000000105', 1,
+        'provider-a', 'model-a', 'adapter-v1', 'initial', 'running', 206);
+)sql") == SQLITE_OK);
+
+  CHECK(raw.execute("update agent_sessions set model_profile = 'other' where id = "
+                    "'01980000-0000-7000-8000-000000000105';") == SQLITE_CONSTRAINT);
+  CHECK(raw.execute("update agent_sessions set maximum_model_tokens = 4096 where id = "
+                    "'01980000-0000-7000-8000-000000000105';") == SQLITE_CONSTRAINT);
+  CHECK(raw.execute("update model_attempts set ordinal = 2 where id = "
+                    "'01980000-0000-7000-8000-000000000106';") == SQLITE_CONSTRAINT);
+  CHECK(raw.execute("update model_attempts set provider = 'provider-b' where id = "
+                    "'01980000-0000-7000-8000-000000000106';") == SQLITE_CONSTRAINT);
+  CHECK(raw.execute(R"sql(
+insert into model_effects (id, attempt_id, ordinal, kind, created_at)
+values ('01980000-0000-7000-8000-00000000010A', '01980000-0000-7000-8000-000000000106', 1,
+        'request_dispatched', 207);
+)sql") == SQLITE_CONSTRAINT);
+  CHECK(raw.execute(R"sql(
+insert into model_effects (id, attempt_id, ordinal, kind, created_at)
+values ('01980000-0000-6000-8000-000000000107', '01980000-0000-7000-8000-000000000106', 1,
+        'request_dispatched', 207);
+)sql") == SQLITE_CONSTRAINT);
 }
 
 TEST_CASE("console schema enforces sequencing, admission, close, and commitment invariants", "[store][console][schema]") {

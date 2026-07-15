@@ -21,6 +21,9 @@ auto protobuf_error_code(std::string_view error_class) -> std::string_view {
   if (error_class == "conflict") {
     return "ERROR_CODE_CONFLICT";
   }
+  if (error_class == "failed_precondition") {
+    return "ERROR_CODE_FAILED_PRECONDITION";
+  }
   if (error_class == "resource_exhausted") {
     return "ERROR_CODE_RESOURCE_EXHAUSTED";
   }

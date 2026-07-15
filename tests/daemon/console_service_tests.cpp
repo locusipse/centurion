@@ -10,6 +10,7 @@
 #include <future>
 #include <google/protobuf/util/json_util.h>
 #include <sqlite3.h>
+#include <stdexcept>
 #include <thread>
 
 import centurion.store;
@@ -47,6 +48,7 @@ auto prepare(const workspace& target) -> void {
   REQUIRE(applied.has_value());
   centurion::store::workflow_repository workflows(*database);
   REQUIRE(centurion::store::ensure_builtin_workflow_definition(workflows, now()).has_value());
+  REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(workflows, now()).has_value());
 }
 
 auto row_count(const workspace& target, std::string_view table) -> std::int64_t {
@@ -65,7 +67,98 @@ auto row_count(const workspace& target, std::string_view table) -> std::int64_t 
 constexpr std::string_view alice = "principal:alice";
 constexpr std::string_view bob   = "principal:bob";
 
+constexpr auto chat_prerequisites = std::array{
+    centurion::service::chat_prerequisite::deterministic_lua_activities,
+    centurion::service::chat_prerequisite::durable_model_routing,
+    centurion::service::chat_prerequisite::agent_sessions,
+    centurion::service::chat_prerequisite::prompt_compilation,
+    centurion::service::chat_prerequisite::model_tool_loop,
+    centurion::service::chat_prerequisite::builtin_chat_workflow,
+    centurion::service::chat_prerequisite::console_response_activity,
+};
+
+auto register_ready_probes(centurion::service::chat_prerequisite_gate&          gate,
+                           std::optional<centurion::service::chat_prerequisite> omitted = std::nullopt) -> void {
+  REQUIRE(gate.install_runtime_evidence({.profile_            = "interactive.chat.default",
+                                         .routes_             = {{.provider_ = "test-provider", .model_ = "chat-test"}},
+                                         .maximum_tool_calls_ = 0U})
+              .has_value());
+  for (const auto capability : chat_prerequisites) {
+    if (omitted == capability)
+      continue;
+    REQUIRE(gate.register_probe(capability, [] -> std::expected<void, std::string> { return {}; }).has_value());
+  }
+}
+
 } // namespace
+
+TEST_CASE("conversational prerequisite gate executes every probe and fails closed across restart",
+          "[daemon][console][chat][readiness]") {
+  for (const auto omitted : chat_prerequisites) {
+    centurion::service::chat_prerequisite_gate gate;
+    register_ready_probes(gate, omitted);
+    const auto report = gate.inspect();
+    CHECK_FALSE(report.ready());
+    CHECK(report.unavailable_summary() == centurion::service::chat_prerequisite_key(omitted));
+    for (const auto& status : report.capabilities_)
+      CHECK(status.ready_ == (status.capability_ != omitted));
+  }
+
+  centurion::service::chat_prerequisite_gate first_start;
+  register_ready_probes(first_start);
+  CHECK(first_start.inspect().ready());
+
+  centurion::service::chat_prerequisite_gate restarted;
+  CHECK_FALSE(restarted.inspect().ready());
+  register_ready_probes(restarted);
+  CHECK(restarted.inspect().ready());
+
+  bool                                       live{};
+  centurion::service::chat_prerequisite_gate executable;
+  REQUIRE(executable
+              .register_probe(centurion::service::chat_prerequisite::deterministic_lua_activities,
+                              [&live]() -> std::expected<void, std::string> {
+                                if (!live)
+                                  return std::unexpected("runtime component stopped");
+                                return {};
+                              })
+              .has_value());
+  CHECK_FALSE(executable.inspect().capabilities_.front().ready_);
+  live = true;
+  CHECK(executable.inspect().capabilities_.front().ready_);
+  live = false;
+  CHECK_FALSE(executable.inspect().capabilities_.front().ready_);
+
+  centurion::service::chat_prerequisite_gate throwing;
+  REQUIRE(throwing
+              .register_probe(centurion::service::chat_prerequisite::deterministic_lua_activities,
+                              []() -> std::expected<void, std::string> { throw std::runtime_error("probe failure"); })
+              .has_value());
+  const auto thrown = throwing.inspect().capabilities_.front();
+  CHECK_FALSE(thrown.ready_);
+  CHECK(thrown.detail_ == "probe threw an exception");
+}
+
+TEST_CASE("console response activity rejects partial and intermediate model effects before persistence",
+          "[daemon][console][chat][response]") {
+  workspace target("partial-response-activity");
+  prepare(target);
+  centurion::service::console_engine engine(target.database_path(), [] { return now(); });
+  for (const auto status : {"streaming", "response_partial", "tool_results_recorded", "response_ambiguous"}) {
+    const auto input = std::format(
+        R"json({{"agent_activity_id":"01990000-0000-7000-8000-000000005301","console_session_id":"01990000-0000-7000-8000-000000005302","model_effect":{{"content":{{"text":"not final"}},"final":false,"record_id":"01990000-0000-7000-8000-000000005303","status":"{}"}},"response_commit_key":"response:partial","run_id":"01990000-0000-7000-8000-000000005304","schema_version":1,"turn_id":"01990000-0000-7000-8000-000000005305"}})json",
+        status);
+    auto rejected = engine.commit_console_response_activity({
+        .activity_id_       = "01990000-0000-7000-8000-000000005306",
+        .run_id_            = "01990000-0000-7000-8000-000000005304",
+        .agent_result_json_ = input,
+        .response_entry_id_ = "01990000-0000-7000-8000-000000005307",
+    });
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::service::console_error_code::failed_precondition);
+  }
+  CHECK(row_count(target, "console_entries") == 0);
+}
 
 TEST_CASE("console lifecycle operations authorize the transport principal without an existence oracle",
           "[daemon][console][authorization]") {
@@ -183,7 +276,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(second_page->sessions(0).id() != first_page->sessions(0).id());
   CHECK(second_page->page().next_page_token().empty());
 
-  const auto health = centurion::service::console_service::health();
+  const auto health = adapter.health();
   CHECK(health.status() == ::centurion::v1::HEALTH_STATUS_SERVING);
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
@@ -191,6 +284,11 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(health.capabilities().at("centurion.console.command_catalog") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.chat"));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
+  for (const auto capability : chat_prerequisites) {
+    const auto key = std::string("centurion.console.chat.") + std::string(centurion::service::chat_prerequisite_key(capability));
+    REQUIRE(health.capabilities().contains(key));
+    CHECK(health.capabilities().at(key) == 0U);
+  }
 
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
@@ -198,6 +296,79 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(catalog->catalog().version() == 1U);
   REQUIRE(catalog->catalog().commands_size() == 16);
   CHECK(catalog->catalog().commands(0).key() == "help");
+}
+
+TEST_CASE("each missing conversational prerequisite rejects before durable admission",
+          "[daemon][console][chat][readiness][submit]") {
+  workspace target("chat-prerequisites");
+  prepare(target);
+
+  for (std::size_t index = 0; index < chat_prerequisites.size(); ++index) {
+    auto gate = std::make_shared<centurion::service::chat_prerequisite_gate>();
+    register_ready_probes(*gate, chat_prerequisites[index]);
+    centurion::service::console_engine  operations(target.database_path(), gate, now);
+    centurion::service::console_service adapter(operations);
+
+    ::centurion::v1::CreateConsoleSessionRequest create;
+    create.set_request_id(std::format("01990000-0000-7000-8000-{:012x}", 0x530U + index * 2U));
+    auto created = adapter.create(create, alice);
+    REQUIRE(created.has_value());
+
+    ::centurion::v1::SubmitConsoleInputRequest submit;
+    submit.set_request_id(std::format("01990000-0000-7000-8000-{:012x}", 0x531U + index * 2U));
+    submit.set_console_session_id(created->session().id());
+    submit.set_input("hello");
+    auto rejected = adapter.submit(submit, alice);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::service::error_code::unavailable);
+    CHECK(rejected.error().message().find(centurion::service::chat_prerequisite_key(chat_prerequisites[index])) !=
+          std::string_view::npos);
+  }
+
+  CHECK(row_count(target, "console_entries") == 0);
+  CHECK(row_count(target, "console_turns") == 0);
+  CHECK(row_count(target, "console_run_links") == 0);
+  CHECK(row_count(target, "workflow_runs") == 0);
+  CHECK(row_count(target, "rpc_requests") == static_cast<std::int64_t>(chat_prerequisites.size()));
+}
+
+TEST_CASE("all-ready test seam admits one durable conversational run", "[daemon][console][chat][readiness][health]") {
+  workspace target("chat-all-ready");
+  prepare(target);
+  auto gate = std::make_shared<centurion::service::chat_prerequisite_gate>();
+  register_ready_probes(*gate);
+  centurion::service::console_engine  operations(target.database_path(), gate, now);
+  centurion::service::console_service adapter(operations);
+
+  CHECK(operations.chat_readiness().ready());
+  const auto health = adapter.health();
+  CHECK(health.capabilities().at("centurion.console.chat") == 1U);
+  CHECK(health.message().find("submission path is executable") != std::string::npos);
+  for (const auto capability : chat_prerequisites) {
+    const auto key = std::string("centurion.console.chat.") + std::string(centurion::service::chat_prerequisite_key(capability));
+    CHECK(health.capabilities().at(key) == 1U);
+  }
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000053f0");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-0000000053f1");
+  submit.set_console_session_id(created->session().id());
+  submit.set_input("hello");
+  auto       accepted        = adapter.submit(submit, alice);
+  const auto admission_error = accepted.has_value() ? std::string{} : std::string(accepted.error().message());
+  INFO(admission_error);
+  REQUIRE(accepted.has_value());
+  CHECK(accepted->result().disposition() == ::centurion::v1::CONSOLE_INPUT_DISPOSITION_CONVERSATIONAL);
+  CHECK(accepted->result().has_input_entry());
+  CHECK(accepted->result().input_entry().has_turn());
+  REQUIRE(accepted->result().input_entry().run_links_size() == 1);
+  CHECK(accepted->result().input_entry().run_links(0).run_id() == accepted->result().input_entry().turn().run_id());
+  CHECK(row_count(target, "rpc_requests") == 2);
+  CHECK(row_count(target, "console_entries") == 1);
+  CHECK(row_count(target, "workflow_runs") == 1);
 }
 
 TEST_CASE("plain console input fails capability gating without durable admission",

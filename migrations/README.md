@@ -91,3 +91,15 @@ gap-free transcript entries, workflow-run links, single-active-turn admission,
 and stable response/notice commitment keys. Its downgrade intentionally removes
 all console transcript and projection data while preserving workflow runs and
 the RPC request ledger.
+
+`0006_agent_context_snapshots` adds immutable per-activity prompt-context
+selection metadata and ordered content-hash lineage. Transcript content remains
+authoritative only in `console_entries`; replay rehydrates and verifies it.
+
+`0007_chat_agent_lineage` adds logical chat agent sessions, gap-free concrete
+model-attempt ordering, append-only redacted model effects, and append-only
+usage/latency accounting. It stores hashes and stable classifications rather
+than prompt, response, reasoning, tool, credential, or raw-error content. Its
+primary identifiers are canonical lowercase UUIDv7 text, and triggers freeze
+session lineage/profile/budgets plus attempt lineage/route/ordinal/reason from
+insertion while permitting only their documented lifecycle transitions.

@@ -39,7 +39,7 @@ public:
                            const watch_sink& sink, std::stop_token stop = {}) const -> std::expected<void, error>;
 
   /** @brief Populate readiness and currently implemented console capability versions. */
-  [[nodiscard]] static auto health() -> ::centurion::v1::CheckResponse;
+  [[nodiscard]] auto health() const -> ::centurion::v1::CheckResponse;
 };
 
 } // namespace centurion::service

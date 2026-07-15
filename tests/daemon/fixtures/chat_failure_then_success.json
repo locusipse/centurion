@@ -1,0 +1,25 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "chat-primary-test", "object": "model", "owned_by": "test-provider", "capabilities": {"chat_completions": true, "streaming": true, "tool_calls": false}}
+  ],
+  "responses": [
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 400,
+        "json": {"error": {"type": "invalid_request_error", "message": "fixture rejection"}}
+      }
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 200,
+        "stream": [
+          {"id":"provider-request-next","model":"chat-primary-test","choices":[{"index":0,"delta":{"content":"next turn works"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}},
+          "[DONE]"
+        ]
+      }
+    }
+  ]
+}

@@ -3,9 +3,13 @@
 
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/console.pb.h>
+#include <centurion/v1/health.pb.h>
+#include <csignal>
 #include <netinet/in.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // import centurion.notify is required for module-attached symbol mangling:
@@ -71,6 +75,138 @@ auto ledger_run_id(const std::filesystem::path& path, std::string_view request_i
   sqlite3_finalize(query);
   sqlite3_close(connection);
   return result;
+}
+
+auto table_row_count(const std::filesystem::path& path, std::string_view table) -> std::int64_t {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  const auto    query     = std::format("SELECT count(*) FROM {}", table);
+  REQUIRE(sqlite3_prepare_v2(connection, query.c_str(), -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  sqlite3_finalize(statement);
+  sqlite3_close(connection);
+  return result;
+}
+
+auto database_text(const std::filesystem::path& path, std::string_view sql) -> std::optional<std::string> {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  const auto    prepared  = sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr);
+  if (prepared == SQLITE_BUSY || prepared == SQLITE_LOCKED) {
+    sqlite3_close(connection);
+    return std::nullopt;
+  }
+  REQUIRE(prepared == SQLITE_OK);
+  std::optional<std::string> result;
+  if (sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_type(statement, 0) != SQLITE_NULL)
+    result = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+  sqlite3_finalize(statement);
+  sqlite3_close(connection);
+  return result;
+}
+
+auto wait_for_database_text(const std::filesystem::path& path, std::string_view sql, std::string_view expected,
+                            std::chrono::seconds timeout = std::chrono::seconds(5)) -> void {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (database_text(path, sql) == expected)
+      return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(database_text(path, sql) == expected);
+}
+
+auto expire_activity_leases(const std::filesystem::path& path) -> void {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char* error = nullptr;
+  REQUIRE(sqlite3_exec(connection, "UPDATE activities SET lease_expires_at = 0 WHERE status = 'running'", nullptr, nullptr,
+                       &error) == SQLITE_OK);
+  sqlite3_free(error);
+  sqlite3_close(connection);
+}
+
+auto rewind_completed_chat_to_agent_checkpoint(const std::filesystem::path& path) -> void {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*          error  = nullptr;
+  constexpr auto rewind = R"sql(
+PRAGMA foreign_keys = ON;
+BEGIN IMMEDIATE;
+DROP TRIGGER terminal_console_turns_are_immutable;
+DROP TRIGGER console_entries_are_not_deleted;
+DROP TRIGGER workflow_events_are_not_deleted;
+DROP TRIGGER completed_activities_are_immutable;
+DROP TRIGGER terminal_activity_attempts_are_immutable;
+UPDATE console_turns
+SET status = 'running', response_entry_id = NULL, completed_at = NULL, updated_at = created_at;
+DELETE FROM console_entries WHERE kind = 'assistant_output';
+UPDATE console_sessions SET last_entry_sequence = 1;
+DELETE FROM workflow_events
+WHERE run_id = (SELECT run_id FROM activities WHERE activity_type = 'agent.run' LIMIT 1)
+  AND sequence >= (
+    SELECT sequence FROM workflow_events
+    WHERE activity_id = (SELECT id FROM activities WHERE activity_type = 'agent.run' LIMIT 1)
+      AND event_type = 'activity.completed'
+    LIMIT 1
+  );
+DELETE FROM activity_attempts
+WHERE activity_id IN (SELECT id FROM activities WHERE activity_type = 'console.response.commit');
+DELETE FROM activities WHERE activity_type = 'console.response.commit';
+UPDATE workflow_runs
+SET status = 'waiting_activity', result_json = NULL, error_json = NULL,
+    completed_at = NULL,
+    last_event_sequence = (
+      SELECT max(sequence) FROM workflow_events WHERE workflow_events.run_id = workflow_runs.id
+    );
+UPDATE activities
+SET status = 'running', error_json = NULL, completed_at = NULL,
+    lease_owner = 'expired-checkpoint-worker', lease_expires_at = 0, heartbeat_at = 0
+WHERE activity_type = 'agent.run';
+UPDATE activity_attempts
+SET status = 'running', dispatch_state = 'acknowledged', error_class = NULL,
+    error_message = NULL, completed_at = NULL
+WHERE activity_id = (SELECT id FROM activities WHERE activity_type = 'agent.run' LIMIT 1)
+  AND ordinal = (SELECT max(ordinal) FROM activity_attempts attempts
+                 WHERE attempts.activity_id = activity_attempts.activity_id);
+CREATE TRIGGER terminal_console_turns_are_immutable
+BEFORE UPDATE ON console_turns
+WHEN old.status IN ('completed', 'failed', 'cancelled')
+BEGIN
+  SELECT raise(abort, 'terminal console turns are immutable');
+END;
+CREATE TRIGGER console_entries_are_not_deleted
+BEFORE DELETE ON console_entries
+BEGIN
+  SELECT raise(abort, 'console entries are append-only');
+END;
+CREATE TRIGGER workflow_events_are_not_deleted
+BEFORE DELETE ON workflow_events
+BEGIN
+  SELECT raise(abort, 'workflow events are append-only');
+END;
+CREATE TRIGGER completed_activities_are_immutable
+BEFORE UPDATE ON activities
+WHEN old.status = 'completed'
+BEGIN
+  SELECT raise(abort, 'completed activities are immutable');
+END;
+CREATE TRIGGER terminal_activity_attempts_are_immutable
+BEFORE UPDATE ON activity_attempts
+WHEN old.status <> 'running'
+BEGIN
+  SELECT raise(abort, 'terminal activity attempts are immutable');
+END;
+COMMIT;
+)sql";
+  const auto     result = sqlite3_exec(connection, rewind, nullptr, nullptr, &error);
+  INFO((error ? error : ""));
+  REQUIRE(result == SQLITE_OK);
+  sqlite3_free(error);
+  sqlite3_close(connection);
 }
 
 auto seed_fake_echo(const std::filesystem::path& path) -> std::string {
@@ -520,6 +656,15 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   REQUIRE(definition.has_value());
   REQUIRE(definition->has_value());
   CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
+
+  auto chat_definition = workflows.definition(centurion::store::interactive_chat_workflow_definition_id);
+  REQUIRE(chat_definition.has_value());
+  REQUIRE(chat_definition->has_value());
+  CHECK((**chat_definition).name_ == centurion::store::interactive_chat_workflow_name);
+  CHECK((**chat_definition).version_ == centurion::store::interactive_chat_workflow_version);
+  CHECK((**chat_definition).source_ == centurion::store::interactive_chat_workflow_source);
+  CHECK((**chat_definition).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
+  CHECK((**chat_definition).engine_version_ == "lua-5.5-v1");
   CHECK((**definition).engine_version_ == "fake-1");
 
   // History proves the full request -> admit -> schedule -> complete loop.
@@ -932,6 +1077,11 @@ TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start n
   REQUIRE(definition.has_value());
   REQUIRE(definition->has_value());
   CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
+  auto chat_definition = workflows.definition(centurion::store::interactive_chat_workflow_definition_id);
+  REQUIRE(chat_definition.has_value());
+  REQUIRE(chat_definition->has_value());
+  CHECK((**chat_definition).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
+  CHECK((**chat_definition).default_policy_json_ == centurion::store::interactive_chat_workflow_default_policy);
 
   // The documented CLI precondition (product spec artifact 455, decision
   // 661): a daemon-initialized database via `--migrate-only` alone -- no
@@ -1240,10 +1390,15 @@ namespace {
 // Minimal client for the tech-spec 468 framing (5-byte header: tag +
 // big-endian uint32 length, then a serialized centurion.v1 message). Written
 // from the wire contract, independent of the daemon's encoder.
-constexpr std::uint8_t tcp_method_start_run = 1;
-constexpr std::uint8_t tcp_method_watch_run = 3;
-constexpr std::uint8_t tcp_frame_message    = 1;
-constexpr std::uint8_t tcp_frame_end        = 2;
+constexpr std::uint8_t tcp_method_start_run       = 1;
+constexpr std::uint8_t tcp_method_watch_run       = 3;
+constexpr std::uint8_t tcp_method_create_console  = 4;
+constexpr std::uint8_t tcp_method_health          = 8;
+constexpr std::uint8_t tcp_method_submit_console  = 9;
+constexpr std::uint8_t tcp_method_command_catalog = 11;
+constexpr std::uint8_t tcp_frame_message          = 1;
+constexpr std::uint8_t tcp_frame_end              = 2;
+constexpr std::uint8_t tcp_frame_error            = 3;
 
 // Fixed 64-character hex bearer token these tests configure the daemon's
 // listener with directly (`configuration::listener_token_`), so they never
@@ -1251,6 +1406,60 @@ constexpr std::uint8_t tcp_frame_end        = 2;
 // payload is `[64-byte hex token][serialized centurion.v1 request]`.
 constexpr std::string_view tcp_test_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 static_assert(tcp_test_token.size() == 64);
+
+class fake_model_server {
+  std::filesystem::path _ready_path;
+  pid_t                 _pid{-1};
+  std::string           _base_url;
+
+public:
+  explicit fake_model_server(std::string_view fixture = "chat_success.json")
+      : _ready_path(std::filesystem::temp_directory_path() /
+                    std::format("centurion-daemon-model-ready-{}-{}.json", static_cast<long>(::getpid()),
+                                std::chrono::steady_clock::now().time_since_epoch().count())) {
+    const auto scenario = std::filesystem::path(CENTURION_DAEMON_FIXTURES) / fixture;
+    _pid                = ::fork();
+    if (_pid == 0) {
+      ::execl(CENTURION_PYTHON_EXECUTABLE, CENTURION_PYTHON_EXECUTABLE, CENTURION_FAKE_CLIPROXYAPI, "--scenario",
+              scenario.c_str(), "--ready-file", _ready_path.c_str(), static_cast<char*>(nullptr));
+      std::_Exit(127);
+    }
+    if (_pid < 0)
+      throw std::runtime_error("failed to fork fake CLIProxyAPI");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+      std::ifstream ready(_ready_path);
+      const auto    document = ready ? std::string(std::istreambuf_iterator<char>(ready), {}) : std::string{};
+      const auto    marker   = document.find("\"base_url\": \"");
+      if (marker != std::string::npos) {
+        const auto begin = marker + std::string_view("\"base_url\": \"").size();
+        _base_url        = document.substr(begin, document.find('"', begin) - begin);
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    stop();
+    throw std::runtime_error("fake CLIProxyAPI did not become ready");
+  }
+
+  ~fake_model_server() {
+    stop();
+  }
+  [[nodiscard]] auto base_url() const -> std::string_view {
+    return _base_url;
+  }
+
+private:
+  auto stop() noexcept -> void {
+    if (_pid > 0) {
+      ::kill(_pid, SIGTERM);
+      static_cast<void>(::waitpid(_pid, nullptr, 0));
+      _pid = -1;
+    }
+    std::error_code ignored;
+    std::filesystem::remove(_ready_path, ignored);
+  }
+};
 
 auto tcp_connect(std::uint16_t port) -> int {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -1327,6 +1536,177 @@ auto tcp_read(int fd) -> std::optional<tcp_frame> {
     body += static_cast<std::size_t>(read);
   }
   return frame;
+}
+
+auto create_console_over_tcp(std::uint16_t port, std::string_view request_id) -> std::string {
+  const int fd = tcp_connect(port);
+  REQUIRE(fd >= 0);
+  ::centurion::v1::CreateConsoleSessionRequest request;
+  request.set_request_id(request_id);
+  std::string encoded;
+  REQUIRE(request.SerializeToString(&encoded));
+  REQUIRE(tcp_send(fd, tcp_method_create_console, encoded));
+  auto frame = tcp_read(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == tcp_frame_message);
+  ::centurion::v1::CreateConsoleSessionResponse response;
+  REQUIRE(response.ParseFromString(frame->payload_));
+  ::close(fd);
+  return response.session().id();
+}
+
+auto submit_chat_over_tcp(std::uint16_t port, std::string_view request_id, std::string_view session_id, std::string_view input)
+    -> ::centurion::v1::SubmitConsoleInputResponse {
+  const int fd = tcp_connect(port);
+  REQUIRE(fd >= 0);
+  ::centurion::v1::SubmitConsoleInputRequest request;
+  request.set_request_id(request_id);
+  request.set_console_session_id(session_id);
+  request.set_input(input);
+  std::string encoded;
+  REQUIRE(request.SerializeToString(&encoded));
+  REQUIRE(tcp_send(fd, tcp_method_submit_console, encoded));
+  auto frame = tcp_read(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == tcp_frame_message);
+  ::centurion::v1::SubmitConsoleInputResponse response;
+  REQUIRE(response.ParseFromString(frame->payload_));
+  ::close(fd);
+  return response;
+}
+
+auto submit_chat_error_over_tcp(std::uint16_t port, std::string_view request_id, std::string_view session_id,
+                                std::string_view input) -> ::centurion::v1::ErrorDetail {
+  const int fd = tcp_connect(port);
+  REQUIRE(fd >= 0);
+  ::centurion::v1::SubmitConsoleInputRequest request;
+  request.set_request_id(request_id);
+  request.set_console_session_id(session_id);
+  request.set_input(input);
+  std::string encoded;
+  REQUIRE(request.SerializeToString(&encoded));
+  REQUIRE(tcp_send(fd, tcp_method_submit_console, encoded));
+  auto frame = tcp_read(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == tcp_frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(frame->payload_));
+  ::close(fd);
+  return detail;
+}
+
+auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std::string> model_base_url, std::uint16_t port)
+    -> void {
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::move(model_base_url),
+        .model_api_key_            = "test-key",
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  std::string encoded;
+  const int   create_fd = tcp_connect(port);
+  REQUIRE(create_fd >= 0);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("019c0000-0000-7000-8000-00000000d001");
+  create.set_title("degraded provider console");
+  REQUIRE(create.SerializeToString(&encoded));
+  REQUIRE(tcp_send(create_fd, tcp_method_create_console, encoded));
+  auto create_frame = tcp_read(create_fd);
+  REQUIRE(create_frame.has_value());
+  REQUIRE(create_frame->kind_ == tcp_frame_message);
+  ::centurion::v1::CreateConsoleSessionResponse created;
+  REQUIRE(created.ParseFromString(create_frame->payload_));
+  const auto session_id = created.session().id();
+  ::close(create_fd);
+
+  const int health_fd = tcp_connect(port);
+  REQUIRE(health_fd >= 0);
+  ::centurion::v1::CheckRequest health_request;
+  health_request.set_service("centurion.v1.ConsoleService");
+  REQUIRE(health_request.SerializeToString(&encoded));
+  REQUIRE(tcp_send(health_fd, tcp_method_health, encoded));
+  auto health_frame = tcp_read(health_fd);
+  REQUIRE(health_frame.has_value());
+  REQUIRE(health_frame->kind_ == tcp_frame_message);
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_frame->payload_));
+  CHECK(health.status() == ::centurion::v1::HEALTH_STATUS_SERVING);
+  CHECK(health.capabilities().at("centurion.console") == 1U);
+  CHECK(health.capabilities().at("centurion.console.chat") == 0U);
+  CHECK(health.capabilities().at("centurion.console.chat.durable_model_routing") == 0U);
+  CHECK(health.capabilities().at("centurion.console.chat.agent_sessions") == 1U);
+  CHECK(health.capabilities().at("centurion.console.chat.model_tool_loop") == 0U);
+  ::close(health_fd);
+
+  const int chat_fd = tcp_connect(port);
+  REQUIRE(chat_fd >= 0);
+  ::centurion::v1::SubmitConsoleInputRequest chat;
+  chat.set_request_id("019c0000-0000-7000-8000-00000000d002");
+  chat.set_console_session_id(session_id);
+  chat.set_input("do not persist this conversational turn");
+  REQUIRE(chat.SerializeToString(&encoded));
+  REQUIRE(tcp_send(chat_fd, tcp_method_submit_console, encoded));
+  auto rejected = tcp_read(chat_fd);
+  REQUIRE(rejected.has_value());
+  REQUIRE(rejected->kind_ == tcp_frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(rejected->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+  ::close(chat_fd);
+
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 0);
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 0);
+  CHECK(table_row_count(workspace.database_path(), "console_run_links") == 0);
+  CHECK(table_row_count(workspace.database_path(), "workflow_runs") == 0);
+
+  const int command_fd = tcp_connect(port);
+  REQUIRE(command_fd >= 0);
+  ::centurion::v1::SubmitConsoleInputRequest command;
+  command.set_request_id("019c0000-0000-7000-8000-00000000d003");
+  command.set_console_session_id(session_id);
+  command.set_input("/help");
+  REQUIRE(command.SerializeToString(&encoded));
+  REQUIRE(tcp_send(command_fd, tcp_method_submit_console, encoded));
+  auto command_frame = tcp_read(command_fd);
+  REQUIRE(command_frame.has_value());
+  REQUIRE(command_frame->kind_ == tcp_frame_message);
+  ::centurion::v1::SubmitConsoleInputResponse command_result;
+  REQUIRE(command_result.ParseFromString(command_frame->payload_));
+  CHECK(command_result.result().disposition() == ::centurion::v1::CONSOLE_INPUT_DISPOSITION_COMMAND);
+  ::close(command_fd);
+
+  const int catalog_fd = tcp_connect(port);
+  REQUIRE(catalog_fd >= 0);
+  ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
+  REQUIRE(catalog_request.SerializeToString(&encoded));
+  REQUIRE(tcp_send(catalog_fd, tcp_method_command_catalog, encoded));
+  auto catalog_frame = tcp_read(catalog_fd);
+  REQUIRE(catalog_frame.has_value());
+  REQUIRE(catalog_frame->kind_ == tcp_frame_message);
+  ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
+  REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
+  CHECK(catalog.catalog().version() == 1U);
+  ::close(catalog_fd);
+
+  daemon.request_stop();
+  daemon.join();
+  std::scoped_lock lock(outcome_mutex);
+  REQUIRE(outcome.has_value());
+  INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+  CHECK(outcome->has_value());
 }
 
 } // namespace
@@ -1410,6 +1790,31 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
   CHECK(saw_completed);
 
   ::close(fd);
+  const int health_fd = tcp_connect(test_port);
+  REQUIRE(health_fd >= 0);
+  ::centurion::v1::CheckRequest health_request;
+  health_request.set_service("centurion.v1.ConsoleService");
+  std::string health_encoded;
+  REQUIRE(health_request.SerializeToString(&health_encoded));
+  REQUIRE(tcp_send(health_fd, tcp_method_health, health_encoded));
+  auto health_message = tcp_read(health_fd);
+  REQUIRE(health_message.has_value());
+  REQUIRE(health_message->kind_ == tcp_frame_message);
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_message->payload_));
+  CHECK(health.capabilities().at("centurion.console.chat") == 0U);
+  CHECK(health.capabilities().at("centurion.console.chat.deterministic_lua_activities") == 1U);
+  CHECK(health.capabilities().at("centurion.console.chat.builtin_chat_workflow") == 1U);
+  CHECK(health.capabilities().at("centurion.console.chat.durable_model_routing") == 0U);
+  CHECK(health.capabilities().at("centurion.console.chat.agent_sessions") == 1U);
+  CHECK(health.capabilities().at("centurion.console.chat.prompt_compilation") == 1U);
+  CHECK(health.capabilities().at("centurion.console.chat.model_tool_loop") == 0U);
+  CHECK(health.capabilities().at("centurion.console.chat.console_response_activity") == 1U);
+  auto health_end = tcp_read(health_fd);
+  REQUIRE(health_end.has_value());
+  CHECK(health_end->kind_ == tcp_frame_end);
+
+  ::close(health_fd);
   daemon.request_stop();
   daemon.join();
 
@@ -1483,4 +1888,343 @@ TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower
   REQUIRE(outcome.has_value());
   INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
   CHECK(outcome->has_value());
+}
+
+TEST_CASE("raw CLIProxyAPI discovery does not overstate chat readiness", "[daemon][console][chat][model][readiness]") {
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_models_raw.json");
+  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47974);
+}
+
+TEST_CASE("absent CLIProxyAPI leaves non-chat console operations serving", "[daemon][console][chat][model][degraded]") {
+  daemon_workspace workspace;
+  verify_degraded_chat_startup(workspace, std::nullopt, 47975);
+}
+
+TEST_CASE("unreachable CLIProxyAPI leaves non-chat console operations serving", "[daemon][console][chat][model][degraded]") {
+  daemon_workspace workspace;
+  verify_degraded_chat_startup(workspace, "http://127.0.0.1:1/v1", 47976);
+}
+
+TEST_CASE("unhealthy CLIProxyAPI leaves non-chat console operations serving", "[daemon][console][chat][model][degraded]") {
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_models_unhealthy.json");
+  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47977);
+}
+
+TEST_CASE("malformed CLIProxyAPI catalog leaves non-chat console operations serving",
+          "[daemon][console][chat][model][degraded]") {
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_models_malformed.json");
+  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47978);
+}
+
+TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays committed submission admission",
+          "[daemon][console][chat][model][checkpoint][degraded][restart][recovery]") {
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_success.json");
+  constexpr auto    port            = std::uint16_t{47979};
+  const auto        restarted_child = ::fork();
+  REQUIRE(restarted_child >= 0);
+  if (restarted_child == 0) {
+    const auto result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+    });
+    std::_Exit(result ? 0 : 2);
+  }
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000e001");
+  const auto first   = submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e002", session, "retry safely");
+  REQUIRE(first.result().input_entry().has_turn());
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "completed");
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_effects") == 4);
+  CHECK(table_row_count(workspace.database_path(), "model_usage") == 2);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT group_concat(routing_reason, ',') FROM "
+                      "(SELECT routing_reason FROM model_attempts ORDER BY ordinal)") == "initial,failover");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
+                      "WHERE activity_type = 'agent.run'") == "durable hello");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT json_extract(result_json, '$.model_effect.content_sha256') FROM activities "
+                      "WHERE activity_type = 'agent.run'") == "46534808d830ef3abe10247b97b1614418f9b025900d4c3aa348ae5279135d10");
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT CAST(count(*) AS TEXT)
+FROM activities agent
+JOIN agent_sessions session ON session.activity_id = agent.id
+JOIN model_attempts attempt
+  ON attempt.session_id = session.id
+ AND attempt.id = json_extract(agent.result_json, '$.model_effect.attempt_id')
+JOIN model_effects effect
+  ON effect.attempt_id = attempt.id
+ AND effect.id = json_extract(agent.result_json, '$.model_effect.record_id')
+WHERE agent.activity_type = 'agent.run'
+  AND attempt.ordinal = 2
+  AND attempt.routing_reason = 'failover'
+  AND attempt.status = 'completed'
+  AND effect.kind = 'response_complete'
+  AND effect.provider_request_id = 'provider-request-2'
+  AND effect.content_sha256 = json_extract(agent.result_json, '$.model_effect.content_sha256')
+  AND json_extract(agent.result_json, '$.agent_session_id') = session.id
+  AND json_extract(agent.result_json, '$.agent_activity_id') = agent.id
+  AND json_extract(agent.result_json, '$.model_effect.status') = 'response_complete'
+  AND json_extract(agent.result_json, '$.model_effect.final') = 1
+)sql") == "1");
+  CHECK(database_text(workspace.database_path(), "SELECT content_json FROM console_entries WHERE kind = 'assistant_output'") ==
+        R"json({"text":"durable hello"})json");
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT CAST(count(*) AS TEXT)
+FROM activities response
+JOIN activities agent ON response.input_json = agent.result_json
+WHERE response.activity_type = 'console.response.commit'
+  AND agent.activity_type = 'agent.run'
+)sql") == "1");
+
+  REQUIRE(::kill(restarted_child, SIGKILL) == 0);
+  REQUIRE(::waitpid(restarted_child, nullptr, 0) == restarted_child);
+  rewind_completed_chat_to_agent_checkpoint(workspace.database_path());
+  REQUIRE(database_text(workspace.database_path(), "SELECT status FROM activities WHERE activity_type = 'agent.run'") ==
+          "running");
+  REQUIRE(database_text(workspace.database_path(),
+                        "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
+                        "WHERE activity_type = 'agent.run'") == "durable hello");
+
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+    });
+  });
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "completed");
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_effects") == 4);
+  CHECK(table_row_count(workspace.database_path(), "model_usage") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 1);
+
+  const auto replayed = submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e002", session, "retry safely");
+  REQUIRE(replayed.result().has_input_entry());
+  REQUIRE(replayed.result().input_entry().has_turn());
+  CHECK(replayed.result().input_entry().id() == first.result().input_entry().id());
+  CHECK(replayed.result().input_entry().turn().id() == first.result().input_entry().turn().id());
+  CHECK(replayed.result().input_entry().turn().run_id() == first.result().input_entry().turn().run_id());
+  CHECK(replayed.result().input_entry().run_links_size() == first.result().input_entry().run_links_size());
+  CHECK(replayed.result().input_entry().run_links(0).run_id() == first.result().input_entry().run_links(0).run_id());
+  CHECK(table_row_count(workspace.database_path(), "rpc_requests") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 1);
+  CHECK(table_row_count(workspace.database_path(), "workflow_runs") == 1);
+
+  const auto conflict = submit_chat_error_over_tcp(port, "019c0000-0000-7000-8000-00000000e002", session, "changed retry");
+  CHECK(conflict.code() == ::centurion::v1::ERROR_CODE_CONFLICT);
+  const auto unavailable =
+      submit_chat_error_over_tcp(port, "019c0000-0000-7000-8000-00000000e003", session, "fresh degraded turn");
+  CHECK(unavailable.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+  CHECK(table_row_count(workspace.database_path(), "rpc_requests") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 1);
+  CHECK(table_row_count(workspace.database_path(), "workflow_runs") == 1);
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("provider failure continuously commits one notice and admits a later turn",
+          "[daemon][console][chat][model][failure][recovery]") {
+  daemon_workspace                                workspace;
+  fake_model_server                               provider("chat_failure_then_success.json");
+  constexpr auto                                  port = std::uint16_t{47980};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+    });
+  });
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000e101");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e102", session, "fail visibly"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_effects") == 2);
+  CHECK(database_text(workspace.database_path(), "SELECT kind FROM console_entries ORDER BY sequence DESC LIMIT 1") ==
+        "daemon_notice");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "0");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
+
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e103", session, "recover next turn"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at DESC LIMIT 1",
+                         "completed");
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 4);
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 2);
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("terminal run committed before lagging response projection converges once and releases turn admission",
+          "[daemon][console][chat][terminal][race][recovery]") {
+  daemon_workspace                                workspace;
+  fake_model_server                               provider("chat_success.json");
+  constexpr auto                                  port = std::uint16_t{47981};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::seconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+    });
+  });
+
+  const auto session  = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000e201");
+  const auto accepted = submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e202", session, "lag this response");
+  REQUIRE(accepted.result().input_entry().run_links_size() == 1);
+  const auto run_id = accepted.result().input_entry().run_links(0).run_id();
+  {
+    auto                                  database = open_database(workspace.database_path());
+    centurion::store::workflow_repository workflows(database);
+    auto                                  run = workflows.run(run_id);
+    REQUIRE(run.has_value());
+    REQUIRE(run->has_value());
+    REQUIRE((**run).status_ == centurion::store::run_status::pending);
+    auto cancelled = workflows.transition_run({
+        .run_id_             = run_id,
+        .expected_status_    = (**run).status_,
+        .expected_sequence_  = (**run).last_event_sequence_,
+        .target_status_      = centurion::store::run_status::cancelled,
+        .result_json_        = std::nullopt,
+        .error_json_         = R"json({"class":"operator_cancelled"})json",
+        .event_id_           = "019c0000-0000-7000-8000-00000000e203",
+        .event_type_         = "workflow.cancelled",
+        .command_key_        = std::nullopt,
+        .activity_id_        = std::nullopt,
+        .causation_event_id_ = std::nullopt,
+        .correlation_id_     = run_id,
+        .payload_json_       = R"json({"reason":"test"})json",
+        .created_at_         = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()),
+    });
+    REQUIRE(cancelled.has_value());
+  }
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "cancelled");
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(database_text(workspace.database_path(), "SELECT kind FROM console_entries ORDER BY sequence DESC LIMIT 1") ==
+        "daemon_notice");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "0");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
+
+  const auto next = submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e204", session, "new turn admitted");
+  CHECK(next.result().input_entry().has_turn());
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 2);
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 3);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "0");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("daemon restart classifies post-dispatch ambiguity once and releases turn admission",
+          "[daemon][console][chat][ambiguity][restart][recovery]") {
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_recovered_ambiguity.json");
+  constexpr auto    port  = std::uint16_t{47982};
+  const auto        child = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    const auto result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+    });
+    std::_Exit(result ? 0 : 2);
+  }
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000e301");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e302", session, "interrupt after dispatch"));
+  const auto dispatch_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < dispatch_deadline &&
+         table_row_count(workspace.database_path(), "model_effects") != 1) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  REQUIRE(table_row_count(workspace.database_path(), "model_effects") == 1);
+  REQUIRE(::kill(child, SIGKILL) == 0);
+  REQUIRE(::waitpid(child, nullptr, 0) == child);
+  expire_activity_leases(workspace.database_path());
+
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+    });
+  });
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
+  CHECK(table_row_count(workspace.database_path(), "model_effects") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_usage") == 1);
+  CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
+  CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_effects ORDER BY ordinal DESC LIMIT 1") ==
+        "daemon_restart_after_dispatch");
+
+  const auto unavailable =
+      submit_chat_error_over_tcp(port, "019c0000-0000-7000-8000-00000000e303", session, "new turn after reconciliation");
+  CHECK(unavailable.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+  CHECK(table_row_count(workspace.database_path(), "console_turns") == 1);
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
 }
