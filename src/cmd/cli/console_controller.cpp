@@ -1,0 +1,581 @@
+module;
+
+#include "console_ingress.hpp"
+
+module centurion.cli.console_controller;
+
+import centurion.identity;
+import std;
+
+namespace centurion::cli {
+namespace {
+
+auto reducer_error(std::string message) -> ingress_error {
+  return ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = std::move(message)};
+}
+
+auto conflict_error(std::string message) -> ingress_error {
+  return ingress_error{.code_ = ingress_error_code::conflict, .message_ = std::move(message)};
+}
+
+auto terminal_run_status(std::string_view status) -> bool {
+  return status == "RUN_STATUS_COMPLETED" || status == "RUN_STATUS_FAILED" || status == "RUN_STATUS_CANCELLED" ||
+         status == "RUN_STATUS_NONDETERMINISTIC";
+}
+
+auto run_status_view(std::string run_id, std::string status, std::uint64_t sequence) -> console_run_status_view {
+  const auto actionable = status == "RUN_STATUS_WAITING_USER";
+  const auto terminal   = terminal_run_status(status);
+  return {.run_id_     = std::move(run_id),
+          .status_     = std::move(status),
+          .sequence_   = sequence,
+          .actionable_ = actionable,
+          .terminal_   = terminal};
+}
+
+constexpr console_reconnect_policy submit_reconnect_policy{
+    .maximum_attempts_ = 5,
+    .initial_delay_    = std::chrono::milliseconds(20),
+    .maximum_delay_    = std::chrono::milliseconds(100),
+};
+
+auto default_request_source() -> std::function<std::string()> {
+  auto source = std::make_shared<identity::uuid_v7_source>();
+  return [source] { return (*source)(); };
+}
+
+} // namespace
+
+auto console_reconnect_delay(const console_reconnect_policy& policy, std::size_t attempt) -> std::chrono::milliseconds {
+  const auto maximum = std::max(policy.maximum_delay_, std::chrono::milliseconds::zero());
+  auto       delay   = std::clamp(policy.initial_delay_, std::chrono::milliseconds::zero(), maximum);
+  if (delay == std::chrono::milliseconds::zero()) {
+    return delay;
+  }
+  while (attempt > 0 && delay < policy.maximum_delay_) {
+    delay = delay >= maximum - delay ? maximum : delay + delay;
+    --attempt;
+  }
+  return delay;
+}
+
+console_controller::console_controller(std::optional<std::filesystem::path> config_directory)
+    : console_controller(std::move(config_directory), default_request_source()) {
+}
+
+console_controller::console_controller(std::optional<std::filesystem::path> config_directory,
+                                       std::function<std::string()>         next_request_id)
+    : _config_directory(std::move(config_directory)), _next_request_id(std::move(next_request_id)) {
+}
+
+auto console_controller::state() const noexcept -> const console_view_state& {
+  return _state;
+}
+
+auto console_controller::pending_mutation() const noexcept -> const std::optional<console_pending_mutation_view>& {
+  return _pending_mutation;
+}
+
+auto console_controller::connect() -> std::expected<void, ingress_error> {
+  _state.connection_ = console_connection_state::connecting;
+  auto endpoint      = resolve_tcp_endpoint(_config_directory);
+  if (!endpoint) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = endpoint.error().message_;
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  _endpoint    = std::move(*endpoint);
+  auto catalog = get_console_command_catalog_over_tcp(*_endpoint);
+  if (!catalog) {
+    _endpoint.reset();
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = catalog.error().message_;
+    return std::unexpected(std::move(catalog.error()));
+  }
+  _state.command_catalog_version_ = catalog->version_;
+  _state.commands_.clear();
+  _state.commands_.reserve(catalog->commands_.size());
+  for (auto& command : catalog->commands_) {
+    console_command_view converted{.key_                 = std::move(command.key_),
+                                   .path_                = std::move(command.path_),
+                                   .summary_             = std::move(command.summary_),
+                                   .usage_               = std::move(command.usage_),
+                                   .mutating_            = command.mutating_,
+                                   .available_           = command.available_,
+                                   .required_capability_ = std::move(command.required_capability_),
+                                   .arguments_           = {}};
+    converted.arguments_.reserve(command.arguments_.size());
+    for (auto& argument : command.arguments_) {
+      converted.arguments_.push_back({.name_       = std::move(argument.name_),
+                                      .required_   = argument.required_,
+                                      .repeated_   = argument.repeated_,
+                                      .candidates_ = std::move(argument.candidates_)});
+    }
+    _state.commands_.push_back(std::move(converted));
+  }
+  _state.connection_ = console_connection_state::connected;
+  _state.last_error_ = std::nullopt;
+  return {};
+}
+
+auto console_controller::completions(std::string_view input) const -> std::vector<std::string> {
+  if (!input.starts_with('/')) {
+    return {};
+  }
+  std::vector<std::string> result;
+  for (const auto& command : _state.commands_) {
+    if (command.usage_.starts_with(input)) {
+      result.push_back(command.usage_);
+      continue;
+    }
+    const auto separator = input.rfind(' ');
+    if (separator == std::string_view::npos || command.arguments_.empty()) {
+      continue;
+    }
+    const auto prefix = input.substr(separator + 1);
+    for (const auto& argument : command.arguments_) {
+      for (const auto& candidate : argument.candidates_) {
+        if (candidate.starts_with(prefix)) {
+          result.push_back(candidate);
+        }
+      }
+    }
+  }
+  std::ranges::sort(result);
+  const auto duplicates = std::ranges::unique(result);
+  result.erase(duplicates.begin(), duplicates.end());
+  return result;
+}
+
+auto console_controller::require_endpoint() -> std::expected<std::reference_wrapper<const tcp_endpoint>, ingress_error> {
+  if (!_endpoint) {
+    if (auto connected = connect(); !connected) {
+      return std::unexpected(std::move(connected.error()));
+    }
+  }
+  return std::cref(*_endpoint);
+}
+
+auto console_controller::apply_session(const console_session_record& session, bool selecting)
+    -> std::expected<void, ingress_error> {
+  if (session.id_.empty()) {
+    return std::unexpected(reducer_error("daemon returned a console session without an id"));
+  }
+  const auto changing_session = selecting || !_state.session_id_ || *_state.session_id_ != session.id_;
+  if (changing_session && _pending_mutation && _pending_mutation->session_id_ != session.id_) {
+    return std::unexpected(
+        conflict_error("cannot change console sessions while an input mutation has an unresolved transport outcome"));
+  }
+  if (changing_session) {
+    _state.session_id_ = session.id_;
+    _state.cursor_     = 0;
+    _state.transcript_.clear();
+    _state.linked_runs_.clear();
+    _state.active_turn_status_ = std::nullopt;
+  } else if (session.last_entry_sequence_ < _state.cursor_) {
+    return std::unexpected(reducer_error(
+        std::format("daemon session cursor regressed from {} to {}", _state.cursor_, session.last_entry_sequence_)));
+  }
+  _state.title_                       = session.title_;
+  _state.session_status_              = session.status_;
+  _state.session_last_entry_sequence_ = session.last_entry_sequence_;
+  return {};
+}
+
+auto console_controller::create_session(std::optional<std::string> title) -> std::expected<void, ingress_error> {
+  if (_pending_mutation) {
+    return std::unexpected(
+        conflict_error("cannot create a console session while an input mutation has an unresolved transport outcome"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto created = create_console_over_tcp(endpoint->get(), _next_request_id(), std::move(title));
+  if (!created) {
+    _state.last_error_ = created.error().message_;
+    return std::unexpected(std::move(created.error()));
+  }
+  return apply_session(*created, true);
+}
+
+auto console_controller::list_sessions(bool include_closed) -> std::expected<std::vector<console_session_view>, ingress_error> {
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto listed = list_consoles_over_tcp(endpoint->get(), include_closed);
+  if (!listed) {
+    _state.last_error_ = listed.error().message_;
+    return std::unexpected(std::move(listed.error()));
+  }
+  std::vector<console_session_view> sessions;
+  sessions.reserve(listed->size());
+  for (auto& session : *listed) {
+    sessions.push_back({.id_                  = std::move(session.id_),
+                        .title_               = std::move(session.title_),
+                        .status_              = std::move(session.status_),
+                        .last_entry_sequence_ = session.last_entry_sequence_});
+  }
+  _state.sessions_   = sessions;
+  _state.last_error_ = std::nullopt;
+  return sessions;
+}
+
+auto console_controller::select_session(std::string_view session_id) -> std::expected<void, ingress_error> {
+  if (_pending_mutation && _pending_mutation->session_id_ != session_id) {
+    return std::unexpected(
+        conflict_error("cannot change console sessions while an input mutation has an unresolved transport outcome"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto selected = get_console_over_tcp(endpoint->get(), session_id);
+  if (!selected) {
+    _state.last_error_ = selected.error().message_;
+    return std::unexpected(std::move(selected.error()));
+  }
+  if (auto applied = apply_session(*selected, !_state.session_id_ || *_state.session_id_ != selected->id_); !applied) {
+    return applied;
+  }
+  auto replayed = watch_console_over_tcp(endpoint->get(), selected->id_, _state.cursor_, true,
+                                         [this](const console_entry_record& entry) { return apply_record(entry); }, {});
+  if (!replayed) {
+    _state.last_error_ = replayed.error().message_;
+    return replayed;
+  }
+  _state.last_error_ = std::nullopt;
+  return {};
+}
+
+auto console_controller::close_session() -> std::expected<void, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before closing"));
+  }
+  if (_pending_mutation) {
+    return std::unexpected(
+        conflict_error("cannot close a console session while an input mutation has an unresolved transport outcome"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto closed = close_console_over_tcp(endpoint->get(), _next_request_id(), *_state.session_id_);
+  if (!closed) {
+    _state.last_error_ = closed.error().message_;
+    return std::unexpected(std::move(closed.error()));
+  }
+  if (auto applied = apply_session(*closed, false); !applied) {
+    _state.last_error_ = applied.error().message_;
+    return applied;
+  }
+  _state.last_error_ = std::nullopt;
+  return {};
+}
+
+auto console_controller::apply_record(const console_entry_record& entry) -> std::expected<void, ingress_error> {
+  if (!_state.session_id_ || *_state.session_id_ != entry.console_session_id_) {
+    return std::unexpected(reducer_error("committed console entry belongs to a different session"));
+  }
+  console_entry_view view{.id_                        = entry.id_,
+                          .sequence_                  = entry.sequence_,
+                          .kind_                      = entry.kind_,
+                          .content_json_              = entry.content_json_,
+                          .turn_status_               = entry.turn_status_,
+                          .run_links_                 = {},
+                          .text_                      = entry.text_,
+                          .status_                    = entry.status_,
+                          .summary_                   = entry.summary_,
+                          .run_id_                    = entry.run_id_,
+                          .shows_command_catalog_     = entry.shows_command_catalog_,
+                          .pending_interaction_count_ = entry.pending_interaction_count_,
+                          .structured_fields_         = entry.structured_fields_};
+  view.run_links_.reserve(entry.run_links_.size());
+  for (const auto& link : entry.run_links_) {
+    view.run_links_.push_back({.run_id_ = link.run_id_, .relationship_ = link.relationship_});
+  }
+  return commit_entry(std::move(view));
+}
+
+auto console_controller::commit_entry(console_entry_view entry) -> std::expected<void, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before reducing entries"));
+  }
+  if (entry.sequence_ == 0) {
+    return std::unexpected(reducer_error("committed console entry sequence must be positive"));
+  }
+  if (entry.sequence_ <= _state.cursor_) {
+    const auto& present = _state.transcript_.at(static_cast<std::size_t>(entry.sequence_ - 1));
+    if (present.id_ != entry.id_ || present.kind_ != entry.kind_ ||
+        !console_content_equal(present.content_json_, entry.content_json_)) {
+      return std::unexpected(reducer_error(std::format("conflicting committed console entry at sequence {}", entry.sequence_)));
+    }
+    return {};
+  }
+  if (entry.sequence_ != _state.cursor_ + 1) {
+    return std::unexpected(
+        reducer_error(std::format("committed console entry gap: expected {}, received {}", _state.cursor_ + 1, entry.sequence_)));
+  }
+  for (const auto& linked : entry.run_links_) {
+    if (std::ranges::none_of(_state.linked_runs_, [&linked](const auto& present) { return present.run_id_ == linked.run_id_; })) {
+      _state.linked_runs_.push_back(linked);
+    }
+  }
+  if (entry.turn_status_) {
+    if (*entry.turn_status_ == "CONSOLE_TURN_STATUS_ACCEPTED" || *entry.turn_status_ == "CONSOLE_TURN_STATUS_RUNNING" ||
+        *entry.turn_status_ == "CONSOLE_TURN_STATUS_WAITING") {
+      _state.active_turn_status_ = entry.turn_status_;
+    } else {
+      _state.active_turn_status_ = std::nullopt;
+    }
+  }
+  _state.transcript_.push_back(std::move(entry));
+  _state.cursor_                      = _state.transcript_.back().sequence_;
+  _state.session_last_entry_sequence_ = std::max(_state.session_last_entry_sequence_, _state.cursor_);
+  return {};
+}
+
+auto console_controller::submit(std::string_view input) -> std::expected<void, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before submitting input"));
+  }
+  if (_pending_mutation) {
+    if (_pending_mutation->session_id_ != *_state.session_id_ || _pending_mutation->input_ != input) {
+      return std::unexpected(conflict_error("a different console input cannot reuse an unresolved mutation request id"));
+    }
+  } else {
+    _pending_mutation = console_pending_mutation_view{
+        .request_id_ = _next_request_id(), .session_id_ = *_state.session_id_, .input_ = std::string(input)};
+  }
+
+  std::optional<ingress_error> last_failure;
+  for (std::size_t attempt = 0; attempt <= submit_reconnect_policy.maximum_attempts_; ++attempt) {
+    if (attempt > 0) {
+      std::this_thread::sleep_for(console_reconnect_delay(submit_reconnect_policy, attempt - 1));
+      _endpoint.reset();
+      if (auto replayed = select_session(_pending_mutation->session_id_); !replayed) {
+        last_failure = std::move(replayed.error());
+        if (last_failure->code_ != ingress_error_code::internal) {
+          return std::unexpected(std::move(*last_failure));
+        }
+        continue;
+      }
+    }
+    auto endpoint = require_endpoint();
+    if (!endpoint) {
+      last_failure = std::move(endpoint.error());
+      if (last_failure->code_ != ingress_error_code::internal) {
+        return std::unexpected(std::move(*last_failure));
+      }
+      continue;
+    }
+    auto submitted = submit_console_over_tcp(endpoint->get(), _pending_mutation->request_id_, _pending_mutation->session_id_,
+                                             _pending_mutation->input_);
+    if (!submitted) {
+      _state.last_error_ = submitted.error().message_;
+      last_failure       = std::move(submitted.error());
+      if (last_failure->code_ != ingress_error_code::internal) {
+        _pending_mutation.reset();
+        return std::unexpected(std::move(*last_failure));
+      }
+      continue;
+    }
+    if (submitted->input_entry_) {
+      if (auto applied = apply_record(*submitted->input_entry_); !applied) {
+        return applied;
+      }
+    }
+    if (submitted->result_entry_) {
+      if (auto applied = apply_record(*submitted->result_entry_); !applied) {
+        return applied;
+      }
+    }
+    _pending_mutation.reset();
+    _state.last_error_ = std::nullopt;
+    return {};
+  }
+  return std::unexpected(std::move(*last_failure));
+}
+
+auto console_controller::watch_once(std::stop_token stop, const std::function<void(const console_entry_view&)>& observer)
+    -> std::expected<void, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before watching"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  _state.connection_ = console_connection_state::connected;
+  auto result        = watch_console_over_tcp(
+      endpoint->get(), *_state.session_id_, _state.cursor_, false,
+      [this, &observer](const console_entry_record& entry) {
+        const auto previous_cursor = _state.cursor_;
+        auto       applied         = apply_record(entry);
+        if (applied && observer && _state.cursor_ != previous_cursor) {
+          observer(_state.transcript_.back());
+        }
+        return applied;
+      },
+      stop);
+  if (result && !stop.stop_requested()) {
+    result = std::unexpected(
+        ingress_error{.code_ = ingress_error_code::internal, .message_ = "console watch ended before local stop"});
+  }
+  if (!result) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = result.error().message_;
+  }
+  return result;
+}
+
+auto console_controller::follow(const console_reconnect_policy& policy, std::stop_token stop,
+                                const std::function<void(const console_entry_view&)>& observer)
+    -> std::expected<void, ingress_error> {
+  std::optional<ingress_error> last_failure;
+  for (std::size_t attempt = 0; attempt <= policy.maximum_attempts_; ++attempt) {
+    if (stop.stop_requested()) {
+      this->stop();
+      return {};
+    }
+    if (attempt > 0) {
+      auto remaining = console_reconnect_delay(policy, attempt - 1);
+      while (remaining > std::chrono::milliseconds::zero() && !stop.stop_requested()) {
+        const auto slice = std::min(remaining, std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(slice);
+        remaining -= slice;
+      }
+      if (stop.stop_requested()) {
+        this->stop();
+        return {};
+      }
+      _endpoint.reset();
+      const auto selected_session = *_state.session_id_;
+      const auto previous_size    = _state.transcript_.size();
+      if (auto refreshed = select_session(selected_session); !refreshed) {
+        last_failure = std::move(refreshed.error());
+        if (last_failure->code_ != ingress_error_code::internal) {
+          return std::unexpected(std::move(*last_failure));
+        }
+        continue;
+      }
+      if (observer) {
+        for (std::size_t index = previous_size; index < _state.transcript_.size(); ++index) {
+          observer(_state.transcript_[index]);
+        }
+      }
+    }
+    auto watched = watch_once(stop, observer);
+    if (watched) {
+      if (stop.stop_requested()) {
+        this->stop();
+      }
+      return {};
+    }
+    last_failure = std::move(watched.error());
+    if (last_failure->code_ != ingress_error_code::internal) {
+      return std::unexpected(std::move(*last_failure));
+    }
+  }
+  return std::unexpected(std::move(*last_failure));
+}
+
+auto console_controller::follow_linked_run(std::string_view run_id, const console_reconnect_policy& policy, std::stop_token stop,
+                                           const std::function<void(const console_run_status_view&)>& observer)
+    -> std::expected<void, ingress_error> {
+  if (std::ranges::none_of(_state.linked_runs_, [run_id](const auto& linked) { return linked.run_id_ == run_id; })) {
+    return std::unexpected(reducer_error("run is not linked to the selected console"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto snapshot = get_linked_run_over_tcp(endpoint->get(), run_id);
+  if (!snapshot) {
+    return std::unexpected(std::move(snapshot.error()));
+  }
+  std::string   last_status = snapshot->status_;
+  std::uint64_t cursor      = snapshot->last_event_sequence_;
+  if (observer) {
+    observer(run_status_view(snapshot->run_id_, snapshot->status_, snapshot->last_event_sequence_));
+  }
+  if (terminal_run_status(last_status)) {
+    return {};
+  }
+
+  std::optional<ingress_error> last_failure;
+  for (std::size_t attempt = 0; attempt <= policy.maximum_attempts_; ++attempt) {
+    if (stop.stop_requested()) {
+      return {};
+    }
+    if (attempt > 0) {
+      auto remaining = console_reconnect_delay(policy, attempt - 1);
+      while (remaining > std::chrono::milliseconds::zero() && !stop.stop_requested()) {
+        const auto slice = std::min(remaining, std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(slice);
+        remaining -= slice;
+      }
+      if (stop.stop_requested()) {
+        return {};
+      }
+      _endpoint.reset();
+      endpoint = require_endpoint();
+      if (!endpoint) {
+        last_failure = std::move(endpoint.error());
+        continue;
+      }
+    }
+    auto watched = watch_linked_run_over_tcp(
+        endpoint->get(), run_id, cursor,
+        [&](const console_run_status_record& status) {
+          cursor = std::max(cursor, status.sequence_);
+          if (!status.status_ || *status.status_ == last_status) {
+            return std::expected<void, ingress_error>{};
+          }
+          last_status = *status.status_;
+          if (observer) {
+            observer(run_status_view(status.run_id_, *status.status_, status.sequence_));
+          }
+          return std::expected<void, ingress_error>{};
+        },
+        stop);
+    if (watched || stop.stop_requested() || terminal_run_status(last_status)) {
+      return {};
+    }
+    last_failure = std::move(watched.error());
+    if (last_failure->code_ != ingress_error_code::internal) {
+      return std::unexpected(std::move(*last_failure));
+    }
+  }
+  return std::unexpected(std::move(*last_failure));
+}
+
+auto console_controller::reduce_committed_entry(std::string_view session_id, std::uint64_t sequence, std::string_view id,
+                                                std::string_view kind, std::string_view content_json)
+    -> std::expected<void, ingress_error> {
+  if (!_state.session_id_ || *_state.session_id_ != session_id) {
+    return std::unexpected(reducer_error("committed console entry belongs to a different session"));
+  }
+  return commit_entry(console_entry_view{
+      .id_                        = std::string(id),
+      .sequence_                  = sequence,
+      .kind_                      = std::string(kind),
+      .content_json_              = std::string(content_json),
+      .turn_status_               = std::nullopt,
+      .run_links_                 = {},
+      .text_                      = std::nullopt,
+      .status_                    = std::nullopt,
+      .summary_                   = std::nullopt,
+      .run_id_                    = std::nullopt,
+      .shows_command_catalog_     = false,
+      .pending_interaction_count_ = std::nullopt,
+      .structured_fields_         = {},
+  });
+}
+
+auto console_controller::stop() noexcept -> void {
+  _state.connection_ = console_connection_state::stopped;
+}
+
+} // namespace centurion::cli

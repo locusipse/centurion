@@ -4,14 +4,19 @@ module;
 #include "tcp_ingress.hpp"
 
 #include <csignal>
+#include <unistd.h>
 
 module centurion.cli;
 
+import centurion.cli.repl;
 import std;
 
 namespace centurion::cli {
 namespace {
 
+// This is also the pre-REPL no-argument and unknown-verb byte contract. Keep
+// the dedicated REPL usage below separate so adding interactive entry points
+// does not change existing automation diagnostics.
 constexpr std::string_view usage_line = "usage: centurion run <start|show|watch> [--config-dir <path>] [flags]";
 
 // The int-valued exit-code mapping lives in ingress.{hpp,cpp} as the
@@ -49,7 +54,27 @@ auto request_watch_stop() -> void {
 }
 
 auto parse_arguments(std::span<const std::string_view> arguments) -> std::expected<parsed_command, std::string> {
-  if (arguments.empty() || arguments.front() != "run") {
+  if (arguments.empty()) {
+    return std::unexpected(std::string(usage_line));
+  }
+  if (arguments.front() == "repl") {
+    parsed_command result{.command_ = subcommand::repl};
+    for (std::size_t index = 1; index < arguments.size(); ++index) {
+      const auto argument = arguments[index];
+      if (++index >= arguments.size()) {
+        return std::unexpected("usage: centurion repl [--config-dir <path>] [--session <id>]");
+      }
+      if (argument == "--config-dir") {
+        result.config_directory_override_ = std::filesystem::path(arguments[index]);
+      } else if (argument == "--session") {
+        result.repl_session_id_ = std::string(arguments[index]);
+      } else {
+        return std::unexpected("usage: centurion repl [--config-dir <path>] [--session <id>]");
+      }
+    }
+    return result;
+  }
+  if (arguments.front() != "run") {
     return std::unexpected(std::string(usage_line));
   }
   if (arguments.size() < 2) {
@@ -127,6 +152,10 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
 
 auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& err) -> int {
   switch (command.command_) {
+  case subcommand::repl:
+    return run_repl(
+        repl_options{.config_directory_ = command.config_directory_override_, .session_id_ = command.repl_session_id_}, std::cin,
+        out, err);
   case subcommand::run_start: {
     auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
     if (!endpoint) {
@@ -190,6 +219,7 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
 
     const auto sink = [&out](const watch_run_line& line) {
       out << line.sequence_ << ' ' << line.event_type_ << ' ' << line.payload_json_ << '\n';
+      return std::expected<void, ingress_error>{};
     };
     auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
     auto outcome  = endpoint ? watch_run_over_tcp(*endpoint,
@@ -230,6 +260,18 @@ auto run(int argc, char** argv) -> int {
   arguments.reserve(argv_span.size() > 0 ? argv_span.size() - 1 : 0);
   for (std::size_t index = 1; index < argv_span.size(); ++index) {
     arguments.emplace_back(argv_span[index]);
+  }
+  if (arguments.empty() && ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0) {
+    return run_terminal_repl({});
+  }
+  if (!arguments.empty() && arguments.front() == "repl" && ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0) {
+    auto parsed = parse_arguments(arguments);
+    if (!parsed) {
+      std::cerr << parsed.error() << '\n';
+      return exit_code_for(ingress_error_code::invalid_argument);
+    }
+    return run_terminal_repl(
+        repl_options{.config_directory_ = parsed->config_directory_override_, .session_id_ = parsed->repl_session_id_});
   }
   return run_arguments(arguments, std::cout, std::cerr);
 }

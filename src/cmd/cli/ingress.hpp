@@ -16,6 +16,9 @@ enum class ingress_error_code {
   not_found,           /**< A requested durable entity does not exist; exit 3. */
   conflict,            /**< Idempotency or optimistic expectations conflict; exit 4. */
   failed_precondition, /**< The operation is unavailable in the daemon's current state; exit 5. */
+  resource_exhausted,  /**< A bounded request limit was exceeded; exit 5. */
+  unavailable,         /**< The daemon is shutting down or unavailable; exit 1. */
+  cancelled,           /**< The daemon cancelled the operation; exit 1. */
   internal,            /**< Unclassified failure; exit 1. */
 };
 
@@ -63,13 +66,14 @@ struct show_run_outcome {
 
 /** @brief One committed run event formatted for `run watch`'s line-oriented output. */
 struct watch_run_line {
-  std::uint64_t sequence_;     /**< Committed event sequence. */
-  std::string   event_type_;   /**< Stable event discriminator, e.g. `workflow.completed`. */
-  std::string   payload_json_; /**< Canonical JSON of the full event. */
+  std::uint64_t              sequence_;       /**< Committed event sequence. */
+  std::string                event_type_;     /**< Stable event discriminator, e.g. `workflow.completed`. */
+  std::string                payload_json_;   /**< Canonical JSON of the full event. */
+  std::optional<std::string> current_status_; /**< Daemon-supplied status on a status-transition event. */
 };
 
-/** @brief Sink invoked once per committed event, in strictly increasing sequence order. */
-using watch_run_line_sink = std::function<void(const watch_run_line&)>;
+/** @brief Sink invoked once per committed event, rejecting any event it cannot durably project. */
+using watch_run_line_sink = std::function<std::expected<void, ingress_error>(const watch_run_line&)>;
 
 /** @brief Parameters for following a workflow run's committed events. */
 struct watch_run_input {

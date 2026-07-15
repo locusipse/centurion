@@ -17,3 +17,12 @@ catch_discover_tests(
   centurion_cli_tests
   TEST_PREFIX "centurion.cli."
   PROPERTIES LABELS "cli;integration")
+
+add_test(
+  NAME centurion.cli.noninteractive-black-box
+  COMMAND
+    "${CMAKE_COMMAND}" -DCENTURION_EXECUTABLE=$<TARGET_FILE:centurion-cli>
+    -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/noninteractive-black-box
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/noninteractive_black_box.cmake)
+set_tests_properties(centurion.cli.noninteractive-black-box
+                     PROPERTIES LABELS "cli;black-box;compatibility" TIMEOUT 5)

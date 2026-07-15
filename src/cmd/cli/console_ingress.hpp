@@ -1,0 +1,120 @@
+#pragma once
+
+#include "ingress.hpp"
+#include "tcp_ingress.hpp"
+
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <vector>
+
+namespace centurion::cli {
+
+/** @brief Transport-neutral durable console-session projection. */
+struct console_session_record {
+  std::string                id_;
+  std::optional<std::string> title_;
+  std::string                status_;
+  std::uint64_t              last_entry_sequence_{};
+};
+
+/** @brief Transport-neutral linked-run projection carried by an entry. */
+struct console_run_link_record {
+  std::string run_id_;
+  std::string relationship_;
+};
+
+/** @brief Transport-neutral current projection of a linked workflow run. */
+struct console_run_record {
+  std::string   run_id_;
+  std::string   status_;
+  std::uint64_t last_event_sequence_{};
+};
+
+/** @brief Transport-neutral status transition from one linked run's history. */
+struct console_run_status_record {
+  std::string                run_id_;
+  std::optional<std::string> status_;
+  std::uint64_t              sequence_{};
+};
+
+/** @brief Transport-neutral argument metadata from the daemon command catalog. */
+struct console_command_argument_record {
+  std::string              name_;
+  bool                     required_{};
+  bool                     repeated_{};
+  std::vector<std::string> candidates_;
+};
+
+/** @brief Transport-neutral command metadata supplied by the daemon. */
+struct console_command_record {
+  std::string                                  key_;
+  std::vector<std::string>                     path_;
+  std::string                                  summary_;
+  std::string                                  usage_;
+  bool                                         mutating_{};
+  bool                                         available_{};
+  std::optional<std::string>                   required_capability_;
+  std::vector<console_command_argument_record> arguments_;
+};
+
+/** @brief Versioned authoritative command catalog supplied by the daemon. */
+struct console_command_catalog_record {
+  std::uint32_t                       version_{};
+  std::vector<console_command_record> commands_;
+};
+
+/** @brief Transport-neutral committed console entry. */
+struct console_entry_record {
+  std::string                                      id_;
+  std::string                                      console_session_id_;
+  std::uint64_t                                    sequence_{};
+  std::string                                      kind_;
+  std::string                                      content_json_;
+  std::optional<std::string>                       turn_status_;
+  std::vector<console_run_link_record>             run_links_;
+  std::optional<std::string>                       text_;
+  std::optional<std::string>                       status_;
+  std::optional<std::string>                       summary_;
+  std::optional<std::string>                       run_id_;
+  bool                                             shows_command_catalog_{};
+  std::optional<std::size_t>                       pending_interaction_count_;
+  std::vector<std::pair<std::string, std::string>> structured_fields_;
+};
+
+/** @brief Durable outcome returned after daemon-side input classification. */
+struct console_submission_record {
+  std::string                         disposition_;
+  std::optional<console_entry_record> input_entry_;
+  std::optional<console_entry_record> result_entry_;
+};
+
+using console_entry_sink      = std::function<std::expected<void, ingress_error>(const console_entry_record&)>;
+using console_run_status_sink = std::function<std::expected<void, ingress_error>(const console_run_status_record&)>;
+
+auto console_content_equal(std::string_view left, std::string_view right) -> bool;
+
+auto create_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::optional<std::string> title)
+    -> std::expected<console_session_record, ingress_error>;
+auto get_console_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id)
+    -> std::expected<console_session_record, ingress_error>;
+auto list_consoles_over_tcp(const tcp_endpoint& endpoint, bool include_closed)
+    -> std::expected<std::vector<console_session_record>, ingress_error>;
+auto close_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id)
+    -> std::expected<console_session_record, ingress_error>;
+auto get_console_command_catalog_over_tcp(const tcp_endpoint& endpoint)
+    -> std::expected<console_command_catalog_record, ingress_error>;
+auto submit_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,
+                             std::string_view input) -> std::expected<console_submission_record, ingress_error>;
+auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id, std::uint64_t after_sequence,
+                            bool replay_only, const console_entry_sink& sink, std::stop_token stop)
+    -> std::expected<void, ingress_error>;
+auto get_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id)
+    -> std::expected<console_run_record, ingress_error>;
+auto watch_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id, std::uint64_t after_sequence,
+                               const console_run_status_sink& sink, std::stop_token stop) -> std::expected<void, ingress_error>;
+
+} // namespace centurion::cli

@@ -463,12 +463,19 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
       ::close(*fd);
       return std::unexpected(internal_error("daemon returned an unparsable WatchRun response"));
     }
-    const auto& event = response.event();
-    sink(watch_run_line{
-        .sequence_     = event.sequence(),
-        .event_type_   = std::string(event_type_name(event)),
-        .payload_json_ = serialize_json(event).value_or(std::string{}),
+    const auto& event    = response.event();
+    auto        accepted = sink(watch_run_line{
+        .sequence_       = event.sequence(),
+        .event_type_     = std::string(event_type_name(event)),
+        .payload_json_   = serialize_json(event).value_or(std::string{}),
+        .current_status_ = event.has_status_changed()
+                               ? std::optional(::centurion::v1::RunStatus_Name(event.status_changed().current_status()))
+                               : std::nullopt,
     });
+    if (!accepted) {
+      ::close(*fd);
+      return std::unexpected(std::move(accepted.error()));
+    }
   }
 }
 

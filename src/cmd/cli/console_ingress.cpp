@@ -1,0 +1,558 @@
+#include "console_ingress.hpp"
+
+#include <arpa/inet.h>
+#include <array>
+#include <centurion/v1/common.pb.h>
+#include <centurion/v1/console.pb.h>
+#include <cerrno>
+#include <cstring>
+#include <format>
+#include <google/protobuf/util/json_util.h>
+#include <google/protobuf/util/message_differencer.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include <utility>
+
+namespace centurion::cli {
+namespace {
+
+constexpr std::size_t  frame_header_size      = 5;
+constexpr std::uint8_t method_create_console  = 4;
+constexpr std::uint8_t method_get_console     = 5;
+constexpr std::uint8_t method_list_consoles   = 6;
+constexpr std::uint8_t method_close_console   = 7;
+constexpr std::uint8_t method_submit_console  = 9;
+constexpr std::uint8_t method_watch_console   = 10;
+constexpr std::uint8_t method_command_catalog = 11;
+constexpr std::uint8_t frame_message          = 1;
+constexpr std::uint8_t frame_end              = 2;
+constexpr std::uint8_t frame_error            = 3;
+constexpr auto         unary_timeout          = std::chrono::seconds(30);
+constexpr auto         watch_poll_timeout     = std::chrono::milliseconds(200);
+constexpr std::size_t  maximum_render_fields  = 256;
+constexpr std::size_t  maximum_console_pages  = 1000;
+
+struct framed_response {
+  std::uint8_t kind_{};
+  std::string  payload_;
+};
+
+auto internal_error(std::string message) -> ingress_error {
+  return ingress_error{.code_ = ingress_error_code::internal, .message_ = std::move(message)};
+}
+
+auto classify_wire_error(::centurion::v1::ErrorCode code) noexcept -> ingress_error_code {
+  switch (code) {
+  case ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT:
+    return ingress_error_code::invalid_argument;
+  case ::centurion::v1::ERROR_CODE_NOT_FOUND:
+    return ingress_error_code::not_found;
+  case ::centurion::v1::ERROR_CODE_ALREADY_EXISTS:
+  case ::centurion::v1::ERROR_CODE_CONFLICT:
+    return ingress_error_code::conflict;
+  case ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION:
+    return ingress_error_code::failed_precondition;
+  case ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED:
+    return ingress_error_code::resource_exhausted;
+  case ::centurion::v1::ERROR_CODE_UNAVAILABLE:
+    return ingress_error_code::unavailable;
+  case ::centurion::v1::ERROR_CODE_CANCELLED:
+    return ingress_error_code::cancelled;
+  default:
+    return ingress_error_code::internal;
+  }
+}
+
+auto encode_length(std::uint32_t value, std::array<unsigned char, frame_header_size>& header) -> void {
+  header[1] = static_cast<unsigned char>((value >> 24U) & 0xFFU);
+  header[2] = static_cast<unsigned char>((value >> 16U) & 0xFFU);
+  header[3] = static_cast<unsigned char>((value >> 8U) & 0xFFU);
+  header[4] = static_cast<unsigned char>(value & 0xFFU);
+}
+
+auto decode_length(const std::array<unsigned char, frame_header_size>& header) -> std::uint32_t {
+  return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
+         (static_cast<std::uint32_t>(header[3]) << 8U) | static_cast<std::uint32_t>(header[4]);
+}
+
+auto send_all(int fd, const void* buffer, std::size_t length) -> bool {
+  const auto* cursor = static_cast<const unsigned char*>(buffer);
+  while (length > 0) {
+    const auto written = ::send(fd, cursor, length, 0);
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    cursor += written;
+    length -= static_cast<std::size_t>(written);
+  }
+  return true;
+}
+
+enum class receive_result { ok, stopped, failed };
+
+auto receive_all(int fd, void* buffer, std::size_t length, const std::stop_token* stop) -> receive_result {
+  auto* cursor = static_cast<unsigned char*>(buffer);
+  while (length > 0) {
+    if (stop != nullptr && stop->stop_requested()) {
+      return receive_result::stopped;
+    }
+    const auto received = ::recv(fd, cursor, length, 0);
+    if (received == 0) {
+      return receive_result::failed;
+    }
+    if (received < 0) {
+      if (errno == EINTR || ((errno == EAGAIN || errno == EWOULDBLOCK) && stop != nullptr)) {
+        continue;
+      }
+      return receive_result::failed;
+    }
+    cursor += received;
+    length -= static_cast<std::size_t>(received);
+  }
+  return receive_result::ok;
+}
+
+auto connect_endpoint(const tcp_endpoint& endpoint, std::chrono::milliseconds timeout) -> std::expected<int, ingress_error> {
+  const auto fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return std::unexpected(internal_error(std::format("create TCP socket failed: {}", std::strerror(errno))));
+  }
+  const int enable = 1;
+  ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enable, sizeof(enable));
+  ::sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port   = htons(endpoint.port_);
+  if (::inet_pton(AF_INET, endpoint.host_.c_str(), &address.sin_addr) != 1 ||
+      ::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) != 0) {
+    const auto message = std::strerror(errno);
+    ::close(fd);
+    return std::unexpected(internal_error(std::format("connect to daemon failed: {}", message)));
+  }
+  const auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(timeout).count();
+  ::timeval  timeout_value{.tv_sec  = static_cast<time_t>(microseconds / 1'000'000),
+                           .tv_usec = static_cast<suseconds_t>(microseconds % 1'000'000)};
+  ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout_value, sizeof(timeout_value));
+  return fd;
+}
+
+auto send_request(int fd, std::uint8_t method, const tcp_endpoint& endpoint, std::string_view request) -> bool {
+  std::array<unsigned char, frame_header_size> header{};
+  header[0] = method;
+  encode_length(static_cast<std::uint32_t>(endpoint.token_.size() + request.size()), header);
+  return send_all(fd, header.data(), header.size()) && send_all(fd, endpoint.token_.data(), endpoint.token_.size()) &&
+         (request.empty() || send_all(fd, request.data(), request.size()));
+}
+
+auto read_frame(int fd, const std::stop_token* stop) -> std::expected<std::optional<framed_response>, ingress_error> {
+  std::array<unsigned char, frame_header_size> header{};
+  const auto                                   header_result = receive_all(fd, header.data(), header.size(), stop);
+  if (header_result == receive_result::stopped) {
+    return std::optional<framed_response>{};
+  }
+  if (header_result == receive_result::failed) {
+    return std::unexpected(internal_error("connection to daemon closed unexpectedly"));
+  }
+  framed_response frame{.kind_ = header[0], .payload_ = std::string(decode_length(header), '\0')};
+  if (!frame.payload_.empty()) {
+    const auto payload_result = receive_all(fd, frame.payload_.data(), frame.payload_.size(), stop);
+    if (payload_result == receive_result::stopped) {
+      return std::optional<framed_response>{};
+    }
+    if (payload_result == receive_result::failed) {
+      return std::unexpected(internal_error("connection to daemon closed unexpectedly"));
+    }
+  }
+  return std::optional<framed_response>(std::move(frame));
+}
+
+auto wire_error(const std::string& payload) -> ingress_error {
+  ::centurion::v1::ErrorDetail detail;
+  if (!detail.ParseFromString(payload)) {
+    return internal_error("daemon returned an unparsable error frame");
+  }
+  return {.code_ = classify_wire_error(detail.code()), .message_ = detail.message()};
+}
+
+template <typename Request, typename Response>
+auto unary(const tcp_endpoint& endpoint, std::uint8_t method, const Request& request) -> std::expected<Response, ingress_error> {
+  std::string encoded;
+  if (!request.SerializeToString(&encoded)) {
+    return std::unexpected(internal_error("serialize console request failed"));
+  }
+  auto fd = connect_endpoint(endpoint, unary_timeout);
+  if (!fd) {
+    return std::unexpected(std::move(fd.error()));
+  }
+  if (!send_request(*fd, method, endpoint, encoded)) {
+    ::close(*fd);
+    return std::unexpected(internal_error("send console request failed"));
+  }
+  auto frame = read_frame(*fd, nullptr);
+  ::close(*fd);
+  if (!frame) {
+    return std::unexpected(std::move(frame.error()));
+  }
+  if (!frame->has_value()) {
+    return std::unexpected(internal_error("daemon returned no console response"));
+  }
+  if ((*frame)->kind_ == frame_error) {
+    return std::unexpected(wire_error((*frame)->payload_));
+  }
+  if ((*frame)->kind_ != frame_message) {
+    return std::unexpected(internal_error("daemon returned an unexpected console frame"));
+  }
+  Response response;
+  if (!response.ParseFromString((*frame)->payload_)) {
+    return std::unexpected(internal_error("daemon returned an unparsable console response"));
+  }
+  return response;
+}
+
+auto session_record(const ::centurion::v1::ConsoleSession& session) -> console_session_record {
+  return {.id_                  = session.id(),
+          .title_               = session.has_title() ? std::optional(session.title()) : std::nullopt,
+          .status_              = ::centurion::v1::ConsoleSessionStatus_Name(session.status()),
+          .last_entry_sequence_ = session.last_entry_sequence()};
+}
+
+auto flatten_content(std::string prefix, const ::google::protobuf::Value& value,
+                     std::vector<std::pair<std::string, std::string>>& output) -> void {
+  if (output.size() == maximum_render_fields) {
+    return;
+  }
+  switch (value.kind_case()) {
+  case ::google::protobuf::Value::kNullValue:
+    output.emplace_back(std::move(prefix), "null");
+    break;
+  case ::google::protobuf::Value::kNumberValue:
+    output.emplace_back(std::move(prefix), std::format("{}", value.number_value()));
+    break;
+  case ::google::protobuf::Value::kStringValue:
+    output.emplace_back(std::move(prefix), value.string_value());
+    break;
+  case ::google::protobuf::Value::kBoolValue:
+    output.emplace_back(std::move(prefix), value.bool_value() ? "true" : "false");
+    break;
+  case ::google::protobuf::Value::kStructValue:
+    for (const auto& [key, child] : value.struct_value().fields()) {
+      flatten_content(prefix.empty() ? key : std::format("{}.{}", prefix, key), child, output);
+    }
+    break;
+  case ::google::protobuf::Value::kListValue:
+    for (int index = 0; index < value.list_value().values_size(); ++index) {
+      flatten_content(std::format("{}[{}]", prefix, index), value.list_value().values(index), output);
+    }
+    break;
+  case ::google::protobuf::Value::KIND_NOT_SET:
+    break;
+  }
+}
+
+auto entry_record(const ::centurion::v1::ConsoleEntry& entry) -> std::expected<console_entry_record, ingress_error> {
+  ::google::protobuf::util::JsonPrintOptions options;
+  options.preserve_proto_field_names = true;
+  std::string content;
+  if (!::google::protobuf::util::MessageToJsonString(entry.content(), &content, options).ok()) {
+    return std::unexpected(internal_error("serialize console entry content failed"));
+  }
+  auto string_content = [&entry](std::string_view key) -> std::optional<std::string> {
+    const auto found = entry.content().fields().find(std::string(key));
+    if (found == entry.content().fields().end() || found->second.kind_case() != ::google::protobuf::Value::kStringValue) {
+      return std::nullopt;
+    }
+    return found->second.string_value();
+  };
+  auto normalized_text = string_content("text");
+  if (!normalized_text) {
+    normalized_text = string_content("message");
+  }
+  console_entry_record record{.id_                 = entry.id(),
+                              .console_session_id_ = entry.console_session_id(),
+                              .sequence_           = entry.sequence(),
+                              .kind_               = ::centurion::v1::ConsoleEntryKind_Name(entry.kind()),
+                              .content_json_       = std::move(content),
+                              .turn_status_ = entry.has_turn()
+                                                  ? std::optional(::centurion::v1::ConsoleTurnStatus_Name(entry.turn().status()))
+                                                  : std::nullopt,
+                              .run_links_   = {},
+                              .text_        = std::move(normalized_text),
+                              .status_      = string_content("status"),
+                              .summary_     = string_content("summary"),
+                              .run_id_      = string_content("run_id"),
+                              .shows_command_catalog_     = entry.content().fields().contains("catalog"),
+                              .pending_interaction_count_ = std::nullopt,
+                              .structured_fields_         = {}};
+  const auto           interactions = entry.content().fields().find("interactions");
+  if (interactions != entry.content().fields().end() &&
+      interactions->second.kind_case() == ::google::protobuf::Value::kListValue) {
+    record.pending_interaction_count_ = static_cast<std::size_t>(interactions->second.list_value().values_size());
+  }
+  for (const auto& [key, value] : entry.content().fields()) {
+    if (key != "catalog" && key != "catalog_version" && key != "command_key" && key != "status" && key != "text" &&
+        key != "message" && key != "summary" && key != "run_id" && key != "interactions") {
+      flatten_content(key, value, record.structured_fields_);
+    }
+  }
+  record.run_links_.reserve(static_cast<std::size_t>(entry.run_links_size()));
+  for (const auto& link : entry.run_links()) {
+    record.run_links_.push_back(
+        {.run_id_ = link.run_id(), .relationship_ = ::centurion::v1::ConsoleRunRelationship_Name(link.relationship())});
+  }
+  return record;
+}
+
+} // namespace
+
+auto console_content_equal(std::string_view left, std::string_view right) -> bool {
+  ::google::protobuf::Struct left_content;
+  ::google::protobuf::Struct right_content;
+  if (!::google::protobuf::util::JsonStringToMessage(left, &left_content).ok() ||
+      !::google::protobuf::util::JsonStringToMessage(right, &right_content).ok()) {
+    return left == right;
+  }
+  return ::google::protobuf::util::MessageDifferencer::Equals(left_content, right_content);
+}
+
+auto get_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id)
+    -> std::expected<console_run_record, ingress_error> {
+  auto shown = show_run_over_tcp(endpoint, show_run_input{.run_id_ = std::string(run_id)});
+  if (!shown) {
+    return std::unexpected(std::move(shown.error()));
+  }
+  return console_run_record{.run_id_              = std::move(shown->run_id_),
+                            .status_              = std::move(shown->status_),
+                            .last_event_sequence_ = shown->last_event_sequence_};
+}
+
+auto watch_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id, std::uint64_t after_sequence,
+                               const console_run_status_sink& sink, std::stop_token stop) -> std::expected<void, ingress_error> {
+  return watch_run_over_tcp(
+      endpoint, watch_run_input{.run_id_ = std::string(run_id), .after_sequence_ = after_sequence},
+      [&endpoint, &sink, run_id](const watch_run_line& event) {
+        auto snapshot = get_linked_run_over_tcp(endpoint, run_id);
+        if (!snapshot) {
+          return std::expected<void, ingress_error>{std::unexpected(std::move(snapshot.error()))};
+        }
+        return sink(console_run_status_record{
+            .run_id_ = std::string(run_id), .status_ = std::optional(snapshot->status_), .sequence_ = event.sequence_});
+      },
+      stop);
+}
+
+auto create_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::optional<std::string> title)
+    -> std::expected<console_session_record, ingress_error> {
+  ::centurion::v1::CreateConsoleSessionRequest request;
+  request.set_request_id(std::move(request_id));
+  if (title) {
+    request.set_title(std::move(*title));
+  }
+  auto response = unary<::centurion::v1::CreateConsoleSessionRequest, ::centurion::v1::CreateConsoleSessionResponse>(
+      endpoint, method_create_console, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return session_record(response->session());
+}
+
+auto get_console_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id)
+    -> std::expected<console_session_record, ingress_error> {
+  ::centurion::v1::GetConsoleSessionRequest request;
+  request.set_console_session_id(session_id);
+  auto response = unary<::centurion::v1::GetConsoleSessionRequest, ::centurion::v1::GetConsoleSessionResponse>(
+      endpoint, method_get_console, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return session_record(response->session());
+}
+
+auto list_consoles_over_tcp(const tcp_endpoint& endpoint, bool include_closed)
+    -> std::expected<std::vector<console_session_record>, ingress_error> {
+  std::vector<console_session_record> result;
+  std::string                         page_token;
+  for (std::size_t page = 0; page < maximum_console_pages; ++page) {
+    ::centurion::v1::ListConsoleSessionsRequest request;
+    request.mutable_page()->set_page_size(100);
+    request.mutable_page()->set_page_token(page_token);
+    if (!include_closed) {
+      request.add_statuses(::centurion::v1::CONSOLE_SESSION_STATUS_OPEN);
+    }
+    auto response = unary<::centurion::v1::ListConsoleSessionsRequest, ::centurion::v1::ListConsoleSessionsResponse>(
+        endpoint, method_list_consoles, request);
+    if (!response) {
+      return std::unexpected(std::move(response.error()));
+    }
+    result.reserve(result.size() + static_cast<std::size_t>(response->sessions_size()));
+    for (const auto& session : response->sessions()) {
+      result.push_back(session_record(session));
+    }
+    const auto& next = response->page().next_page_token();
+    if (next.empty()) {
+      return result;
+    }
+    if (next == page_token) {
+      return std::unexpected(internal_error("daemon repeated a console-list page token"));
+    }
+    page_token = next;
+  }
+  return std::unexpected(internal_error("daemon console-list pagination exceeded the client bound"));
+}
+
+auto close_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id)
+    -> std::expected<console_session_record, ingress_error> {
+  ::centurion::v1::CloseConsoleSessionRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_console_session_id(session_id);
+  auto response = unary<::centurion::v1::CloseConsoleSessionRequest, ::centurion::v1::CloseConsoleSessionResponse>(
+      endpoint, method_close_console, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return session_record(response->session());
+}
+
+auto get_console_command_catalog_over_tcp(const tcp_endpoint& endpoint)
+    -> std::expected<console_command_catalog_record, ingress_error> {
+  ::centurion::v1::GetConsoleCommandCatalogRequest request;
+  auto response = unary<::centurion::v1::GetConsoleCommandCatalogRequest, ::centurion::v1::GetConsoleCommandCatalogResponse>(
+      endpoint, method_command_catalog, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  console_command_catalog_record result{.version_ = response->catalog().version(), .commands_ = {}};
+  result.commands_.reserve(static_cast<std::size_t>(response->catalog().commands_size()));
+  for (const auto& command : response->catalog().commands()) {
+    console_command_record converted{
+        .key_                 = command.key(),
+        .path_                = {},
+        .summary_             = command.summary(),
+        .usage_               = command.usage(),
+        .mutating_            = command.mutating(),
+        .available_           = command.available(),
+        .required_capability_ = command.has_required_capability() ? std::optional(command.required_capability()) : std::nullopt,
+        .arguments_           = {}};
+    converted.path_.assign(command.path().begin(), command.path().end());
+    converted.arguments_.reserve(static_cast<std::size_t>(command.arguments_size()));
+    for (const auto& argument : command.arguments()) {
+      console_command_argument_record converted_argument{
+          .name_ = argument.name(), .required_ = argument.required(), .repeated_ = argument.repeated(), .candidates_ = {}};
+      converted_argument.candidates_.assign(argument.candidates().begin(), argument.candidates().end());
+      converted.arguments_.push_back(std::move(converted_argument));
+    }
+    result.commands_.push_back(std::move(converted));
+  }
+  return result;
+}
+
+auto submit_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,
+                             std::string_view input) -> std::expected<console_submission_record, ingress_error> {
+  ::centurion::v1::SubmitConsoleInputRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_console_session_id(session_id);
+  request.set_input(input);
+  auto response = unary<::centurion::v1::SubmitConsoleInputRequest, ::centurion::v1::SubmitConsoleInputResponse>(
+      endpoint, method_submit_console, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  if (!response->has_result()) {
+    return std::unexpected(internal_error("daemon returned SubmitConsoleInput without a result"));
+  }
+  switch (response->result().disposition()) {
+  case ::centurion::v1::CONSOLE_INPUT_DISPOSITION_NO_OP:
+  case ::centurion::v1::CONSOLE_INPUT_DISPOSITION_CONVERSATIONAL:
+  case ::centurion::v1::CONSOLE_INPUT_DISPOSITION_COMMAND:
+    break;
+  case ::centurion::v1::CONSOLE_INPUT_DISPOSITION_UNSPECIFIED:
+  default:
+    return std::unexpected(internal_error(std::format("daemon returned invalid SubmitConsoleInput disposition {}",
+                                                      static_cast<int>(response->result().disposition()))));
+  }
+  console_submission_record result{
+      .disposition_  = ::centurion::v1::ConsoleInputDisposition_Name(response->result().disposition()),
+      .input_entry_  = std::nullopt,
+      .result_entry_ = std::nullopt,
+  };
+  if (response->result().has_input_entry()) {
+    auto converted = entry_record(response->result().input_entry());
+    if (!converted) {
+      return std::unexpected(std::move(converted.error()));
+    }
+    result.input_entry_ = std::move(*converted);
+  }
+  if (response->result().has_result_entry()) {
+    auto converted = entry_record(response->result().result_entry());
+    if (!converted) {
+      return std::unexpected(std::move(converted.error()));
+    }
+    result.result_entry_ = std::move(*converted);
+  }
+  return result;
+}
+
+auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id, std::uint64_t after_sequence,
+                            bool replay_only, const console_entry_sink& sink, std::stop_token stop)
+    -> std::expected<void, ingress_error> {
+  ::centurion::v1::WatchConsoleRequest request;
+  request.set_console_session_id(session_id);
+  request.set_after_sequence(after_sequence);
+  request.set_replay_only(replay_only);
+  std::string encoded;
+  if (!request.SerializeToString(&encoded)) {
+    return std::unexpected(internal_error("serialize WatchConsole request failed"));
+  }
+  auto fd = connect_endpoint(endpoint, watch_poll_timeout);
+  if (!fd) {
+    return std::unexpected(std::move(fd.error()));
+  }
+  if (!send_request(*fd, method_watch_console, endpoint, encoded)) {
+    ::close(*fd);
+    return std::unexpected(internal_error("send WatchConsole request failed"));
+  }
+  while (!stop.stop_requested()) {
+    auto frame = read_frame(*fd, &stop);
+    if (!frame) {
+      ::close(*fd);
+      return std::unexpected(std::move(frame.error()));
+    }
+    if (!frame->has_value()) {
+      continue;
+    }
+    if ((*frame)->kind_ == frame_end) {
+      ::close(*fd);
+      return {};
+    }
+    if ((*frame)->kind_ == frame_error) {
+      ::close(*fd);
+      return std::unexpected(wire_error((*frame)->payload_));
+    }
+    if ((*frame)->kind_ != frame_message) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned an unexpected WatchConsole frame"));
+    }
+    ::centurion::v1::WatchConsoleResponse response;
+    if (!response.ParseFromString((*frame)->payload_)) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned an unparsable WatchConsole response"));
+    }
+    auto converted = entry_record(response.entry());
+    if (!converted) {
+      ::close(*fd);
+      return std::unexpected(std::move(converted.error()));
+    }
+    if (auto applied = sink(*converted); !applied) {
+      ::close(*fd);
+      return applied;
+    }
+  }
+  ::close(*fd);
+  return {};
+}
+
+} // namespace centurion::cli

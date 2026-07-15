@@ -6,10 +6,11 @@ add_library(centurion::cli_app ALIAS centurion_cli_app)
 
 target_sources(
   centurion_cli_app
-  PRIVATE app.cpp ingress.cpp tcp_ingress.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES app.cppm
+  PRIVATE app.cpp console_controller.cpp console_ingress.cpp ingress.cpp repl.cpp
+          tcp_ingress.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES app.cppm console_controller.cppm repl.cppm
   PUBLIC FILE_SET HEADERS BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" FILES
-         ingress.hpp tcp_ingress.hpp)
+         console_ingress.hpp ingress.hpp tcp_ingress.hpp)
 
 # Opt this target into `import std;` (experimental gate set in the top-level
 # CMakeLists.txt). Scoped here rather than globally so third-party libs aren't
@@ -19,7 +20,8 @@ set_target_properties(centurion_cli_app PROPERTIES CXX_MODULE_STD ON)
 # ingress.cpp / tcp_ingress.cpp are plain (non-module) translation units that
 # define the CLI error surface and loopback TCP transport respectively; neither
 # may consume the std module.
-set_source_files_properties(ingress.cpp tcp_ingress.cpp PROPERTIES CXX_MODULE_STD OFF)
+set_source_files_properties(console_ingress.cpp ingress.cpp tcp_ingress.cpp
+                            PROPERTIES CXX_MODULE_STD OFF)
 
 target_link_libraries(
   centurion_cli_app

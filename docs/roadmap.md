@@ -31,8 +31,14 @@ completion metadata, and atomic transcript admission for read-only results and
 workflow-start commands. Health advertises
 `centurion.console.command_catalog = 1`, and the additive catalog RPC exposes
 stable keys plus explicit availability requirements; run controls,
-interactions, model explanation, session-close commands, workflow listing, and
-renderers remain future capability slices.
+interactions, model explanation, session-close commands, and workflow listing
+remain unavailable general capability slices. The CLI-private console
+controller and line-oriented REPL are implemented with durable cursor replay,
+bounded reconnect, daemon-derived help and completion, structured safe
+rendering, linked-run following, interactive-terminal editing, and an explicit
+local close control that durably closes the selected daemon session before
+stopping local observers. Local detach remains distinct from close. The
+full-screen TUI and installed-stack validation remain unfinished.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog
 contains at least one explicitly capability-qualified streaming chat route for

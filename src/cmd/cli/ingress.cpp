@@ -13,7 +13,10 @@ auto exit_code_for(ingress_error_code code) noexcept -> int {
   case ingress_error_code::conflict:
     return 4;
   case ingress_error_code::failed_precondition:
+  case ingress_error_code::resource_exhausted:
     return 5;
+  case ingress_error_code::unavailable:
+  case ingress_error_code::cancelled:
   case ingress_error_code::internal:
     return 1;
   }
