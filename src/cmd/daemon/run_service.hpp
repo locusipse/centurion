@@ -99,7 +99,7 @@ using event_sink = std::function<void(const watch_run_response&)>;
  */
 [[nodiscard]] auto loopback_token_principal(std::string_view validated_token) -> std::string;
 
-/** @brief Embedded Protobuf adapter for durable workflow-run operations. */
+/** @brief Daemon application service for durable workflow-run operations. */
 class run_service {
   store::workflow_repository* _repository;
   clock_source                _clock;

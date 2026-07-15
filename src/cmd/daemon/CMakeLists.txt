@@ -1,12 +1,38 @@
 # ------------------------------------------------------------------------------
 # centuriond — the workflow agent runner daemon
 # ------------------------------------------------------------------------------
+add_library(centurion_daemon_service STATIC)
+add_library(centurion::daemon_service ALIAS centurion_daemon_service)
+
+# Generated Protobuf parsing headers do not compile in a Clang module interface
+# with the pinned toolchain. Keep this generated-type boundary as the narrow
+# header exception documented by the project style guide.
+target_sources(
+  centurion_daemon_service
+  PRIVATE run_service.cpp tcp_listener.cpp
+  PUBLIC FILE_SET
+         HEADERS
+         BASE_DIRS
+         "${CMAKE_CURRENT_SOURCE_DIR}"
+         FILES
+         run_service.hpp
+         tcp_listener.hpp)
+
+target_link_libraries(
+  centurion_daemon_service
+  PUBLIC centurion_protocol_generated
+  PRIVATE centurion::identity centurion::options centurion::warnings centurion::store
+          centurion::notify centurion::async uv_a)
+
 add_library(centurion_daemon_app STATIC)
 add_library(centurion::daemon_app ALIAS centurion_daemon_app)
 
 target_sources(
   centurion_daemon_app
-  PRIVATE app.cpp ingress.cpp
+  PRIVATE app.cpp engine.cpp ingress.cpp
+  PRIVATE FILE_SET daemon_private_modules TYPE CXX_MODULES FILES
+          engine.cppm
+          error.cppm
   PUBLIC FILE_SET CXX_MODULES FILES app.cppm)
 
 set_target_properties(centurion_daemon_app PROPERTIES CXX_MODULE_STD ON)
@@ -23,7 +49,7 @@ target_link_libraries(
   centurion_daemon_app
   PUBLIC centurion::activity centurion::async centurion::protocol
          centurion::store centurion::workflow centurion::lua
-  PRIVATE centurion::service centurion::config centurion::options
+  PRIVATE centurion::daemon_service centurion::config centurion::identity centurion::options
           centurion::http centurion::warnings spdlog::spdlog)
 
 add_executable(centuriond main.cpp)

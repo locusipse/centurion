@@ -1,8 +1,9 @@
 # centurion
 Workflow agent runner
 
-Centurion is the daemon that runs workflow agents, plus a terminal CLI, built
-around a core engine library shared by both.
+Centurion is the daemon that runs workflow agents, plus a terminal CLI. The
+daemon owns workflow execution; the CLI communicates with it through the
+shared service contract.
 
 ## Layout
 
@@ -11,14 +12,13 @@ around a core engine library shared by both.
 | `src/lib/activity/` | `centurion::activity` — registry and durable coroutine workers    |
 | `src/lib/async/`   | `centurion::async` — coroutine tasks, executors, structured scopes |
 | `src/lib/http/`    | Bounded libuv/libcurl transport and incremental SSE framing       |
+| `src/lib/identity/` | Shared UUIDv7 generation and stable cross-command identifiers     |
 | `src/lib/model/`   | Provider-neutral failures and OpenAI chat normalization           |
 | `src/lib/workflow/` | `centurion::workflow` — durable evaluation workers and supervisor |
 | `src/lib/lua/`     | `centurion::lua` — source-only sandboxed Lua evaluator            |
-| `src/lib/engine/`  | `centurion::engine` — core engine module                            |
 | `src/lib/store/`   | `centurion::store` — durable SQLite state                           |
-| `src/lib/service/` | Embedded Protobuf application services                              |
-| `src/cmd/daemon/`  | `centuriond` — the daemon                                          |
-| `src/cmd/cli/`     | `centurion` — the terminal client                                  |
+| `src/cmd/daemon/`  | `centuriond` — daemon engine and private service/server adapters     |
+| `src/cmd/cli/`     | `centurion` — terminal commands and client transport adapter        |
 
 ## Build
 
@@ -30,10 +30,10 @@ cmake --preset debug          # or: release, asan
 cmake --build --preset debug
 ```
 
-Binaries land in `build/<preset>/bin/` (`centuriond`, `centurion`); the engine
-static lib in `build/<preset>/lib/`. Builds are out-of-source (in-source `cmake .`
-is rejected). See [CLAUDE.md](CLAUDE.md) for the full toolchain notes — modules /
-`import std;`, why the toolchain is pinned, and editor/clangd setup.
+Binaries land in `build/<preset>/bin/` (`centuriond`, `centurion`). Builds are
+out-of-source (in-source `cmake .` is rejected). See [CLAUDE.md](CLAUDE.md) for
+the full toolchain notes — modules / `import std;`, why the toolchain is pinned,
+and editor/clangd setup.
 
 ## Daemon
 
@@ -82,15 +82,14 @@ remain runnable until a compatible evaluator is registered.
 
 ## CLI
 
-The `centurion` terminal client opens a daemon-initialized SQLite database
-directly (`create_=false`) and drives the embedded `run_service` for three
-`run` subcommands: `start`, `show`, and `watch`. It never creates or migrates
-a database; against a missing or unmigrated one every subcommand prints a
-diagnostic naming `centuriond --migrate-only` and exits 5 (see Exit codes,
-below) without creating or modifying anything.
+The `centurion` terminal client drives three `run` subcommands—`start`, `show`,
+and `watch`—exclusively through the daemon's authenticated loopback protocol.
+It never opens the daemon database or executes workflow logic locally. Start
+`centuriond` first; the client resolves its port and bearer token from
+`~/.centurion/config` and `~/.centurion/token` (or `--config-dir <path>`).
 
 ```sh
-build/debug/bin/centurion run start --database ./centurion.db --input '{"goal":"demo"}'
+build/debug/bin/centurion run start --input '{"goal":"demo"}'
 # 019f53e9-f887-7e80-a4a6-293b20427fd4 RUN_STATUS_PENDING
 ```
 
@@ -98,10 +97,13 @@ build/debug/bin/centurion run start --database ./centurion.db --input '{"goal":"
 accepts `--definition <id>` to target any other registered definition,
 `--input <json>` (a canonical JSON object, defaults to `{}`), and
 `--request-id <uuidv7>` to re-issue idempotently (the same request id always
-returns the same run; re-issuing it with different `--input` exits 4).
+returns the same run; re-issuing it with different `--input` exits 4). When
+`--request-id` is omitted, the client generates one through the shared
+command-neutral identity contract; that contract also owns the built-in
+definition identifier consumed by the client and durable store.
 
 ```sh
-build/debug/bin/centurion run show --database ./centurion.db 019f53e9-f887-7e80-a4a6-293b20427fd4
+build/debug/bin/centurion run show 019f53e9-f887-7e80-a4a6-293b20427fd4
 # run_id: 019f53e9-f887-7e80-a4a6-293b20427fd4
 # status: RUN_STATUS_COMPLETED
 # input: {"goal":"demo"}
@@ -113,8 +115,8 @@ build/debug/bin/centurion run show --database ./centurion.db 019f53e9-f887-7e80-
 terminal), and last committed event sequence.
 
 ```sh
-build/debug/bin/centurion run watch --database ./centurion.db 019f53e9-f887-7e80-a4a6-293b20427fd4 \
-  [--after <sequence>] [--poll-interval-ms <ms>]
+build/debug/bin/centurion run watch 019f53e9-f887-7e80-a4a6-293b20427fd4 \
+  [--after <sequence>]
 ```
 
 `run watch` streams one line per committed event, in strictly increasing
@@ -124,14 +126,11 @@ sequence order, shaped `<sequence> <event-type> <json>`, for example:
 2 workflow.status_changed {"id":"019f53ea-0815-...","run_id":"019f53e9-f887-...","sequence":"2","correlation_id":"019f53e9-f887-...","created_at":"2026-07-12T01:21:14.261Z","status_changed":{}}
 ```
 
-`--after <sequence>` resumes from an exclusive cursor — useful to pick up
-losslessly after a prior `run watch` exits (including via Ctrl-C). Without a
-notifier attached to the CLI's own database connection (the common case,
-since `centurion` and `centuriond` are separate processes), following falls
-back to polling; `--poll-interval-ms` overrides its 250 ms default. `run
-watch` follows until the run reaches a terminal event or a SIGINT is
-delivered, and exits 0 in both cases; `run show`/`run watch` on an unknown
-run id exit 3.
+`--after <sequence>` resumes from an exclusive cursor—useful to pick up
+losslessly after a prior `run watch` exits (including via Ctrl-C). The daemon
+owns live notification and its polling fallback. `run watch` follows until the
+run reaches a terminal event or a SIGINT is delivered, and exits 0 in both
+cases; `run show`/`run watch` on an unknown run id exit 3.
 
 ### Exit codes
 
@@ -455,10 +454,10 @@ The planned durable Lua workflow and agent harness is described in:
 - [Implementation roadmap](docs/roadmap.md)
 - [Design gap analysis](docs/gap-analysis.md)
 
-The current embedded application boundary accepts the generated `centurion.v1`
-Protobuf run messages directly. It supports idempotent run creation, durable run
-lookup, and cursor-based replay of committed events without serialization or a
-socket transport.
+The daemon-private application boundary accepts generated `centurion.v1`
+Protobuf run messages and supports idempotent run creation, durable lookup, and
+cursor-based event replay. The CLI reaches that boundary only through its
+authenticated socket transport adapter.
 
 ## Dependencies
 
@@ -504,8 +503,8 @@ reversible migrations, idempotency, checksum validation, sequence and pair
 validation, atomic run/event commits, optimistic concurrency, legal workflow
 state transitions, activity leases and generation fencing, effect-aware lease
 recovery, durable retry restoration, cancellation fencing, and close/reopen
-recovery. Service tests exercise embedded Protobuf idempotency and cursor replay
-for workflow and activity events. Coroutine tests verify deferred resumption,
+recovery. Daemon service tests exercise Protobuf idempotency, cursor replay, and
+the loopback server adapter for workflow and activity events. Coroutine tests verify deferred resumption,
 typed child results, cancellation propagation, observed exceptions, and frame
 lifetime under structured ownership. Timer cases use deterministic monotonic
 time to cover elapsed deadlines, cancellation races, and scope destruction;

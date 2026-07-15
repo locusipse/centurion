@@ -59,7 +59,7 @@ flowchart LR
     Embedded["embedded host"] -->|in-process Protobuf adapter| Daemon
     Daemon -->|progress event stream| Client
 
-    Daemon --> Engine["Workflow supervisor"]
+    Daemon --> Engine["Daemon-private engine"]
     Engine <--> DB[("SQLite")]
     Engine --> Lua["Sandboxed Lua runtime"]
     Engine --> Activities["Activity scheduler"]
@@ -83,30 +83,39 @@ flowchart LR
 
 ### Engine facade
 
-The public `centurion::engine` module owns initialization and shutdown order and
-exposes higher-level workflow and session operations. It should not contain all
-runtime logic directly. Expected internal modules include:
+The daemon-private engine is the `centuriond` composition root and application
+facade. It lives under `src/cmd/daemon`, owns initialization and shutdown order,
+and exposes higher-level workflow, console-session, and agent operations to the
+daemon's service adapters. It does not contain all runtime logic directly; it
+delegates to focused command-neutral substrates under `src/lib`.
+
+The terminal CLI, REPL, and TUI do not import the engine. They communicate with
+the daemon through the shared Protobuf service contract, and all workflow and
+model execution remains in the daemon. This command ownership and dependency
+direction is fixed by [ADR-0010](adr/0010-command-owned-application-layers.md).
+
+The implemented run-service slice follows that boundary: `run_service` and the
+loopback TCP listener are daemon-private, while the CLI's request framing,
+endpoint discovery, response decoding, rendering inputs, and error mapping live
+under `src/cmd/cli`. The CLI has no store, workflow, activity, model, notifier, or
+daemon-private target dependency. The command-neutral `centurion.identity`
+substrate owns canonical UUIDv7 generation and the stable builtin workflow
+definition identifier used on both sides of the protocol; command adapters do
+not duplicate either contract.
+
+The expected ownership split includes:
 
 ```text
-centurion.engine
-centurion.async
-centurion.store
-centurion.workflow
-centurion.workflow.lua
-centurion.activity
-centurion.agent
-centurion.context
-centurion.skills
-centurion.model
-centurion.tools
-centurion.protocol
-centurion.rpc
-centurion.observability
+src/cmd/daemon: engine, daemon service adapters, recovery composition
+src/cmd/cli:    commands, client transport, REPL, TUI
+src/lib:        async, protocol, identity, store, workflow, Lua, activity, agent,
+                context, skills, model, tools, observability substrates
 ```
 
-Public APIs use typed handles and values. Do not revive iteration0's untyped
-`void* user_data` boundary. Extensibility should use explicit interfaces,
-registries, capability objects, or type-erased values with runtime type checks.
+Application and substrate APIs use typed handles and values. Do not revive
+iteration0's untyped `void* user_data` boundary. Extensibility should use
+explicit interfaces, registries, capability objects, or type-erased values with
+runtime type checks.
 
 ### Coroutine runtime
 

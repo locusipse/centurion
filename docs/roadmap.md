@@ -23,18 +23,14 @@ through `run_service::start_run` (the `--start` flag), perform initial
 `pending -> runnable` admission during recovery, and drain it to completion in
 one `--once` pass. This closes the first arrow of walking skeleton 1 — an
 embedded Protobuf request now produces a durable run that the supervisors
-execute to a terminal event stream, all in one process. The terminal CLI now
-ships all three `run` subcommands against the embedded service: `run start`
-creates a run against a daemon-initialized database and prints the run id and
-durable status; `run show` prints committed status, input, result/error, and
-last event sequence; `run watch` streams committed events line-by-line from an
-optional `--after` cursor, live-following through in-process notifier hints or
-a poll fallback until a terminal event or a clean SIGINT-driven stop. CLI
-errors are mapped to a documented exit-code contract (0 success, 1 internal, 2
-invalid argument/usage, 3 not-found, 4 conflict, 5 failed-precondition — the
-last naming the `centuriond --migrate-only` remedy for a missing or
-uninitialized database) via a single exhaustive mapping function covering
-every `service::error_code` member. Socket transports remain. An in-process post-commit notifier now wakes live
+execute to a terminal event stream, all in one process. The terminal CLI ships
+all three `run` subcommands exclusively over the authenticated daemon protocol:
+`run start` prints the run id and durable status; `run show` prints committed
+status, input, result/error, and last event sequence; `run watch` streams
+committed events line-by-line from an optional `--after` cursor until a
+terminal event or a clean SIGINT-driven stop. CLI errors are mapped from the
+wire taxonomy to the documented exit-code contract (0 success, 1 internal, 2
+invalid argument/usage, 3 not-found, 4 conflict, 5 failed-precondition). An in-process post-commit notifier now wakes live
 followers and workflow admission without waiting for the fallback poll interval,
 so runs created against a continuous daemon can be admitted immediately.
 Activity and attempt persistence now includes atomic sequential
@@ -126,8 +122,8 @@ completed the runtime transport: the daemon consumes `~/.centurion/config` and w
 `~/.centurion/token` at runtime, the loopback TCP listener (`centurion::
 service::tcp_listener`) frames `StartRun`/`GetRun`/`WatchRun` over a real
 socket with the same `authenticate_frame` seam now enforcing the loopback
-bearer token, and the host `centurion` CLI gains a TCP transport mode that
-targets the daemon's endpoint when `--database` is absent. Migration 0004 and
+bearer token, and the host `centurion` CLI targets the daemon exclusively
+through its command-owned TCP transport adapter. Migration 0004 and
 the shared repository/service path now implement the authenticated
 `rpc_requests` ledger: TCP derives a non-secret principal from the validated
 token, and TCP `StartRun` admission is posted to the daemon's process-owned
@@ -216,12 +212,27 @@ collisions, and removes only a captured one-shot ID whose Compose and random
 per-run ownership labels still match.
 
 Architecture decisions now live in [adr/](adr/); the Phase 0 ADRs that predate
-that directory are listed there as a retroactive backlog. The `centurion.engine`
-facade module remains an unwired stub pending the composition-root decision —
-it is currently unused: the daemon composes store, workers, and supervisors
-directly, and the CLI composes `run_service` with its own store connection
-directly (no in-process notifier; `run watch` falls back to polling), bypassing
-the facade entirely.
+that directory are listed there as a retroactive backlog. Accepted
+[ADR-0010](adr/0010-command-owned-application-layers.md) resolves the
+composition-root decision: the engine is daemon-private, command application
+layers remain under `src/cmd`, and `src/lib` contains command-neutral
+substrates. The engine facade now lives as a private daemon module, and the
+standalone shared engine target and its stale CLI-consumer contract have been
+removed. The facade now owns the daemon store and migration lifecycle,
+recovery, notifier-backed repositories, evaluator and activity registries,
+executors, workers, supervisors, service listener, and ordered shutdown. The
+outer daemon application retains argument parsing, healthcheck probing, signal
+handling, and engine lifetime. The daemon's Protobuf application service and
+TCP listener now live in a daemon-private target. The CLI owns only its client
+transport adapter and routes `run start`, `run show`, and `run watch`
+exclusively through the authenticated daemon protocol; it no longer links the
+store, notifier, or daemon service target.
+Configure-time architecture checks now traverse the project target graph and
+reject shared-to-command dependencies, CLI-to-daemon-private dependencies, and
+CLI links to the store, workflow, activity, or model execution components. A
+command-neutral identity module supplies both commands and the store with one
+UUIDv7 generator and one builtin-definition identifier contract, so the CLI
+does not duplicate durable-store constants or identifier construction.
 
 ## Delivery principles
 

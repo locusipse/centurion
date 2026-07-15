@@ -19,15 +19,14 @@
 #include <utility>
 
 import centurion.config;
-import centurion.store;
+import centurion.identity;
 
 // Plain (non-module) translation unit: it may freely `import` project modules
 // and `#include` generated Protobuf headers, which do not compile inside a
 // named-module interface with the pinned toolchain (the same pattern
-// `ingress.cpp` and `centurion::service::tcp_listener` use). It independently
-// implements the tech-spec 468 wire framing from the contract rather than
-// sharing code with `tcp_listener.cpp`, mirroring how `tests/service/
-// tcp_listener_tests.cpp` deliberately writes its own client so a framing
+// the daemon's service listener uses). It independently implements the
+// tech-spec 468 wire framing from the contract rather than sharing code with
+// the server adapter, so a framing
 // divergence between daemon and CLI surfaces as a failing round-trip.
 
 namespace centurion::cli {
@@ -63,7 +62,7 @@ auto classify_config_error(const config::error& failure) -> ingress_error {
   return internal_error(std::string(failure.message()));
 }
 
-/** @brief Map the wire `centurion.v1.ErrorCode` back onto the CLI's exit-code buckets (mirrors `classify(service::error_code)`). */
+/** @brief Map the wire `centurion.v1.ErrorCode` onto the CLI's exit-code buckets. */
 auto classify_wire_error(::centurion::v1::ErrorCode code) noexcept -> ingress_error_code {
   switch (code) {
   case ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT:
@@ -90,9 +89,9 @@ auto classify_wire_error(::centurion::v1::ErrorCode code) noexcept -> ingress_er
   }
 }
 
-/** @brief Generate a fresh UUIDv7 request id when the operator did not supply one (mirrors ingress.cpp). */
+/** @brief Generate a fresh UUIDv7 request id through the shared identity contract. */
 auto generate_request_id() -> std::string {
-  store::uuid_v7_source identifiers;
+  static identity::uuid_v7_source identifiers;
   return identifiers();
 }
 
@@ -304,7 +303,7 @@ auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& inp
     -> std::expected<start_run_outcome, ingress_error> {
   ::centurion::v1::StartRunRequest request;
   request.set_request_id(input.request_id_.value_or(generate_request_id()));
-  request.set_workflow_definition_id(input.definition_id_.value_or(std::string(store::builtin_workflow_definition_id)));
+  request.set_workflow_definition_id(input.definition_id_.value_or(std::string(identity::builtin_workflow_definition_id)));
   request.set_auto_resume(true);
   if (const auto parsed = ::google::protobuf::util::JsonStringToMessage(input.input_json_, request.mutable_input());
       !parsed.ok()) {
@@ -434,7 +433,7 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
   while (true) {
     if (stop.stop_requested()) {
       ::close(*fd);
-      return {}; // clean stop, mirrors watch_run's (embedded) SIGINT-during-watch contract
+      return {}; // Clean stop under the CLI watch cancellation contract.
     }
     auto frame = read_frame(*fd, &stop);
     if (!frame) {

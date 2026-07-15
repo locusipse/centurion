@@ -57,6 +57,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0007 — Installed bundle and persistent-state layout](0007-installed-bundle-and-state-layout.md) (accepted)
 - [0008 — Unified dot-directory installation](0008-unified-dot-directory-installation.md) (accepted; supersedes ADR-0007's installed-root and daemon-bind decisions)
 - [0009 — Dedicated CLIProxyAPI API port and ephemeral OAuth callbacks](0009-dedicated-cliproxyapi-host-ports.md) (accepted)
+- [0010 — Command-owned application layers](0010-command-owned-application-layers.md) (accepted)
 
 ## Retroactive backlog
 

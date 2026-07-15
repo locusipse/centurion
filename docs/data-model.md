@@ -67,7 +67,10 @@ Additional rules:
   APIs expose `std::chrono::sys_time<std::chrono::milliseconds>` and Protobuf
   adapters convert at the service boundary.
 - Store sortable UUIDv7 identifiers as canonical lowercase text. Identifier
-  generation belongs above the repository; do not mix text and blob forms.
+  generation belongs above the repository in the command-neutral
+  `centurion.identity` substrate; do not mix text and blob forms. The same
+  substrate owns stable identifiers, such as the builtin workflow definition
+  ID, that must be consumed consistently by client and store code.
 - Canonical request hashing recursively sorts Protobuf `Struct` object keys,
   preserves list order and typed scalar values, and excludes map insertion
   order from semantic identity.

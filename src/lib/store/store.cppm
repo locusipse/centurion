@@ -1,5 +1,6 @@
 export module centurion.store;
 
+import centurion.identity;
 import std;
 
 namespace centurion::store {
@@ -453,11 +454,10 @@ public:
  * daemon-initialized database seeds (product spec artifact 455, decision 661:
  * "a daemon-initialized database is a CLI precondition").
  *
- * Single shared home for identifiers that previously had hand-synchronized
- * copies in `src/cmd/daemon/app.cpp`, `src/cmd/cli/ingress.cpp`, and their test
- * fixtures.
+ * The command-neutral source of this identity is `centurion.identity`; this
+ * alias preserves the durable-store API used by repository callers.
  */
-export constexpr std::string_view builtin_workflow_definition_id     = "00000000-0000-7000-8000-0000000000f1";
+export constexpr std::string_view builtin_workflow_definition_id     = identity::builtin_workflow_definition_id;
 export constexpr std::string_view builtin_workflow_definition_name   = "builtin.fake-echo";
 export constexpr std::string_view builtin_workflow_definition_source = "fake.echo(input)";
 export constexpr std::string_view builtin_workflow_definition_sha256 =
@@ -472,29 +472,6 @@ export constexpr std::string_view builtin_workflow_definition_engine_version = "
  */
 export auto ensure_builtin_workflow_definition(workflow_repository& workflows, timestamp created_at)
     -> std::expected<void, error>;
-
-/**
- * @brief Thread-safe generator of UUIDv7 identifiers.
- *
- * Shared bit-layout for every identifier producer in the process: 48-bit
- * millisecond timestamp, version nibble, 12 random bits, variant bits, and 62
- * further random bits. Previously duplicated between `src/cmd/daemon/app.cpp`'s
- * `uuid_v7_source` lambda and `src/cmd/cli/ingress.cpp`'s `generate_request_id()`.
- */
-export class uuid_v7_source {
-  std::mutex      _mutex;
-  std::mt19937_64 _random;
-
-public:
-  /** @brief Seed the generator from `std::random_device`. */
-  uuid_v7_source();
-
-  /**
-   * @brief Generate one fresh UUIDv7 identifier.
-   * @return Lowercase hyphenated UUID text.
-   */
-  auto operator()() -> std::string;
-};
 
 /** @brief External-effect safety class governing activity recovery. */
 export enum class activity_effect {

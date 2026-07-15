@@ -8,9 +8,7 @@
 // it can be included from the `centurion.cli` module unit without dragging
 // generated headers into a named-module translation unit. The implementation
 // (tcp_ingress.cpp) is a plain (non-module) translation unit that owns the
-// Protobuf and POSIX socket boundary — the same pattern `ingress.cpp` uses
-// for the embedded transport and `centurion::service::tcp_listener` uses on
-// the daemon side.
+// Protobuf and POSIX socket boundary.
 
 namespace centurion::cli {
 
@@ -34,8 +32,7 @@ struct tcp_endpoint {
  * (`centurion::config::resolve_endpoint_port`: built-in default <
  * `~/.centurion/config` < `CENTURION_PORT`) and reads the loopback bearer
  * token the daemon wrote (`centurion::config::ensure_bearer_token`), so a CLI
- * invocation with no `--database` flag targets exactly the endpoint the
- * daemon is actually listening on.
+ * invocation targets exactly the endpoint the daemon is actually listening on.
  *
  * @param config_directory_override Overrides `~/.centurion`; primarily tests
  *        (`--config-dir`) and the mapped-volume container CLI.
@@ -49,13 +46,10 @@ auto resolve_tcp_endpoint(std::optional<std::filesystem::path> config_directory_
  *
  * Frames and sends a `StartRun` request per tech-spec 468's wire contract
  * (`[64-byte hex token][serialized centurion.v1 request]`), and produces the
- * identical `start_run_outcome`/`ingress_error` shapes `start_run` (embedded)
- * produces, so `dispatch` (src/cmd/cli/app.cpp) prints and exit-codes both
- * transports through one shared code path (task embedded-database-mode,
- * "embedded and TCP transports return identical service semantics").
+ * CLI-owned `start_run_outcome` and `ingress_error` shapes used by dispatch.
  *
  * @param endpoint Resolved daemon endpoint and bearer token.
- * @param input    Definition, input JSON, and idempotency key (`database_path_` is ignored).
+ * @param input    Definition, input JSON, and idempotency key.
  * @return Durable start outcome, or a classified `ingress_error`.
  */
 auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& input)
@@ -64,7 +58,7 @@ auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& inp
 /**
  * @brief Retrieve one run's committed status over the loopback TCP transport.
  * @param endpoint Resolved daemon endpoint and bearer token.
- * @param input    Run id (`database_path_` is ignored).
+ * @param input    Run id.
  * @return Durable snapshot, or a classified `ingress_error`.
  */
 auto show_run_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input)
@@ -74,14 +68,11 @@ auto show_run_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input
  * @brief Follow one run's committed events over the loopback TCP transport until terminal or stopped.
  *
  * Issues a live (non-`replay_only`) `WatchRun` and delivers each response to
- * @p sink in sequence order, exactly mirroring `watch_run`'s (embedded)
- * cancellation contract: a stop request drains the connection and returns
+ * @p sink in sequence order. A stop request drains the connection and returns
  * success, matching the SIGINT-during-watch contract (Decision 658).
  *
  * @param endpoint Resolved daemon endpoint and bearer token.
- * @param input    Run id, cursor, and poll interval (`database_path_` and
- *                 `poll_interval_` are ignored — the daemon's own notifier
- *                 drives live delivery, not client-side polling).
+ * @param input    Run id and cursor; the daemon owns live delivery.
  * @param sink     Invoked once per event, in sequence order.
  * @param stop     Cancellation token; a stop request drains promptly and exits cleanly.
  * @return Success, or a classified `ingress_error`.

@@ -12,6 +12,7 @@
 #include <thread>
 #include <utility>
 
+import centurion.identity;
 import centurion.notify;
 import centurion.store;
 
@@ -554,18 +555,18 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
     }
     input_json = std::move(*serialized);
   }
-  const auto                   semantic_request = canonical_start_run_request(request, auto_resume);
-  const auto                   identity         = store::rpc_request_identity{.principal_      = std::string(principal),
-                                                                              .request_id_     = request.request_id(),
-                                                                              .api_version_    = "centurion.v1",
-                                                                              .service_        = "centurion.v1.RunService",
-                                                                              .method_         = "StartRun",
-                                                                              .request_sha256_ = sha256(semantic_request)};
-  static store::uuid_v7_source identifiers;
-  const auto                   run_id     = identifiers();
-  const auto                   event_id   = identifiers();
-  const auto                   created_at = _clock();
-  auto                         created    = _repository->create_run(
+  const auto                      semantic_request = canonical_start_run_request(request, auto_resume);
+  const auto                      identity         = store::rpc_request_identity{.principal_      = std::string(principal),
+                                                                                 .request_id_     = request.request_id(),
+                                                                                 .api_version_    = "centurion.v1",
+                                                                                 .service_        = "centurion.v1.RunService",
+                                                                                 .method_         = "StartRun",
+                                                                                 .request_sha256_ = sha256(semantic_request)};
+  static identity::uuid_v7_source identifiers;
+  const auto                      run_id     = identifiers();
+  const auto                      event_id   = identifiers();
+  const auto                      created_at = _clock();
+  auto                            created    = _repository->create_run(
       store::new_workflow_run{
           .id_                    = run_id,
           .definition_id_         = request.workflow_definition_id(),

@@ -8,7 +8,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_daemon_tests
-  PRIVATE centurion::daemon_app centurion::service centurion::notify
+  PRIVATE centurion::daemon_app centurion::daemon_service centurion::notify
           centurion::store centurion::options centurion::warnings
           Catch2::Catch2WithMain centurion_catch2_compat)
 
@@ -16,3 +16,59 @@ catch_discover_tests(
   centurion_daemon_tests
   TEST_PREFIX "centurion.daemon."
   PROPERTIES LABELS "daemon;integration")
+
+add_executable(centurion_daemon_process_tests process_tests.cpp)
+
+set_target_properties(centurion_daemon_process_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_daemon_process_tests
+  PRIVATE CENTURION_DAEMON_BINARY="$<TARGET_FILE:centuriond>"
+          CENTURION_CLI_BINARY="$<TARGET_FILE:centurion-cli>"
+          CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_daemon_process_tests
+  PRIVATE centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+add_dependencies(centurion_daemon_process_tests centuriond centurion-cli)
+
+catch_discover_tests(
+  centurion_daemon_process_tests
+  TEST_PREFIX "centurion.daemon.process."
+  PROPERTIES LABELS "daemon;cli;process;integration")
+
+add_executable(centurion_run_service_tests run_service_tests.cpp)
+
+target_compile_definitions(
+  centurion_run_service_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_run_service_tests
+  PRIVATE centurion::daemon_service centurion::notify centurion::store
+          centurion::options centurion::warnings Catch2::Catch2WithMain
+          centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_run_service_tests
+  TEST_PREFIX "centurion.daemon.service."
+  PROPERTIES LABELS "daemon;service;unit")
+
+add_executable(centurion_tcp_listener_tests tcp_listener_tests.cpp)
+
+target_compile_definitions(
+  centurion_tcp_listener_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_tcp_listener_tests
+  PRIVATE centurion::daemon_service centurion::notify centurion::store
+          centurion::options centurion::warnings Catch2::Catch2WithMain
+          centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_tcp_listener_tests
+  TEST_PREFIX "centurion.daemon.service.tcp."
+  PROPERTIES LABELS "daemon;service;tcp;listener;integration")

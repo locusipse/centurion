@@ -17,16 +17,16 @@ target_sources(
 set_target_properties(centurion_cli_app PROPERTIES CXX_MODULE_STD ON)
 
 # ingress.cpp / tcp_ingress.cpp are plain (non-module) translation units that
-# bridge to the embedded service and the loopback TCP transport respectively;
-# neither may consume the std module.
+# define the CLI error surface and loopback TCP transport respectively; neither
+# may consume the std module.
 set_source_files_properties(ingress.cpp tcp_ingress.cpp PROPERTIES CXX_MODULE_STD OFF)
 
 target_link_libraries(
   centurion_cli_app
-  PRIVATE centurion::service
-          centurion::store
-          centurion::notify
+  PRIVATE centurion_protocol_generated
+          centurion::async
           centurion::config
+          centurion::identity
           centurion::options
           centurion::warnings)
 

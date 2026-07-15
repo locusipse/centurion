@@ -11,4 +11,5 @@ set_target_properties(centurion_store PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(
   centurion_store
-  PRIVATE centurion::options centurion::warnings SQLite::SQLite3)
+  PRIVATE centurion::identity centurion::options centurion::warnings
+          SQLite::SQLite3)

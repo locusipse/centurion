@@ -226,6 +226,14 @@ include(cmake/dependencies.cmake)
 add_subdirectory(src/lib)
 add_subdirectory(src/cmd)
 
+include(cmake/architecture.cmake)
+centurion_assert_target_architecture(
+  SHARED_DIRECTORY "${PROJECT_SOURCE_DIR}/src/lib"
+  CLI_DIRECTORY "${PROJECT_SOURCE_DIR}/src/cmd/cli"
+  DAEMON_DIRECTORY "${PROJECT_SOURCE_DIR}/src/cmd/daemon"
+  CLIENT_EXECUTION_TARGETS centurion::store centurion::workflow
+                           centurion::model centurion::activity)
+
 if(BUILD_TESTING)
   add_subdirectory(tests)
 endif()

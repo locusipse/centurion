@@ -1,0 +1,404 @@
+#include <arpa/inet.h>
+#include <catch2/catch_test_macros.hpp>
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+import centurion.store;
+import std;
+
+namespace {
+
+constexpr std::string_view bearer_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+class process_workspace {
+  std::filesystem::path _path;
+  std::size_t           _capture_sequence{};
+
+public:
+  process_workspace()
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-process-{}", std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(config_directory());
+  }
+
+  ~process_workspace() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  process_workspace(const process_workspace&)                    = delete;
+  auto operator=(const process_workspace&) -> process_workspace& = delete;
+
+  [[nodiscard]] auto database_path() const -> std::filesystem::path {
+    return _path / "centurion.db";
+  }
+
+  [[nodiscard]] auto home_directory() const -> std::filesystem::path {
+    return _path / "home";
+  }
+
+  [[nodiscard]] auto config_directory() const -> std::filesystem::path {
+    return home_directory() / ".centurion";
+  }
+
+  auto next_capture_path(std::string_view stream) -> std::filesystem::path {
+    return _path / std::format("{}-{}.txt", _capture_sequence++, stream);
+  }
+};
+
+class child_process {
+  pid_t _pid{-1};
+
+public:
+  explicit child_process(pid_t pid) : _pid(pid) {
+  }
+
+  ~child_process() {
+    if (_pid > 0) {
+      static_cast<void>(::kill(_pid, SIGKILL));
+      static_cast<void>(::waitpid(_pid, nullptr, 0));
+    }
+  }
+
+  child_process(const child_process&)                    = delete;
+  auto operator=(const child_process&) -> child_process& = delete;
+
+  child_process(child_process&& other) noexcept : _pid(std::exchange(other._pid, -1)) {
+  }
+
+  auto operator=(child_process&& other) noexcept -> child_process& {
+    if (this != &other) {
+      if (_pid > 0) {
+        static_cast<void>(::kill(_pid, SIGKILL));
+        static_cast<void>(::waitpid(_pid, nullptr, 0));
+      }
+      _pid = std::exchange(other._pid, -1);
+    }
+    return *this;
+  }
+
+  [[nodiscard]] auto pid() const -> pid_t {
+    return _pid;
+  }
+
+  auto wait(std::chrono::milliseconds timeout) -> std::optional<int> {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+      int        status{};
+      const auto waited = ::waitpid(_pid, &status, WNOHANG);
+      if (waited == _pid) {
+        _pid = -1;
+        return status;
+      }
+      if (waited < 0) {
+        return std::nullopt;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return std::nullopt;
+  }
+};
+
+class occupied_loopback_port {
+  int           _fd{-1};
+  std::uint16_t _port{};
+
+public:
+  occupied_loopback_port() {
+    _fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(_fd >= 0);
+    ::sockaddr_in address{};
+    address.sin_family      = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port        = 0;
+    REQUIRE(::bind(_fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(_fd, 1) == 0);
+    ::socklen_t size = sizeof(address);
+    REQUIRE(::getsockname(_fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
+    _port = ntohs(address.sin_port);
+  }
+
+  ~occupied_loopback_port() {
+    release();
+  }
+
+  occupied_loopback_port(const occupied_loopback_port&)                    = delete;
+  auto operator=(const occupied_loopback_port&) -> occupied_loopback_port& = delete;
+
+  [[nodiscard]] auto port() const -> std::uint16_t {
+    return _port;
+  }
+
+  auto release() -> void {
+    if (_fd >= 0) {
+      ::close(_fd);
+      _fd = -1;
+    }
+  }
+};
+
+struct command_result {
+  int         status{};
+  std::string out;
+  std::string err;
+};
+
+auto read_file(const std::filesystem::path& path) -> std::string {
+  std::ifstream input(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
+auto redirect_to(const std::filesystem::path& path, int target) -> bool {
+  const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) {
+    return false;
+  }
+  const bool redirected = ::dup2(fd, target) >= 0;
+  ::close(fd);
+  return redirected;
+}
+
+auto spawn(std::string_view executable, const std::vector<std::string>& arguments, const std::filesystem::path& out_path,
+           const std::filesystem::path& err_path, const std::filesystem::path& home) -> child_process {
+  const auto pid = ::fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    if (!redirect_to(out_path, STDOUT_FILENO) || !redirect_to(err_path, STDERR_FILENO) ||
+        ::setenv("HOME", home.c_str(), 1) != 0) {
+      ::_exit(126);
+    }
+    std::vector<std::string> storage;
+    storage.reserve(arguments.size() + 1U);
+    storage.emplace_back(executable);
+    storage.insert(storage.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1U);
+    for (auto& argument : storage) {
+      argv.push_back(argument.data());
+    }
+    argv.push_back(nullptr);
+    ::execv(argv.front(), argv.data());
+    ::_exit(127);
+  }
+  return child_process(pid);
+}
+
+auto run_command(process_workspace& workspace, std::string_view executable, const std::vector<std::string>& arguments)
+    -> command_result {
+  const auto out_path = workspace.next_capture_path("stdout");
+  const auto err_path = workspace.next_capture_path("stderr");
+  auto       process  = spawn(executable, arguments, out_path, err_path, workspace.home_directory());
+  auto       status   = process.wait(std::chrono::seconds(5));
+  REQUIRE(status.has_value());
+  return command_result{.status = *status, .out = read_file(out_path), .err = read_file(err_path)};
+}
+
+auto reserve_port() -> std::uint16_t {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  REQUIRE(fd >= 0);
+  ::sockaddr_in address{};
+  address.sin_family      = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port        = 0;
+  REQUIRE(::bind(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+  ::socklen_t size = sizeof(address);
+  REQUIRE(::getsockname(fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
+  ::close(fd);
+  return ntohs(address.sin_port);
+}
+
+auto listener_accepts(std::uint16_t port) -> bool {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  ::sockaddr_in address{};
+  address.sin_family      = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port        = htons(port);
+  const bool connected    = ::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0;
+  ::close(fd);
+  return connected;
+}
+
+auto wait_for_listener(std::uint16_t port) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (listener_accepts(port)) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+auto configure_endpoint(process_workspace& workspace, std::uint16_t port) -> void {
+  {
+    std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+    config << std::format(R"({{"port":{}}})", port);
+  }
+  {
+    std::ofstream token(workspace.config_directory() / "token", std::ios::binary | std::ios::trunc);
+    token << bearer_token << '\n';
+  }
+  std::filesystem::permissions(workspace.config_directory() / "token",
+                               std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace);
+}
+
+auto start_daemon(process_workspace& workspace, std::uint16_t port) -> child_process {
+  const auto out_path = workspace.next_capture_path("daemon-stdout");
+  const auto err_path = workspace.next_capture_path("daemon-stderr");
+  return spawn(CENTURION_DAEMON_BINARY,
+               {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS, "--listen-port",
+                std::to_string(port), "--max-activities", "1", "--max-workflows", "1"},
+               out_path, err_path, workspace.home_directory());
+}
+
+auto cli_arguments(const process_workspace& workspace, std::initializer_list<std::string> arguments) -> std::vector<std::string> {
+  std::vector<std::string> result(arguments);
+  result.insert(result.begin() + 2, {"--config-dir", workspace.config_directory().string()});
+  return result;
+}
+
+auto exited_successfully(int status) -> bool {
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+auto seed_pending_run(const std::filesystem::path& database_path) -> std::string {
+  auto database = centurion::store::database::open(centurion::store::options{.path_ = database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::workflow_repository workflows(*database);
+  constexpr std::string_view            run_id  = "019d0000-0000-7000-8000-000000000001";
+  auto                                  created = workflows.create_run(centurion::store::new_workflow_run{
+      .id_                    = std::string(run_id),
+      .definition_id_         = std::string(centurion::store::builtin_workflow_definition_id),
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = R"({"goal":"recover after signal"})",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = "019d0000-0000-7000-8000-000000000002",
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = R"({"schema_version":1})",
+      .created_at_            = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()),
+  });
+  INFO((created.has_value() ? std::string_view{} : created.error().message()));
+  REQUIRE(created.has_value());
+  return std::string(run_id);
+}
+
+} // namespace
+
+TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
+          "[daemon][cli][process][signal][recovery]") {
+  process_workspace workspace;
+  const auto        port = reserve_port();
+  configure_endpoint(workspace, port);
+
+  auto daemon = start_daemon(workspace, port);
+  REQUIRE(wait_for_listener(port));
+
+  const auto started =
+      run_command(workspace, CENTURION_CLI_BINARY,
+                  cli_arguments(workspace, {"run", "start", "--request-id", "019d0000-0000-7000-8000-000000000010", "--input",
+                                            R"({"goal":"process boundary"})"}));
+  INFO(started.err);
+  REQUIRE(exited_successfully(started.status));
+  std::istringstream started_line(started.out);
+  std::string        run_id;
+  std::string        initial_status;
+  started_line >> run_id >> initial_status;
+  REQUIRE_FALSE(run_id.empty());
+  CHECK(initial_status == "RUN_STATUS_PENDING");
+
+  command_result shown;
+  const auto     completion_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do {
+    shown = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", run_id}));
+    REQUIRE(exited_successfully(shown.status));
+    if (shown.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  } while (std::chrono::steady_clock::now() < completion_deadline);
+  CHECK(shown.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos);
+  CHECK(shown.out.find(R"("goal":"process boundary")") != std::string::npos);
+
+  const auto watched =
+      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", run_id, "--after", "0"}));
+  INFO(watched.err);
+  REQUIRE(exited_successfully(watched.status));
+  CHECK(watched.out.find("1 workflow.started") != std::string::npos);
+  CHECK(watched.out.find("workflow.completed") != std::string::npos);
+
+  REQUIRE(::kill(daemon.pid(), SIGTERM) == 0);
+  auto first_exit = daemon.wait(std::chrono::seconds(5));
+  REQUIRE(first_exit.has_value());
+  CHECK(exited_successfully(*first_exit));
+
+  const auto recovery_run_id = seed_pending_run(workspace.database_path());
+  daemon                     = start_daemon(workspace, port);
+  REQUIRE(wait_for_listener(port));
+
+  command_result recovered;
+  const auto     recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do {
+    recovered = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", recovery_run_id}));
+    REQUIRE(exited_successfully(recovered.status));
+    if (recovered.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  } while (std::chrono::steady_clock::now() < recovery_deadline);
+  CHECK(recovered.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos);
+  CHECK(recovered.out.find(R"("goal":"recover after signal")") != std::string::npos);
+
+  const auto recovery_watch =
+      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", recovery_run_id, "--after", "0"}));
+  INFO(recovery_watch.err);
+  REQUIRE(exited_successfully(recovery_watch.status));
+  CHECK(recovery_watch.out.find("workflow.status_changed") != std::string::npos);
+  CHECK(recovery_watch.out.find("workflow.completed") != std::string::npos);
+
+  REQUIRE(::kill(daemon.pid(), SIGINT) == 0);
+  auto second_exit = daemon.wait(std::chrono::seconds(5));
+  REQUIRE(second_exit.has_value());
+  CHECK(exited_successfully(*second_exit));
+}
+
+TEST_CASE("late listener startup failure exits by a hard deadline and permits a clean restart",
+          "[daemon][process][startup][listener][lifecycle]") {
+  process_workspace      workspace;
+  occupied_loopback_port occupied;
+  const auto             port = occupied.port();
+
+  auto       failed      = start_daemon(workspace, port);
+  const auto failed_pid  = failed.pid();
+  auto       failed_exit = failed.wait(std::chrono::seconds(3));
+  REQUIRE(failed_exit.has_value());
+  CHECK_FALSE(exited_successfully(*failed_exit));
+  errno = 0;
+  CHECK(::kill(failed_pid, 0) == -1);
+  CHECK(errno == ESRCH);
+
+  occupied.release();
+  CHECK_FALSE(listener_accepts(port));
+
+  auto restarted = start_daemon(workspace, port);
+  REQUIRE(wait_for_listener(port));
+  REQUIRE(::kill(restarted.pid(), SIGTERM) == 0);
+  auto restarted_exit = restarted.wait(std::chrono::seconds(5));
+  REQUIRE(restarted_exit.has_value());
+  CHECK(exited_successfully(*restarted_exit));
+  CHECK_FALSE(listener_accepts(port));
+}

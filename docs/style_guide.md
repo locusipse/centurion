@@ -72,6 +72,30 @@ individually (`export class …`, `export auto …`). Do not write
 indiscriminately. Per-entity `export` keeps the public surface deliberate and lets
 a module hold internal helpers alongside its public types.
 
+## Source ownership and dependency direction
+
+Language modules do not automatically belong in the shared-library tree. Place
+code according to its architectural owner:
+
+- `src/cmd/daemon` owns daemon application policy: the engine/composition root,
+  lifecycle wiring, recovery coordination, and daemon-side service adapters.
+- `src/cmd/cli` owns terminal application policy: commands, client transport
+  adaptation, REPL behavior, TUI state, rendering, and input handling.
+- `src/lib` owns command-neutral substrates and shared contracts with a real
+  reusable consumer. Do not place code there solely for possible future reuse.
+
+Shared libraries must not depend on command projects, and the CLI must not
+depend on daemon-private modules. The CLI and TUI interact with workflow and
+agent execution only through the daemon wire contract; they never open the
+daemon store or execute workflows locally. Command-private modules may use a
+private CMake library target without becoming a shared `src/lib` component.
+
+When a second concrete consumer justifies extracting command-owned code, first
+identify the smaller command-neutral contract. Do not promote an application
+facade wholesale. See
+[ADR-0010](adr/0010-command-owned-application-layers.md) for the governing
+decision.
+
 ## Class and struct layout
 
 **Member variables at the top.** Declare member variables at the **top** of a
@@ -142,13 +166,13 @@ fix, even though the lint is non-fatal (`WARN_AS_ERROR = NO`).
 Putting layout, naming, and documentation together:
 
 ```cpp
-export module centurion.engine;
+export module centurion.example;
 
 import std;
 
 namespace centurion {
 
-/** @brief A single agent session tracked by the engine. */
+/** @brief A named example session. */
 export class session {
   std::string _id;  ///< members at the top; private -> leading underscore
 

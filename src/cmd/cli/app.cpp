@@ -12,12 +12,10 @@ import std;
 namespace centurion::cli {
 namespace {
 
-constexpr std::string_view usage_line =
-    "usage: centurion run <start|show|watch> [--database <path> | --config-dir <path>] [flags]";
+constexpr std::string_view usage_line = "usage: centurion run <start|show|watch> [--config-dir <path>] [flags]";
 
 // The int-valued exit-code mapping lives in ingress.{hpp,cpp} as the
-// exported, documented `exit_code_for(ingress_error_code)` /
-// `exit_code_for(service::error_code)` overloads (Decision 659) — the single
+// exported, documented `exit_code_for(ingress_error_code)` function — the single
 // canonical table for the CLI exit-code contract. Every error path in this
 // file, including the usage/parse failures below, funnels through that one
 // table rather than hardcoding an exit code locally.
@@ -70,17 +68,11 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
     return std::unexpected(std::format("unknown run subcommand '{}': expected start, show, or watch", verb));
   }
 
-  std::optional<std::filesystem::path> database_path;
-  std::vector<std::string_view>        positional;
+  std::vector<std::string_view> positional;
 
   for (std::size_t index = 2; index < arguments.size(); ++index) {
     const auto argument = arguments[index];
-    if (argument == "--database") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--database requires a path");
-      }
-      database_path = std::filesystem::path(arguments[index]);
-    } else if (argument == "--config-dir") {
+    if (argument == "--config-dir") {
       if (++index >= arguments.size()) {
         return std::unexpected("--config-dir requires a path");
       }
@@ -109,15 +101,6 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
         return std::unexpected(std::format("--after requires a non-negative integer, got '{}'", arguments[index]));
       }
       result.watch_.after_ = *parsed;
-    } else if (result.command_ == subcommand::run_watch && argument == "--poll-interval-ms") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--poll-interval-ms requires a positive integer");
-      }
-      const auto parsed = parse_sequence(arguments[index]);
-      if (!parsed || *parsed == 0) {
-        return std::unexpected(std::format("--poll-interval-ms requires a positive integer, got '{}'", arguments[index]));
-      }
-      result.watch_.poll_interval_ms_ = *parsed;
     } else if (argument.starts_with("--")) {
       return std::unexpected(std::format("unknown flag '{}' for run {}", argument, verb));
     } else {
@@ -125,20 +108,14 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
     }
   }
 
-  // No `--database` selects the loopback TCP transport (tech-spec 468 §M4,
-  // task host-cli-tcp-client); embedded mode is opt-in via `--database`, not
-  // required, so presence-of-the-flag is the sole precedence rule between the
-  // two transports.
-  result.database_path_ = std::move(database_path);
-
   if (result.command_ == subcommand::run_show) {
     if (positional.size() != 1) {
-      return std::unexpected("usage: centurion run show [--database <path>] <run-id>");
+      return std::unexpected("usage: centurion run show [--config-dir <path>] <run-id>");
     }
     result.show_.run_id_ = std::string(positional.front());
   } else if (result.command_ == subcommand::run_watch) {
     if (positional.size() != 1) {
-      return std::unexpected("usage: centurion run watch [--database <path>] <run-id> [--after <sequence>]");
+      return std::unexpected("usage: centurion run watch [--config-dir <path>] <run-id> [--after <sequence>]");
     }
     result.watch_.run_id_ = std::string(positional.front());
   } else if (!positional.empty()) {
@@ -151,30 +128,16 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
 auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& err) -> int {
   switch (command.command_) {
   case subcommand::run_start: {
-    // Transport precedence (tech-spec 468 §M4): `--database` present selects
-    // the embedded in-process transport; its absence selects the loopback TCP
-    // transport, resolved through `centurion::config` (task
-    // host-cli-tcp-client). Both produce the identical `start_run_outcome` /
-    // `ingress_error` shapes, so the printing and exit-code mapping below is
-    // shared across transports (task embedded-database-mode).
-    auto outcome = command.database_path_ ? start_run(start_run_input{
-                                                .database_path_ = *command.database_path_,
-                                                .definition_id_ = command.start_.definition_id_,
-                                                .input_json_    = command.start_.input_json_,
-                                                .request_id_    = command.start_.request_id_,
-                                            })
-                                          : [&]() -> std::expected<start_run_outcome, ingress_error> {
-      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
-      if (!endpoint) {
-        return std::unexpected(std::move(endpoint.error()));
-      }
-      return start_run_over_tcp(*endpoint, start_run_input{
-                                               .database_path_ = {},
-                                               .definition_id_ = command.start_.definition_id_,
-                                               .input_json_    = command.start_.input_json_,
-                                               .request_id_    = command.start_.request_id_,
-                                           });
-    }();
+    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+    if (!endpoint) {
+      err << endpoint.error().message_ << '\n';
+      return exit_code_for(endpoint.error().code_);
+    }
+    auto outcome = start_run_over_tcp(*endpoint, start_run_input{
+                                                     .definition_id_ = command.start_.definition_id_,
+                                                     .input_json_    = command.start_.input_json_,
+                                                     .request_id_    = command.start_.request_id_,
+                                                 });
     if (!outcome) {
       err << outcome.error().message_ << '\n';
       return exit_code_for(outcome.error().code_);
@@ -183,17 +146,12 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     return 0;
   }
   case subcommand::run_show: {
-    auto outcome = command.database_path_ ? show_run(show_run_input{
-                                                .database_path_ = *command.database_path_,
-                                                .run_id_        = command.show_.run_id_,
-                                            })
-                                          : [&]() -> std::expected<show_run_outcome, ingress_error> {
-      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
-      if (!endpoint) {
-        return std::unexpected(std::move(endpoint.error()));
-      }
-      return show_run_over_tcp(*endpoint, show_run_input{.database_path_ = {}, .run_id_ = command.show_.run_id_});
-    }();
+    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+    if (!endpoint) {
+      err << endpoint.error().message_ << '\n';
+      return exit_code_for(endpoint.error().code_);
+    }
+    auto outcome = show_run_over_tcp(*endpoint, show_run_input{.run_id_ = command.show_.run_id_});
     if (!outcome) {
       err << outcome.error().message_ << '\n';
       return exit_code_for(outcome.error().code_);
@@ -216,10 +174,8 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     // one) cannot leak into an unrelated later `run watch` invocation.
     watch_interrupt_requested = 0;
 
-    // The watcher thread bridges the signal-safe flag into follow_run's
-    // std::stop_token: it polls at a short, fixed interval (independent of
-    // --poll-interval-ms) so Ctrl-C stays responsive even when the follow
-    // loop's own poll interval is configured long.
+    // The watcher thread bridges the signal-safe flag into the protocol
+    // client's stop token so Ctrl-C stays responsive while a read is pending.
     std::stop_source follow_stop;
     std::jthread     interrupt_watcher([&follow_stop](std::stop_token watcher_stop) {
       while (!watcher_stop.stop_requested()) {
@@ -232,32 +188,17 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     });
     const auto       previous_handler = std::signal(SIGINT, handle_watch_interrupt);
 
-    const auto poll_interval = command.watch_.poll_interval_ms_ ? std::chrono::milliseconds(*command.watch_.poll_interval_ms_)
-                                                                : std::chrono::milliseconds{250};
-    const auto sink          = [&out](const watch_run_line& line) {
+    const auto sink = [&out](const watch_run_line& line) {
       out << line.sequence_ << ' ' << line.event_type_ << ' ' << line.payload_json_ << '\n';
     };
-    auto outcome = command.database_path_ ? watch_run(
-                                                watch_run_input{
-                                                    .database_path_  = *command.database_path_,
-                                                    .run_id_         = command.watch_.run_id_,
-                                                    .after_sequence_ = command.watch_.after_.value_or(0),
-                                                    .poll_interval_  = poll_interval,
-                                                },
-                                                sink, follow_stop.get_token())
-                                          : [&]() -> std::expected<void, ingress_error> {
-      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
-      if (!endpoint) {
-        return std::unexpected(std::move(endpoint.error()));
-      }
-      return watch_run_over_tcp(*endpoint,
-                                watch_run_input{
-                                    .database_path_  = {},
-                                    .run_id_         = command.watch_.run_id_,
-                                    .after_sequence_ = command.watch_.after_.value_or(0),
-                                },
-                                sink, follow_stop.get_token());
-    }();
+    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+    auto outcome  = endpoint ? watch_run_over_tcp(*endpoint,
+                                                  watch_run_input{
+                                                      .run_id_         = command.watch_.run_id_,
+                                                      .after_sequence_ = command.watch_.after_.value_or(0),
+                                                  },
+                                                  sink, follow_stop.get_token())
+                             : std::expected<void, ingress_error>{std::unexpected(std::move(endpoint.error()))};
 
     std::signal(SIGINT, previous_handler);
 

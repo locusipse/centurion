@@ -26,9 +26,10 @@ set_tests_properties(
   PROPERTIES LABELS "model;fake;contract"
              ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
+add_subdirectory(architecture)
+
 add_subdirectory(config)
 add_subdirectory(store)
-add_subdirectory(service)
 add_subdirectory(async)
 add_subdirectory(http)
 add_subdirectory(model)
@@ -41,6 +42,6 @@ if(TARGET centurion_daemon_app)
   add_subdirectory(daemon)
 endif()
 
-if(TARGET centurion_cli_app)
+if(TARGET centurion_cli_app AND TARGET centurion_daemon_service)
   add_subdirectory(cli)
 endif()

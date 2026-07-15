@@ -20,8 +20,6 @@ export struct show_run_flags {
 export struct watch_run_flags {
   std::string                  run_id_{}; /**< Positional `<run-id>` to follow. */
   std::optional<std::uint64_t> after_{};  /**< `--after <sequence>`; exclusive replay cursor. */
-  std::optional<std::uint64_t>
-      poll_interval_ms_{}; /**< `--poll-interval-ms <ms>`; overrides the 250 ms poll-fallback default (Q795). */
 };
 
 /** @brief Selected `run` subcommand. */
@@ -33,29 +31,23 @@ export enum class subcommand {
 
 /** @brief One fully parsed `centurion run <subcommand>` invocation. */
 export struct parsed_command {
-  subcommand command_{subcommand::run_start}; /**< Selected subcommand. */
-  // Transport selection (tech-spec 468 §M4): `--database <path>` selects the
-  // embedded in-process transport, exactly as before M4. Its absence selects
-  // the loopback TCP transport against the daemon's endpoint — there is no
-  // separate "--tcp" flag; presence-of-`--database` is the sole precedence
-  // rule between the two transports (task host-cli-tcp-client).
-  std::optional<std::filesystem::path> database_path_{};             /**< `--database <path>`; selects embedded mode. */
-  std::optional<std::filesystem::path> config_directory_override_{}; /**< `--config-dir <path>`; overrides `~/.centurion`
-                                                                        for TCP endpoint/token discovery. Primarily tests. */
-  start_run_flags start_{};                                          /**< Populated when `command_ == run_start`. */
-  show_run_flags  show_{};                                           /**< Populated when `command_ == run_show`. */
-  watch_run_flags watch_{};                                          /**< Populated when `command_ == run_watch`. */
+  subcommand                           command_{subcommand::run_start}; /**< Selected subcommand. */
+  std::optional<std::filesystem::path> config_directory_override_{};    /**< `--config-dir <path>`; overrides `~/.centurion`
+                                                                           for TCP endpoint/token discovery. Primarily tests. */
+  start_run_flags start_{};                                             /**< Populated when `command_ == run_start`. */
+  show_run_flags  show_{};                                              /**< Populated when `command_ == run_show`. */
+  watch_run_flags watch_{};                                             /**< Populated when `command_ == run_watch`. */
 };
 
 /**
  * @brief Parse `centurion` arguments (excluding argv[0]) into one command.
- * @param arguments Tokens after the executable name, e.g. `{"run", "start", "--database", "x.db"}`.
+ * @param arguments Tokens after the executable name, e.g. `{"run", "start", "--input", "{}"}`.
  * @return Parsed command, or a human-readable usage diagnostic (maps to exit code 2).
  */
 export auto parse_arguments(std::span<const std::string_view> arguments) -> std::expected<parsed_command, std::string>;
 
 /**
- * @brief Execute a parsed command against the embedded service.
+ * @brief Execute a parsed command through the daemon protocol.
  *
  * `run show` prints the committed status, input, result/error, and last event
  * sequence for a run.  `run watch` streams one line per committed event from
