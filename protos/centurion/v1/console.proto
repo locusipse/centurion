@@ -162,6 +162,39 @@ message SubmitConsoleInputResponse {
   SubmitConsoleInputResult result = 1;
 }
 
+// ModelRefreshStatus is the stable terminal state of one discovery refresh.
+enum ModelRefreshStatus {
+  MODEL_REFRESH_STATUS_UNSPECIFIED = 0;
+  MODEL_REFRESH_STATUS_SUCCEEDED = 1;
+  MODEL_REFRESH_STATUS_FAILED = 2;
+}
+
+// RefreshModelsRequest starts or replays one authenticated daemon-owned refresh.
+message RefreshModelsRequest {
+  string request_id = 1;
+}
+
+// ModelRefreshResult is a bounded redacted discovery and admission outcome.
+message ModelRefreshResult {
+  string snapshot_id = 1;
+  ModelRefreshStatus status = 2;
+  uint64 discovered_count = 3;
+  uint64 qualified_count = 4;
+  uint64 unqualified_count = 5;
+  google.protobuf.Timestamp completed_at = 6;
+  bool replayed = 7;
+  bool admission_ready = 8;
+  string readiness_detail = 9;
+  optional string error_category = 10;
+  optional string error_detail = 11;
+  optional string generation_id = 12;
+}
+
+// RefreshModelsResponse contains the original stable result or exact replay.
+message RefreshModelsResponse {
+  ModelRefreshResult result = 1;
+}
+
 // ConsoleCommandArgument is renderer-neutral help and completion metadata.
 message ConsoleCommandArgument {
   string name = 1;
@@ -219,4 +252,5 @@ service ConsoleService {
   rpc SubmitConsoleInput(SubmitConsoleInputRequest) returns (SubmitConsoleInputResponse);
   rpc WatchConsole(WatchConsoleRequest) returns (stream WatchConsoleResponse);
   rpc GetConsoleCommandCatalog(GetConsoleCommandCatalogRequest) returns (GetConsoleCommandCatalogResponse);
+  rpc RefreshModels(RefreshModelsRequest) returns (RefreshModelsResponse);
 }

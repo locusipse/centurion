@@ -1919,8 +1919,8 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   });
 
   REQUIRE(controller.connect().has_value());
-  CHECK(controller.state().command_catalog_version_ == 1U);
-  CHECK(controller.state().commands_.size() == 16U);
+  CHECK(controller.state().command_catalog_version_ == 2U);
+  CHECK(controller.state().commands_.size() == 17U);
   CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list", "/workflow run <definition-id> [input-json]",
                                                                   "/workflow show <definition-id>"});
   REQUIRE(controller.create_session("controller test").has_value());

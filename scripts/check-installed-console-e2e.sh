@@ -25,6 +25,7 @@ provider_image=centurion-cliproxyapi-e2e:$nonce
 stack_up=0
 provider_built=0
 daemon_tag=
+keep_failed_state=${CENTURION_E2E_KEEP_FAILED_STATE:-0}
 
 fail() { echo "installed console e2e error: $*" >&2; exit 1; }
 
@@ -38,6 +39,10 @@ stack() {
 
 cleanup() {
   status=$?
+  if [ "$status" -ne 0 ] && [ "$keep_failed_state" = 1 ]; then
+    echo "installed console e2e preserved failure state at $tmp (project $project)" >&2
+    return "$status"
+  fi
   if [ "$stack_up" = 1 ] && [ -x "$install_root/bin/centurion-stack" ]; then
     stack down >/dev/null 2>&1 || :
   fi
@@ -50,7 +55,7 @@ cleanup() {
   fi
   if [ "$status" -ne 0 ]; then
     for diagnostic in "$tmp/install.log" "$tmp/stack-up.log" "$tmp/repl.log" \
-      "$tmp/tui.log" "$tmp/restart-repl.log"; do
+      "$tmp/tui.log" "$tmp/restart-repl.log" "$tmp/final-repl.log"; do
       if [ -f "$diagnostic" ]; then
         echo "--- $(basename "$diagnostic") ---" >&2
         tail -n 160 "$diagnostic" >&2 || :
@@ -185,20 +190,27 @@ cat >"$provider_context/scenario.json" <<'JSON'
 {
   "required_api_key": "centurion-dev",
   "models": [
-    {"id":"installed-chat-model","object":"model","owned_by":"fixture","capabilities":{"chat_completions":true,"streaming":true,"tool_calls":false}}
+    {"id":"gpt-5.4-mini","object":"model","owned_by":"openai"}
   ],
   "responses": [
     {
       "request":{"method":"POST","path":"/v1/chat/completions"},
       "response":{"status":200,"headers":{"Content-Type":"text/event-stream"},"stream":[
-        {"id":"installed-chat-request","model":"installed-chat-model","choices":[{"index":0,"delta":{"content":"installed chat answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
+        {"id":"installed-chat-request","model":"gpt-5.4-mini","choices":[{"index":0,"delta":{"content":"installed chat answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
         "[DONE]"
       ]}
     },
     {
       "request":{"method":"POST","path":"/v1/chat/completions"},
       "response":{"status":200,"headers":{"Content-Type":"text/event-stream"},"stream":[
-        {"id":"installed-workflow-request","model":"installed-chat-model","choices":[{"index":0,"delta":{"content":"installed workflow answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
+        {"id":"installed-tool-request","model":"gpt-5.4-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_forbidden","type":"function","function":{"name":"shell","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
+        "[DONE]"
+      ]}
+    },
+    {
+      "request":{"method":"POST","path":"/v1/chat/completions"},
+      "response":{"status":200,"headers":{"Content-Type":"text/event-stream"},"stream":[
+        {"id":"installed-post-restart-request","model":"gpt-5.4-mini","choices":[{"index":0,"delta":{"content":"installed post-restart answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
         "[DONE]"
       ]}
     }
@@ -335,7 +347,7 @@ if b"\x1b[?1049l" not in output or b"\x1b[?25h" not in output:
     raise SystemExit("installed TUI did not restore screen and cursor state")
 PY
 
-stack restart >/dev/null
+docker restart "$daemon_container" >/dev/null
 python3 - "$daemon_port" <<'PY'
 import socket, sys, time
 for _ in range(400):
@@ -349,7 +361,8 @@ import os, pathlib, pty, select, sys, time
 cli, config, session_id, log_path = sys.argv[1:]
 pid, descriptor = pty.fork()
 if pid == 0: os.execv(cli, ["centurion", "repl", "--config-dir", config, "--session", session_id])
-output = bytearray(); deadline = time.monotonic() + 30; quit_sent = False
+output = bytearray(); deadline = time.monotonic() + 45
+tool_sent = False
 while time.monotonic() < deadline:
     readable, _, _ = select.select([descriptor], [], [], 0.1)
     if readable:
@@ -357,15 +370,106 @@ while time.monotonic() < deadline:
         except OSError: break
         if not chunk: break
         output.extend(chunk)
-    if b"installed chat answer" in output and b"/workflow run" in output and not quit_sent:
+    if b"connected session" in output and b"centurion> " in output and not tool_sent:
+        os.write(descriptor, b"attempt a forbidden tool\r"); tool_sent = True
+    if tool_sent and b"CONSOLE_TURN_STATUS_FAILED" in output:
+        os.kill(pid, 9); os.waitpid(pid, 0); break
+else: raise SystemExit("restart REPL did not reject the unexpected tool request")
+pathlib.Path(log_path).write_bytes(output); os.close(descriptor)
+PY
+
+python3 - "$install_root/bin/centurion" "$install_root" "$session_id" "$tmp/final-repl.log" <<'PY'
+import os, pathlib, pty, select, sys, time
+cli, config, session_id, log_path = sys.argv[1:]
+pid, descriptor = pty.fork()
+if pid == 0: os.execv(cli, ["centurion", "repl", "--config-dir", config, "--session", session_id])
+output = bytearray(); deadline = time.monotonic() + 45
+chat_sent = quit_sent = False
+while time.monotonic() < deadline:
+    readable, _, _ = select.select([descriptor], [], [], 0.1)
+    if readable:
+        try: chunk = os.read(descriptor, 65536)
+        except OSError: break
+        if not chunk: break
+        output.extend(chunk)
+    if b"CONSOLE_TURN_STATUS_FAILED" in output and not chat_sent:
+        os.write(descriptor, b"chat after daemon restart\r"); chat_sent = True
+    if b"installed post-restart answer" in output and not quit_sent:
         os.write(descriptor, b":quit\r"); quit_sent = True
     if quit_sent:
         ended, status = os.waitpid(pid, os.WNOHANG)
         if ended:
-            if os.waitstatus_to_exitcode(status) != 0: raise SystemExit("restart REPL failed")
+            if os.waitstatus_to_exitcode(status) != 0: raise SystemExit("final REPL failed")
             break
-else: raise SystemExit("restart REPL reconstruction timed out")
+else: raise SystemExit("post-restart installed chat timed out")
 pathlib.Path(log_path).write_bytes(output); os.close(descriptor)
+PY
+
+python3 - "$provider_port" "$tmp/provider-requests.json" <<'PY'
+import json, pathlib, sys, urllib.request
+with urllib.request.urlopen(f"http://127.0.0.1:{int(sys.argv[1])}/__fake/requests", timeout=2) as response:
+    requests = json.load(response)["requests"]
+pathlib.Path(sys.argv[2]).write_text(json.dumps(requests, sort_keys=True))
+provider = [request for request in requests if request["path"].startswith("/v1/")]
+if len([request for request in provider if request["path"] == "/v1/models"]) < 2:
+    raise SystemExit("installed daemon did not rediscover models after restart")
+chat = [request for request in provider if request["path"] == "/v1/chat/completions"]
+if len(chat) != 3:
+    raise SystemExit(f"expected three installed chat requests, observed {len(chat)}")
+if any(request["headers"].get("authorization") != "<redacted>" for request in provider):
+    raise SystemExit("installed discovery or chat request was not authenticated")
+if any(request["json"].get("model") != "gpt-5.4-mini" or request["json"].get("tools") != [] for request in chat):
+    raise SystemExit("installed chat did not freeze the qualified model and empty tool set")
+PY
+
+# Stop the daemon cleanly so its WAL is checkpointed, then inspect the database
+# copied from the installed named volume without adding tools to the image.
+docker stop "$daemon_container" >/dev/null
+docker cp "$daemon_container:/var/lib/centuriond/centurion.db" "$tmp/installed.db" >/dev/null
+python3 - "$tmp/installed.db" <<'PY'
+import sqlite3, sys
+database = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+database.row_factory = sqlite3.Row
+one = lambda sql: database.execute(sql).fetchone()[0]
+active = database.execute("""
+SELECT generation.id, generation.snapshot_id
+FROM model_route_generations AS generation
+JOIN model_discovery_snapshots AS snapshot ON snapshot.id = generation.snapshot_id
+WHERE generation.active = 1
+  AND snapshot.status = 'succeeded'
+  AND snapshot.discovered_count = 1
+  AND snapshot.qualified_count = 1
+  AND snapshot.unqualified_count = 0
+""").fetchall()
+if len(active) != 1:
+    raise SystemExit("installed restart did not publish exactly one complete active generation")
+generation_id, active_snapshot = active[0]
+if one(f"SELECT count(*) FROM model_qualified_routes WHERE generation_id = '{generation_id}'") != 1:
+    raise SystemExit("active installed generation does not contain one complete qualified route")
+attempts = database.execute("""
+SELECT status, failure_class, endpoint_adapter, registry_entry_version,
+       registry_generation, discovery_snapshot_id, qualification_hash
+FROM model_attempts ORDER BY started_at, ordinal
+""").fetchall()
+if len(attempts) != 3:
+    raise SystemExit(f"expected three frozen installed model attempts, observed {len(attempts)}")
+if any(row["endpoint_adapter"] != "openai-chat-completions-v1" or
+       row["registry_entry_version"] != "1" or
+       row["registry_generation"] != "centurion-interactive-chat-v1" or
+       len(row["qualification_hash"] or "") != 64 for row in attempts):
+    raise SystemExit("installed model attempt lost frozen qualification provenance")
+if not any(row["discovery_snapshot_id"] != active_snapshot for row in attempts[:-1]):
+    raise SystemExit("pre-restart attempts did not retain their historical discovery generation")
+if attempts[-1]["discovery_snapshot_id"] != active_snapshot or attempts[-1]["status"] != "completed":
+    raise SystemExit("post-restart turn did not use the newly committed active generation")
+tool_failures = [row for row in attempts if row["failure_class"] == "unsupported_tool_call"]
+if len(tool_failures) != 1 or tool_failures[0]["status"] != "failed":
+    raise SystemExit("unexpected installed tool request was not rejected before response commitment")
+if one("SELECT count(*) FROM console_turns WHERE status = 'failed' AND response_entry_id IS NULL") != 1:
+    raise SystemExit("rejected tool turn produced a durable transcript response")
+if one("SELECT count(*) FROM console_entries WHERE kind = 'assistant_output'") != 2:
+    raise SystemExit("installed transcript response count does not match the two successful turns")
+database.close()
 PY
 
 stack down >/dev/null
@@ -394,6 +498,7 @@ test "$canonical_containers" = "$(docker ps --all --quiet --filter label=com.doc
 
 echo "OK: real installer publishes REPL/TUI and records the immutable daemon image"
 echo "OK: installed launcher crosses an isolated Compose daemon/provider topology on synthetic ports and project"
-echo "OK: REPL/TUI handoff, abrupt disconnect, Compose restart, and durable reconstruction succeed"
+echo "OK: authenticated capability-free discovery, zero-tool enforcement, and frozen route provenance succeed"
+echo "OK: REPL/TUI handoff, abrupt disconnect, Compose restart, reattach, and later-generation chat succeed"
 echo "OK: ordinary down and asset removal preserve synthetic provider/database state and canonical Centurion identities"
-echo "All 4 installed interactive console scenarios passed"
+echo "All 5 installed interactive console scenarios passed"

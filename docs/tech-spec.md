@@ -462,23 +462,60 @@ before making the next model request.
 
 ### Model router
 
-The router obtains the available model set from CLIProxyAPI and overlays a
-Centurion capability registry. The raw `/v1/models` response is discovery, not a
-complete capability contract.
+The router intersects CLIProxyAPI inventory with Centurion-owned trusted
+capability metadata under the contract fixed by
+[ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md). The raw
+`/v1/models` response proves current identity and availability only; neither a
+non-standard proxy capability object nor an unknown discovered model can grant
+Centurion execution authority.
 
-The registry tracks at least:
+SQLite is the live registry. Startup idempotently reconciles compiled,
+versioned seeds and invokes the same refresh service used by the authorized
+daemon-owned `/models refresh` command. A registry entry binds exact provider
+and model identity to an allowlisted compiled endpoint adapter, bounded feature
+metadata, stable priority, and seed provenance. It contains no endpoint URL,
+credential, executable code, or operator-supplied adapter. The initial exact
+entry is `openai/gpt-5.4-mini` using
+`openai-chat-completions-v1`, with streaming chat enabled.
 
-- provider and model identity;
-- wire protocol and endpoint adapter;
-- tool-call and structured-output support;
-- context and output limits;
-- supported reasoning controls;
-- streaming behavior;
-- role suitability;
-- current health, cooldown, and circuit-breaker state.
+Every startup or manual discovery attempt is durably recorded with a stable,
+redacted outcome. Successful catalogs retain their exact bounded identities;
+unknown identities are inspectable but explicitly unqualified. Qualification
+is an exact provider/model intersection with a valid registry generation and a
+compiled adapter allowlist. It fails closed for unknown adapters, invalid or
+conflicting seeds, duplicate or oversized discovery state, and inexact matches.
 
-Role profiles contain ordered candidates and requirements. The concrete model
-selection is frozen when an attempt begins and recorded in SQLite.
+Successful refresh atomically writes one complete discovery snapshot, its
+entries, deterministic qualification rows, and a new active route generation.
+Refresh operations serialize through the daemon application boundary; network
+discovery holds no SQLite transaction, and only complete success or stable
+failure publication enters the writer. Chat admission reads one active
+generation transactionally. Failed refresh records a redacted failed attempt,
+preserves the previous successful snapshot for audit, and atomically clears
+admission eligibility until a later successful refresh; it never partially
+activates or silently admits from stale inventory. Already admitted work
+continues only from frozen route evidence. Console inspection and supported
+non-chat commands remain available.
+
+`interactive.chat.default` requires an allowlisted OpenAI-compatible streaming
+chat adapter. Candidate order is exact `openai/gpt-5.4-mini` first when
+qualified, then ascending stable registry priority, provider, and model.
+Capability remains separate from per-turn authorization: a tool-capable model
+may qualify while the turn freezes no tool authority, sends `tools: []`, has a
+zero-call budget, and rejects a returned tool call.
+
+Each admitted route freezes provider, model, endpoint adapter, registry entry
+version and generation, discovery snapshot ID, and canonical qualification
+hash in workflow/model-attempt lineage. Manual refresh uses the authenticated
+principal and durable request ID; identical retries reconstruct the same
+bounded snapshot/count/status result and conflicting semantic reuse fails.
+Readiness distinguishes transport failure, no exact registry match, invalid
+seed state, unsupported adapter, stale/failed refresh, and an executable
+qualified generation.
+
+Role profiles otherwise retain ordered candidates and requirements. Health,
+cooldown, and circuit-breaker observations may filter a frozen qualified set,
+but they never manufacture capability trust.
 
 ### Prompt and context compiler
 

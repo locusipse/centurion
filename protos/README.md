@@ -50,6 +50,14 @@ paths, usage, argument completions, mutation flags, and explicit availability
 requirements from the same versioned daemon catalog used to parse submissions.
 Clients render this metadata; they do not infer or execute command semantics.
 
+`RefreshModels` is the additive authenticated mutation behind the catalog's
+exact `/models refresh` command. Both surfaces invoke the daemon's shared
+startup/manual refresh application service. The response reports one stable
+snapshot identity, discovered/qualified/unqualified counts, completion time,
+replay and admission readiness, plus only bounded redacted error category and
+detail. `centurion.console.models_refresh = 1` and command-catalog version 2
+negotiate support; clients only transport and render these outcomes.
+
 Both shipped terminal adapters consume this contract through the same
 CLI-private controller. For example:
 

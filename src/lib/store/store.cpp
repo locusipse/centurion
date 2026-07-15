@@ -6404,6 +6404,19 @@ auto read_model_attempt_row(sqlite3_stmt* row) -> std::expected<model_attempt, e
   auto parsed_status = parse_model_attempt_status(*status);
   if (!parsed_reason || !parsed_status)
     return std::unexpected(error(error_code::sqlite, "model attempt enum is malformed"));
+  const auto                            registry_entry_version = optional_text(row, 12);
+  const auto                            registry_generation    = optional_text(row, 13);
+  const auto                            discovery_snapshot_id  = optional_text(row, 14);
+  const auto                            qualification_hash     = optional_text(row, 15);
+  std::optional<model_route_provenance> provenance;
+  if (registry_entry_version && registry_generation && discovery_snapshot_id && qualification_hash) {
+    provenance = model_route_provenance{
+        .registry_entry_version_ = *registry_entry_version,
+        .registry_generation_    = *registry_generation,
+        .discovery_snapshot_id_  = *discovery_snapshot_id,
+        .qualification_hash_     = *qualification_hash,
+    };
+  }
   return model_attempt{
       .id_                  = std::move(*id),
       .session_id_          = std::move(*session),
@@ -6417,6 +6430,7 @@ auto read_model_attempt_row(sqlite3_stmt* row) -> std::expected<model_attempt, e
       .provider_request_id_ = optional_text(row, 9),
       .started_at_          = from_milliseconds(sqlite3_column_int64(row, 10)),
       .completed_at_        = column_timestamp(row, 11),
+      .provenance_          = std::move(provenance),
   };
 }
 
@@ -6468,7 +6482,8 @@ auto select_model_attempt(sqlite3* connection, std::string_view id) -> std::expe
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason,
-       status, failure_class, provider_request_id, started_at, completed_at
+       status, failure_class, provider_request_id, started_at, completed_at,
+       registry_entry_version, registry_generation, discovery_snapshot_id, qualification_hash
 FROM model_attempts WHERE id = ?1
 )sql");
       !prepared)
@@ -6487,6 +6502,608 @@ FROM model_attempts WHERE id = ?1
 }
 
 } // namespace
+
+namespace {
+
+auto registry_status_name(model_registry_status value) -> std::string_view {
+  return value == model_registry_status::active ? "active" : "retired";
+}
+
+auto discovery_source_name(model_discovery_source value) -> std::string_view {
+  return value == model_discovery_source::startup ? "startup" : "manual";
+}
+
+auto discovery_status_name(model_discovery_status value) -> std::string_view {
+  switch (value) {
+  case model_discovery_status::running:
+    return "running";
+  case model_discovery_status::succeeded:
+    return "succeeded";
+  case model_discovery_status::failed:
+    return "failed";
+  }
+  std::unreachable();
+}
+
+auto qualification_status_name(model_qualification_status value) -> std::string_view {
+  return value == model_qualification_status::qualified ? "qualified" : "unqualified";
+}
+
+auto insert_registry_entry(sqlite3* connection, const model_registry_entry& entry) -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT OR IGNORE INTO model_registry_entries (
+    id, provider, model, registry_generation, entry_version, endpoint_adapter,
+    streaming_chat, tool_calls, structured_output, context_limit, output_limit,
+    priority, status, seed_digest, created_at, retired_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array text_values{
+      std::pair{1, std::string_view(entry.id_)},
+      std::pair{2, std::string_view(entry.provider_)},
+      std::pair{3, std::string_view(entry.model_)},
+      std::pair{4, std::string_view(entry.registry_generation_)},
+      std::pair{5, std::string_view(entry.entry_version_)},
+      std::pair{6, std::string_view(entry.endpoint_adapter_)},
+      std::pair{13, registry_status_name(entry.status_)},
+      std::pair{14, std::string_view(entry.seed_digest_)},
+  };
+  for (const auto& [index, value] : text_values) {
+    if (auto bound = bind_text(connection, insert.get(), index, value, "bind model registry entry"); !bound)
+      return bound;
+  }
+  if (sqlite3_bind_int(insert.get(), 7, entry.streaming_chat_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int(insert.get(), 8, entry.tool_calls_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int(insert.get(), 9, entry.structured_output_ ? 1 : 0) != SQLITE_OK ||
+      (entry.context_limit_ ? sqlite3_bind_int64(insert.get(), 10, static_cast<sqlite3_int64>(*entry.context_limit_))
+                            : sqlite3_bind_null(insert.get(), 10)) != SQLITE_OK ||
+      (entry.output_limit_ ? sqlite3_bind_int64(insert.get(), 11, static_cast<sqlite3_int64>(*entry.output_limit_))
+                           : sqlite3_bind_null(insert.get(), 11)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, static_cast<sqlite3_int64>(entry.priority_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 15, to_milliseconds(entry.created_at_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind model registry entry values"));
+  if (auto bound = bind_optional_timestamp(connection, insert.get(), 16, entry.retired_at_, "bind registry retirement"); !bound)
+    return bound;
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert model registry entry"));
+
+  statement verify;
+  if (auto prepared = verify.prepare(connection, R"sql(
+SELECT provider, model, registry_generation, entry_version, endpoint_adapter,
+       streaming_chat, tool_calls, structured_output, context_limit, output_limit,
+       priority, status, seed_digest, created_at, retired_at
+FROM model_registry_entries WHERE id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, verify.get(), 1, entry.id_, "bind registry replay id"); !bound)
+    return bound;
+  if (sqlite3_step(verify.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "registry identity conflicts with an existing seed"));
+  const auto optional_size = [&](int column) -> std::optional<std::size_t> {
+    return sqlite3_column_type(verify.get(), column) == SQLITE_NULL
+               ? std::nullopt
+               : std::optional{static_cast<std::size_t>(sqlite3_column_int64(verify.get(), column))};
+  };
+  const auto status = required_text(verify.get(), 11, "model_registry_entries.status");
+  if (optional_text(verify.get(), 0) != std::optional{entry.provider_} ||
+      optional_text(verify.get(), 1) != std::optional{entry.model_} ||
+      optional_text(verify.get(), 2) != std::optional{entry.registry_generation_} ||
+      optional_text(verify.get(), 3) != std::optional{entry.entry_version_} ||
+      optional_text(verify.get(), 4) != std::optional{entry.endpoint_adapter_} ||
+      (sqlite3_column_int(verify.get(), 5) != 0) != entry.streaming_chat_ ||
+      (sqlite3_column_int(verify.get(), 6) != 0) != entry.tool_calls_ ||
+      (sqlite3_column_int(verify.get(), 7) != 0) != entry.structured_output_ || optional_size(8) != entry.context_limit_ ||
+      optional_size(9) != entry.output_limit_ ||
+      static_cast<std::size_t>(sqlite3_column_int64(verify.get(), 10)) != entry.priority_ || !status ||
+      *status != registry_status_name(entry.status_) || optional_text(verify.get(), 12) != std::optional{entry.seed_digest_} ||
+      from_milliseconds(sqlite3_column_int64(verify.get(), 13)) != entry.created_at_ ||
+      column_timestamp(verify.get(), 14) != entry.retired_at_)
+    return std::unexpected(error(error_code::conflict, "registry seed replay disagrees with durable provenance"));
+  return {};
+}
+
+auto insert_discovery_snapshot(sqlite3* connection, const model_discovery_snapshot& snapshot) -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO model_discovery_snapshots (
+    id, source, principal, request_id, status, failure_class, catalog_digest,
+    discovered_count, qualified_count, unqualified_count, started_at, completed_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, insert.get(), 1, snapshot.id_, "bind discovery snapshot id"); !bound)
+    return bound;
+  if (auto bound = bind_text(connection, insert.get(), 2, discovery_source_name(snapshot.source_), "bind discovery source");
+      !bound)
+    return bound;
+  for (const auto& [index, value] : std::array{std::pair{3, &snapshot.principal_}, std::pair{4, &snapshot.request_id_},
+                                               std::pair{6, &snapshot.failure_class_}, std::pair{7, &snapshot.catalog_digest_}}) {
+    if (auto bound = bind_optional_text(connection, insert.get(), index, *value, "bind discovery optional value"); !bound)
+      return bound;
+  }
+  if (auto bound = bind_text(connection, insert.get(), 5, discovery_status_name(snapshot.status_), "bind discovery status");
+      !bound)
+    return bound;
+  if (sqlite3_bind_int64(insert.get(), 8, static_cast<sqlite3_int64>(snapshot.discovered_count_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 9, static_cast<sqlite3_int64>(snapshot.qualified_count_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 10, static_cast<sqlite3_int64>(snapshot.unqualified_count_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 11, to_milliseconds(snapshot.started_at_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind discovery snapshot counts"));
+  if (auto bound = bind_optional_timestamp(connection, insert.get(), 12, snapshot.completed_at_, "bind discovery completion");
+      !bound)
+    return bound;
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert model discovery snapshot"));
+  return {};
+}
+
+auto find_discovery_snapshot(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<model_discovery_snapshot>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT id, source, principal, request_id, status, failure_class, catalog_digest,
+       discovered_count, qualified_count, unqualified_count, started_at, completed_at
+FROM model_discovery_snapshots WHERE id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind discovery snapshot replay id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read discovery snapshot replay"));
+  const auto source = required_text(query.get(), 1, "model_discovery_snapshots.source");
+  const auto status = required_text(query.get(), 4, "model_discovery_snapshots.status");
+  if (!source || !status)
+    return std::unexpected(!source ? std::move(source.error()) : std::move(status.error()));
+  const auto parsed_status = *status == "running"     ? model_discovery_status::running
+                             : *status == "succeeded" ? model_discovery_status::succeeded
+                                                      : model_discovery_status::failed;
+  return model_discovery_snapshot{
+      .id_                = *required_text(query.get(), 0, "model_discovery_snapshots.id"),
+      .source_            = *source == "startup" ? model_discovery_source::startup : model_discovery_source::manual,
+      .principal_         = optional_text(query.get(), 2),
+      .request_id_        = optional_text(query.get(), 3),
+      .status_            = parsed_status,
+      .failure_class_     = optional_text(query.get(), 5),
+      .catalog_digest_    = optional_text(query.get(), 6),
+      .discovered_count_  = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 7)),
+      .qualified_count_   = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 8)),
+      .unqualified_count_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 9)),
+      .started_at_        = from_milliseconds(sqlite3_column_int64(query.get(), 10)),
+      .completed_at_      = column_timestamp(query.get(), 11),
+  };
+}
+
+auto read_generation(sqlite3_stmt* row) -> std::expected<model_route_generation, error> {
+  auto id         = required_text(row, 0, "model_route_generations.id");
+  auto snapshot   = required_text(row, 1, "model_route_generations.snapshot_id");
+  auto registry   = required_text(row, 2, "model_route_generations.registry_generation");
+  auto version    = required_text(row, 3, "model_route_generations.qualification_version");
+  auto set_digest = required_text(row, 4, "model_route_generations.qualification_set_digest");
+  if (!id || !snapshot || !registry || !version || !set_digest)
+    return std::unexpected(error(error_code::sqlite, "model route generation row is malformed"));
+  return model_route_generation{
+      .id_                       = std::move(*id),
+      .snapshot_id_              = std::move(*snapshot),
+      .registry_generation_      = std::move(*registry),
+      .qualification_version_    = std::move(*version),
+      .qualification_set_digest_ = std::move(*set_digest),
+      .active_                   = sqlite3_column_int(row, 5) != 0,
+      .created_at_               = from_milliseconds(sqlite3_column_int64(row, 6)),
+      .activated_at_             = column_timestamp(row, 7),
+  };
+}
+
+} // namespace
+
+model_registry_repository::model_registry_repository(database& target) noexcept : _database(&target) {
+}
+
+auto model_registry_repository::reconcile(std::span<const model_registry_entry> entries) -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot reconcile registry on a closed database"));
+  writer_transaction transaction(_database->_impl->connection);
+  if (auto begun = transaction.begin("begin model registry reconciliation"); !begun)
+    return begun;
+  for (const auto& entry : entries) {
+    if (entry.status_ == model_registry_status::retired) {
+      statement retire;
+      if (auto prepared = retire.prepare(_database->_impl->connection, R"sql(
+UPDATE model_registry_entries
+SET status = 'retired', retired_at = ?1
+WHERE id = ?2 AND status = 'active'
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_optional_timestamp(_database->_impl->connection, retire.get(), 1, entry.retired_at_,
+                                               "bind registry retirement reconciliation");
+          !bound)
+        return bound;
+      if (auto bound = bind_text(_database->_impl->connection, retire.get(), 2, entry.id_, "bind retired registry entry id");
+          !bound)
+        return bound;
+      if (sqlite3_step(retire.get()) != SQLITE_DONE)
+        return std::unexpected(constraint_error(_database->_impl->connection, "retire model registry entry"));
+    }
+    if (auto inserted = insert_registry_entry(_database->_impl->connection, entry); !inserted)
+      return inserted;
+  }
+  return transaction.commit("commit model registry reconciliation");
+}
+
+auto model_registry_repository::registry_entries(std::string_view generation) const
+    -> std::expected<std::vector<model_registry_entry>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read registry from a closed database"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT id, provider, model, registry_generation, entry_version, endpoint_adapter,
+       streaming_chat, tool_calls, structured_output, context_limit, output_limit,
+       priority, status, seed_digest, created_at, retired_at
+FROM model_registry_entries
+WHERE registry_generation = ?1
+ORDER BY priority, provider, model
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(_database->_impl->connection, query.get(), 1, generation, "bind registry generation"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<model_registry_entry> result;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    const auto status = required_text(query.get(), 12, "model_registry_entries.status");
+    if (!status)
+      return std::unexpected(std::move(status.error()));
+    const auto optional_size = [&](int column) -> std::optional<std::size_t> {
+      return sqlite3_column_type(query.get(), column) == SQLITE_NULL
+                 ? std::nullopt
+                 : std::optional{static_cast<std::size_t>(sqlite3_column_int64(query.get(), column))};
+    };
+    result.push_back(model_registry_entry{
+        .id_                  = *required_text(query.get(), 0, "model_registry_entries.id"),
+        .provider_            = *required_text(query.get(), 1, "model_registry_entries.provider"),
+        .model_               = *required_text(query.get(), 2, "model_registry_entries.model"),
+        .registry_generation_ = *required_text(query.get(), 3, "model_registry_entries.registry_generation"),
+        .entry_version_       = *required_text(query.get(), 4, "model_registry_entries.entry_version"),
+        .endpoint_adapter_    = *required_text(query.get(), 5, "model_registry_entries.endpoint_adapter"),
+        .streaming_chat_      = sqlite3_column_int(query.get(), 6) != 0,
+        .tool_calls_          = sqlite3_column_int(query.get(), 7) != 0,
+        .structured_output_   = sqlite3_column_int(query.get(), 8) != 0,
+        .context_limit_       = optional_size(9),
+        .output_limit_        = optional_size(10),
+        .priority_            = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 11)),
+        .status_              = *status == "active" ? model_registry_status::active : model_registry_status::retired,
+        .seed_digest_         = *required_text(query.get(), 13, "model_registry_entries.seed_digest"),
+        .created_at_          = from_milliseconds(sqlite3_column_int64(query.get(), 14)),
+        .retired_at_          = column_timestamp(query.get(), 15),
+    });
+  }
+  if (sqlite3_errcode(_database->_impl->connection) != SQLITE_OK && sqlite3_errcode(_database->_impl->connection) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read model registry entries"));
+  return result;
+}
+
+auto model_registry_repository::replay_refresh(const rpc_request_identity& request) const
+    -> std::expected<std::optional<model_discovery_snapshot>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot replay refresh on a closed database"));
+  if (request.principal_.empty() || request.api_version_.empty() || request.service_.empty() || request.method_.empty() ||
+      !is_canonical_uuid_v7(request.request_id_) || request.request_sha256_.size() != 64U ||
+      !std::ranges::all_of(request.request_sha256_, is_lower_hex))
+    return std::unexpected(error(error_code::invalid_data, "authenticated RPC operation identity is invalid"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT api_version, service, method, request_sha256, status, response_ref
+FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, request.principal_, "bind refresh replay principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, request.request_id_, "bind refresh replay request id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read refresh replay ledger"));
+  const auto api     = required_text(query.get(), 0, "rpc_requests.api_version");
+  const auto service = required_text(query.get(), 1, "rpc_requests.service");
+  const auto method  = required_text(query.get(), 2, "rpc_requests.method");
+  const auto hash    = required_text(query.get(), 3, "rpc_requests.request_sha256");
+  const auto status  = required_text(query.get(), 4, "rpc_requests.status");
+  if (!api || !service || !method || !hash || !status)
+    return std::unexpected(error(error_code::sqlite, "durable refresh request row is malformed"));
+  if (*api != request.api_version_ || *service != request.service_ || *method != request.method_ ||
+      *hash != request.request_sha256_)
+    return std::unexpected(error(error_code::conflict, "request_id was already used for a different operation"));
+  if (*status != "completed")
+    return std::unexpected(error(error_code::invalid_state, "durable refresh request outcome is not replayable"));
+  const auto response = required_text(query.get(), 5, "rpc_requests.response_ref");
+  if (!response)
+    return std::unexpected(std::move(response.error()));
+  auto snapshot = find_discovery_snapshot(connection, *response);
+  if (!snapshot)
+    return std::unexpected(std::move(snapshot.error()));
+  if (!*snapshot)
+    return std::unexpected(error(error_code::sqlite, "refresh ledger references a missing discovery snapshot"));
+  return std::move(**snapshot);
+}
+
+auto model_registry_repository::record_failed_refresh(const model_discovery_snapshot& snapshot) -> std::expected<void, error> {
+  auto recorded = record_failed_refresh_impl(snapshot, nullptr);
+  if (!recorded)
+    return std::unexpected(std::move(recorded.error()));
+  return {};
+}
+
+auto model_registry_repository::record_failed_refresh(const model_discovery_snapshot& snapshot,
+                                                      const rpc_request_identity&     request)
+    -> std::expected<model_discovery_snapshot, error> {
+  return record_failed_refresh_impl(snapshot, &request);
+}
+
+auto model_registry_repository::record_failed_refresh_impl(const model_discovery_snapshot& snapshot,
+                                                           const rpc_request_identity*     request)
+    -> std::expected<model_discovery_snapshot, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot record refresh on a closed database"));
+  if (snapshot.status_ != model_discovery_status::failed)
+    return std::unexpected(error(error_code::invalid_data, "failed refresh requires a failed snapshot"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin failed model refresh"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  std::optional<ledger_admission> ledger;
+  if (request) {
+    auto admitted = admit_ledger(connection, *request, snapshot.started_at_);
+    if (!admitted)
+      return std::unexpected(std::move(admitted.error()));
+    ledger = std::move(*admitted);
+    if (ledger->replay_ref) {
+      auto replayed = find_discovery_snapshot(connection, *ledger->replay_ref);
+      if (!replayed || !*replayed)
+        return std::unexpected(replayed ? error(error_code::sqlite, "refresh ledger references a missing snapshot")
+                                        : std::move(replayed.error()));
+      return std::move(**replayed);
+    }
+  }
+  if (auto disabled = execute_sql(connection, "UPDATE model_route_generations SET active = 0 WHERE active = 1",
+                                  "disable model admission after failed refresh");
+      !disabled)
+    return std::unexpected(std::move(disabled.error()));
+  if (auto inserted = insert_discovery_snapshot(connection, snapshot); !inserted)
+    return std::unexpected(std::move(inserted.error()));
+  if (ledger) {
+    if (auto completed =
+            complete_ledger(connection, ledger->row_id, "centurion.store.ModelRefresh", snapshot.id_, *snapshot.completed_at_);
+        !completed)
+      return std::unexpected(std::move(completed.error()));
+  }
+  if (auto committed = transaction.commit("commit failed model refresh"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return snapshot;
+}
+
+auto model_registry_repository::activate_refresh(const successful_model_refresh& refresh) -> std::expected<void, error> {
+  auto activated = activate_refresh_impl(refresh, nullptr);
+  if (!activated)
+    return std::unexpected(std::move(activated.error()));
+  return {};
+}
+
+auto model_registry_repository::activate_refresh(const successful_model_refresh& refresh, const rpc_request_identity& request)
+    -> std::expected<model_discovery_snapshot, error> {
+  return activate_refresh_impl(refresh, &request);
+}
+
+auto model_registry_repository::activate_refresh_impl(const successful_model_refresh& refresh,
+                                                      const rpc_request_identity*     request)
+    -> std::expected<model_discovery_snapshot, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot activate refresh on a closed database"));
+  if (refresh.snapshot_.status_ != model_discovery_status::succeeded ||
+      refresh.snapshot_.id_ != refresh.generation_.snapshot_id_ || !refresh.generation_.active_ ||
+      refresh.snapshot_.discovered_count_ != refresh.entries_.size() ||
+      refresh.snapshot_.qualified_count_ != refresh.routes_.size())
+    return std::unexpected(error(error_code::invalid_data, "successful refresh aggregate is inconsistent"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin successful model refresh"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  std::optional<ledger_admission> ledger;
+  if (request) {
+    auto admitted = admit_ledger(connection, *request, refresh.snapshot_.started_at_);
+    if (!admitted)
+      return std::unexpected(std::move(admitted.error()));
+    ledger = std::move(*admitted);
+    if (ledger->replay_ref) {
+      auto replayed = find_discovery_snapshot(connection, *ledger->replay_ref);
+      if (!replayed || !*replayed)
+        return std::unexpected(replayed ? error(error_code::sqlite, "refresh ledger references a missing snapshot")
+                                        : std::move(replayed.error()));
+      return std::move(**replayed);
+    }
+  }
+  if (auto disabled = execute_sql(connection, "UPDATE model_route_generations SET active = 0 WHERE active = 1",
+                                  "deactivate previous model generation");
+      !disabled)
+    return std::unexpected(std::move(disabled.error()));
+  if (auto inserted = insert_discovery_snapshot(connection, refresh.snapshot_); !inserted)
+    return std::unexpected(std::move(inserted.error()));
+  statement entry;
+  if (auto prepared = entry.prepare(connection, R"sql(
+INSERT INTO model_discovery_entries
+  (snapshot_id, ordinal, provider, model, qualification_status, qualification_reason)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& value : refresh.entries_) {
+    sqlite3_reset(entry.get());
+    sqlite3_clear_bindings(entry.get());
+    if (value.snapshot_id_ != refresh.snapshot_.id_)
+      return std::unexpected(error(error_code::invalid_data, "discovery entry belongs to another snapshot"));
+    for (const auto& [index, text_value] : std::array{
+             std::pair{1, std::string_view(value.snapshot_id_)}, std::pair{3, std::string_view(value.provider_)},
+             std::pair{4, std::string_view(value.model_)}, std::pair{5, qualification_status_name(value.qualification_status_)},
+             std::pair{6, std::string_view(value.qualification_reason_)}}) {
+      if (auto bound = bind_text(connection, entry.get(), index, text_value, "bind discovery entry"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(entry.get(), 2, static_cast<sqlite3_int64>(value.ordinal_)) != SQLITE_OK ||
+        sqlite3_step(entry.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "insert model discovery entry"));
+  }
+  statement generation;
+  if (auto prepared = generation.prepare(connection, R"sql(
+INSERT INTO model_route_generations
+  (id, snapshot_id, registry_generation, qualification_version,
+   qualification_set_digest, active, created_at, activated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] : std::array{std::pair{1, std::string_view(refresh.generation_.id_)},
+                                               std::pair{2, std::string_view(refresh.generation_.snapshot_id_)},
+                                               std::pair{3, std::string_view(refresh.generation_.registry_generation_)},
+                                               std::pair{4, std::string_view(refresh.generation_.qualification_version_)},
+                                               std::pair{5, std::string_view(refresh.generation_.qualification_set_digest_)}}) {
+    if (auto bound = bind_text(connection, generation.get(), index, value, "bind route generation"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
+  if (sqlite3_bind_int64(generation.get(), 6, to_milliseconds(refresh.generation_.created_at_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind route generation creation"));
+  if (auto bound = bind_optional_timestamp(connection, generation.get(), 7, refresh.generation_.activated_at_,
+                                           "bind route generation activation");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(generation.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert model route generation"));
+
+  statement route;
+  if (auto prepared = route.prepare(connection, R"sql(
+INSERT INTO model_qualified_routes (
+    generation_id, ordinal, registry_entry_id, discovery_entry_ordinal,
+    provider, model, endpoint_adapter, qualification_hash
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& value : refresh.routes_) {
+    sqlite3_reset(route.get());
+    sqlite3_clear_bindings(route.get());
+    if (value.generation_id_ != refresh.generation_.id_)
+      return std::unexpected(error(error_code::invalid_data, "qualified route belongs to another generation"));
+    for (const auto& [index, text_value] :
+         std::array{std::pair{1, std::string_view(value.generation_id_)},
+                    std::pair{3, std::string_view(value.registry_entry_id_)}, std::pair{5, std::string_view(value.provider_)},
+                    std::pair{6, std::string_view(value.model_)}, std::pair{7, std::string_view(value.endpoint_adapter_)},
+                    std::pair{8, std::string_view(value.qualification_hash_)}}) {
+      if (auto bound = bind_text(connection, route.get(), index, text_value, "bind qualified route"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(route.get(), 2, static_cast<sqlite3_int64>(value.ordinal_)) != SQLITE_OK ||
+        sqlite3_bind_int64(route.get(), 4, static_cast<sqlite3_int64>(value.discovery_entry_ordinal_)) != SQLITE_OK ||
+        sqlite3_step(route.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "insert qualified model route"));
+  }
+  if (ledger) {
+    if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ModelRefresh", refresh.snapshot_.id_,
+                                         *refresh.snapshot_.completed_at_);
+        !completed)
+      return std::unexpected(std::move(completed.error()));
+  }
+  if (auto committed = transaction.commit("commit successful model refresh"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return refresh.snapshot_;
+}
+
+auto model_registry_repository::active_generation() const -> std::expected<std::optional<model_route_generation>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read model generation from a closed database"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT id, snapshot_id, registry_generation, qualification_version,
+       qualification_set_digest, active, created_at, activated_at
+FROM model_route_generations WHERE active = 1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read active model generation"));
+  auto value = read_generation(query.get());
+  if (!value)
+    return std::unexpected(std::move(value.error()));
+  return std::move(*value);
+}
+
+auto model_registry_repository::generation_for_snapshot(std::string_view snapshot_id) const
+    -> std::expected<std::optional<model_route_generation>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read model route generation from a closed database"));
+  if (!is_canonical_uuid_v7(snapshot_id))
+    return std::unexpected(error(error_code::invalid_data, "model discovery snapshot identity is invalid"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT id, snapshot_id, registry_generation, qualification_version,
+       qualification_set_digest, active, created_at, activated_at
+FROM model_route_generations WHERE snapshot_id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(_database->_impl->connection, query.get(), 1, snapshot_id, "bind generation snapshot"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read model route generation by snapshot"));
+  auto generation = read_generation(query.get());
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  return std::optional<model_route_generation>{std::move(*generation)};
+}
+
+auto model_registry_repository::qualified_routes(std::string_view generation_id) const
+    -> std::expected<std::vector<model_qualified_route>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read qualified routes from a closed database"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT generation_id, ordinal, registry_entry_id, discovery_entry_ordinal,
+       provider, model, endpoint_adapter, qualification_hash
+FROM model_qualified_routes WHERE generation_id = ?1 ORDER BY ordinal
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(_database->_impl->connection, query.get(), 1, generation_id, "bind qualified generation"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<model_qualified_route> result;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    result.push_back(model_qualified_route{
+        .generation_id_           = *required_text(query.get(), 0, "model_qualified_routes.generation_id"),
+        .ordinal_                 = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 1)),
+        .registry_entry_id_       = *required_text(query.get(), 2, "model_qualified_routes.registry_entry_id"),
+        .discovery_entry_ordinal_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 3)),
+        .provider_                = *required_text(query.get(), 4, "model_qualified_routes.provider"),
+        .model_                   = *required_text(query.get(), 5, "model_qualified_routes.model"),
+        .endpoint_adapter_        = *required_text(query.get(), 6, "model_qualified_routes.endpoint_adapter"),
+        .qualification_hash_      = *required_text(query.get(), 7, "model_qualified_routes.qualification_hash"),
+    });
+  }
+  return result;
+}
 
 auto console_repository::start_agent_session(const new_agent_session& request) -> std::expected<agent_session, error> {
   if (!_database->is_open())
@@ -6545,10 +7162,17 @@ auto console_repository::start_model_attempt(const start_model_attempt_request& 
   if (auto existing = select_model_attempt(connection, request.attempt_id_); !existing) {
     return std::unexpected(std::move(existing.error()));
   } else if (*existing) {
-    if (const auto& value = **existing; value.session_id_ != request.session_id_ || value.provider_ != request.provider_ ||
-                                        value.model_ != request.model_ || value.endpoint_adapter_ != request.endpoint_adapter_ ||
-                                        value.routing_reason_ != request.routing_reason_ ||
-                                        value.provider_request_id_ != request.provider_request_id_) {
+    const auto same_provenance = [](const std::optional<model_route_provenance>& left,
+                                    const std::optional<model_route_provenance>& right) {
+      return (!left && !right) || (left && right && left->registry_entry_version_ == right->registry_entry_version_ &&
+                                   left->registry_generation_ == right->registry_generation_ &&
+                                   left->discovery_snapshot_id_ == right->discovery_snapshot_id_ &&
+                                   left->qualification_hash_ == right->qualification_hash_);
+    };
+    if (const auto& value = **existing;
+        value.session_id_ != request.session_id_ || value.provider_ != request.provider_ || value.model_ != request.model_ ||
+        value.endpoint_adapter_ != request.endpoint_adapter_ || value.routing_reason_ != request.routing_reason_ ||
+        value.provider_request_id_ != request.provider_request_id_ || !same_provenance(value.provenance_, request.provenance_)) {
       return std::unexpected(error(error_code::conflict, "model attempt replay disagrees with durable route"));
     } else {
       return value;
@@ -6561,9 +7185,10 @@ auto console_repository::start_model_attempt(const start_model_attempt_request& 
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO model_attempts
   (id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason, status,
-   provider_request_id, started_at)
+   provider_request_id, started_at, registry_entry_version, registry_generation,
+   discovery_snapshot_id, qualification_hash)
 SELECT ?1, id, coalesce((SELECT max(ordinal) + 1 FROM model_attempts WHERE session_id = ?2), 1),
-       ?3, ?4, ?5, ?6, 'running', ?7, ?8
+       ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12
 FROM agent_sessions
 WHERE id = ?2 AND status = 'running'
   AND (SELECT count(*) FROM model_attempts WHERE session_id = ?2) < maximum_model_attempts
@@ -6583,6 +7208,22 @@ WHERE id = ?2 AND status = 'running'
       !bound)
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(insert.get(), 8, to_milliseconds(request.started_at_)) != SQLITE_OK ||
+      bind_optional_text(connection, insert.get(), 9,
+                         request.provenance_ ? std::optional{request.provenance_->registry_entry_version_} : std::nullopt,
+                         "bind model attempt registry entry version")
+              .has_value() == false ||
+      bind_optional_text(connection, insert.get(), 10,
+                         request.provenance_ ? std::optional{request.provenance_->registry_generation_} : std::nullopt,
+                         "bind model attempt registry generation")
+              .has_value() == false ||
+      bind_optional_text(connection, insert.get(), 11,
+                         request.provenance_ ? std::optional{request.provenance_->discovery_snapshot_id_} : std::nullopt,
+                         "bind model attempt discovery snapshot")
+              .has_value() == false ||
+      bind_optional_text(connection, insert.get(), 12,
+                         request.provenance_ ? std::optional{request.provenance_->qualification_hash_} : std::nullopt,
+                         "bind model attempt qualification hash")
+              .has_value() == false ||
       sqlite3_step(insert.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert model attempt"));
   if (sqlite3_changes(connection) != 1)

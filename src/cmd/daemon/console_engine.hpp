@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chat_prerequisites.hpp"
+#include "console_command.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -152,6 +153,33 @@ struct submit_console_result {
   std::vector<console_run_link_value> run_links_;
 };
 
+/** @brief Stable terminal model-refresh projection used by console and typed adapters. */
+struct model_refresh_value {
+  std::string                                      snapshot_id_;
+  std::optional<std::string>                       generation_id_;
+  bool                                             succeeded_{};
+  std::size_t                                      discovered_count_{};
+  std::size_t                                      qualified_count_{};
+  std::size_t                                      unqualified_count_{};
+  std::chrono::sys_time<std::chrono::milliseconds> completed_at_;
+  bool                                             replayed_{};
+  bool                                             admission_ready_{};
+  std::string                                      readiness_detail_;
+  std::optional<std::string>                       error_category_;
+  std::optional<std::string>                       error_detail_;
+};
+
+/** @brief Canonical identity supplied to the shared daemon model-refresh boundary. */
+struct model_refresh_call {
+  std::string principal_;
+  std::string request_id_;
+  std::string semantic_sha256_;
+};
+
+/** @brief Injected shared model-refresh operation and model-administration authorizer. */
+using model_refresh_operation  = std::function<std::expected<model_refresh_value, console_error>(const model_refresh_call&)>;
+using model_refresh_authorizer = std::function<bool(std::string_view)>;
+
 /** @brief Domain request for replaying and optionally following a console. */
 struct watch_console_request {
   std::string   console_session_id_;
@@ -246,6 +274,10 @@ public:
    */
   explicit console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
                           clock_source clock = {});
+  /** @brief Construct console operations with the daemon's shared model-refresh boundary. */
+  explicit console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
+                          model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
+                          clock_source clock = {});
   ~console_engine();
 
   auto create(const console_principal& principal, const create_console_request& request)
@@ -258,9 +290,14 @@ public:
       -> std::expected<console_session_value, console_error>;
   auto submit(const console_principal& principal, const submit_console_request& request)
       -> std::expected<submit_console_result, console_error>;
+  /** @brief Authorize and invoke the shared daemon model-refresh boundary. */
+  auto refresh_models(const console_principal& principal, std::string_view request_id, std::string_view semantic_sha256)
+      -> std::expected<model_refresh_value, console_error>;
   auto reconcile() -> std::expected<void, console_error>;
   /** @brief Execute and return every conversational prerequisite probe. */
   [[nodiscard]] auto chat_readiness() const -> chat_readiness_report;
+  /** @brief Project the command catalog against this engine's executable capabilities. */
+  [[nodiscard]] auto effective_command_catalog() const -> command_catalog;
   /**
    * @brief Prepare or replay the durable prompt-context input for one `agent.run` activity.
    * @param principal Authenticated invocation principal.
@@ -285,6 +322,8 @@ private:
   std::filesystem::path                   _database_path;
   clock_source                            _clock;
   std::shared_ptr<chat_prerequisite_gate> _chat_gate;
+  model_refresh_operation                 _refresh_models;
+  model_refresh_authorizer                _authorize_model_admin;
   std::unique_ptr<notification_state>     _notifications;
   mutable std::atomic_size_t              _active_watchers{};
 };

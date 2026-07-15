@@ -15,7 +15,9 @@ triggers, sequence enforcement, active-turn admission, lease/generation fields,
 and indexes described below; immutable `agent_context_snapshots` plus ordered
 `agent_context_snapshot_entries` authority lineage (0006); and the redacted
 `agent_sessions`, `model_attempts`, `model_effects`, and `model_usage` chat
-lineage ledger (0007). All other domains (signals, generalized model turns,
+lineage ledger (0007); and the trusted model registry, discovery snapshots,
+qualification generations, and frozen attempt route provenance (0008). All
+other domains (signals, generalized model turns,
 prompts, messages, skills, context, tools, workspaces,
 integration sagas, interactions, RPC audit, configuration, budgets, logs,
 schedules) are design only.
@@ -114,6 +116,11 @@ erDiagram
     ACTIVITIES ||--o| DURABLE_TIMERS : may_wait_as
 
     AGENT_SESSIONS ||--o{ MODEL_ATTEMPTS : routes_through
+    MODEL_REGISTRY_ENTRIES ||--o{ MODEL_QUALIFIED_ROUTES : authorizes
+    MODEL_DISCOVERY_SNAPSHOTS ||--o{ MODEL_DISCOVERY_ENTRIES : contains
+    MODEL_DISCOVERY_SNAPSHOTS ||--o| MODEL_ROUTE_GENERATIONS : activates
+    MODEL_ROUTE_GENERATIONS ||--o{ MODEL_QUALIFIED_ROUTES : contains
+    MODEL_QUALIFIED_ROUTES ||--o{ MODEL_ATTEMPTS : frozen_into
     AGENT_SESSIONS ||--o{ PROMPT_SNAPSHOTS : compiles
     AGENT_SESSIONS ||--o{ MESSAGES : contains
     AGENT_SESSIONS ||--o{ TOOL_CALLS : invokes
@@ -580,6 +587,101 @@ policy, last/next fire time, and timestamps. Initial trigger types may include
 `once`, `cron`, and `interval`; webhook, repository, Planar, and filesystem
 events can follow without changing workflow-run identity.
 
+### Model registry and discovery
+
+[ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md) makes
+SQLite the live authority for Centurion-owned capability trust, CLIProxyAPI
+inventory evidence, and qualified route generations. Migration 0008 implements
+these entities and adds all-or-none qualified provenance to model attempts.
+
+#### `model_registry_entries`
+
+| Column | Meaning |
+|---|---|
+| `id` | Stable registry-entry identifier |
+| `provider`, `model` | Exact trusted route identity |
+| `registry_generation`, `entry_version` | Versioned Centurion seed provenance |
+| `endpoint_adapter` | Name from the daemon's compiled adapter allowlist |
+| `streaming_chat`, `tool_calls`, `structured_output` | Trusted feature facts |
+| `context_limit`, `output_limit` | Optional bounded trusted limits |
+| `priority` | Stable fallback priority |
+| `status` | `active` or `retired` |
+| `seed_digest` | Canonical digest used for idempotent reconciliation |
+| `created_at`, `retired_at` | Lifecycle timestamps |
+
+Active entries are unique by `(registry_generation, provider, model)`. Seed
+reconciliation may add a generation or retire an entry but cannot rewrite
+provenance frozen into admitted work. Adapter names must resolve through the
+compiled allowlist. Rows never contain URLs, credentials, executable code, or
+operator-supplied adapters. The initial generation includes exact
+`openai/gpt-5.4-mini`, adapter `openai-chat-completions-v1`, with streaming chat
+enabled and an explicit stable priority.
+
+#### `model_discovery_snapshots`
+
+| Column | Meaning |
+|---|---|
+| `id` | Discovery-attempt identifier |
+| `source` | `startup` or `manual` |
+| `principal`, `request_id` | Authenticated idempotency lineage when manual |
+| `status` | `running`, `succeeded`, or `failed` |
+| `failure_class` | Stable redacted failure, when failed |
+| `catalog_digest` | Canonical digest of an accepted bounded identity set |
+| `discovered_count`, `qualified_count`, `unqualified_count` | Stable result counts |
+| `started_at`, `completed_at` | Attempt timing |
+
+Every attempt is retained. Raw provider errors, credentials, endpoint URLs,
+and raw catalog documents are not stored. A failed snapshot has no discovery
+entries or route generation and cannot be active.
+
+#### `model_discovery_entries`
+
+| Column | Meaning |
+|---|---|
+| `snapshot_id`, `ordinal` | Owning successful snapshot and stable catalog order |
+| `provider`, `model` | Exact bounded discovered identity |
+| `qualification_status` | `qualified` or `unqualified` |
+| `qualification_reason` | Stable bounded reason such as `unknown_model` |
+
+Unique `(snapshot_id, provider, model)` rejects duplicate identity state.
+Unknown models are persisted as unqualified inventory evidence and never
+provide trusted capabilities.
+
+#### `model_route_generations`
+
+| Column | Meaning |
+|---|---|
+| `id` | Qualified-generation identifier |
+| `snapshot_id` | Unique successful discovery snapshot |
+| `registry_generation` | Exact registry generation intersected |
+| `qualification_version` | Canonical algorithm/version |
+| `qualification_set_digest` | Digest of the complete ordered route set |
+| `active` | Whether this is the single admission generation |
+| `created_at`, `activated_at` | Lifecycle timestamps |
+
+Activation and deactivation occur in the same writer transaction as the
+successful snapshot, entries, and qualification rows. At most one generation
+is active. Admission reads that generation in one transaction. A later failed
+refresh atomically clears the active admission marker without activating a
+partial generation; the previous successful generation remains stored for
+audit, not stale readiness.
+
+#### `model_qualified_routes`
+
+| Column | Meaning |
+|---|---|
+| `generation_id`, `ordinal` | Owning generation and deterministic route order |
+| `registry_entry_id` | Exact trusted capability entry |
+| `discovery_entry_ordinal` | Exact inventory evidence within the snapshot |
+| `provider`, `model`, `endpoint_adapter` | Denormalized frozen route identity |
+| `qualification_hash` | Canonical digest of identity and trusted provenance |
+
+Unique `(generation_id, provider, model)` and `(generation_id, ordinal)` make
+the set deterministic. `interactive.chat.default` orders qualified exact
+`openai/gpt-5.4-mini` first, then registry priority, provider, and model. Tool
+capability does not grant per-turn authority; the initial profile separately
+freezes an empty tool set and zero tool-call budget.
+
 ### Agent sessions
 
 #### `agent_sessions`
@@ -632,7 +734,10 @@ re-reading a changed provider catalog. The concrete chosen route remains in
 | `model` | Resolved concrete model |
 | `model_family` | Family used for diversity constraints |
 | `endpoint_adapter` | Protocol adapter used |
-| `capability_registry_version` | Frozen registry snapshot/version |
+| `registry_entry_version` | Frozen trusted entry version |
+| `registry_generation` | Frozen trusted registry generation |
+| `discovery_snapshot_id` | Frozen successful inventory snapshot |
+| `qualification_hash` | Canonical qualified-route provenance digest |
 | `prompt_adapter_version` | Provider prompt adapter version |
 | `tokenizer_version` | Token counting implementation/version |
 | `tool_schema_version` | Tool representation version |
@@ -652,7 +757,10 @@ status, stable failure class, provider request correlation, and timestamps.
 Attempt identity, owning session, ordinal, route, routing reason, and start time
 are frozen from insertion even before the attempt becomes terminal; only
 provider correlation and terminal lifecycle fields may advance.
-Capability-registry snapshots and richer scoring evidence remain design-only.
+Migration 0008 freezes the ADR-0017 provenance columns at insertion with the
+existing route identity. Rows created before migration 0008 retain null
+provenance, while registry-admitted rows supply all four fields and must match a
+persisted qualified route. Richer scoring evidence remains design-only.
 
 All primary identifiers introduced by migration 0007 (`agent_sessions`,
 `model_attempts`, `model_effects`, and `model_usage`) are canonical lowercase

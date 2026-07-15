@@ -20,6 +20,42 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon."
   PROPERTIES LABELS "daemon;integration")
 
+add_executable(centurion_model_qualification_tests model_qualification_tests.cpp)
+
+set_target_properties(centurion_model_qualification_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_model_qualification_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_model_qualification_tests
+  PRIVATE centurion::daemon_service centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_model_qualification_tests
+  TEST_PREFIX "centurion.daemon.model."
+  PROPERTIES LABELS "daemon;model;unit")
+
+add_executable(centurion_model_refresh_tests model_refresh_tests.cpp)
+
+set_target_properties(centurion_model_refresh_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_model_refresh_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_model_refresh_tests
+  PRIVATE centurion::daemon_service centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_model_refresh_tests
+  TEST_PREFIX "centurion.daemon.model.refresh."
+  PROPERTIES LABELS "daemon;model;service;unit")
+
 add_executable(centurion_daemon_process_tests process_tests.cpp)
 
 set_target_properties(centurion_daemon_process_tests PROPERTIES CXX_MODULE_STD ON)

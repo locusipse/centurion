@@ -122,18 +122,28 @@ auto chat_prerequisite_gate::install_runtime_evidence(chat_runtime_evidence evid
   if (evidence.profile_ != "interactive.chat.default" || evidence.routes_.empty() || evidence.maximum_tool_calls_ != 0U) {
     return std::unexpected("chat runtime evidence must describe the qualified zero-tool interactive profile");
   }
-  if (!std::ranges::is_sorted(evidence.routes_, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); })) {
-    return std::unexpected("chat runtime routes must be deterministically ordered");
+  if (std::ranges::any_of(evidence.routes_, [](const auto& route) {
+        return route.provider_.empty() || route.model_.empty() || route.endpoint_adapter_.empty() ||
+               route.registry_entry_version_.empty() || route.registry_generation_.empty() ||
+               route.discovery_snapshot_id_.empty() || route.qualification_version_.empty() ||
+               route.qualification_hash_.size() != 64U || route.qualification_set_digest_.size() != 64U;
+      })) {
+    return std::unexpected("chat runtime route identities and provenance must be complete");
   }
-  if (std::ranges::any_of(evidence.routes_, [](const auto& route) { return route.provider_.empty() || route.model_.empty(); })) {
-    return std::unexpected("chat runtime route identities must be non-empty");
+  auto identities = evidence.routes_;
+  std::ranges::sort(identities, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); });
+  if (std::ranges::adjacent_find(identities, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); }) !=
+      identities.end()) {
+    return std::unexpected("chat runtime routes must have unique identities");
   }
   std::unique_lock lock(_mutex);
-  if (_runtime_evidence) {
-    return std::unexpected("chat runtime evidence is already installed");
-  }
   _runtime_evidence = std::move(evidence);
   return {};
+}
+
+void chat_prerequisite_gate::clear_runtime_evidence() noexcept {
+  std::unique_lock lock(_mutex);
+  _runtime_evidence.reset();
 }
 
 auto chat_prerequisite_gate::runtime_evidence() const -> std::optional<chat_runtime_evidence> {

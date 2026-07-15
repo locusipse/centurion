@@ -21,7 +21,7 @@ auto catalog_value() -> command_catalog {
     return command_argument{
         .name_ = std::move(name), .required_ = required, .repeated_ = repeated, .candidates_ = std::move(candidates)};
   };
-  command_catalog result{.version_  = 1U,
+  command_catalog result{.version_  = 2U,
                          .commands_ = {
                              {.key_                 = "help",
                               .path_                = {"help"},
@@ -54,6 +54,14 @@ auto catalog_value() -> command_catalog {
                               .mutating_            = false,
                               .available_           = false,
                               .required_capability_ = "centurion.model.routing",
+                              .arguments_           = {}},
+                             {.key_                 = "models.refresh",
+                              .path_                = {"models", "refresh"},
+                              .summary_             = "Refresh daemon model discovery and trusted route qualification.",
+                              .usage_               = "/models refresh",
+                              .mutating_            = true,
+                              .available_           = false,
+                              .required_capability_ = "centurion.console.models_refresh",
                               .arguments_           = {}},
                              {.key_                 = "run.cancel",
                               .path_                = {"run", "cancel"},

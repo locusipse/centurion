@@ -67,6 +67,7 @@ export class migrator;
 export class workflow_repository;
 export class activity_repository;
 export class console_repository;
+export class model_registry_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -78,6 +79,7 @@ export class database {
   friend class workflow_repository;
   friend class activity_repository;
   friend class console_repository;
+  friend class model_registry_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -682,6 +684,104 @@ export enum class model_attempt_status { running, completed, failed, cancelled, 
 /** @brief Stable reason why a concrete model attempt followed its predecessor. */
 export enum class model_routing_reason { initial, retry, failover, repair };
 
+/** @brief Lifecycle of one Centurion-owned trusted model registry entry. */
+export enum class model_registry_status { active, retired };
+
+/** @brief Origin of a bounded model discovery attempt. */
+export enum class model_discovery_source { startup, manual };
+
+/** @brief Durable outcome of one model discovery attempt. */
+export enum class model_discovery_status { running, succeeded, failed };
+
+/** @brief Trust qualification assigned to one discovered identity. */
+export enum class model_qualification_status { qualified, unqualified };
+
+/** @brief One immutable Centurion-owned trusted capability seed. */
+export struct model_registry_entry {
+  std::string                id_;                  /**< Stable registry entry identity. */
+  std::string                provider_;            /**< Exact provider identity. */
+  std::string                model_;               /**< Exact model identity. */
+  std::string                registry_generation_; /**< Compiled seed generation. */
+  std::string                entry_version_;       /**< Compiled entry version. */
+  std::string                endpoint_adapter_;    /**< Compiled adapter allowlist name. */
+  bool                       streaming_chat_;      /**< Whether streaming chat is trusted. */
+  bool                       tool_calls_;          /**< Whether tool calls are supported. */
+  bool                       structured_output_;   /**< Whether structured output is supported. */
+  std::optional<std::size_t> context_limit_;       /**< Optional trusted context-token limit. */
+  std::optional<std::size_t> output_limit_;        /**< Optional trusted output-token limit. */
+  std::size_t                priority_;            /**< Deterministic fallback priority. */
+  model_registry_status      status_;              /**< Active or retired lifecycle. */
+  std::string                seed_digest_;         /**< Canonical SHA-256 seed digest. */
+  timestamp                  created_at_;          /**< First reconciliation time. */
+  std::optional<timestamp>   retired_at_;          /**< Retirement time when retired. */
+};
+
+/** @brief Immutable bounded record of one startup or manual discovery attempt. */
+export struct model_discovery_snapshot {
+  std::string                id_;                /**< Discovery attempt identity. */
+  model_discovery_source     source_;            /**< Startup or authenticated manual source. */
+  std::optional<std::string> principal_;         /**< Manual caller identity. */
+  std::optional<std::string> request_id_;        /**< Manual idempotency identity. */
+  model_discovery_status     status_;            /**< Running, succeeded, or failed result. */
+  std::optional<std::string> failure_class_;     /**< Stable redacted failure classification. */
+  std::optional<std::string> catalog_digest_;    /**< Canonical successful catalog digest. */
+  std::size_t                discovered_count_;  /**< Bounded accepted identity count. */
+  std::size_t                qualified_count_;   /**< Exact qualified identity count. */
+  std::size_t                unqualified_count_; /**< Exact unqualified identity count. */
+  timestamp                  started_at_;        /**< Attempt start time. */
+  std::optional<timestamp>   completed_at_;      /**< Terminal time. */
+};
+
+/** @brief One exact identity from a successful bounded discovery snapshot. */
+export struct model_discovery_entry {
+  std::string                snapshot_id_;          /**< Owning successful snapshot. */
+  std::size_t                ordinal_;              /**< Deterministic catalog order. */
+  std::string                provider_;             /**< Exact discovered provider. */
+  std::string                model_;                /**< Exact discovered model. */
+  model_qualification_status qualification_status_; /**< Qualified or unqualified state. */
+  std::string                qualification_reason_; /**< Stable bounded reason. */
+};
+
+/** @brief One immutable qualified-route generation. */
+export struct model_route_generation {
+  std::string              id_;                       /**< Generation identity. */
+  std::string              snapshot_id_;              /**< Exact successful discovery snapshot. */
+  std::string              registry_generation_;      /**< Exact trusted seed generation. */
+  std::string              qualification_version_;    /**< Qualification algorithm version. */
+  std::string              qualification_set_digest_; /**< Canonical ordered-set digest. */
+  bool                     active_;                   /**< Whether admission currently uses it. */
+  timestamp                created_at_;               /**< Generation creation time. */
+  std::optional<timestamp> activated_at_;             /**< Activation time when active. */
+};
+
+/** @brief One deterministic route in a qualified generation. */
+export struct model_qualified_route {
+  std::string generation_id_;           /**< Owning qualified generation. */
+  std::size_t ordinal_;                 /**< Deterministic route order. */
+  std::string registry_entry_id_;       /**< Exact trusted registry entry. */
+  std::size_t discovery_entry_ordinal_; /**< Exact discovery evidence ordinal. */
+  std::string provider_;                /**< Frozen provider identity. */
+  std::string model_;                   /**< Frozen model identity. */
+  std::string endpoint_adapter_;        /**< Frozen compiled adapter name. */
+  std::string qualification_hash_;      /**< Canonical qualification SHA-256. */
+};
+
+/** @brief Complete successful refresh state committed as one writer transaction. */
+export struct successful_model_refresh {
+  model_discovery_snapshot           snapshot_;   /**< Successful bounded attempt. */
+  std::vector<model_discovery_entry> entries_;    /**< Complete discovery inventory. */
+  model_route_generation             generation_; /**< Complete activated generation. */
+  std::vector<model_qualified_route> routes_;     /**< Deterministically ordered qualified routes. */
+};
+
+/** @brief Frozen trusted qualification provenance copied into an admitted model attempt. */
+export struct model_route_provenance {
+  std::string registry_entry_version_; /**< Exact trusted entry version. */
+  std::string registry_generation_;    /**< Exact trusted seed generation. */
+  std::string discovery_snapshot_id_;  /**< Exact successful discovery snapshot. */
+  std::string qualification_hash_;     /**< Canonical qualification digest. */
+};
+
 /** @brief Redacted durable fact emitted while executing one model request. */
 export enum class model_effect_kind { request_dispatched, request_failed, response_complete, response_ambiguous };
 
@@ -713,31 +813,83 @@ export struct new_agent_session {
 
 /** @brief One ordered concrete provider/model attempt. */
 export struct model_attempt {
-  std::string                id_;                  /**< Concrete attempt identity. */
-  std::string                session_id_;          /**< Owning logical session. */
-  std::size_t                ordinal_;             /**< Gap-free session-local order. */
-  std::string                provider_;            /**< Resolved provider identifier. */
-  std::string                model_;               /**< Resolved concrete model. */
-  std::string                endpoint_adapter_;    /**< Frozen endpoint adapter version. */
-  model_routing_reason       routing_reason_;      /**< Initial/retry/failover/repair rationale. */
-  model_attempt_status       status_;              /**< Attempt lifecycle state. */
-  std::optional<std::string> failure_class_;       /**< Stable redacted failure classification. */
-  std::optional<std::string> provider_request_id_; /**< Provider/proxy correlation identity. */
-  timestamp                  started_at_;          /**< Dispatch preparation time. */
-  std::optional<timestamp>   completed_at_;        /**< Terminal time. */
+  std::string                           id_;                  /**< Concrete attempt identity. */
+  std::string                           session_id_;          /**< Owning logical session. */
+  std::size_t                           ordinal_;             /**< Gap-free session-local order. */
+  std::string                           provider_;            /**< Resolved provider identifier. */
+  std::string                           model_;               /**< Resolved concrete model. */
+  std::string                           endpoint_adapter_;    /**< Frozen endpoint adapter version. */
+  model_routing_reason                  routing_reason_;      /**< Initial/retry/failover/repair rationale. */
+  model_attempt_status                  status_;              /**< Attempt lifecycle state. */
+  std::optional<std::string>            failure_class_;       /**< Stable redacted failure classification. */
+  std::optional<std::string>            provider_request_id_; /**< Provider/proxy correlation identity. */
+  timestamp                             started_at_;          /**< Dispatch preparation time. */
+  std::optional<timestamp>              completed_at_;        /**< Terminal time. */
+  std::optional<model_route_provenance> provenance_{};        /**< Frozen qualified route evidence, when registry-admitted. */
 };
 
 /** @brief Input for atomically starting an attempt and recording dispatch. */
 export struct start_model_attempt_request {
-  std::string                attempt_id_;          /**< Fresh concrete attempt identity. */
-  std::string                dispatch_effect_id_;  /**< Fresh initial effect identity. */
-  std::string                session_id_;          /**< Running logical session. */
-  std::string                provider_;            /**< Resolved provider identifier. */
-  std::string                model_;               /**< Resolved concrete model. */
-  std::string                endpoint_adapter_;    /**< Frozen endpoint adapter version. */
-  model_routing_reason       routing_reason_;      /**< Initial/retry/failover/repair rationale. */
-  std::optional<std::string> provider_request_id_; /**< Known provider correlation identity. */
-  timestamp                  started_at_;          /**< Shared attempt/effect start time. */
+  std::string                           attempt_id_;          /**< Fresh concrete attempt identity. */
+  std::string                           dispatch_effect_id_;  /**< Fresh initial effect identity. */
+  std::string                           session_id_;          /**< Running logical session. */
+  std::string                           provider_;            /**< Resolved provider identifier. */
+  std::string                           model_;               /**< Resolved concrete model. */
+  std::string                           endpoint_adapter_;    /**< Frozen endpoint adapter version. */
+  model_routing_reason                  routing_reason_;      /**< Initial/retry/failover/repair rationale. */
+  std::optional<std::string>            provider_request_id_; /**< Known provider correlation identity. */
+  timestamp                             started_at_;          /**< Shared attempt/effect start time. */
+  std::optional<model_route_provenance> provenance_{};        /**< Qualified route evidence to freeze atomically. */
+};
+
+/** @brief Typed transactional access to trusted model registry and discovery state. */
+export class model_registry_repository {
+  database* _database;
+
+  auto record_failed_refresh_impl(const model_discovery_snapshot& snapshot, const rpc_request_identity* request)
+      -> std::expected<model_discovery_snapshot, error>;
+  auto activate_refresh_impl(const successful_model_refresh& refresh, const rpc_request_identity* request)
+      -> std::expected<model_discovery_snapshot, error>;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit model_registry_repository(database& target) noexcept;
+
+  /** @brief Idempotently insert immutable compiled registry entries. @param entries Complete entries to reconcile. @return Success, including exact replay, or a conflict/error. */
+  auto reconcile(std::span<const model_registry_entry> entries) -> std::expected<void, error>;
+
+  /** @brief Read trusted entries for one exact generation in fallback order. @param generation Registry generation. @return Matching entries ordered by priority and identity. */
+  [[nodiscard]] auto registry_entries(std::string_view generation) const
+      -> std::expected<std::vector<model_registry_entry>, error>;
+
+  /** @brief Inspect a manual refresh request for exact durable replay. @param request Authenticated semantic request identity. @return Prior terminal snapshot, empty for a new identity, or a conflict/error. */
+  [[nodiscard]] auto replay_refresh(const rpc_request_identity& request) const
+      -> std::expected<std::optional<model_discovery_snapshot>, error>;
+
+  /** @brief Atomically record a failed refresh and disable new admission. @param snapshot Terminal failed attempt. @return Success or a validation/persistence error. */
+  auto record_failed_refresh(const model_discovery_snapshot& snapshot) -> std::expected<void, error>;
+
+  /** @brief Atomically record a failed manual refresh, disable admission, and complete its request ledger row. @param snapshot Terminal failed attempt. @param request Authenticated semantic request identity. @return Committed or exactly replayed snapshot. */
+  auto record_failed_refresh(const model_discovery_snapshot& snapshot, const rpc_request_identity& request)
+      -> std::expected<model_discovery_snapshot, error>;
+
+  /** @brief Atomically persist and activate one complete successful refresh. @param refresh Snapshot, inventory, generation, and routes. @return Success or a validation/persistence error. */
+  auto activate_refresh(const successful_model_refresh& refresh) -> std::expected<void, error>;
+
+  /** @brief Atomically activate a complete manual refresh and complete its request ledger row. @param refresh Complete qualified generation. @param request Authenticated semantic request identity. @return Committed or exactly replayed snapshot. */
+  auto activate_refresh(const successful_model_refresh& refresh, const rpc_request_identity& request)
+      -> std::expected<model_discovery_snapshot, error>;
+
+  /** @brief Read the single currently active generation. @return Active generation or empty when admission is disabled. */
+  [[nodiscard]] auto active_generation() const -> std::expected<std::optional<model_route_generation>, error>;
+
+  /** @brief Read the immutable qualified generation for one successful snapshot. @param snapshot_id Discovery snapshot identity. @return Matching generation or empty for a failed/unknown snapshot. */
+  [[nodiscard]] auto generation_for_snapshot(std::string_view snapshot_id) const
+      -> std::expected<std::optional<model_route_generation>, error>;
+
+  /** @brief Read deterministic routes for one generation. @param generation_id Qualified generation identity. @return Routes ordered by ordinal. */
+  [[nodiscard]] auto qualified_routes(std::string_view generation_id) const
+      -> std::expected<std::vector<model_qualified_route>, error>;
 };
 
 /** @brief One append-only redacted model request/response effect. */

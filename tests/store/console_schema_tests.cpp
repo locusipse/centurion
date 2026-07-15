@@ -118,7 +118,7 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 7U);
+  CHECK(*applied == 8U);
 
   {
     raw_database raw(workspace.database_path());
@@ -153,6 +153,34 @@ insert into console_entries (
 );
 )sql") == SQLITE_OK);
   }
+
+  auto reverted_registry = migrations.revert(connection);
+  INFO((reverted_registry.has_value() ? std::string_view{} : reverted_registry.error().message()));
+  REQUIRE(reverted_registry.has_value());
+  REQUIRE(reverted_registry->has_value());
+  CHECK(**reverted_registry == 8);
+
+  {
+    raw_database raw(workspace.database_path());
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name in "
+                     "('model_registry_entries', 'model_discovery_snapshots', 'model_discovery_entries', "
+                     "'model_route_generations', 'model_qualified_routes');") == 0);
+    CHECK(raw.scalar("select count(*) from pragma_table_info('model_attempts') where name in "
+                     "('registry_entry_version', 'registry_generation', 'discovery_snapshot_id', "
+                     "'qualification_hash');") == 0);
+    CHECK(raw.scalar("select count(*) from console_entries where id = "
+                     "'01980000-0000-7000-8000-000000000091';") == 1);
+  }
+
+  auto reapplied_registry = migrations.run(connection);
+  INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
+  REQUIRE(reapplied_registry.has_value());
+  CHECK(*reapplied_registry == 1U);
+
+  auto reverted_registry_again = migrations.revert(connection);
+  REQUIRE(reverted_registry_again.has_value());
+  REQUIRE(reverted_registry_again->has_value());
+  CHECK(**reverted_registry_again == 8);
 
   auto reverted_lineage = migrations.revert(connection);
   INFO((reverted_lineage.has_value() ? std::string_view{} : reverted_lineage.error().message()));
@@ -196,7 +224,7 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 3U);
+  CHECK(*reapplied == 4U);
 }
 
 TEST_CASE("chat lineage identifiers and frozen fields are enforced by SQLite", "[store][console][schema][lineage]") {

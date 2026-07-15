@@ -1627,6 +1627,7 @@ auto submit_chat_error_over_tcp(std::uint16_t port, std::string_view request_id,
 
 auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std::string> model_base_url, std::uint16_t port)
     -> void {
+  const auto                                      refresh_transport_configured = model_base_url.has_value();
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -1675,6 +1676,7 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
   REQUIRE(health.ParseFromString(health_frame->payload_));
   CHECK(health.status() == ::centurion::v1::HEALTH_STATUS_SERVING);
   CHECK(health.capabilities().at("centurion.console") == 1U);
+  CHECK(health.capabilities().at("centurion.console.models_refresh") == (refresh_transport_configured ? 1U : 0U));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
   CHECK(health.capabilities().at("centurion.console.chat.durable_model_routing") == 0U);
   CHECK(health.capabilities().at("centurion.console.chat.agent_sessions") == 1U);
@@ -1728,7 +1730,12 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
   REQUIRE(catalog_frame->kind_ == tcp_frame_message);
   ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
   REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
-  CHECK(catalog.catalog().version() == 1U);
+  CHECK(catalog.catalog().version() == 2U);
+  const auto refresh =
+      std::ranges::find(catalog.catalog().commands(), std::string{"models.refresh"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(refresh != catalog.catalog().commands().end());
+  CHECK(refresh->available() == refresh_transport_configured);
+  CHECK(refresh->required_capability().empty() == refresh_transport_configured);
   ::close(catalog_fd);
 
   daemon.request_stop();
@@ -1984,6 +1991,21 @@ TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays
                       "SELECT group_concat(routing_reason, ',') FROM "
                       "(SELECT routing_reason FROM model_attempts ORDER BY ordinal)") == "initial,failover");
   CHECK(database_text(workspace.database_path(),
+                      "SELECT group_concat(model, ',') FROM "
+                      "(SELECT model FROM model_attempts ORDER BY ordinal)") == "gpt-5.4-mini,gpt-5.4");
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT CAST(count(*) AS TEXT)
+FROM model_attempts
+WHERE endpoint_adapter = 'openai-chat-completions-v1'
+  AND registry_entry_version = '1'
+  AND registry_generation = 'centurion-interactive-chat-v1'
+  AND discovery_snapshot_id IS NOT NULL
+  AND length(qualification_hash) = 64
+)sql") == "2");
+  CHECK(table_row_count(workspace.database_path(), "model_registry_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_discovery_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_qualified_routes") == 2);
+  CHECK(database_text(workspace.database_path(),
                       "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
                       "WHERE activity_type = 'agent.run'") == "durable hello");
   CHECK(database_text(workspace.database_path(),
@@ -2021,6 +2043,18 @@ WHERE response.activity_type = 'console.response.commit'
   AND agent.activity_type = 'agent.run'
 )sql") == "1");
 
+  const auto snapshots_before   = table_row_count(workspace.database_path(), "model_discovery_snapshots");
+  const auto generations_before = table_row_count(workspace.database_path(), "model_route_generations");
+  const auto routes_before      = table_row_count(workspace.database_path(), "model_qualified_routes");
+  const auto attempts_before    = database_text(workspace.database_path(), R"sql(
+SELECT group_concat(provider || '|' || model || '|' || endpoint_adapter || '|' ||
+                    registry_entry_version || '|' || registry_generation || '|' ||
+                    discovery_snapshot_id || '|' || qualification_hash, ',')
+FROM (SELECT * FROM model_attempts ORDER BY ordinal)
+)sql");
+  CHECK(database_text(workspace.database_path(), "SELECT CAST(count(*) AS TEXT) FROM model_route_generations WHERE active = 1") ==
+        "1");
+
   REQUIRE(::kill(restarted_child, SIGKILL) == 0);
   REQUIRE(::waitpid(restarted_child, nullptr, 0) == restarted_child);
   rewind_completed_chat_to_agent_checkpoint(workspace.database_path());
@@ -2044,6 +2078,20 @@ WHERE response.activity_type = 'console.response.commit'
     });
   });
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "completed");
+  CHECK(table_row_count(workspace.database_path(), "model_discovery_snapshots") == snapshots_before + 1);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT source || '|' || status || '|' || failure_class FROM model_discovery_snapshots "
+                      "ORDER BY completed_at DESC, rowid DESC LIMIT 1") == "startup|failed|transport_unconfigured");
+  CHECK(database_text(workspace.database_path(), "SELECT CAST(count(*) AS TEXT) FROM model_route_generations WHERE active = 1") ==
+        "0");
+  CHECK(table_row_count(workspace.database_path(), "model_route_generations") == generations_before);
+  CHECK(table_row_count(workspace.database_path(), "model_qualified_routes") == routes_before);
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT group_concat(provider || '|' || model || '|' || endpoint_adapter || '|' ||
+                    registry_entry_version || '|' || registry_generation || '|' ||
+                    discovery_snapshot_id || '|' || qualification_hash, ',')
+FROM (SELECT * FROM model_attempts ORDER BY ordinal)
+)sql") == attempts_before);
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
   CHECK(table_row_count(workspace.database_path(), "model_effects") == 4);
   CHECK(table_row_count(workspace.database_path(), "model_usage") == 2);

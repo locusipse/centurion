@@ -26,10 +26,10 @@ not-found result, enforce UUIDv7/title/page bounds, and advertise
 bounded `WatchConsole` replay-then-follow now use committed session sequences,
 subscribe-before-replay notification handoff, resumable slow-consumer errors,
 and cooperative disconnect cancellation. The daemon now owns command catalog
-version 1, bounded deterministic slash-command lexing, catalog-derived help and
+version 2, bounded deterministic slash-command lexing, catalog-derived help and
 completion metadata, and atomic transcript admission for read-only results and
 workflow-start commands. Health advertises
-`centurion.console.command_catalog = 1`, and the additive catalog RPC exposes
+`centurion.console.command_catalog = 2`, and the additive catalog RPC exposes
 stable keys plus explicit availability requirements; run controls,
 interactions, model explanation, session-close commands, and workflow listing
 remain unavailable general capability slices. The CLI-private console
@@ -66,6 +66,32 @@ and ordered-shutdown cases. Malformed/auth/limit coverage is complete, and the
 aggregate release matrix now passes debug, uniformly instrumented unsuppressed
 ASan/UBSan, release, Doxygen, migration and Protobuf compatibility, Linux
 container/runtime, and isolated installed-distribution gates.
+
+Accepted
+[ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md) now fixes
+the next installed-chat architecture increment: Centurion-owned trusted model
+capabilities live in SQLite, ordinary CLIProxyAPI discovery is inventory
+evidence only, startup and authorized `/models refresh` share one serialized
+atomic application service, exact `openai/gpt-5.4-mini` is preferred before
+stable priority/provider/model fallback ordering, and a failed refresh disables
+new chat admission while retaining the prior successful snapshot for audit.
+The reversible registry/discovery migration and typed store repository are now
+implemented, including atomic generation activation, failed-refresh admission
+disablement, immutable discovery/qualification evidence, and frozen
+model-attempt provenance. Compiled seed and qualification policy are now
+implemented: startup idempotently reconciles exact
+`openai/gpt-5.4-mini` plus the stable `openai/gpt-5.4` fallback, ordinary
+capability-free inventory is persisted and intersected exactly, unknown models
+remain unqualified, and only the compiled OpenAI-compatible adapter can become
+executable. The shared startup/manual refresh service now serializes discovery,
+atomically activates complete generations, durably replays manual request
+identities, clears admission on a recorded failure, and safely replaces the
+health/readiness route publication. The additive typed model-refresh operation
+and authenticated daemon-owned `/models refresh` command now delegate to that
+same service, expose stable counts/snapshot/completion/replay/readiness fields,
+and retain bounded redacted failures across typed, REPL, and TUI rendering.
+The installed capability-free discovery proof remains the ordered
+implementation work for this increment.
 
 Operator entry points are now stable for this slice:
 
@@ -643,7 +669,12 @@ The transport foundation, SSE framer, provider-neutral failure classifier, and
 OpenAI chat stream normalizer are implemented. The normalizer covers bounded
 text, usage, finish reasons, in-stream errors, and fragmented tool calls. Model
 discovery, request construction, capability routing, durability, and retry or
-failover execution remain open.
+failover execution remain open. ADR-0017 now accepts the SQLite trust,
+discovery-refresh, qualification, deterministic initial preference, frozen
+provenance, and stale-readiness contract. Its schema and repository transaction
+surface, seed qualification, daemon refresh orchestration, and authenticated
+typed/catalog command surface are implemented; the installed proof remains
+open.
 
 ### Deliverables
 

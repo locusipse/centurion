@@ -1,7 +1,7 @@
 {
   "required_api_key": "test-key",
   "models": [
-    {"id": "chat-primary-test", "object": "model", "owned_by": "test-provider", "capabilities": {"chat_completions": true, "streaming": true, "tool_calls": false}}
+    {"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"}
   ],
   "responses": [
     {
@@ -16,7 +16,7 @@
       "response": {
         "status": 200,
         "stream": [
-          {"id":"provider-request-next","model":"chat-primary-test","choices":[{"index":0,"delta":{"content":"next turn works"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}},
+          {"id":"provider-request-next","model":"gpt-5.4-mini","choices":[{"index":0,"delta":{"content":"next turn works"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3,"total_tokens":13}},
           "[DONE]"
         ]
       }

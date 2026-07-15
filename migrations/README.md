@@ -103,3 +103,10 @@ than prompt, response, reasoning, tool, credential, or raw-error content. Its
 primary identifiers are canonical lowercase UUIDv7 text, and triggers freeze
 session lineage/profile/budgets plus attempt lineage/route/ordinal/reason from
 insertion while permitting only their documented lifecycle transitions.
+
+`0008_model_registry_discovery` adds Centurion-owned trusted capability seeds,
+bounded discovery attempts and catalog evidence, immutable qualification
+generations, single-active-generation enforcement, and all-or-none frozen
+registry/discovery provenance on new model attempts. Its downgrade removes only
+that registry state and the additive attempt columns, preserving migration-0007
+chat lineage.

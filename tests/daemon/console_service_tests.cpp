@@ -80,7 +80,15 @@ constexpr auto chat_prerequisites = std::array{
 auto register_ready_probes(centurion::service::chat_prerequisite_gate&          gate,
                            std::optional<centurion::service::chat_prerequisite> omitted = std::nullopt) -> void {
   REQUIRE(gate.install_runtime_evidence({.profile_            = "interactive.chat.default",
-                                         .routes_             = {{.provider_ = "test-provider", .model_ = "chat-test"}},
+                                         .routes_             = {{.provider_                 = "openai",
+                                                                  .model_                    = "gpt-5.4-mini",
+                                                                  .endpoint_adapter_         = "openai-chat-completions-v1",
+                                                                  .registry_entry_version_   = "1",
+                                                                  .registry_generation_      = "centurion-interactive-chat-v1",
+                                                                  .discovery_snapshot_id_    = "snapshot-test",
+                                                                  .qualification_version_    = "exact-intersection-v1",
+                                                                  .qualification_hash_       = std::string(64U, 'a'),
+                                                                  .qualification_set_digest_ = std::string(64U, 'b')}},
                                          .maximum_tool_calls_ = 0U})
               .has_value());
   for (const auto capability : chat_prerequisites) {
@@ -292,7 +300,8 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 1U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 2U);
+  CHECK(health.capabilities().at("centurion.console.models_refresh") == 0U);
   REQUIRE(health.capabilities().contains("centurion.console.chat"));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
   for (const auto capability : chat_prerequisites) {
@@ -304,9 +313,146 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
   REQUIRE(catalog.has_value());
-  CHECK(catalog->catalog().version() == 1U);
-  REQUIRE(catalog->catalog().commands_size() == 16);
+  CHECK(catalog->catalog().version() == 2U);
+  REQUIRE(catalog->catalog().commands_size() == 17);
   CHECK(catalog->catalog().commands(0).key() == "help");
+  const auto refresh =
+      std::ranges::find(catalog->catalog().commands(), std::string{"models.refresh"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(refresh != catalog->catalog().commands().end());
+  CHECK_FALSE(refresh->available());
+  CHECK(refresh->required_capability() == "centurion.console.models_refresh");
+
+  ::centurion::v1::RefreshModelsRequest unavailable;
+  unavailable.set_request_id("01990000-0000-7000-8000-000000005162");
+  auto typed = adapter.refresh_models(unavailable, alice);
+  REQUIRE_FALSE(typed.has_value());
+  CHECK(typed.error().code() == centurion::service::error_code::unavailable);
+
+  ::centurion::v1::SubmitConsoleInputRequest slash;
+  slash.set_request_id("01990000-0000-7000-8000-000000005163");
+  slash.set_console_session_id(first_page->sessions(0).id());
+  slash.set_input("/models refresh");
+  auto unavailable_command = adapter.submit(slash, alice);
+  REQUIRE(unavailable_command.has_value());
+  REQUIRE(unavailable_command->result().has_result_entry());
+  CHECK(unavailable_command->result().result_entry().content().DebugString().contains("unavailable"));
+}
+
+TEST_CASE("typed and catalog model refresh surfaces preserve replay conflict redaction and authorization",
+          "[daemon][console][models][refresh][authorization][replay]") {
+  workspace target("models-refresh");
+  prepare(target);
+  auto                                                  gate = std::make_shared<centurion::service::chat_prerequisite_gate>();
+  std::optional<centurion::service::model_refresh_call> first_call;
+  std::size_t                                           discoveries{};
+  auto                                                  operation = [&](const centurion::service::model_refresh_call& call)
+      -> std::expected<centurion::service::model_refresh_value, centurion::service::console_error> {
+    if (first_call && (first_call->request_id_ != call.request_id_ || first_call->semantic_sha256_ != call.semantic_sha256_)) {
+      return std::unexpected(centurion::service::console_error(centurion::service::console_error_code::conflict,
+                                                               "request_id was already used for a different operation"));
+    }
+    const auto replayed = first_call.has_value();
+    if (!first_call) {
+      first_call = call;
+      ++discoveries;
+    }
+    return centurion::service::model_refresh_value{.snapshot_id_       = "01990000-0000-7000-8000-0000000051f0",
+                                                   .generation_id_     = "01990000-0000-7000-8000-0000000051ef",
+                                                   .succeeded_         = true,
+                                                   .discovered_count_  = 3,
+                                                   .qualified_count_   = 2,
+                                                   .unqualified_count_ = 1,
+                                                   .completed_at_      = now(),
+                                                   .replayed_          = replayed,
+                                                   .admission_ready_   = true,
+                                                   .readiness_detail_  = "qualified routes are executable",
+                                                   .error_category_    = std::nullopt,
+                                                   .error_detail_      = std::nullopt};
+  };
+  centurion::service::console_engine operations(
+      target.database_path(), gate, operation, [](std::string_view principal) { return principal == alice; }, now);
+  centurion::service::console_service adapter(operations);
+
+  const auto health = adapter.health();
+  CHECK(health.capabilities().at("centurion.console.models_refresh") == 1U);
+  ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
+  auto                                             catalog = adapter.command_catalog(catalog_request);
+  REQUIRE(catalog.has_value());
+  const auto refresh =
+      std::ranges::find(catalog->catalog().commands(), std::string{"models.refresh"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(refresh != catalog->catalog().commands().end());
+  CHECK(refresh->available());
+  CHECK(refresh->required_capability().empty());
+
+  ::centurion::v1::RefreshModelsRequest typed;
+  typed.set_request_id("01990000-0000-7000-8000-0000000051f1");
+  auto refreshed = adapter.refresh_models(typed, alice);
+  REQUIRE(refreshed.has_value());
+  CHECK(refreshed->result().status() == ::centurion::v1::MODEL_REFRESH_STATUS_SUCCEEDED);
+  CHECK(refreshed->result().discovered_count() == 3U);
+  CHECK(refreshed->result().qualified_count() == 2U);
+  CHECK(refreshed->result().unqualified_count() == 1U);
+  CHECK(refreshed->result().generation_id() == "01990000-0000-7000-8000-0000000051ef");
+  CHECK(refreshed->result().admission_ready());
+  CHECK_FALSE(refreshed->result().replayed());
+  auto replayed = adapter.refresh_models(typed, alice);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->result().replayed());
+  CHECK(replayed->result().snapshot_id() == refreshed->result().snapshot_id());
+  CHECK(discoveries == 1U);
+
+  auto conflict = operations.refresh_models({.id_ = std::string(alice)}, typed.request_id(), std::string(64U, 'a'));
+  REQUIRE_FALSE(conflict.has_value());
+  CHECK(conflict.error().code() == centurion::service::console_error_code::conflict);
+  auto unauthorized = adapter.refresh_models(typed, bob);
+  REQUIRE_FALSE(unauthorized.has_value());
+  CHECK(unauthorized.error().code() == centurion::service::error_code::not_found);
+}
+
+TEST_CASE("models refresh command renders a stable bounded redacted result and replays its original transcript",
+          "[daemon][console][models][refresh][command][redaction]") {
+  workspace target("models-refresh-command");
+  prepare(target);
+  auto                               gate = std::make_shared<centurion::service::chat_prerequisite_gate>();
+  std::size_t                        calls{};
+  centurion::service::console_engine operations(
+      target.database_path(), gate,
+      [&](const centurion::service::model_refresh_call&) {
+        ++calls;
+        return std::expected<centurion::service::model_refresh_value, centurion::service::console_error>{
+            centurion::service::model_refresh_value{.snapshot_id_       = "01990000-0000-7000-8000-0000000051f2",
+                                                    .generation_id_     = std::nullopt,
+                                                    .succeeded_         = false,
+                                                    .discovered_count_  = 0,
+                                                    .qualified_count_   = 0,
+                                                    .unqualified_count_ = 0,
+                                                    .completed_at_      = now(),
+                                                    .replayed_          = calls > 1U,
+                                                    .admission_ready_   = false,
+                                                    .readiness_detail_  = "model discovery transport failed",
+                                                    .error_category_    = "transport_failure",
+                                                    .error_detail_      = "redacted provider outage"}};
+      },
+      [](std::string_view) { return true; }, now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000051f3");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-0000000051f4");
+  submit.set_console_session_id(session->session().id());
+  submit.set_input("/models refresh");
+  auto result = adapter.submit(submit, alice);
+  REQUIRE(result.has_value());
+  REQUIRE(result->result().has_result_entry());
+  const auto first_json = result->result().result_entry().content().DebugString();
+  CHECK(first_json.contains("transport_failure"));
+  CHECK(first_json.contains("redacted provider outage"));
+  CHECK_FALSE(first_json.contains("Bearer secret"));
+  auto replay = adapter.submit(submit, alice);
+  REQUIRE(replay.has_value());
+  CHECK(replay->result().result_entry().content().DebugString() == first_json);
 }
 
 TEST_CASE("each missing conversational prerequisite rejects before durable admission",

@@ -19,13 +19,13 @@ auto field_number(const google::protobuf::Descriptor* message, std::string_view 
 TEST_CASE("ConsoleService has the accepted additive v1 surface", "[protocol][console][contract]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.ConsoleService");
   REQUIRE(service != nullptr);
-  REQUIRE(service->method_count() == 7);
+  REQUIRE(service->method_count() == 8);
 
   constexpr std::array methods{
       std::string_view{"CreateConsoleSession"},     std::string_view{"GetConsoleSession"},
       std::string_view{"ListConsoleSessions"},      std::string_view{"CloseConsoleSession"},
       std::string_view{"SubmitConsoleInput"},       std::string_view{"WatchConsole"},
-      std::string_view{"GetConsoleCommandCatalog"},
+      std::string_view{"GetConsoleCommandCatalog"}, std::string_view{"RefreshModels"},
   };
   for (const auto name : methods) {
     const auto* method = service->FindMethodByName(name);
@@ -33,6 +33,15 @@ TEST_CASE("ConsoleService has the accepted additive v1 surface", "[protocol][con
     CHECK_FALSE(method->client_streaming());
     CHECK(method->server_streaming() == (name == "WatchConsole"));
   }
+}
+
+TEST_CASE("model refresh operation keeps additive golden field numbers", "[protocol][console][models][golden]") {
+  CHECK(field_number(centurion::v1::RefreshModelsRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "snapshot_id") == 1);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "completed_at") == 6);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "admission_ready") == 8);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "error_detail") == 11);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "generation_id") == 12);
 }
 
 TEST_CASE("console mutation, cursor, and lineage fields keep their golden numbers", "[protocol][console][golden]") {

@@ -40,6 +40,27 @@ auto protobuf_timestamp(console_engine::timestamp value) -> ::google::protobuf::
   return result;
 }
 
+auto protobuf_refresh(const model_refresh_value& value) -> ::centurion::v1::ModelRefreshResult {
+  ::centurion::v1::ModelRefreshResult result;
+  result.set_snapshot_id(value.snapshot_id_);
+  result.set_status(value.succeeded_ ? ::centurion::v1::MODEL_REFRESH_STATUS_SUCCEEDED
+                                     : ::centurion::v1::MODEL_REFRESH_STATUS_FAILED);
+  result.set_discovered_count(value.discovered_count_);
+  result.set_qualified_count(value.qualified_count_);
+  result.set_unqualified_count(value.unqualified_count_);
+  *result.mutable_completed_at() = protobuf_timestamp(value.completed_at_);
+  result.set_replayed(value.replayed_);
+  result.set_admission_ready(value.admission_ready_);
+  result.set_readiness_detail(value.readiness_detail_);
+  if (value.error_category_)
+    result.set_error_category(*value.error_category_);
+  if (value.error_detail_)
+    result.set_error_detail(*value.error_detail_);
+  if (value.generation_id_)
+    result.set_generation_id(*value.generation_id_);
+  return result;
+}
+
 auto protobuf_session(const console_session_value& session) -> ::centurion::v1::ConsoleSession {
   ::centurion::v1::ConsoleSession result;
   result.set_id(session.id_);
@@ -250,6 +271,17 @@ auto console_service::submit(const ::centurion::v1::SubmitConsoleInputRequest& r
   return response;
 }
 
+auto console_service::refresh_models(const ::centurion::v1::RefreshModelsRequest& request, std::string_view principal)
+    -> std::expected<::centurion::v1::RefreshModelsResponse, error> {
+  constexpr std::string_view semantic_sha256 = "d6116a63ae8c59fd665a2eab3fdd4391a5489df2adc33007ec8e273fa5ff2b25";
+  auto result = _engine->refresh_models({.id_ = std::string(principal)}, request.request_id(), semantic_sha256);
+  if (!result)
+    return std::unexpected(adapter_error(std::move(result.error())));
+  ::centurion::v1::RefreshModelsResponse response;
+  *response.mutable_result() = protobuf_refresh(*result);
+  return response;
+}
+
 auto console_service::watch(const ::centurion::v1::WatchConsoleRequest& request, std::string_view principal,
                             const watch_sink& sink, std::stop_token stop) const -> std::expected<void, error> {
   if (!sink) {
@@ -279,7 +311,7 @@ auto console_service::watch(const ::centurion::v1::WatchConsoleRequest& request,
 auto console_service::command_catalog(const ::centurion::v1::GetConsoleCommandCatalogRequest&) const
     -> std::expected<::centurion::v1::GetConsoleCommandCatalogResponse, error> {
   ::centurion::v1::GetConsoleCommandCatalogResponse response;
-  const auto&                                       source = daemon_command_catalog();
+  const auto                                        source = _engine->effective_command_catalog();
   response.mutable_catalog()->set_version(source.version_);
   for (const auto& command : source.commands_) {
     auto* target = response.mutable_catalog()->add_commands();
@@ -309,12 +341,16 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   response.set_status(::centurion::v1::HEALTH_STATUS_SERVING);
   response.set_version("centurion.v1");
   const auto readiness = _engine->chat_readiness();
+  const auto catalog   = _engine->effective_command_catalog();
+  const auto refresh   = std::ranges::find(catalog.commands_, std::string{"models.refresh"}, &command_descriptor::key_);
   response.set_message(readiness.ready()
                            ? "serving; conversational submission path is executable"
                            : "serving; conversational prerequisites unavailable: " + readiness.unavailable_summary());
   (*response.mutable_capabilities())["centurion.console"]                 = 1U;
-  (*response.mutable_capabilities())["centurion.console.command_catalog"] = daemon_command_catalog().version_;
-  (*response.mutable_capabilities())["centurion.console.chat"]            = readiness.ready() ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.console.command_catalog"] = catalog.version_;
+  (*response.mutable_capabilities())["centurion.console.models_refresh"] =
+      refresh != catalog.commands_.end() && refresh->available_ ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.console.chat"] = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {
     (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
                                        std::string(chat_prerequisite_key(capability.capability_))] = capability.ready_ ? 1U : 0U;

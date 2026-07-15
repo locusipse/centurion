@@ -64,6 +64,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0014 — Redacted chat-agent lineage ledger](0014-redacted-chat-agent-lineage-ledger.md) (accepted)
 - [0015 — Agent result checkpoint and ambiguous model recovery](0015-agent-result-checkpoint-and-ambiguous-model-recovery.md) (accepted)
 - [0016 — FTXUI for the CLI full-screen terminal renderer](0016-ftxui-cli-terminal-renderer.md) (accepted)
+- [0017 — SQLite model registry and discovery readiness](0017-sqlite-model-registry-and-discovery-readiness.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -71,6 +72,11 @@ The interactive-console architecture is the combined contract of ADR-0010
 recovery), and ADR-0016 (CLI-only terminal rendering). No presentation adapter
 may bypass that chain by importing the daemon engine or persisting a second
 console projection.
+
+Model-route trust and live discovery readiness are fixed by
+[ADR-0017](0017-sqlite-model-registry-and-discovery-readiness.md): SQLite owns
+Centurion-seeded capability metadata and qualified generations, while
+CLIProxyAPI catalogs remain inventory evidence only.
 
 ## Retroactive backlog
 

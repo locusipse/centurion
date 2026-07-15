@@ -7,8 +7,8 @@
 
 TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
   const auto& catalog = centurion::service::daemon_command_catalog();
-  CHECK(catalog.version_ == 1U);
-  REQUIRE(catalog.commands_.size() == 16U);
+  CHECK(catalog.version_ == 2U);
+  REQUIRE(catalog.commands_.size() == 17U);
   CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
   const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
   REQUIRE(help != catalog.commands_.end());
@@ -18,6 +18,22 @@ TEST_CASE("daemon command catalog has stable sorted keys and explicit availabili
   REQUIRE(interactions != catalog.commands_.end());
   CHECK_FALSE(interactions->available_);
   CHECK(interactions->required_capability_ == "centurion.interaction");
+  const auto refresh =
+      std::ranges::find(catalog.commands_, std::string{"models.refresh"}, &centurion::service::command_descriptor::key_);
+  REQUIRE(refresh != catalog.commands_.end());
+  CHECK(refresh->path_ == std::vector<std::string>{"models", "refresh"});
+  CHECK(refresh->usage_ == "/models refresh");
+  CHECK(refresh->mutating_);
+  CHECK_FALSE(refresh->available_);
+  CHECK(refresh->required_capability_ == "centurion.console.models_refresh");
+}
+
+TEST_CASE("models refresh command is exact and takes no arguments", "[daemon][console][command][models]") {
+  auto parsed = centurion::service::parse_daemon_command("/models refresh");
+  REQUIRE(parsed.has_value());
+  CHECK(parsed->descriptor_->key_ == "models.refresh");
+  CHECK(parsed->arguments_.empty());
+  CHECK_FALSE(centurion::service::parse_daemon_command("/models refresh now").has_value());
 }
 
 TEST_CASE("daemon command lexer handles deterministic whitespace quoting and escaping", "[daemon][console][command][lexer]") {

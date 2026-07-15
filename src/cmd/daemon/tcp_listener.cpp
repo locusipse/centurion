@@ -53,6 +53,7 @@ constexpr std::uint8_t method_check_health               = 8;
 constexpr std::uint8_t method_submit_console             = 9;
 constexpr std::uint8_t method_watch_console              = 10;
 constexpr std::uint8_t method_command_catalog            = 11;
+constexpr std::uint8_t method_refresh_models             = 12;
 constexpr std::uint8_t frame_message                     = 1;
 constexpr std::uint8_t frame_end                         = 2;
 constexpr std::uint8_t frame_error                       = 3;
@@ -344,7 +345,7 @@ struct tcp_listener::impl {
     }
     ++active_jobs_;
     const auto mutating = method == method_start_run || method == method_create_console || method == method_close_console ||
-                          method == method_submit_console;
+                          method == method_submit_console || method == method_refresh_models;
     auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                    : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted =
@@ -533,6 +534,16 @@ struct tcp_listener::impl {
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
         } else if (auto result = consoles.command_catalog(request); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_refresh_models) {
+        ::centurion::v1::RefreshModelsRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.refresh_models(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));

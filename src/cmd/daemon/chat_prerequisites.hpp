@@ -48,8 +48,15 @@ struct chat_readiness_report {
 
 /** @brief One capability-qualified route frozen into each admitted chat run. */
 struct chat_model_route {
-  std::string provider_; /**< Stable provider identity. */
-  std::string model_;    /**< Concrete model identity. */
+  std::string provider_;                 /**< Stable provider identity. */
+  std::string model_;                    /**< Concrete model identity. */
+  std::string endpoint_adapter_;         /**< Compiled endpoint adapter identity and version. */
+  std::string registry_entry_version_;   /**< Trusted registry entry version. */
+  std::string registry_generation_;      /**< Trusted registry generation. */
+  std::string discovery_snapshot_id_;    /**< Exact discovery snapshot evidence. */
+  std::string qualification_version_;    /**< Deterministic qualification algorithm version. */
+  std::string qualification_hash_;       /**< Canonical route qualification digest. */
+  std::string qualification_set_digest_; /**< Canonical complete ordered-route-set digest. */
 };
 
 /** @brief Executable routing and tool-capability evidence for the built-in profile. */
@@ -98,6 +105,9 @@ public:
    * @return Success or a conflict/validation diagnostic.
    */
   auto install_runtime_evidence(chat_runtime_evidence evidence) -> std::expected<void, std::string>;
+
+  /** @brief Atomically remove routing evidence so new chat admission fails closed. */
+  void clear_runtime_evidence() noexcept;
 
   /**
    * @brief Snapshot the evidence frozen into newly admitted chat runs.

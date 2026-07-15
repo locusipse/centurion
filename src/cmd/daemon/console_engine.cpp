@@ -197,6 +197,28 @@ auto canonical_component(std::string_view value) -> std::string {
   return std::format("{}:{}", value.size(), value);
 }
 
+auto nested_refresh_request_id(std::string_view request_id) -> std::string {
+  const auto digest = sha256(std::string("models.refresh:") + std::string(request_id));
+  return std::string(request_id.substr(0, 14)) + "7" + digest.substr(0, 3) + "-8" + digest.substr(3, 3) + "-" +
+         digest.substr(6, 12);
+}
+
+auto json_string(std::string_view value) -> std::string;
+
+auto refresh_result_json(const model_refresh_value& result) -> std::string {
+  const auto completed = std::chrono::duration_cast<std::chrono::milliseconds>(result.completed_at_.time_since_epoch()).count();
+  return std::format("{{\"admission_ready\":{},\"completed_at_unix_ms\":{},\"discovered_count\":{},\"error_category\":{},"
+                     "\"error_detail\":{},\"generation_id\":{},\"qualified_count\":{},\"readiness_detail\":{},\"replayed\":{},"
+                     "\"snapshot_id\":{},"
+                     "\"status\":{},\"unqualified_count\":{}}}",
+                     result.admission_ready_, completed, result.discovered_count_,
+                     result.error_category_ ? json_string(*result.error_category_) : "null",
+                     result.error_detail_ ? json_string(*result.error_detail_) : "null",
+                     result.generation_id_ ? json_string(*result.generation_id_) : "null", result.qualified_count_,
+                     json_string(result.readiness_detail_), result.replayed_, json_string(result.snapshot_id_),
+                     json_string(result.succeeded_ ? "succeeded" : "failed"), result.unqualified_count_);
+}
+
 auto json_string(std::string_view value) -> std::string {
   std::string result;
   result.reserve(value.size() + 2U);
@@ -245,8 +267,13 @@ auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string
   for (std::size_t index = 0; index < evidence.routes_.size(); ++index) {
     if (index != 0U)
       routes.push_back(',');
-    routes += std::format(R"json({{"model":{},"provider":{}}})json", json_string(evidence.routes_[index].model_),
-                          json_string(evidence.routes_[index].provider_));
+    const auto& route = evidence.routes_[index];
+    routes += std::format(
+        R"json({{"discovery_snapshot_id":{},"endpoint_adapter":{},"model":{},"provider":{},"qualification_hash":{},"qualification_set_digest":{},"qualification_version":{},"registry_entry_version":{},"registry_generation":{}}})json",
+        json_string(route.discovery_snapshot_id_), json_string(route.endpoint_adapter_), json_string(route.model_),
+        json_string(route.provider_), json_string(route.qualification_hash_), json_string(route.qualification_set_digest_),
+        json_string(route.qualification_version_), json_string(route.registry_entry_version_),
+        json_string(route.registry_generation_));
   }
   routes.push_back(']');
   return routes;
@@ -285,8 +312,7 @@ auto descriptor_json(const command_descriptor& command) -> std::string {
                      command.required_capability_ ? json_string(*command.required_capability_) : "null", arguments);
 }
 
-auto catalog_json(const std::optional<std::string_view> selected = std::nullopt) -> std::string {
-  const auto& catalog = daemon_command_catalog();
+auto catalog_json(const command_catalog& catalog, const std::optional<std::string_view> selected = std::nullopt) -> std::string {
   std::string commands{"["};
   auto        first = true;
   for (const auto& command : catalog.commands_) {
@@ -506,7 +532,14 @@ console_engine::console_engine(std::filesystem::path database_path, clock_source
 
 console_engine::console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
                                clock_source clock)
+    : console_engine(std::move(database_path), std::move(chat_gate), {}, {}, std::move(clock)) {
+}
+
+console_engine::console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
+                               model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
+                               clock_source clock)
     : _database_path(std::move(database_path)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
+      _refresh_models(std::move(refresh_models)), _authorize_model_admin(std::move(authorize_model_admin)),
       _notifications(std::make_unique<notification_state>()) {
   if (!_chat_gate)
     _chat_gate = std::make_shared<chat_prerequisite_gate>();
@@ -515,6 +548,34 @@ console_engine::console_engine(std::filesystem::path database_path, std::shared_
 }
 
 console_engine::~console_engine() = default;
+
+auto console_engine::effective_command_catalog() const -> command_catalog {
+  auto result  = daemon_command_catalog();
+  auto refresh = std::ranges::find(result.commands_, std::string{"models.refresh"}, &command_descriptor::key_);
+  if (refresh != result.commands_.end() && _refresh_models) {
+    refresh->available_ = true;
+    refresh->required_capability_.reset();
+  }
+  return result;
+}
+
+auto console_engine::refresh_models(const console_principal& principal, std::string_view request_id,
+                                    std::string_view semantic_sha256) -> std::expected<model_refresh_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request_id, "request_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (semantic_sha256.size() != 64U || !std::ranges::all_of(semantic_sha256, [](char value) {
+        return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+      }))
+    return std::unexpected(console_error(console_error_code::invalid_argument, "semantic request hash is invalid"));
+  if (!_refresh_models)
+    return std::unexpected(console_error(console_error_code::unavailable, "model refresh capability is unavailable"));
+  if (!_authorize_model_admin || !_authorize_model_admin(principal.id_))
+    return std::unexpected(console_error(console_error_code::not_found, "model refresh capability is unavailable"));
+  return _refresh_models(
+      {.principal_ = principal.id_, .request_id_ = std::string(request_id), .semantic_sha256_ = std::string(semantic_sha256)});
+}
 
 auto console_engine::create(const console_principal& principal, const create_console_request& request)
     -> std::expected<console_session_value, console_error> {
@@ -755,12 +816,16 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     auto parsed = parse_daemon_command(request.input_);
     if (!parsed)
       return durable_error(parse_failure(std::move(parsed.error())));
-    const auto& command          = *parsed->descriptor_;
+    const auto catalog  = effective_command_catalog();
+    const auto resolved = std::ranges::find(catalog.commands_, parsed->descriptor_->key_, &command_descriptor::key_);
+    if (resolved == catalog.commands_.end())
+      return std::unexpected(console_error(console_error_code::internal, "parsed command is absent from effective catalog"));
+    const auto& command          = *resolved;
     const auto  request_entry_id = identifiers();
     const auto  result_entry_id  = identifiers();
-    const auto  request_content  = std::format("{{\"catalog_version\":{},\"command_key\":{},\"arguments\":{},\"text\":{}}}",
-                                               daemon_command_catalog().version_, json_string(command.key_),
-                                               json_array(parsed->arguments_), json_string(request.input_));
+    const auto  request_content =
+        std::format("{{\"catalog_version\":{},\"command_key\":{},\"arguments\":{},\"text\":{}}}", catalog.version_,
+                    json_string(command.key_), json_array(parsed->arguments_), json_string(request.input_));
 
     auto admit_transcript = [&](std::string result_content) -> std::expected<submit_console_result, console_error> {
       if (result_content.size() > maximum_entry_bytes) {
@@ -795,7 +860,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     if (!command.available_) {
       return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"status\":\"unavailable\",\"summary\":{},"
                                           "\"required_capability\":{}}}",
-                                          daemon_command_catalog().version_, json_string(command.key_),
+                                          catalog.version_, json_string(command.key_),
                                           json_string("command capability is unavailable"),
                                           command.required_capability_ ? json_string(*command.required_capability_) : "null"));
     }
@@ -804,8 +869,8 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       std::optional<std::string_view> selected;
       if (!parsed->arguments_.empty()) {
         auto       key   = std::string_view(parsed->arguments_.front());
-        const auto found = std::ranges::find(daemon_command_catalog().commands_, key, &command_descriptor::key_);
-        if (found == daemon_command_catalog().commands_.end()) {
+        const auto found = std::ranges::find(catalog.commands_, key, &command_descriptor::key_);
+        if (found == catalog.commands_.end()) {
           auto help_command = parse_daemon_command(key.starts_with('/') ? key : std::format("/{}", key));
           if (!help_command)
             return durable_error(parse_failure(std::move(help_command.error())));
@@ -815,7 +880,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         }
       }
       return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"help\",\"status\":\"ok\",\"catalog\":{}}}",
-                                          daemon_command_catalog().version_, catalog_json(selected)));
+                                          catalog.version_, catalog_json(catalog, selected)));
     }
 
     if (command.key_ == "session.show") {
@@ -856,6 +921,17 @@ auto console_engine::submit(const console_principal& principal, const submit_con
           "{{\"catalog_version\":{},\"command_key\":\"session.list\",\"status\":\"ok\",\"sessions\":{},"
           "\"next_page_token\":{}}}",
           daemon_command_catalog().version_, items, has_more ? json_string(std::to_string(command_page_size)) : "null"));
+    }
+
+    if (command.key_ == "models.refresh") {
+      const auto operation_id = nested_refresh_request_id(request.request_id_);
+      auto       refreshed    = refresh_models(principal, operation_id, sha256("centurion.v1/models.refresh"));
+      if (!refreshed)
+        return durable_error(std::move(refreshed.error()));
+      return admit_transcript(
+          std::format("{{\"catalog_version\":{},\"command_key\":\"models.refresh\",\"refresh\":{},\"status\":{}}}",
+                      daemon_command_catalog().version_, refresh_result_json(*refreshed),
+                      json_string(refreshed->succeeded_ ? "ok" : "failed")));
     }
 
     if (command.key_ == "workflow.show") {

@@ -36,7 +36,7 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | Principal, scope, workspace ACL, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | Workspace registry, checkout policy, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity | Turn state machine, accepted tool-call semantics, fallback handoff rules |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | Turn state machine, accepted tool-call semantics, fallback handoff rules, trusted registry/qualification evidence |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -98,6 +98,17 @@ milestone materially advances two P1 gaps without closing either one:
   checkpointed result and never promotes partial output. This slice is governed
   by [ADR-0014](adr/0014-redacted-chat-agent-lineage-ledger.md) and
   [ADR-0015](adr/0015-agent-result-checkpoint-and-ambiguous-model-recovery.md).
+  [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md)
+  additionally closes the design decision for trusted route qualification:
+  SQLite owns Centurion-seeded capability metadata and qualified generations,
+  discovery is inventory evidence only, exact `openai/gpt-5.4-mini` is the
+  initial preference, admitted routes freeze registry/discovery provenance, and
+  failed refresh disables new admission without destroying the last auditable
+  success. Its migration and exact compiled seed/qualification path are now
+  implemented. The shared refresh service now owns serialized startup/manual
+  discovery, ledger replay, atomic activation or failed-readiness publication,
+  and complete route evidence replacement; the command and installed proof
+  remain, so this accepted contract does not close GAP-009.
   Still open: the general multi-turn/tool-call state machine, accepted and
   committed tool-result semantics, broader fallback handoff/checkpoint rules,
   and complete per-attempt capability/prompt-adapter snapshotting described by
@@ -374,6 +385,17 @@ Fallback receives only accepted assistant content and committed tool results.
 Partial structured output is discarded unless the response schema explicitly
 supports resumable fragments. Capability-registry and prompt-adapter versions
 are snapshotted per attempt.
+
+Trusted capability provenance follows
+[ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).
+Centurion seeds versioned exact provider/model entries in SQLite and intersects
+them with one successful CLIProxyAPI discovery snapshot; proxy metadata and
+unknown models cannot confer capability. Qualification and active-generation
+replacement are atomic and serialized. Every admitted attempt freezes endpoint
+adapter, registry entry version/generation, discovery snapshot ID, and canonical
+qualification hash. A failed refresh keeps prior success for audit but makes new
+chat admission unavailable until a later complete success. Capability support
+is distinct from the turn's separately frozen tool authorization.
 
 ### GAP-010 — Context correctness
 

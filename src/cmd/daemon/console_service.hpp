@@ -32,6 +32,9 @@ public:
       -> std::expected<::centurion::v1::CloseConsoleSessionResponse, error>;
   auto submit(const ::centurion::v1::SubmitConsoleInputRequest& request, std::string_view principal)
       -> std::expected<::centurion::v1::SubmitConsoleInputResponse, error>;
+  /** @brief Invoke or replay one authenticated daemon-owned model refresh. */
+  auto refresh_models(const ::centurion::v1::RefreshModelsRequest& request, std::string_view principal)
+      -> std::expected<::centurion::v1::RefreshModelsResponse, error>;
   /** @brief Return authoritative renderer-neutral command help and completion metadata. */
   [[nodiscard]] auto command_catalog(const ::centurion::v1::GetConsoleCommandCatalogRequest& request) const
       -> std::expected<::centurion::v1::GetConsoleCommandCatalogResponse, error>;

@@ -14,6 +14,8 @@ import centurion.activity;
 import centurion.async;
 import centurion.config;
 import centurion.daemon.error;
+import centurion.daemon.model_qualification;
+import centurion.daemon.model_refresh;
 import centurion.http;
 import centurion.http.sse;
 import centurion.identity;
@@ -265,14 +267,39 @@ auto parse_chat_activity_input(std::string_view json) -> std::expected<chat_acti
   for (const auto route : simdjson::dom::array(routing_snapshot)) {
     std::string_view provider;
     std::string_view model;
-    if (!route.is_object() || route["provider"].get(provider) || route["model"].get(model) || provider.empty() || model.empty()) {
+    std::string_view endpoint_adapter;
+    std::string_view registry_entry_version;
+    std::string_view registry_generation;
+    std::string_view discovery_snapshot_id;
+    std::string_view qualification_version;
+    std::string_view qualification_hash;
+    std::string_view qualification_set_digest;
+    if (!route.is_object() || route["provider"].get(provider) || route["model"].get(model) ||
+        route["endpoint_adapter"].get(endpoint_adapter) || route["registry_entry_version"].get(registry_entry_version) ||
+        route["registry_generation"].get(registry_generation) || route["discovery_snapshot_id"].get(discovery_snapshot_id) ||
+        route["qualification_version"].get(qualification_version) || route["qualification_hash"].get(qualification_hash) ||
+        route["qualification_set_digest"].get(qualification_set_digest) || provider.empty() || model.empty() ||
+        !compiled_model_adapter(endpoint_adapter) || registry_entry_version.empty() || registry_generation.empty() ||
+        discovery_snapshot_id.empty() || qualification_version.empty() || qualification_hash.size() != 64U ||
+        qualification_set_digest.size() != 64U) {
       return std::unexpected("agent.run routing snapshot is invalid");
     }
-    routes.push_back({.provider_ = std::string(provider), .model_ = std::string(model)});
+    routes.push_back({.provider_                 = std::string(provider),
+                      .model_                    = std::string(model),
+                      .endpoint_adapter_         = std::string(endpoint_adapter),
+                      .registry_entry_version_   = std::string(registry_entry_version),
+                      .registry_generation_      = std::string(registry_generation),
+                      .discovery_snapshot_id_    = std::string(discovery_snapshot_id),
+                      .qualification_version_    = std::string(qualification_version),
+                      .qualification_hash_       = std::string(qualification_hash),
+                      .qualification_set_digest_ = std::string(qualification_set_digest)});
   }
-  if (routes.empty() ||
-      !std::ranges::is_sorted(routes, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); })) {
-    return std::unexpected("agent.run routing snapshot is empty or non-deterministic");
+  auto identities = routes;
+  std::ranges::sort(identities, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); });
+  if (routes.empty() || std::ranges::adjacent_find(identities, {}, [](const auto& route) {
+                          return std::tie(route.provider_, route.model_);
+                        }) != identities.end()) {
+    return std::unexpected("agent.run routing snapshot is empty or contains duplicate identities");
   }
   return chat_activity_input{.principal_           = std::string(principal),
                              .console_session_id_  = std::string(session),
@@ -283,44 +310,6 @@ auto parse_chat_activity_input(std::string_view json) -> std::expected<chat_acti
                              .maximum_tokens_      = static_cast<std::size_t>(tokens),
                              .maximum_tool_calls_  = static_cast<std::size_t>(tools),
                              .routes_              = std::move(routes)};
-}
-
-auto parse_model_routes(std::string_view json) -> std::expected<std::vector<service::chat_model_route>, std::string> {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  simdjson::dom::element data;
-  if (parser.parse(json).get(document) || !document.is_object() || document["data"].get(data) || !data.is_array())
-    return std::unexpected("CLIProxyAPI model discovery returned an invalid catalog");
-  std::vector<service::chat_model_route> routes;
-  for (const auto item : simdjson::dom::array(data)) {
-    std::string_view id;
-    if (!item.is_object() || item["id"].get(id) || id.empty() || id.size() > 256U)
-      return std::unexpected("CLIProxyAPI model discovery contained an invalid model identity");
-    std::string_view provider{"cliproxyapi"};
-    const auto       provider_status = item["owned_by"].get(provider);
-    if (provider_status != simdjson::SUCCESS && provider_status != simdjson::NO_SUCH_FIELD)
-      return std::unexpected("CLIProxyAPI model discovery contained an invalid provider identity");
-    if (provider.empty() || provider.size() > 128U)
-      provider = "cliproxyapi";
-    simdjson::dom::element capabilities;
-    bool                   chat_completions{};
-    bool                   streaming{};
-    bool                   tool_calls{true};
-    if (item["capabilities"].get(capabilities) || !capabilities.is_object() ||
-        capabilities["chat_completions"].get(chat_completions) || capabilities["streaming"].get(streaming) ||
-        capabilities["tool_calls"].get(tool_calls) || !chat_completions || !streaming || tool_calls) {
-      continue;
-    }
-    routes.push_back({.provider_ = std::string(provider), .model_ = std::string(id)});
-  }
-  std::ranges::sort(routes, [](const auto& left, const auto& right) {
-    return std::tie(left.provider_, left.model_) < std::tie(right.provider_, right.model_);
-  });
-  routes.erase(std::ranges::unique(routes, {}, [](const auto& route) { return std::tie(route.provider_, route.model_); }).begin(),
-               routes.end());
-  if (routes.empty())
-    return std::unexpected("CLIProxyAPI model discovery returned no qualified zero-tool streaming chat routes");
-  return routes;
 }
 
 auto model_request_body(std::string_view model_name, std::string_view context_json) -> std::expected<std::string, std::string> {
@@ -712,15 +701,20 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                         : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
                             ? store::model_routing_reason::retry
                             : store::model_routing_reason::failover;
-    auto       started = repository.start_model_attempt({.attempt_id_          = attempt_id,
-                                                         .dispatch_effect_id_  = identifiers(),
-                                                         .session_id_          = session.id_,
-                                                         .provider_            = route.provider_,
-                                                         .model_               = route.model_,
-                                                         .endpoint_adapter_    = "openai-chat-sse-v1",
-                                                         .routing_reason_      = reason,
-                                                         .provider_request_id_ = request_id,
-                                                         .started_at_          = utc_now()});
+    auto       started = repository.start_model_attempt(
+        {.attempt_id_          = attempt_id,
+         .dispatch_effect_id_  = identifiers(),
+         .session_id_          = session.id_,
+         .provider_            = route.provider_,
+         .model_               = route.model_,
+         .endpoint_adapter_    = route.endpoint_adapter_,
+         .routing_reason_      = reason,
+         .provider_request_id_ = request_id,
+         .started_at_          = utc_now(),
+         .provenance_          = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
+                                                               .registry_generation_    = route.registry_generation_,
+                                                               .discovery_snapshot_id_  = route.discovery_snapshot_id_,
+                                                               .qualification_hash_     = route.qualification_hash_}});
     if (!started)
       co_return agent_failure("model_attempt_start_failed", std::string(started.error().message()));
     attempts.push_back({.attempt_ = *started, .effects_ = {}, .usage_ = {}});
@@ -943,26 +937,26 @@ auto container_bind_opt_in() -> bool {
 class engine::state {
   friend class engine;
 
-  engine_configuration                             _configuration;
-  std::unique_ptr<store::database>                 _database;
-  std::unique_ptr<notify::run_notifier>            _notifier;
-  std::unique_ptr<store::workflow_repository>      _workflows;
-  std::unique_ptr<store::activity_repository>      _activities;
-  std::unique_ptr<service::console_engine>         _consoles;
-  std::shared_ptr<service::chat_prerequisite_gate> _chat_prerequisites;
-  identity::uuid_v7_source                         _identifiers;
-  std::unique_ptr<workflow::evaluator_registry>    _evaluators;
-  std::unique_ptr<activity::activity_registry>     _registry;
-  std::unique_ptr<async::thread_executor>          _executor;
-  std::unique_ptr<async::io_executor>              _io_executor;
-  std::unique_ptr<async::blocking_executor>        _blocking_executor;
-  std::unique_ptr<http::client>                    _model_client;
-  std::vector<service::chat_model_route>           _model_routes;
-  std::string                                      _model_discovery_detail{"CLIProxyAPI endpoint is not configured"};
-  std::unique_ptr<workflow::workflow_worker>       _workflow_worker;
-  std::unique_ptr<activity::activity_worker>       _activity_worker;
-  std::unique_ptr<activity::activity_supervisor>   _activity_supervisor;
-  std::unique_ptr<workflow::workflow_supervisor>   _workflow_supervisor;
+  engine_configuration                                                 _configuration;
+  std::unique_ptr<store::database>                                     _database;
+  std::unique_ptr<notify::run_notifier>                                _notifier;
+  std::unique_ptr<store::workflow_repository>                          _workflows;
+  std::unique_ptr<store::activity_repository>                          _activities;
+  std::unique_ptr<service::console_engine>                             _consoles;
+  std::shared_ptr<service::chat_prerequisite_gate>                     _chat_prerequisites;
+  identity::uuid_v7_source                                             _identifiers;
+  std::unique_ptr<workflow::evaluator_registry>                        _evaluators;
+  std::unique_ptr<activity::activity_registry>                         _registry;
+  std::unique_ptr<async::thread_executor>                              _executor;
+  std::unique_ptr<async::io_executor>                                  _io_executor;
+  std::unique_ptr<async::blocking_executor>                            _blocking_executor;
+  std::unique_ptr<http::client>                                        _model_client;
+  std::unique_ptr<store::model_registry_repository>                    _model_registry;
+  std::unique_ptr<model_refresh_service>                               _model_refresh;
+  std::unique_ptr<workflow::workflow_worker>                           _workflow_worker;
+  std::unique_ptr<activity::activity_worker>                           _activity_worker;
+  std::unique_ptr<activity::activity_supervisor>                       _activity_supervisor;
+  std::unique_ptr<workflow::workflow_supervisor>                       _workflow_supervisor;
   std::shared_ptr<std::optional<std::expected<void, activity::error>>> _activity_outcome;
   std::shared_ptr<std::optional<std::expected<void, workflow::error>>> _workflow_outcome;
   std::shared_ptr<std::mutex>                                          _outcome_mutex;
@@ -1012,9 +1006,84 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(error(std::string(migrated.error().message())));
     }
     spdlog::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
+    runtime._model_registry = std::make_unique<store::model_registry_repository>(*runtime._database);
+    if (auto reconciled = reconcile_interactive_chat_seeds(*runtime._model_registry, utc_now()); !reconciled) {
+      return std::unexpected(error(std::format("reconcile trusted model registry: {}", reconciled.error().message())));
+    }
     runtime._notifier           = std::make_unique<notify::run_notifier>();
     runtime._chat_prerequisites = std::make_shared<service::chat_prerequisite_gate>();
-    runtime._consoles = std::make_unique<service::console_engine>(configuration.database_path_, runtime._chat_prerequisites);
+    runtime._model_refresh      = std::make_unique<model_refresh_service>(
+        *runtime._model_registry, *runtime._chat_prerequisites, [&runtime] { return runtime._identifiers(); }, utc_now);
+    service::model_refresh_operation refresh_models;
+    if (configuration.model_base_url_) {
+      refresh_models =
+          [&runtime](
+              const service::model_refresh_call& call) -> std::expected<service::model_refresh_value, service::console_error> {
+        const auto& config = runtime._configuration;
+        if (!runtime._io_executor) {
+          return std::unexpected(
+              service::console_error(service::console_error_code::unavailable, "model discovery transport is not configured"));
+        }
+        auto refreshed = runtime._model_refresh->refresh(
+            {.source_         = store::model_discovery_source::manual,
+             .principal_      = call.principal_,
+             .request_id_     = call.request_id_,
+             .request_sha256_ = call.semantic_sha256_},
+            [&runtime, &config]() -> std::expected<std::string, model_discovery_failure> {
+              if (!runtime._model_client) {
+                runtime._model_client = std::make_unique<http::client>(
+                    *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = config.trusted_http_hostnames_});
+              }
+              async::task_scope                                         model_scope(*runtime._io_executor);
+              std::optional<std::expected<http::response, http::error>> discovery;
+              if (!model_scope.spawn(
+                      discover_models(*runtime._model_client, *config.model_base_url_, config.model_api_key_, discovery))) {
+                return std::unexpected(model_discovery_failure{.failure_class_ = "transport_failure",
+                                                               .detail_ = "model discovery was rejected by the I/O executor"});
+              }
+              const auto joined = model_scope.join();
+              if (!joined.failures_.empty() || !discovery) {
+                return std::unexpected(model_discovery_failure{.failure_class_ = "transport_failure",
+                                                               .detail_        = "model discovery did not complete"});
+              }
+              if (!*discovery) {
+                return std::unexpected(model_discovery_failure{.failure_class_ = "transport_failure",
+                                                               .detail_        = "model discovery transport failed"});
+              }
+              if ((*discovery)->status_ < 200L || (*discovery)->status_ >= 300L) {
+                return std::unexpected(
+                    model_discovery_failure{.failure_class_ = "http_failure",
+                                            .detail_ = std::format("model discovery returned HTTP {}", (*discovery)->status_)});
+              }
+              return std::move((*discovery)->body_);
+            });
+        if (!refreshed) {
+          if (refreshed.error().contains("different operation")) {
+            return std::unexpected(service::console_error(service::console_error_code::conflict,
+                                                          "request_id was already used for a different operation"));
+          }
+          return std::unexpected(
+              service::console_error(service::console_error_code::internal, "model refresh could not be completed"));
+        }
+        const auto health = runtime._model_refresh->health();
+        return service::model_refresh_value{.snapshot_id_       = refreshed->snapshot_id_,
+                                            .generation_id_     = refreshed->generation_id_,
+                                            .succeeded_         = refreshed->status_ == store::model_discovery_status::succeeded,
+                                            .discovered_count_  = refreshed->discovered_count_,
+                                            .qualified_count_   = refreshed->qualified_count_,
+                                            .unqualified_count_ = refreshed->unqualified_count_,
+                                            .completed_at_      = refreshed->completed_at_,
+                                            .replayed_          = refreshed->replayed_,
+                                            .admission_ready_   = health.ready_,
+                                            .readiness_detail_  = health.detail_,
+                                            .error_category_    = refreshed->failure_class_,
+                                            .error_detail_ =
+                                                refreshed->failure_class_ ? std::optional(health.detail_) : std::nullopt};
+      };
+    }
+    runtime._consoles = std::make_unique<service::console_engine>(configuration.database_path_, runtime._chat_prerequisites,
+                                                                  std::move(refresh_models),
+                                                                  [](std::string_view principal) { return !principal.empty(); });
     auto make_hook    = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
                                                                                                  std::uint64_t    sequence) {
       notifier->publish(run_id, sequence);
@@ -1192,49 +1261,45 @@ auto engine::initialize() -> std::expected<void, error> {
     }
     runtime._executor    = std::make_unique<async::thread_executor>();
     runtime._io_executor = std::make_unique<async::io_executor>();
-    if (configuration.model_base_url_) {
-      try {
-        runtime._model_client = std::make_unique<http::client>(
-            *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.trusted_http_hostnames_});
-        async::task_scope                                         model_scope(*runtime._io_executor);
-        std::optional<std::expected<http::response, http::error>> discovery;
-        if (!model_scope.spawn(discover_models(*runtime._model_client, *configuration.model_base_url_,
-                                               configuration.model_api_key_, discovery))) {
-          runtime._model_discovery_detail = "CLIProxyAPI model discovery was rejected by the I/O executor";
-        } else {
-          const auto joined = model_scope.join();
-          if (!joined.failures_.empty() || !discovery) {
-            runtime._model_discovery_detail = "CLIProxyAPI model discovery did not complete";
-          } else if (!*discovery) {
-            runtime._model_discovery_detail =
-                std::format("CLIProxyAPI model discovery transport failed: {}", discovery->error().message_);
-          } else if ((*discovery)->status_ < 200L || (*discovery)->status_ >= 300L) {
-            runtime._model_discovery_detail = std::format("CLIProxyAPI model discovery returned HTTP {}", (*discovery)->status_);
-          } else if (auto routes = parse_model_routes((*discovery)->body_); !routes) {
-            runtime._model_discovery_detail = std::format("CLIProxyAPI model catalog is invalid: {}", routes.error());
-          } else {
-            runtime._model_routes = std::move(*routes);
-            auto installed        = runtime._chat_prerequisites->install_runtime_evidence(
-                {.profile_ = "interactive.chat.default", .routes_ = runtime._model_routes, .maximum_tool_calls_ = 0U});
-            if (!installed) {
-              runtime._model_routes.clear();
-              runtime._model_discovery_detail = std::format("qualified route evidence was rejected: {}", installed.error());
-            } else {
-              runtime._model_discovery_detail = "qualified zero-tool streaming chat routes are executable";
-              spdlog::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", runtime._model_routes.size());
-            }
+    auto refreshed       = runtime._model_refresh->refresh(
+        {.source_         = store::model_discovery_source::startup,
+         .principal_      = std::nullopt,
+         .request_id_     = std::nullopt,
+         .request_sha256_ = std::nullopt},
+        [&runtime, &configuration]() -> std::expected<std::string, model_discovery_failure> {
+          if (!configuration.model_base_url_) {
+            return std::unexpected(model_discovery_failure{.failure_class_ = "transport_unconfigured",
+                                                           .detail_        = "model discovery transport is not configured"});
           }
-        }
-      } catch (const std::exception& failure) {
-        runtime._model_discovery_detail = std::format("CLIProxyAPI model discovery failed: {}", failure.what());
-      } catch (...) {
-        runtime._model_discovery_detail = "CLIProxyAPI model discovery failed with a non-standard exception";
-      }
-      if (runtime._model_routes.empty()) {
-        runtime._model_client.reset();
-        spdlog::warn("{}; daemon continuing without conversational chat", runtime._model_discovery_detail);
-      }
-    }
+          if (!runtime._model_client) {
+            runtime._model_client = std::make_unique<http::client>(
+                *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.trusted_http_hostnames_});
+          }
+          async::task_scope                                         model_scope(*runtime._io_executor);
+          std::optional<std::expected<http::response, http::error>> discovery;
+          if (!model_scope.spawn(discover_models(*runtime._model_client, *configuration.model_base_url_,
+                                                 configuration.model_api_key_, discovery)))
+            return std::unexpected(model_discovery_failure{.failure_class_ = "transport_failure",
+                                                           .detail_        = "model discovery was rejected by the I/O executor"});
+          const auto joined = model_scope.join();
+          if (!joined.failures_.empty() || !discovery)
+            return std::unexpected(
+                model_discovery_failure{.failure_class_ = "transport_failure", .detail_ = "model discovery did not complete"});
+          if (!*discovery)
+            return std::unexpected(
+                model_discovery_failure{.failure_class_ = "transport_failure", .detail_ = "model discovery transport failed"});
+          if ((*discovery)->status_ < 200L || (*discovery)->status_ >= 300L)
+            return std::unexpected(
+                model_discovery_failure{.failure_class_ = "http_failure",
+                                        .detail_ = std::format("model discovery returned HTTP {}", (*discovery)->status_)});
+          return std::move((*discovery)->body_);
+        });
+    if (!refreshed)
+      spdlog::warn("{}; daemon continuing without conversational chat", refreshed.error());
+    else if (refreshed->qualified_count_ == 0U)
+      spdlog::warn("{}; daemon continuing without conversational chat", runtime._model_refresh->health().detail_);
+    else
+      spdlog::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", refreshed->qualified_count_);
     activity_registered = runtime._registry->register_activity(activity::activity_registration{
         .activity_type_ = std::string(store::interactive_chat_agent_activity_type),
         .effect_        = store::activity_effect::pure,
@@ -1254,9 +1319,10 @@ auto engine::initialize() -> std::expected<void, error> {
     auto routing_probe = runtime._chat_prerequisites->register_probe(
         service::chat_prerequisite::durable_model_routing, [&runtime]() -> std::expected<void, std::string> {
           const auto evidence = runtime._chat_prerequisites->runtime_evidence();
+          const auto health   = runtime._model_refresh->health();
           if (!runtime._model_client || !evidence || evidence->profile_ != "interactive.chat.default" ||
               evidence->routes_.empty()) {
-            return std::unexpected(runtime._model_discovery_detail);
+            return std::unexpected(health.detail_);
           }
           return {};
         });
