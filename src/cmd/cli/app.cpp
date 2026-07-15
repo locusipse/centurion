@@ -9,6 +9,7 @@ module;
 module centurion.cli;
 
 import centurion.cli.repl;
+import centurion.cli.tui_runtime;
 import std;
 
 namespace centurion::cli {
@@ -70,6 +71,23 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
         result.repl_session_id_ = std::string(arguments[index]);
       } else {
         return std::unexpected("usage: centurion repl [--config-dir <path>] [--session <id>]");
+      }
+    }
+    return result;
+  }
+  if (arguments.front() == "tui") {
+    parsed_command result{.command_ = subcommand::tui};
+    for (std::size_t index = 1; index < arguments.size(); ++index) {
+      const auto argument = arguments[index];
+      if (++index >= arguments.size()) {
+        return std::unexpected("usage: centurion tui [--config-dir <path>] [--session <id>]");
+      }
+      if (argument == "--config-dir") {
+        result.config_directory_override_ = std::filesystem::path(arguments[index]);
+      } else if (argument == "--session") {
+        result.tui_session_id_ = std::string(arguments[index]);
+      } else {
+        return std::unexpected("usage: centurion tui [--config-dir <path>] [--session <id>]");
       }
     }
     return result;
@@ -156,6 +174,15 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     return run_repl(
         repl_options{.config_directory_ = command.config_directory_override_, .session_id_ = command.repl_session_id_}, std::cin,
         out, err);
+  case subcommand::tui: {
+    auto outcome = run_terminal_tui(
+        tui_runtime_options{.config_directory_ = command.config_directory_override_, .session_id_ = command.tui_session_id_});
+    if (!outcome) {
+      err << outcome.error().message_ << '\n';
+      return exit_code_for(outcome.error().code_);
+    }
+    return 0;
+  }
   case subcommand::run_start: {
     auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
     if (!endpoint) {

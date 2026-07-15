@@ -7,8 +7,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/run.pb.h>
+#include <fcntl.h>
+#include <signal.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 #include <util.h>
@@ -17,6 +20,9 @@ import centurion.async;
 import centurion.cli;
 import centurion.cli.console_controller;
 import centurion.cli.repl;
+import centurion.cli.tui_controls;
+import centurion.cli.tui_state;
+import centurion.cli.tui_view;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -609,6 +615,81 @@ auto append_console_entry(const std::filesystem::path& database_path, std::strin
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }
 
+auto append_console_content(const std::filesystem::path& database_path, std::string_view session_id, std::uint64_t sequence,
+                            std::string_view kind, std::string_view content_json) -> void {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open(database_path.c_str(), &connection) == SQLITE_OK);
+  sqlite3_stmt*              statement{};
+  constexpr std::string_view sql =
+      "insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at) values (?, ?, ?, ?, ?, ?);";
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  const auto id = std::format("019b0000-0000-7000-8002-{:012x}", sequence);
+  REQUIRE(sqlite3_bind_text(statement, 1, id.c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 2, session_id.data(), static_cast<int>(session_id.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_int64(statement, 3, static_cast<sqlite3_int64>(sequence)) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 4, kind.data(), static_cast<int>(kind.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 5, content_json.data(), static_cast<int>(content_json.size()), SQLITE_TRANSIENT) ==
+          SQLITE_OK);
+  REQUIRE(sqlite3_bind_int64(statement, 6, static_cast<sqlite3_int64>(sequence)) == SQLITE_OK);
+  INFO(sqlite3_errmsg(connection));
+  REQUIRE(sqlite3_step(statement) == SQLITE_DONE);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+}
+
+auto submit_request_count(const std::filesystem::path& database_path, std::span<const std::string> request_ids) -> int {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open(database_path.c_str(), &connection) == SQLITE_OK);
+  sqlite3_stmt*              statement{};
+  constexpr std::string_view sql =
+      "select count(*) from rpc_requests where method = 'SubmitConsoleInput' and request_id in (?, ?);";
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(request_ids.size() == 2);
+  REQUIRE(sqlite3_bind_text(statement, 1, request_ids[0].c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 2, request_ids[1].c_str(), -1, SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto count = sqlite3_column_int(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return count;
+}
+
+struct durable_console_projection {
+  std::optional<std::string> session_id_;
+  std::optional<std::string> title_;
+  std::string                session_status_;
+  std::uint64_t              cursor_{};
+  std::uint64_t              last_entry_sequence_{};
+  std::optional<std::string> active_turn_status_;
+  std::vector<std::string>   entries_;
+  std::vector<std::string>   linked_runs_;
+
+  auto operator==(const durable_console_projection&) const -> bool = default;
+};
+
+auto durable_projection(const centurion::cli::console_view_state& state) -> durable_console_projection {
+  durable_console_projection result{
+      .session_id_          = state.session_id_,
+      .title_               = state.title_,
+      .session_status_      = state.session_status_,
+      .cursor_              = state.cursor_,
+      .last_entry_sequence_ = state.session_last_entry_sequence_,
+      .active_turn_status_  = state.active_turn_status_,
+      .entries_             = {},
+      .linked_runs_         = {},
+  };
+  for (const auto& entry : state.transcript_) {
+    result.entries_.push_back(std::format("{}|{}|{}|{}|{}|{}|{}|{}|{}", entry.id_, entry.sequence_, entry.kind_,
+                                          entry.turn_status_.value_or(""), entry.text_.value_or(""), entry.status_.value_or(""),
+                                          entry.summary_.value_or(""), entry.run_id_.value_or(""),
+                                          entry.pending_interaction_count_.value_or(0)));
+  }
+  for (const auto& run : state.linked_runs_) {
+    result.linked_runs_.push_back(std::format("{}|{}", run.run_id_, run.relationship_));
+  }
+  return result;
+}
+
 auto send_committed_submit_without_reading_response(std::uint16_t port, std::string_view request_id, std::string_view session_id,
                                                     std::string_view input) -> void {
   const auto fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -677,6 +758,330 @@ auto transition(centurion::store::workflow_repository& repository, std::string_v
   });
   INFO((changed.has_value() ? std::string_view{} : changed.error().message()));
   REQUIRE(changed.has_value());
+}
+
+enum class tui_pty_exit {
+  keyboard,
+  cancellation,
+  connection_loss,
+  signal,
+  controller_event,
+  interaction_answer,
+  delayed_intent,
+  delayed_intent_cancellation,
+  delayed_intent_controller_event,
+  unavailable_intent,
+};
+
+struct tui_pty_result {
+  int         wait_status_{};
+  termios     before_{};
+  termios     after_{};
+  bool        termios_observed_{};
+  bool        restored_before_intent_finished_{};
+  bool        controller_event_before_intent_finished_{};
+  std::string output_;
+};
+
+auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
+  tui_pty_result        result;
+  int                   master_fd{-1};
+  int                   slave_fd{-1};
+  std::array<char, 128> slave_name{};
+  winsize               dimensions{};
+  dimensions.ws_row = 24;
+  dimensions.ws_col = 100;
+  if (::openpty(&master_fd, &slave_fd, slave_name.data(), nullptr, &dimensions) != 0 ||
+      ::tcgetattr(slave_fd, &result.before_) != 0) {
+    result.wait_status_ = -1;
+    return result;
+  }
+  const auto child = ::fork();
+  if (child == 0) {
+    ::close(master_fd);
+    if (::login_tty(slave_fd) != 0) {
+      ::_exit(90);
+    }
+    // The isolated child models the shipped process rather than inheriting
+    // Catch2's diagnostic signal handlers from the test runner.
+    std::ignore = std::signal(SIGINT, SIG_DFL);
+    std::ignore = std::signal(SIGTERM, SIG_DFL);
+    centurion::cli::tui_state state;
+    state.daemon_.console_.connection_ = centurion::cli::console_connection_state::connected;
+    std::stop_source                 cancellation;
+    std::jthread                     cancel_thread;
+    centurion::cli::tui_loop_options options;
+    auto                             answered       = false;
+    auto                             intent_started = std::make_shared<std::atomic<bool>>(false);
+    if (requested_exit == tui_pty_exit::cancellation) {
+      options.cancellation_ = cancellation.get_token();
+      cancel_thread         = std::jthread([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        cancellation.request_stop();
+      });
+    } else if (requested_exit == tui_pty_exit::connection_loss) {
+      auto probes               = std::make_shared<std::atomic<unsigned int>>(0);
+      options.connection_alive_ = [probes] { return probes->fetch_add(1) < 3; };
+    } else if (requested_exit == tui_pty_exit::controller_event) {
+      auto delivered                   = std::make_shared<std::atomic<bool>>(false);
+      options.controller_event_source_ = [delivered]() -> std::optional<centurion::cli::tui_controller_event> {
+        if (delivered->exchange(true)) {
+          return std::nullopt;
+        }
+        centurion::cli::console_view_state console;
+        console.connection_ = centurion::cli::console_connection_state::connected;
+        console.session_id_ = "live-session-42";
+        return centurion::cli::tui_console_snapshot_event{.state_ = std::move(console)};
+      };
+      options.cancellation_ = cancellation.get_token();
+      cancel_thread         = std::jthread([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(160));
+        cancellation.request_stop();
+      });
+    } else if (requested_exit == tui_pty_exit::interaction_answer) {
+      state.daemon_.console_.commands_.push_back({.key_                 = "interaction.answer",
+                                                  .path_                = {"interaction", "answer"},
+                                                  .summary_             = {},
+                                                  .usage_               = "/interaction answer <interaction-id> <answer>",
+                                                  .mutating_            = true,
+                                                  .available_           = true,
+                                                  .required_capability_ = std::nullopt,
+                                                  .arguments_           = {}});
+      centurion::cli::console_entry_view entry;
+      entry.id_                        = "entry-with-interaction";
+      entry.pending_interaction_count_ = 1;
+      entry.pending_interaction_ids_   = {"interaction-42"};
+      state.daemon_.console_.transcript_.push_back(std::move(entry));
+      options.cancellation_ = cancellation.get_token();
+      options.intent_sink_  = [&](const centurion::cli::tui_controller_intent& intent) {
+        answered = intent.kind_ == centurion::cli::tui_intent_kind::submit_input &&
+                   intent.value_ == "/interaction answer interaction-42 yes";
+        cancellation.request_stop();
+      };
+    } else if (requested_exit == tui_pty_exit::delayed_intent || requested_exit == tui_pty_exit::delayed_intent_cancellation ||
+               requested_exit == tui_pty_exit::delayed_intent_controller_event) {
+      options.intent_sink_ = [intent_started](const centurion::cli::tui_controller_intent&) {
+        constexpr std::string_view started  = "INTENT_STARTED";
+        constexpr std::string_view finished = "INTENT_FINISHED";
+        intent_started->store(true);
+        std::ignore = ::write(STDOUT_FILENO, started.data(), started.size());
+        std::this_thread::sleep_for(std::chrono::milliseconds(600));
+        std::ignore = ::write(STDOUT_FILENO, finished.data(), finished.size());
+      };
+      if (requested_exit == tui_pty_exit::delayed_intent_cancellation) {
+        options.cancellation_ = cancellation.get_token();
+        cancel_thread         = std::jthread([intent_started, &cancellation] {
+          while (!intent_started->load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(30));
+          cancellation.request_stop();
+        });
+      } else if (requested_exit == tui_pty_exit::delayed_intent_controller_event) {
+        auto delivered                   = std::make_shared<std::atomic<bool>>(false);
+        options.controller_event_source_ = [intent_started, delivered]() -> std::optional<centurion::cli::tui_controller_event> {
+          if (!intent_started->load() || delivered->exchange(true)) {
+            return std::nullopt;
+          }
+          centurion::cli::console_view_state console;
+          console.connection_ = centurion::cli::console_connection_state::connected;
+          console.session_id_ = "worker-blocked-live-session";
+          return centurion::cli::tui_console_snapshot_event{.state_ = std::move(console)};
+        };
+      }
+    } else if (requested_exit == tui_pty_exit::unavailable_intent) {
+      options.cancellation_ = cancellation.get_token();
+      options.intent_sink_  = [](const centurion::cli::tui_controller_intent&) {
+        throw std::runtime_error("controller unavailable");
+      };
+      options.state_sink_ = [&cancellation](const centurion::cli::tui_state& reduced) {
+        if (reduced.presentation_.transient_error_ == "controller unavailable") {
+          constexpr std::string_view observed = "UNAVAILABLE_ERROR_REDUCED";
+          std::ignore                         = ::write(STDOUT_FILENO, observed.data(), observed.size());
+          cancellation.request_stop();
+        }
+      };
+    }
+    const auto reason = centurion::cli::run_tui_event_loop(std::move(state), options);
+    if (requested_exit == tui_pty_exit::interaction_answer) {
+      ::_exit(answered ? 30 : 31);
+    }
+    ::_exit(10 + static_cast<int>(reason));
+  }
+  if (child < 0) {
+    ::close(master_fd);
+    ::close(slave_fd);
+    result.wait_status_ = -1;
+    return result;
+  }
+  ::close(slave_fd);
+
+  std::ignore = ::fcntl(master_fd, F_SETFL, ::fcntl(master_fd, F_GETFL) | O_NONBLOCK);
+  std::array<char, 4096> buffer{};
+  const auto             drain_output = [&] {
+    auto count = ::read(master_fd, buffer.data(), buffer.size());
+    while (count > 0) {
+      result.output_.append(buffer.data(), static_cast<std::size_t>(count));
+      count = ::read(master_fd, buffer.data(), buffer.size());
+    }
+  };
+  const auto action_time = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+  while (std::chrono::steady_clock::now() < action_time) {
+    drain_output();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (requested_exit == tui_pty_exit::keyboard) {
+    constexpr char escape = '\x1b';
+    std::ignore           = ::write(master_fd, &escape, 1);
+  } else if (requested_exit == tui_pty_exit::signal) {
+    std::ignore = ::kill(child, SIGTERM);
+  } else if (requested_exit == tui_pty_exit::interaction_answer) {
+    constexpr std::string_view answer_keys = "\x06\x06\x06\x06\x1b[B\ryes\r";
+    std::ignore                            = ::write(master_fd, answer_keys.data(), answer_keys.size());
+  } else if (requested_exit == tui_pty_exit::delayed_intent || requested_exit == tui_pty_exit::delayed_intent_cancellation ||
+             requested_exit == tui_pty_exit::delayed_intent_controller_event ||
+             requested_exit == tui_pty_exit::unavailable_intent) {
+    constexpr std::string_view submission = "x\r";
+    std::ignore                           = ::write(master_fd, submission.data(), submission.size());
+  }
+  if (requested_exit == tui_pty_exit::delayed_intent || requested_exit == tui_pty_exit::delayed_intent_cancellation ||
+      requested_exit == tui_pty_exit::delayed_intent_controller_event) {
+    const auto started_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (!result.output_.contains("INTENT_STARTED") && std::chrono::steady_clock::now() < started_deadline) {
+      drain_output();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (requested_exit == tui_pty_exit::delayed_intent_controller_event) {
+      const auto event_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+      while (!result.output_.contains("worker-blocked-live-session") && std::chrono::steady_clock::now() < event_deadline) {
+        drain_output();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      result.controller_event_before_intent_finished_ =
+          result.output_.contains("worker-blocked-live-session") && !result.output_.contains("INTENT_FINISHED");
+    }
+    if (requested_exit != tui_pty_exit::delayed_intent_cancellation) {
+      constexpr char escape = '\x1b';
+      std::ignore           = ::write(master_fd, &escape, 1);
+    }
+    const auto restore_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    while (!result.output_.contains("\x1b[?1049l") && std::chrono::steady_clock::now() < restore_deadline) {
+      drain_output();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    result.restored_before_intent_finished_ =
+        result.output_.contains("\x1b[?1049l") && !result.output_.contains("INTENT_FINISHED");
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  auto       waited   = ::waitpid(child, &result.wait_status_, WNOHANG);
+  while (waited == 0 && std::chrono::steady_clock::now() < deadline) {
+    drain_output();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    waited = ::waitpid(child, &result.wait_status_, WNOHANG);
+  }
+  if (waited == 0) {
+    std::ignore = ::kill(child, SIGKILL);
+    std::ignore = ::waitpid(child, &result.wait_status_, 0);
+  }
+  const auto restored_slave = ::open(slave_name.data(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+  if (restored_slave >= 0) {
+    result.termios_observed_ = ::tcgetattr(restored_slave, &result.after_) == 0;
+    ::close(restored_slave);
+  }
+  drain_output();
+  ::close(master_fd);
+  return result;
+}
+
+auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
+                          const std::optional<std::string>& session_id           = std::nullopt,
+                          const std::function<void()>&      post_start           = {},
+                          std::span<const std::string_view> expected_after_start = {}, bool send_escape = true)
+    -> tui_pty_result {
+  tui_pty_result        result;
+  int                   master_fd{-1};
+  int                   slave_fd{-1};
+  std::array<char, 128> slave_name{};
+  winsize               dimensions{};
+  dimensions.ws_row = 24;
+  dimensions.ws_col = 100;
+  if (::openpty(&master_fd, &slave_fd, slave_name.data(), nullptr, &dimensions) != 0 ||
+      ::tcgetattr(slave_fd, &result.before_) != 0) {
+    result.wait_status_ = -1;
+    return result;
+  }
+  const auto child = ::fork();
+  if (child == 0) {
+    ::close(master_fd);
+    if (::login_tty(slave_fd) != 0) {
+      ::_exit(90);
+    }
+    const auto config = config_directory.string();
+    if (session_id) {
+      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "tui", "--config-dir", config.c_str(), "--session", session_id->c_str(),
+              nullptr);
+    } else {
+      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "tui", "--config-dir", config.c_str(), nullptr);
+    }
+    ::_exit(91);
+  }
+  if (child < 0) {
+    ::close(master_fd);
+    ::close(slave_fd);
+    result.wait_status_ = -1;
+    return result;
+  }
+  ::close(slave_fd);
+  std::ignore = ::fcntl(master_fd, F_SETFL, ::fcntl(master_fd, F_GETFL) | O_NONBLOCK);
+  std::array<char, 4096> buffer{};
+  const auto             drain_output = [&] {
+    auto count = ::read(master_fd, buffer.data(), buffer.size());
+    while (count > 0) {
+      result.output_.append(buffer.data(), static_cast<std::size_t>(count));
+      count = ::read(master_fd, buffer.data(), buffer.size());
+    }
+  };
+  const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!result.output_.contains("Connection / daemon") && std::chrono::steady_clock::now() < ready_deadline) {
+    drain_output();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (post_start) {
+    post_start();
+  }
+  const auto delivered = [&] {
+    return std::ranges::all_of(expected_after_start,
+                               [&result](std::string_view expected) { return result.output_.contains(expected); });
+  };
+  const auto delivery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+  while (!delivered() && std::chrono::steady_clock::now() < delivery_deadline) {
+    drain_output();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  if (send_escape) {
+    constexpr char escape = '\x1b';
+    std::ignore           = ::write(master_fd, &escape, 1);
+  }
+  const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  auto       waited        = ::waitpid(child, &result.wait_status_, WNOHANG);
+  while (waited == 0 && std::chrono::steady_clock::now() < exit_deadline) {
+    drain_output();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    waited = ::waitpid(child, &result.wait_status_, WNOHANG);
+  }
+  if (waited == 0) {
+    std::ignore = ::kill(child, SIGKILL);
+    std::ignore = ::waitpid(child, &result.wait_status_, 0);
+  }
+  const auto restored_slave = ::open(slave_name.data(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+  if (restored_slave >= 0) {
+    result.termios_observed_ = ::tcgetattr(restored_slave, &result.after_) == 0;
+    ::close(restored_slave);
+  }
+  drain_output();
+  ::close(master_fd);
+  return result;
 }
 
 } // namespace
@@ -811,6 +1216,624 @@ TEST_CASE("console reconnect delay is deterministic and bounded", "[cli][console
   CHECK(centurion::cli::console_reconnect_delay(
             {.maximum_attempts_ = 1, .initial_delay_ = maximum / 2 + std::chrono::milliseconds(1), .maximum_delay_ = maximum},
             1) == maximum);
+}
+
+TEST_CASE("TUI reducer deterministically separates controller and presentation state", "[cli][tui][state][unit]") {
+  centurion::cli::tui_state initial{
+      .daemon_       = {},
+      .presentation_ = {.transcript_scroll_       = 7,
+                        .follow_transcript_       = false,
+                        .selected_session_index_  = 0,
+                        .selected_run_id_         = "run-1",
+                        .selected_interaction_id_ = std::nullopt,
+                        .transient_error_         = "earlier",
+                        .input_                   = {},
+                        .input_cursor_            = 0,
+                        .completions_             = {},
+                        .completion_index_        = 0,
+                        .viewport_columns_        = 120,
+                        .viewport_rows_           = 40},
+  };
+  centurion::cli::console_view_state console;
+  console.session_id_ = "session-1";
+  console.cursor_     = 4;
+  console.linked_runs_.push_back({.run_id_ = "run-1", .relationship_ = "child"});
+  const centurion::cli::tui_controller_event snapshot = centurion::cli::tui_console_snapshot_event{.state_ = console};
+
+  const auto first  = centurion::cli::reduce_tui_state(initial, snapshot);
+  const auto second = centurion::cli::reduce_tui_state(initial, snapshot);
+
+  CHECK(first.daemon_.console_.session_id_ == "session-1");
+  CHECK(first.daemon_.console_.cursor_ == 4);
+  CHECK(first.presentation_.transcript_scroll_ == 7);
+  CHECK_FALSE(first.presentation_.follow_transcript_);
+  CHECK(first.presentation_.selected_run_id_ == "run-1");
+  CHECK(first.presentation_.transient_error_ == "earlier");
+  CHECK(second.daemon_.console_.cursor_ == first.daemon_.console_.cursor_);
+  CHECK(second.presentation_.transcript_scroll_ == first.presentation_.transcript_scroll_);
+  CHECK(initial.daemon_.console_.session_id_ == std::nullopt);
+}
+
+TEST_CASE("TUI reducer retains only current linked-run projections and ignores stale status", "[cli][tui][state][unit]") {
+  centurion::cli::console_view_state console;
+  console.linked_runs_.push_back({.run_id_ = "run-1", .relationship_ = "child"});
+  auto state = centurion::cli::reduce_tui_state(
+      {}, centurion::cli::tui_controller_event{centurion::cli::tui_console_snapshot_event{.state_ = console}});
+  state.presentation_.selected_run_id_ = "run-1";
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_controller_event{centurion::cli::tui_run_status_event{
+                 .status_ = {.run_id_ = "run-1", .status_ = "RUN_STATUS_RUNNING", .sequence_ = 5}}});
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_controller_event{centurion::cli::tui_run_status_event{
+                 .status_ = {.run_id_ = "run-1", .status_ = "RUN_STATUS_PENDING", .sequence_ = 4}}});
+  REQUIRE(state.daemon_.run_statuses_.size() == 1);
+  CHECK(state.daemon_.run_statuses_.front().status_ == "RUN_STATUS_RUNNING");
+  CHECK(state.daemon_.run_statuses_.front().sequence_ == 5);
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_controller_event{centurion::cli::tui_run_status_event{
+                 .status_ = {.run_id_ = "run-1", .status_ = "RUN_STATUS_FAILED", .sequence_ = 5, .terminal_ = true}}});
+  CHECK(state.daemon_.run_statuses_.front().status_ == "RUN_STATUS_RUNNING");
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_controller_event{centurion::cli::tui_run_status_event{
+                 .status_ = {.run_id_ = "unlinked", .status_ = "RUN_STATUS_COMPLETED", .sequence_ = 99}}});
+  CHECK(state.daemon_.run_statuses_.size() == 1);
+
+  state =
+      centurion::cli::reduce_tui_state(state, centurion::cli::tui_controller_event{centurion::cli::tui_console_snapshot_event{}});
+  CHECK(state.daemon_.run_statuses_.empty());
+  CHECK_FALSE(state.presentation_.selected_run_id_.has_value());
+}
+
+TEST_CASE("TUI controller errors affect only ephemeral presentation state", "[cli][tui][state][unit]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.session_id_ = "session-1";
+  state.daemon_.console_.cursor_     = 8;
+
+  const auto reduced = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_controller_event{centurion::cli::tui_controller_error_event{.message_ = "offline"}});
+
+  CHECK(reduced.presentation_.transient_error_ == "offline");
+  CHECK(reduced.daemon_.console_.session_id_ == "session-1");
+  CHECK(reduced.daemon_.console_.cursor_ == 8);
+}
+
+TEST_CASE("TUI frame lays out transcript editor daemon turn run and interaction views", "[cli][tui][layout][unit]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.connection_                  = centurion::cli::console_connection_state::connected;
+  state.daemon_.console_.session_id_                  = "session-019b";
+  state.daemon_.console_.session_status_              = "CONSOLE_SESSION_STATUS_OPEN";
+  state.daemon_.console_.cursor_                      = 7;
+  state.daemon_.console_.session_last_entry_sequence_ = 8;
+  state.daemon_.console_.active_turn_status_          = "running";
+
+  centurion::cli::console_entry_view entry;
+  entry.id_                        = "entry-019b";
+  entry.sequence_                  = 7;
+  entry.kind_                      = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  entry.text_                      = "Waiting for approval";
+  entry.run_id_                    = "run-019b";
+  entry.pending_interaction_count_ = 2;
+  entry.run_links_.push_back({.run_id_ = "run-019b", .relationship_ = "chat_turn"});
+  state.daemon_.console_.transcript_.push_back(entry);
+  state.daemon_.console_.linked_runs_.push_back({.run_id_ = "run-019b", .relationship_ = "chat_turn"});
+  state.daemon_.run_statuses_.push_back(
+      {.run_id_ = "run-019b", .status_ = "RUN_STATUS_WAITING", .sequence_ = 12, .actionable_ = true, .terminal_ = false});
+  state.presentation_.input_        = "approve";
+  state.presentation_.input_cursor_ = 7;
+
+  const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
+
+  CHECK(frame.contains("Transcript"));
+  CHECK(frame.contains("entry=entry-019b"));
+  CHECK(frame.contains("Input editor"));
+  CHECK(frame.contains("> approve"));
+  CHECK(frame.contains("Connection / daemon"));
+  CHECK(frame.contains("session=session-019b"));
+  CHECK(frame.contains("active-turn=running"));
+  CHECK(frame.contains("Linked runs"));
+  CHECK(frame.contains("run=run-019b"));
+  CHECK(frame.contains("Pending interactions"));
+  CHECK(frame.contains("pending=2"));
+}
+
+TEST_CASE("TUI frame renders the authorized session catalog and keyboard selection", "[cli][tui][layout][sessions][unit]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.sessions_ = {
+      {.id_ = "session-a", .title_ = "first", .status_ = "OPEN", .last_entry_sequence_ = 2},
+      {.id_ = "session-b", .title_ = "second", .status_ = "OPEN", .last_entry_sequence_ = 7},
+  };
+  state.presentation_.selected_session_index_ = 1;
+
+  const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
+  CHECK(frame.contains("Sessions"));
+  CHECK(frame.contains("session=session-a status=OPEN seq=2"));
+  CHECK(frame.contains("> session=session-b status=OPEN seq=7"));
+  CHECK(frame.contains("title=second"));
+}
+
+TEST_CASE("TUI rendering makes hostile and malformed terminal content inert and bounded", "[cli][tui][security][unit]") {
+  const auto hostile = std::string("title\x1b]52;c;secret\x07\n") + "\xc2\x9b" + "31m" + "\xe2\x80\xae" + "abc" +
+                       std::string("\xf0\x28\x8c\x28", 4);
+  const auto safe    = centurion::cli::terminal_safe_text(hostile);
+  CHECK(safe.contains("\\x1b]52;c;secret\\x07\\x0a"));
+  CHECK(safe.contains("\\u{009b}31m"));
+  CHECK(safe.contains("\\u{202e}abc"));
+  CHECK(safe.contains("\\xf0("));
+  CHECK_FALSE(safe.contains('\x1b'));
+  CHECK_FALSE(safe.contains('\x07'));
+
+  centurion::cli::tui_state state;
+  state.daemon_.console_.session_id_ = hostile;
+  state.daemon_.console_.last_error_ = hostile;
+  centurion::cli::console_entry_view entry;
+  entry.id_   = hostile;
+  entry.kind_ = hostile;
+  entry.text_ = hostile;
+  state.daemon_.console_.transcript_.push_back(std::move(entry));
+  const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
+  CHECK_FALSE(frame.contains('\x1b'));
+  CHECK_FALSE(frame.contains('\x07'));
+  CHECK(frame.contains("\\u{009b}"));
+
+  const auto oversized = centurion::cli::terminal_safe_text(std::string(20U * 1024U, 'x'));
+  CHECK(oversized.size() < 17U * 1024U);
+  CHECK(oversized.ends_with("[4096 bytes truncated]"));
+}
+
+TEST_CASE("FTXUI adapter restores PTY modes and alternate screen on every owned exit path", "[cli][tui][terminal][pty]") {
+  for (const auto requested_exit : {tui_pty_exit::keyboard, tui_pty_exit::cancellation, tui_pty_exit::connection_loss}) {
+    const auto result = exercise_tui_pty(requested_exit);
+    INFO(static_cast<int>(requested_exit));
+    REQUIRE(result.wait_status_ != -1);
+    REQUIRE(WIFEXITED(result.wait_status_));
+    REQUIRE(result.termios_observed_);
+    const auto expected_reason = requested_exit == tui_pty_exit::keyboard ? centurion::cli::tui_loop_exit_reason::normal
+                                 : requested_exit == tui_pty_exit::cancellation
+                                     ? centurion::cli::tui_loop_exit_reason::cancellation
+                                     : centurion::cli::tui_loop_exit_reason::connection_lost;
+    CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(expected_reason));
+    CHECK(result.after_.c_iflag == result.before_.c_iflag);
+    CHECK(result.after_.c_lflag == result.before_.c_lflag);
+    CHECK(result.after_.c_oflag == result.before_.c_oflag);
+    CHECK(result.output_.contains("\x1b[?1049h"));
+    CHECK(result.output_.contains("\x1b[?1049l"));
+  }
+}
+
+TEST_CASE("FTXUI remains responsive and restores the terminal while a controller intent is delayed",
+          "[cli][tui][terminal][pty][responsiveness]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::delayed_intent);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::normal));
+  CHECK(result.output_.contains("INTENT_STARTED"));
+  CHECK(result.output_.contains("INTENT_FINISHED"));
+  CHECK(result.restored_before_intent_finished_);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+}
+
+TEST_CASE("FTXUI cancellation restores the terminal promptly and joins a delayed intent during cleanup",
+          "[cli][tui][terminal][pty][responsiveness][cancellation]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::delayed_intent_cancellation);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::cancellation));
+  CHECK(result.output_.contains("INTENT_STARTED"));
+  CHECK(result.output_.contains("INTENT_FINISHED"));
+  CHECK(result.restored_before_intent_finished_);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+}
+
+TEST_CASE("FTXUI redraws live controller events while its intent consumer is blocked",
+          "[cli][tui][adapter][pty][responsiveness][controller-event]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::delayed_intent_controller_event);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::normal));
+  CHECK(result.output_.contains("INTENT_STARTED"));
+  CHECK(result.output_.contains("INTENT_FINISHED"));
+  CHECK(result.controller_event_before_intent_finished_);
+  CHECK(result.output_.contains("worker-blocked-live-session"));
+}
+
+TEST_CASE("FTXUI posts and reduces a thrown unavailable intent consumer error", "[cli][tui][adapter][pty][intent-error]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::unavailable_intent);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::cancellation));
+  CHECK(result.output_.contains("UNAVAILABLE_ERROR_REDUCED"));
+  CHECK(result.output_.contains("controller unavailable"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
+TEST_CASE("FTXUI handled signal restores PTY modes and alternate screen before propagation",
+          "[cli][tui][terminal][signal][pty]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::signal);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFSIGNALED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WTERMSIG(result.wait_status_) == SIGTERM);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+  CHECK(result.output_.contains("\x1b[?1049h"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
+TEST_CASE("FTXUI adapter applies live controller snapshots inside the running loop", "[cli][tui][adapter][pty]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::controller_event);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::cancellation));
+  CHECK(result.output_.contains("live-session-42"));
+}
+
+TEST_CASE("shipped centurion tui command connects to the daemon and exits cleanly", "[cli][tui][black-box][pty]") {
+  cli_fixture fixture;
+  const auto  result = exercise_shipped_tui(fixture.config_directory());
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.output_.contains("Connection / daemon"));
+  CHECK(result.output_.contains("daemon=connected"));
+  CHECK(result.output_.contains("session="));
+  CHECK(result.output_.contains("\x1b[?1049h"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
+TEST_CASE("shipped centurion tui follows post-start console and linked-run events with its session catalog",
+          "[cli][tui][black-box][pty][follow][linked-run][sessions]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("catalog first").has_value());
+  const auto first_session = *setup.state().session_id_;
+  REQUIRE(setup.create_session("catalog selected").has_value());
+  const auto  selected_session = *setup.state().session_id_;
+  std::string run_id;
+
+  const std::array<std::string_view, 4> expected{"post-start console event", "RUN_STATUS_RUNNING", first_session,
+                                                 selected_session};
+  const auto                            result = exercise_shipped_tui(
+      fixture.config_directory(), selected_session,
+      [&] {
+        REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+        REQUIRE(setup.state().linked_runs_.size() == 1);
+        run_id = setup.state().linked_runs_.front().run_id_;
+        append_console_entry(fixture.database_path(), selected_session, setup.state().cursor_ + 1, "daemon_notice",
+                             "post-start console event");
+        transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                   "workflow.status_changed");
+        transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                   "workflow.running");
+      },
+      expected);
+
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.output_.contains("post-start console event"));
+  CHECK(result.output_.contains("RUN_STATUS_RUNNING"));
+  CHECK(result.output_.contains(run_id));
+  CHECK(result.output_.contains(first_session));
+  CHECK(result.output_.contains(selected_session));
+}
+
+TEST_CASE("shipped centurion tui exits and restores the terminal after bounded follower reconnect exhaustion",
+          "[cli][tui][black-box][pty][connection-loss]") {
+  cli_fixture                               fixture;
+  constexpr std::array<std::string_view, 1> expected{"TUI lost the daemon connection"};
+  const auto                                result =
+      exercise_shipped_tui(fixture.config_directory(), std::nullopt, [&] { fixture.stop_listener(); }, expected, false);
+
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 1);
+  CHECK(result.output_.contains("TUI lost the daemon connection"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
+TEST_CASE("TUI terminal bindings keep Tab completion reachable and dedicate Ctrl-F and Ctrl-B to pane focus",
+          "[cli][tui][adapter][bindings]") {
+  const auto tab = centurion::cli::normalize_tui_terminal_input("\x09");
+  REQUIRE(tab.has_value());
+  CHECK(tab->key_ == centurion::cli::tui_key::complete);
+  const auto forward = centurion::cli::normalize_tui_terminal_input("\x06");
+  REQUIRE(forward.has_value());
+  CHECK(forward->key_ == centurion::cli::tui_key::next_focus);
+  const auto backward = centurion::cli::normalize_tui_terminal_input("\x02");
+  REQUIRE(backward.has_value());
+  CHECK(backward->key_ == centurion::cli::tui_key::previous_focus);
+}
+
+TEST_CASE("FTXUI keyboard adapter selects a durable interaction and emits its daemon answer intent",
+          "[cli][tui][adapter][interaction][pty]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::interaction_answer);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 30);
+  CHECK(result.output_.contains("interaction=interaction-42"));
+}
+
+TEST_CASE("daemon console ingress exposes durable interaction identifiers to the TUI projection",
+          "[cli][console-controller][tui][interaction][integration]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("interaction projection").has_value());
+  const auto session_id = *setup.state().session_id_;
+  append_console_content(fixture.database_path(), session_id, 1, "command_result",
+                         R"({"status":"waiting","interactions":[{"id":"interaction-a"},"interaction-b",{"label":"ignored"}]})");
+
+  centurion::cli::console_controller controller(fixture.config_directory());
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.select_session(session_id).has_value());
+  REQUIRE(controller.state().transcript_.size() == 1);
+  CHECK(controller.state().transcript_.front().pending_interaction_count_ == 3);
+  CHECK(controller.state().transcript_.front().pending_interaction_ids_ ==
+        std::vector<std::string>{"interaction-a", "interaction-b"});
+
+  const auto state =
+      centurion::cli::reduce_tui_state({}, centurion::cli::tui_console_snapshot_event{.state_ = controller.state()});
+  const auto frame = centurion::cli::render_tui_frame(state);
+  CHECK(frame.contains("interaction=interaction-a"));
+  CHECK(frame.contains("interaction=interaction-b"));
+}
+
+TEST_CASE("TUI keyboard reducer navigates every pane and preserves Unicode editor boundaries", "[cli][tui][controls][unit]") {
+  centurion::cli::tui_state state;
+  state.presentation_.input_        = "a🙂b";
+  state.presentation_.input_cursor_ = state.presentation_.input_.size();
+  centurion::cli::tui_focus focus   = centurion::cli::tui_focus::input;
+
+  auto reduced = centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::left));
+  CHECK(reduced.state_.presentation_.input_cursor_ == std::string("a🙂").size());
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::backspace));
+  CHECK(reduced.state_.presentation_.input_ == "ab");
+  CHECK(reduced.state_.presentation_.input_cursor_ == 1);
+
+  for (int index = 0; index < 5; ++index) {
+    reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                               centurion::cli::tui_input_event(centurion::cli::tui_key::next_focus));
+  }
+  CHECK(focus == centurion::cli::tui_focus::input);
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::previous_focus));
+  CHECK(focus == centurion::cli::tui_focus::interactions);
+}
+
+TEST_CASE("TUI editor moves and deletes complete extended grapheme sequences", "[cli][tui][controls][unicode][unit]") {
+  for (const auto& cluster : {std::string("e\xcc\x81"), std::string("❤️"), std::string("👍🏽"), std::string("👩‍💻")}) {
+    DYNAMIC_SECTION("cluster bytes=" << cluster.size()) {
+      centurion::cli::tui_state state;
+      state.presentation_.input_        = std::format("A{}B", cluster);
+      state.presentation_.input_cursor_ = 1 + cluster.size();
+      centurion::cli::tui_focus focus   = centurion::cli::tui_focus::input;
+
+      auto reduced =
+          centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::left));
+      CHECK(reduced.state_.presentation_.input_cursor_ == 1);
+      reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                                 centurion::cli::tui_input_event(centurion::cli::tui_key::right));
+      CHECK(reduced.state_.presentation_.input_cursor_ == 1 + cluster.size());
+      reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                                 centurion::cli::tui_input_event(centurion::cli::tui_key::backspace));
+      CHECK(reduced.state_.presentation_.input_ == "AB");
+      CHECK(reduced.state_.presentation_.input_cursor_ == 1);
+
+      state.presentation_.input_cursor_ = 1;
+      reduced = centurion::cli::reduce_tui_input(state, focus,
+                                                 centurion::cli::tui_input_event(centurion::cli::tui_key::delete_forward));
+      CHECK(reduced.state_.presentation_.input_ == "AB");
+      CHECK(reduced.state_.presentation_.input_cursor_ == 1);
+    }
+  }
+}
+
+TEST_CASE("TUI completion session selection and workflow controls emit only controller intents", "[cli][tui][controls][intent]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.commands_ = {
+      {.key_                 = "run.pause",
+       .path_                = {"run", "pause"},
+       .summary_             = {},
+       .usage_               = "/run pause <run-id>",
+       .mutating_            = true,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "run.resume",
+       .path_                = {"run", "resume"},
+       .summary_             = {},
+       .usage_               = "/run resume <run-id>",
+       .mutating_            = true,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "run.cancel",
+       .path_                = {"run", "cancel"},
+       .summary_             = {},
+       .usage_               = "/run cancel <run-id>",
+       .mutating_            = true,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "interaction.answer",
+       .path_                = {"interaction", "answer"},
+       .summary_             = {},
+       .usage_               = "/interaction answer <interaction-id> <answer>",
+       .mutating_            = true,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "workflow.run",
+       .path_                = {"workflow", "run"},
+       .summary_             = {},
+       .usage_               = "/workflow run <definition-id>",
+       .mutating_            = true,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+  };
+  state.daemon_.console_.sessions_ = {{.id_ = "session-a", .title_ = std::nullopt, .status_ = "open", .last_entry_sequence_ = 0},
+                                      {.id_ = "session-b", .title_ = std::nullopt, .status_ = "open", .last_entry_sequence_ = 0}};
+  state.daemon_.console_.linked_runs_ = {{.run_id_ = "run-a", .relationship_ = "workflow"},
+                                         {.run_id_ = "run-b", .relationship_ = "workflow"}};
+  centurion::cli::tui_focus focus     = centurion::cli::tui_focus::input;
+
+  state.presentation_.input_        = "/wo";
+  state.presentation_.input_cursor_ = 3;
+  auto reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
+  REQUIRE(reduced.state_.presentation_.completions_.size() == 1);
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+  CHECK(reduced.state_.presentation_.input_ == "/workflow run ");
+
+  focus = centurion::cli::tui_focus::sessions;
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::down));
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::select_session);
+  CHECK(reduced.intent_.value_ == "session-b");
+
+  focus = centurion::cli::tui_focus::runs;
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::down));
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::run_pause));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
+  CHECK(reduced.intent_.value_ == "/run pause run-b");
+
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::run_resume));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
+  CHECK(reduced.intent_.value_ == "/run resume run-b");
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::run_cancel));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
+  CHECK(reduced.intent_.value_ == "/run cancel run-b");
+
+  reduced = centurion::cli::reduce_tui_input(
+      reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::answer_interaction, "interaction-7"));
+  CHECK(focus == centurion::cli::tui_focus::input);
+  CHECK(reduced.state_.presentation_.input_ == "/interaction answer interaction-7 ");
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+}
+
+TEST_CASE("TUI resize reducer and frame retain essential controls in compact terminals", "[cli][tui][controls][resize]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.connection_ = centurion::cli::console_connection_state::connected;
+  state.daemon_.console_.session_id_ = "session-narrow";
+  state.daemon_.console_.linked_runs_.push_back({.run_id_ = "run-narrow", .relationship_ = "workflow"});
+  state.presentation_.input_      = "answer";
+  centurion::cli::tui_focus focus = centurion::cli::tui_focus::input;
+
+  const auto reduced = centurion::cli::reduce_tui_input(
+      state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::resize, {}, 60, 14));
+  CHECK(centurion::cli::tui_uses_compact_layout(reduced.state_));
+  CHECK(reduced.state_.presentation_.viewport_columns_ == 60);
+  CHECK(reduced.state_.presentation_.viewport_rows_ == 14);
+
+  const auto frame = centurion::cli::render_tui_frame(reduced.state_, {.columns_ = 60, .rows_ = 14});
+  CHECK(frame.contains("Compact terminal"));
+  CHECK(frame.contains("Ctrl-F/Ctrl-B: panes"));
+  CHECK(frame.contains("Tab: complete"));
+  CHECK_FALSE(frame.contains("Tab: panes"));
+  CHECK(frame.contains("session-narrow"));
+  CHECK(frame.contains("Input editor"));
+  CHECK(frame.contains("> answer"));
+
+  const auto expanded = centurion::cli::reduce_tui_input(
+      reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::resize, {}, 100, 30));
+  CHECK_FALSE(centurion::cli::tui_uses_compact_layout(expanded.state_));
+}
+
+TEST_CASE("REPL and TUI issue identical daemon mutations and reduce identical durable state",
+          "[cli][console-controller][tui][repl][parity]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("renderer parity").has_value());
+  const auto session_id = *setup.state().session_id_;
+
+  const std::vector<std::string> request_ids{
+      "019b0000-0000-7000-8000-000000000401",
+      "019b0000-0000-7000-8000-000000000402",
+  };
+  const auto                         repl_request_index = std::make_shared<std::size_t>();
+  const auto                         tui_request_index  = std::make_shared<std::size_t>();
+  centurion::cli::console_controller repl_controller(
+      fixture.config_directory(), [request_ids, repl_request_index] { return request_ids.at((*repl_request_index)++); });
+  centurion::cli::console_controller tui_controller(
+      fixture.config_directory(), [request_ids, tui_request_index] { return request_ids.at((*tui_request_index)++); });
+  REQUIRE(repl_controller.connect().has_value());
+  REQUIRE(tui_controller.connect().has_value());
+  REQUIRE(repl_controller.select_session(session_id).has_value());
+  REQUIRE(tui_controller.select_session(session_id).has_value());
+
+  centurion::cli::tui_state tui_state;
+  tui_state =
+      centurion::cli::reduce_tui_state(tui_state, centurion::cli::tui_console_snapshot_event{.state_ = tui_controller.state()});
+  centurion::cli::tui_focus focus = centurion::cli::tui_focus::input;
+
+  for (const auto& input : {std::string("/help"), std::string("/session list")}) {
+    REQUIRE(repl_controller.submit(input).has_value());
+
+    for (const auto character : input) {
+      auto reduced = centurion::cli::reduce_tui_input(
+          tui_state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::character, std::string(1, character)));
+      CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+      tui_state = std::move(reduced.state_);
+    }
+    auto submitted =
+        centurion::cli::reduce_tui_input(tui_state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+    REQUIRE(submitted.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
+    CHECK(submitted.intent_.value_ == input);
+    tui_state = std::move(submitted.state_);
+    REQUIRE(tui_controller.submit(submitted.intent_.value_).has_value());
+    tui_state =
+        centurion::cli::reduce_tui_state(tui_state, centurion::cli::tui_console_snapshot_event{.state_ = tui_controller.state()});
+  }
+
+  CHECK(*repl_request_index == request_ids.size());
+  CHECK(*tui_request_index == request_ids.size());
+  CHECK(submit_request_count(fixture.database_path(), request_ids) == static_cast<int>(request_ids.size()));
+  REQUIRE(repl_controller.state().transcript_.size() == tui_controller.state().transcript_.size());
+  for (std::size_t index = 0; index < repl_controller.state().transcript_.size(); ++index) {
+    const auto& repl_entry = repl_controller.state().transcript_[index];
+    const auto& tui_entry  = tui_controller.state().transcript_[index];
+    CHECK(
+        tui_controller
+            .reduce_committed_entry(session_id, repl_entry.sequence_, repl_entry.id_, repl_entry.kind_, repl_entry.content_json_)
+            .has_value());
+    CHECK(repl_controller
+              .reduce_committed_entry(session_id, tui_entry.sequence_, tui_entry.id_, tui_entry.kind_, tui_entry.content_json_)
+              .has_value());
+  }
+  const auto repl_projection = durable_projection(repl_controller.state());
+  const auto tui_projection  = durable_projection(tui_controller.state());
+  CAPTURE(repl_projection.title_, tui_projection.title_, repl_projection.cursor_, tui_projection.cursor_,
+          repl_projection.last_entry_sequence_, tui_projection.last_entry_sequence_, repl_projection.entries_,
+          tui_projection.entries_);
+  CHECK(repl_projection == tui_projection);
+  CHECK(durable_projection(tui_state.daemon_.console_) == repl_projection);
+
+  const auto     next_sequence = repl_controller.state().cursor_ + 1;
+  const auto     event_id      = "019b0000-0000-7000-8000-0000000004ff";
+  constexpr auto kind          = "CONSOLE_ENTRY_KIND_DAEMON_NOTICE";
+  constexpr auto content       = R"({"text":"same committed event"})";
+  REQUIRE(repl_controller.reduce_committed_entry(session_id, next_sequence, event_id, kind, content).has_value());
+  REQUIRE(tui_controller.reduce_committed_entry(session_id, next_sequence, event_id, kind, content).has_value());
+  tui_state =
+      centurion::cli::reduce_tui_state(tui_state, centurion::cli::tui_console_snapshot_event{.state_ = tui_controller.state()});
+
+  CHECK(durable_projection(repl_controller.state()) == durable_projection(tui_controller.state()));
+  CHECK(durable_projection(tui_state.daemon_.console_) == durable_projection(repl_controller.state()));
 }
 
 TEST_CASE("linked-run projection failure reconnects without advancing past an unprojected terminal event",
@@ -1259,6 +2282,7 @@ TEST_CASE("REPL renderer clears wrapped input and restores it after multiline ev
       .run_id_                    = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
+      .pending_interaction_ids_   = {},
       .structured_fields_         = {},
   }};
   renderer.render_entries(output, entries);
@@ -1293,6 +2317,7 @@ TEST_CASE("REPL renderer finishes below wrapped input when the cursor is mid-buf
       .run_id_                    = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
+      .pending_interaction_ids_   = {},
       .structured_fields_         = {},
   }};
   renderer.render_entries(output, entries);
@@ -1320,6 +2345,7 @@ TEST_CASE("REPL renderer serializes concurrent terminal writers", "[cli][repl][r
       .run_id_                    = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
+      .pending_interaction_ids_   = {},
       .structured_fields_         = {},
   }};
 
@@ -1777,6 +2803,7 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                      .run_id_                    = std::nullopt,
                                      .shows_command_catalog_     = true,
                                      .pending_interaction_count_ = std::nullopt,
+                                     .pending_interaction_ids_   = {},
                                      .structured_fields_         = {}},
                                     commands);
   centurion::cli::render_repl_entry(output, {.id_           = "entry-run",
@@ -1791,6 +2818,7 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                              .run_id_       = "run-1",
                                              .shows_command_catalog_     = false,
                                              .pending_interaction_count_ = std::nullopt,
+                                             .pending_interaction_ids_   = {},
                                              .structured_fields_         = {}});
   centurion::cli::render_repl_entry(output, {.id_                        = "entry-pending",
                                              .sequence_                  = 3,
@@ -1804,6 +2832,7 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                              .run_id_                    = std::nullopt,
                                              .shows_command_catalog_     = false,
                                              .pending_interaction_count_ = 2,
+                                             .pending_interaction_ids_   = {},
                                              .structured_fields_         = {}});
   centurion::cli::render_repl_text(output, "notice: ", "unsafe\x1b[2J\rtext");
 

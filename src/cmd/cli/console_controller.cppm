@@ -68,6 +68,7 @@ export struct console_entry_view {
   std::optional<std::string>                       run_id_;                    /**< Structured result run identity. */
   bool                                             shows_command_catalog_{};   /**< Result requests catalog help rendering. */
   std::optional<std::size_t>                       pending_interaction_count_; /**< Structured pending count, when present. */
+  std::vector<std::string>                         pending_interaction_ids_;   /**< Durable pending interaction identifiers. */
   std::vector<std::pair<std::string, std::string>> structured_fields_;         /**< Flattened structured result fields. */
 };
 
@@ -109,6 +110,15 @@ export struct console_pending_mutation_view {
  * @return Delay capped at `maximum_delay_` without integer overflow.
  */
 export auto console_reconnect_delay(const console_reconnect_policy& policy, std::size_t attempt) -> std::chrono::milliseconds;
+
+/**
+ * @brief Complete partial input exclusively from one daemon command catalog.
+ * @param commands Authoritative renderer-neutral command metadata.
+ * @param input Partial terminal input.
+ * @return Sorted canonical usages or fixed argument candidates.
+ */
+export auto console_completions(std::span<const console_command_view> commands, std::string_view input)
+    -> std::vector<std::string>;
 
 /** @brief CLI-private protocol controller shared by the REPL and TUI renderers. */
 export class console_controller {

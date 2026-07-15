@@ -63,6 +63,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0013 — Authority-preserving console context snapshots](0013-authority-preserving-console-context-snapshots.md) (accepted)
 - [0014 — Redacted chat-agent lineage ledger](0014-redacted-chat-agent-lineage-ledger.md) (accepted)
 - [0015 — Agent result checkpoint and ambiguous model recovery](0015-agent-result-checkpoint-and-ambiguous-model-recovery.md) (accepted)
+- [0016 — FTXUI for the CLI full-screen terminal renderer](0016-ftxui-cli-terminal-renderer.md) (accepted)
 
 ## Retroactive backlog
 

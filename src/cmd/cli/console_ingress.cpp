@@ -287,11 +287,26 @@ auto entry_record(const ::centurion::v1::ConsoleEntry& entry) -> std::expected<c
                               .run_id_      = string_content("run_id"),
                               .shows_command_catalog_     = entry.content().fields().contains("catalog"),
                               .pending_interaction_count_ = std::nullopt,
+                              .pending_interaction_ids_   = {},
                               .structured_fields_         = {}};
   const auto           interactions = entry.content().fields().find("interactions");
   if (interactions != entry.content().fields().end() &&
       interactions->second.kind_case() == ::google::protobuf::Value::kListValue) {
     record.pending_interaction_count_ = static_cast<std::size_t>(interactions->second.list_value().values_size());
+    for (const auto& interaction : interactions->second.list_value().values()) {
+      if (interaction.kind_case() == ::google::protobuf::Value::kStringValue) {
+        record.pending_interaction_ids_.push_back(interaction.string_value());
+        continue;
+      }
+      if (interaction.kind_case() != ::google::protobuf::Value::kStructValue) {
+        continue;
+      }
+      const auto identifier = interaction.struct_value().fields().find("id");
+      if (identifier != interaction.struct_value().fields().end() &&
+          identifier->second.kind_case() == ::google::protobuf::Value::kStringValue) {
+        record.pending_interaction_ids_.push_back(identifier->second.string_value());
+      }
+    }
   }
   for (const auto& [key, value] : entry.content().fields()) {
     if (key != "catalog" && key != "catalog_version" && key != "command_key" && key != "status" && key != "text" &&

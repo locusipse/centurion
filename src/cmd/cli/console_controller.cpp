@@ -118,12 +118,12 @@ auto console_controller::connect() -> std::expected<void, ingress_error> {
   return {};
 }
 
-auto console_controller::completions(std::string_view input) const -> std::vector<std::string> {
+auto console_completions(std::span<const console_command_view> commands, std::string_view input) -> std::vector<std::string> {
   if (!input.starts_with('/')) {
     return {};
   }
   std::vector<std::string> result;
-  for (const auto& command : _state.commands_) {
+  for (const auto& command : commands) {
     if (command.usage_.starts_with(input)) {
       result.push_back(command.usage_);
       continue;
@@ -145,6 +145,10 @@ auto console_controller::completions(std::string_view input) const -> std::vecto
   const auto duplicates = std::ranges::unique(result);
   result.erase(duplicates.begin(), duplicates.end());
   return result;
+}
+
+auto console_controller::completions(std::string_view input) const -> std::vector<std::string> {
+  return console_completions(_state.commands_, input);
 }
 
 auto console_controller::require_endpoint() -> std::expected<std::reference_wrapper<const tcp_endpoint>, ingress_error> {
@@ -290,6 +294,7 @@ auto console_controller::apply_record(const console_entry_record& entry) -> std:
                           .run_id_                    = entry.run_id_,
                           .shows_command_catalog_     = entry.shows_command_catalog_,
                           .pending_interaction_count_ = entry.pending_interaction_count_,
+                          .pending_interaction_ids_   = entry.pending_interaction_ids_,
                           .structured_fields_         = entry.structured_fields_};
   view.run_links_.reserve(entry.run_links_.size());
   for (const auto& link : entry.run_links_) {
@@ -570,6 +575,7 @@ auto console_controller::reduce_committed_entry(std::string_view session_id, std
       .run_id_                    = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
+      .pending_interaction_ids_   = {},
       .structured_fields_         = {},
   });
 }

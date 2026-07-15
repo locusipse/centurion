@@ -4,7 +4,8 @@ set_target_properties(centurion_cli_tests PROPERTIES CXX_MODULE_STD ON)
 
 target_compile_definitions(
   centurion_cli_tests
-  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations"
+          CENTURION_CLI_BINARY="$<TARGET_FILE:centurion-cli>")
 
 target_link_libraries(
   centurion_cli_tests

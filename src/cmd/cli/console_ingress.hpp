@@ -82,6 +82,7 @@ struct console_entry_record {
   std::optional<std::string>                       run_id_;
   bool                                             shows_command_catalog_{};
   std::optional<std::size_t>                       pending_interaction_count_;
+  std::vector<std::string>                         pending_interaction_ids_;
   std::vector<std::pair<std::string, std::string>> structured_fields_;
 };
 

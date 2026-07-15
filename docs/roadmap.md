@@ -38,7 +38,7 @@ bounded reconnect, daemon-derived help and completion, structured safe
 rendering, linked-run following, interactive-terminal editing, and an explicit
 local close control that durably closes the selected daemon session before
 stopping local observers. Local detach remains distinct from close. The
-full-screen TUI and installed-stack validation remain unfinished.
+full-screen TUI is shipped; installed-stack validation remains unfinished.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog
 contains at least one explicitly capability-qualified streaming chat route for
@@ -322,6 +322,51 @@ CLI links to the store, workflow, activity, or model execution components. A
 command-neutral identity module supplies both commands and the store with one
 UUIDv7 generator and one builtin-definition identifier contract, so the CLI
 does not duplicate durable-store constants or identifier construction.
+
+Accepted [ADR-0016](adr/0016-ftxui-cli-terminal-renderer.md) resolves the
+interactive console's terminal-library choice. FTXUI 7.0.0 is pinned and
+vendored as a release archive and linked only to the CLI-private application
+target. A pure CLI-private reducer now projects controller snapshots, linked-run
+status, and diagnostics into explicitly separated daemon-derived and ephemeral
+presentation state while ignoring stale or unlinked run observations. The
+deterministic FTXUI frame now lays out committed transcript entries, local input,
+connection and session status, the active turn, linked-run projections, and
+pending interactions while keeping durable session, entry, and run identifiers
+visible. A pure keyboard-input reducer now provides cyclic pane navigation,
+Unicode-safe editing, daemon-catalog completion, durable session and linked-run
+selection, interaction-answer preparation, and catalog-gated pause, resume, and
+cancel intents without executing workflow policy in the CLI. Resize events drive
+a compact single-column fallback that retains connection, session, run,
+transcript, and input access. The CLI-private FTXUI event-loop adapter now
+translates terminal input into reducer events and controller intents, observes
+cancellation and connection loss without blocking input, and uses stack-owned
+alternate-screen lifecycle cleanup. Bounded UTF-8 validation makes C0/C1
+controls, bidi overrides, invalid bytes, and oversized daemon text inert before
+rendering; pseudo-terminal gates prove mode and screen restoration for normal
+exit, cancellation, connection loss, and handled signals. A shared parity
+fixture now drives the same logical input and committed-event streams through
+REPL and TUI adapters, uses request-ledger replay to prove byte-equivalent daemon
+mutations, and compares their reduced durable console projections.
+The shipped `centurion tui` command now starts that renderer against a selected
+or newly created durable console session. A CLI-private follower publishes live
+controller snapshots into the running FTXUI loop, while input intents return to
+the daemon-backed controller; session switches restart only the local follower.
+Follower snapshots refresh and retain the authorized session catalog used by
+keyboard selection, and bounded reconnect exhaustion drives terminal cleanup
+through the event loop's real connection-health probe. Shipped-command PTY
+coverage exercises post-start console entries, linked-run status delivery,
+session-catalog rendering, and connection-loss restoration.
+Controller intents execute on a bounded, owned worker queue rather than the
+FTXUI event thread; completion snapshots and errors return as reducer events,
+and alternate-screen restoration remains responsive while an operation is
+delayed. The input reducer moves and deletes whole extended grapheme sequences,
+including combining marks, variation selectors, emoji modifiers, and ZWJ
+emoji, instead of stopping at individual UTF-8 code points.
+Because terminals encode Tab and Ctrl-I as the same byte, Tab is unambiguously
+completion and Ctrl-F/Ctrl-B provide forward/backward pane focus. Pending
+interaction payloads retain their durable identifiers through transport
+adaptation, rendering, keyboard selection, answer preparation, and daemon input
+submission rather than exposing only an aggregate count.
 
 ## Delivery principles
 

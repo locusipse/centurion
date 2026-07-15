@@ -160,6 +160,23 @@ CPMAddPackage(
     "ENABLE_ARES OFF"
     "PICKY_COMPILER OFF")
 
+# FTXUI — terminal UI components for the centurion CLI.
+# https://github.com/ArthurSonzogni/FTXUI
+CPMAddPackage(
+  NAME ftxui
+  VERSION 7.0.0
+  URL https://github.com/ArthurSonzogni/FTXUI/archive/refs/tags/v7.0.0.tar.gz
+  URL_HASH SHA256=14bef1f8caff548c49af8eeadfca21910d66e93e68237f0c3d20236b60c01e7e
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "FTXUI_BUILD_DOCS OFF"
+    "FTXUI_BUILD_EXAMPLES OFF"
+    "FTXUI_BUILD_MODULES OFF"
+    "FTXUI_BUILD_TESTS OFF"
+    "FTXUI_BUILD_TESTS_FUZZER OFF"
+    "FTXUI_ENABLE_INSTALL OFF")
+
 if(BUILD_TESTING)
   # Catch2 — unit and integration test framework. https://github.com/catchorg/Catch2
   CPMAddPackage(
