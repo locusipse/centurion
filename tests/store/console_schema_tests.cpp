@@ -118,7 +118,7 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 8U);
+  CHECK(*applied == 9U);
 
   {
     raw_database raw(workspace.database_path());
@@ -154,6 +154,12 @@ insert into console_entries (
 )sql") == SQLITE_OK);
   }
 
+  auto reverted_control = migrations.revert(connection);
+  INFO((reverted_control.has_value() ? std::string_view{} : reverted_control.error().message()));
+  REQUIRE(reverted_control.has_value());
+  REQUIRE(reverted_control->has_value());
+  CHECK(**reverted_control == 9);
+
   auto reverted_registry = migrations.revert(connection);
   INFO((reverted_registry.has_value() ? std::string_view{} : reverted_registry.error().message()));
   REQUIRE(reverted_registry.has_value());
@@ -175,7 +181,12 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 1U);
+  CHECK(*reapplied_registry == 2U);
+
+  auto reverted_control_again = migrations.revert(connection);
+  REQUIRE(reverted_control_again.has_value());
+  REQUIRE(reverted_control_again->has_value());
+  CHECK(**reverted_control_again == 9);
 
   auto reverted_registry_again = migrations.revert(connection);
   REQUIRE(reverted_registry_again.has_value());
@@ -224,7 +235,7 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 4U);
+  CHECK(*reapplied == 5U);
 }
 
 TEST_CASE("chat lineage identifiers and frozen fields are enforced by SQLite", "[store][console][schema][lineage]") {

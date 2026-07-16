@@ -83,7 +83,7 @@ also implemented under the same selected-console authorization used by
 and identifier; `wf1` continuation tokens identify an immutable boundary, and
 malformed, missing-boundary, or exhausted tokens fail explicitly. List never
 selects or returns source, policy, capability, or authoring-session columns.
-The command catalog is version 6 and health advertises
+The command catalog is version 7 and health advertises
 `centurion.console.workflow_list = 1`. Console-linked run query execution is
 also implemented: `/run list [page-token]` returns at most 100 safe durable
 projections ordered by link creation time and run identifier, and `/run show
@@ -98,10 +98,18 @@ selected-console lineage and cursor before each bounded `WatchRun` attachment.
 Clients resume only from the last safely delivered sequence and retain the
 existing bounded reconnect policy.
 
-Runtime run-control and interaction migrations, repositories, application
-services, transport dispatch, production Lua interaction execution, and their
-console command execution are not implemented. Those capability versions
-remain `0`, so clients do not attempt those operations yet.
+Run-control migration, repository, application services, pre-admission runtime
+reconciliation, transport dispatch, and console execution are implemented.
+`/run pause <run-id>`, `/run resume <run-id>`, and `/run cancel <run-id>` prove
+the selected console lineage, take the current durable event cursor for
+lost-update protection, and invoke the same typed `RunService` operations used
+by direct callers. Console request replay returns the already-admitted bounded
+result before invoking the typed boundary again. Health advertises
+`centurion.console.run_control = 1` only when that complete composition is
+executable. `RunEvent` field 28
+also exposes authoritative pending-retry `timer.cancelled` facts so every event
+produced by cancellation remains replayable through the typed stream.
+Interaction runtime and console command execution remain unimplemented.
 
 `centurion::protocol::schema_files()` exposes generated schemas in stable
 compatibility order. The original six positions remain `common`, `workflow`,

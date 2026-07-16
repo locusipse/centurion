@@ -96,6 +96,27 @@ auto start_request(std::string request_id = "01980000-0000-7000-8000-00000000101
   return request;
 }
 
+auto link_control_console(const std::filesystem::path& path, std::string_view run_id) -> void {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  const auto sql     = std::format(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000001080', 'principal:operator', 'open', 1, 1);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('01980000-0000-7000-8000-000000001081', '01980000-0000-7000-8000-000000001080', 1,
+        'command_request', '{{}}', 1);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('01980000-0000-7000-8000-000000001080', '{}',
+        '01980000-0000-7000-8000-000000001081', 'workflow_command', 1);
+)sql",
+                                   run_id);
+  char*      failure = nullptr;
+  INFO(sql);
+  REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure) == SQLITE_OK);
+  sqlite3_free(failure);
+  sqlite3_close(raw);
+}
+
 // ---------------------------------------------------------------------------
 // follow test helpers
 // ---------------------------------------------------------------------------
@@ -1571,4 +1592,154 @@ TEST_CASE("watch_run live mode collects the follow stream instead of failing", "
   CHECK((*result)[3].event().sequence() == 4U);
   // The terminal event payload is workflow.completed, not failed_precondition.
   CHECK((*result)[3].event().payload_case() == ::centurion::v1::RunEvent::kCompleted);
+}
+
+TEST_CASE("typed run control authorizes, replays, resumes, and cancels without duplicate signals", "[service][run][control]") {
+  service_workspace workspace("typed-control");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              database      = open_database(database_path);
+  prepare_database(database);
+  centurion::store::workflow_repository    workflow_repository(database);
+  centurion::store::activity_repository    activity_repository(database);
+  centurion::store::console_repository     console_repository(database);
+  centurion::store::run_control_repository control_repository(database);
+  insert_definition(workflow_repository);
+  centurion::service::run_service starter(workflow_repository, fixed_time);
+  auto                            started = starter.start_run(start_request());
+  REQUIRE(started.has_value());
+  const auto run_id = started->run().id();
+  link_control_console(database_path, run_id);
+
+  std::vector<centurion::service::run_control_action> signals;
+  centurion::service::run_service                     service(
+      workflow_repository, fixed_time, nullptr, std::chrono::milliseconds{50}, &console_repository, &control_repository,
+      [&signals](std::string_view, centurion::service::run_control_action action) { signals.push_back(action); });
+
+  centurion::service::pause_run_request pause;
+  pause.set_request_id("01980000-0000-7000-8000-000000001090");
+  pause.set_console_session_id("01980000-0000-7000-8000-000000001080");
+  pause.set_run_id(run_id);
+  pause.set_expected_event_sequence(1);
+  auto paused = service.pause_run(pause, "principal:operator");
+  INFO((paused ? std::string_view{} : paused.error().message()));
+  REQUIRE(paused.has_value());
+  CHECK(paused->result().intent() == ::centurion::v1::RUN_CONTROL_INTENT_PAUSE);
+  CHECK_FALSE(paused->result().replayed());
+  REQUIRE(signals.size() == 1U);
+  CHECK(signals.front() == centurion::service::run_control_action::pause);
+
+  auto replay = service.pause_run(pause, "principal:operator");
+  REQUIRE(replay.has_value());
+  CHECK(replay->result().replayed());
+  CHECK(replay->result().run().id() == run_id);
+  CHECK(signals.size() == 1U);
+
+  auto unauthorized = pause;
+  unauthorized.set_request_id("01980000-0000-7000-8000-000000001091");
+  auto hidden = service.pause_run(unauthorized, "principal:other");
+  REQUIRE_FALSE(hidden.has_value());
+  CHECK(hidden.error().code() == centurion::service::error_code::not_found);
+
+  auto quiesced = control_repository.quiesce(
+      {.run_id_                    = run_id,
+       .correlation_id_            = run_id,
+       .quiesced_at_               = fixed_time() + std::chrono::milliseconds(1),
+       .evaluator_drained_run_ids_ = {run_id},
+       .event_factory_ = [](std::string_view, std::string_view, std::optional<std::string_view>, std::uint64_t generation,
+                            std::uint64_t) -> std::expected<centurion::store::run_control_event_values, centurion::store::error> {
+         return centurion::store::run_control_event_values{.id_ = "01980000-0000-7000-8000-000000001092",
+                                                           .payload_json_ =
+                                                               std::format(R"json({{"control_generation":{}}})json", generation)};
+       }});
+  REQUIRE(quiesced.has_value());
+  CHECK(*quiesced == 1U);
+
+  centurion::service::resume_run_request resume;
+  resume.set_request_id("01980000-0000-7000-8000-000000001093");
+  resume.set_console_session_id(pause.console_session_id());
+  resume.set_run_id(run_id);
+  resume.set_expected_event_sequence(3);
+  auto resumed = service.resume_run(resume, "principal:operator");
+  INFO((resumed ? std::string_view{} : resumed.error().message()));
+  REQUIRE(resumed.has_value());
+  CHECK(resumed->result().run().status() == ::centurion::v1::RUN_STATUS_RUNNABLE);
+  REQUIRE(signals.size() == 2U);
+  CHECK(signals.back() == centurion::service::run_control_action::resume);
+
+  auto running = workflow_repository.transition_run({.run_id_             = run_id,
+                                                     .expected_status_    = centurion::store::run_status::runnable,
+                                                     .expected_sequence_  = 4,
+                                                     .target_status_      = centurion::store::run_status::running,
+                                                     .result_json_        = std::nullopt,
+                                                     .error_json_         = std::nullopt,
+                                                     .event_id_           = "01980000-0000-7000-8000-000000001095",
+                                                     .event_type_         = "workflow.running",
+                                                     .command_key_        = std::nullopt,
+                                                     .activity_id_        = std::nullopt,
+                                                     .causation_event_id_ = std::nullopt,
+                                                     .correlation_id_     = run_id,
+                                                     .payload_json_       = "{}",
+                                                     .created_at_         = fixed_time() + std::chrono::milliseconds(2)});
+  REQUIRE(running.has_value());
+  auto scheduled = activity_repository.schedule({.id_                         = "01980000-0000-7000-8000-000000001096",
+                                                 .run_id_                     = run_id,
+                                                 .command_key_                = "cancel-with-timer",
+                                                 .activity_type_              = "test.activity",
+                                                 .effect_                     = centurion::store::activity_effect::pure,
+                                                 .idempotency_key_            = std::nullopt,
+                                                 .reconciliation_policy_json_ = "{}",
+                                                 .late_result_policy_json_    = "{}",
+                                                 .input_json_                 = "{}",
+                                                 .input_sha256_               = std::string(64, 'c'),
+                                                 .retry_policy_json_          = "{}",
+                                                 .timeout_at_                 = std::nullopt,
+                                                 .expected_run_status_        = centurion::store::run_status::running,
+                                                 .expected_run_sequence_      = 5,
+                                                 .event_id_                   = "01980000-0000-7000-8000-000000001097",
+                                                 .correlation_id_             = run_id,
+                                                 .event_payload_json_         = "{}",
+                                                 .created_at_                 = fixed_time() + std::chrono::milliseconds(3)});
+  REQUIRE(scheduled.has_value());
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  const auto timer_sql = R"sql(
+insert into durable_timers (id, activity_id, timer_type, fire_at, status, created_at)
+values ('01980000-0000-7000-8000-000000001098',
+        '01980000-0000-7000-8000-000000001096', 'activity_retry', 999, 'pending', 4);
+)sql";
+  REQUIRE(sqlite3_exec(raw, timer_sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+
+  centurion::service::cancel_run_request cancel;
+  cancel.set_request_id("01980000-0000-7000-8000-000000001094");
+  cancel.set_console_session_id(pause.console_session_id());
+  cancel.set_run_id(run_id);
+  cancel.set_expected_event_sequence(6);
+  auto cancelled = service.cancel_run(cancel, "principal:operator");
+  INFO((cancelled ? std::string_view{} : cancelled.error().message()));
+  REQUIRE(cancelled.has_value());
+  CHECK(cancelled->result().intent() == ::centurion::v1::RUN_CONTROL_INTENT_CANCEL);
+  CHECK(cancelled->result().quiesced());
+  REQUIRE(signals.size() == 3U);
+  CHECK(signals.back() == centurion::service::run_control_action::cancel);
+
+  auto cancellation_events = service.watch_run(watch_request(run_id, 6));
+  REQUIRE(cancellation_events.has_value());
+  REQUIRE(cancellation_events->size() == 4U);
+  CHECK((*cancellation_events)[0].event().payload_case() == ::centurion::v1::RunEvent::kCancelRequested);
+  CHECK((*cancellation_events)[1].event().payload_case() == ::centurion::v1::RunEvent::kActivityCancelled);
+  CHECK((*cancellation_events)[1].event().activity_cancelled().activity_id() == scheduled->id_);
+  CHECK((*cancellation_events)[2].event().payload_case() == ::centurion::v1::RunEvent::kTimerCancelled);
+  CHECK((*cancellation_events)[2].event().timer_cancelled().timer_id() == "01980000-0000-7000-8000-000000001098");
+  CHECK((*cancellation_events)[3].event().payload_case() == ::centurion::v1::RunEvent::kCancelled);
+
+  auto late_replay = service.pause_run(pause, "principal:operator");
+  REQUIRE(late_replay.has_value());
+  CHECK(late_replay->result().replayed());
+  CHECK(late_replay->result().run().SerializeAsString() == paused->result().run().SerializeAsString());
+  CHECK(late_replay->result().intent() == paused->result().intent());
+  CHECK(late_replay->result().control_generation() == paused->result().control_generation());
+  CHECK(late_replay->result().cancellation_generation() == paused->result().cancellation_generation());
+  CHECK(late_replay->result().achieved_state() == paused->result().achieved_state());
+  CHECK(late_replay->result().quiesced() == paused->result().quiesced());
 }

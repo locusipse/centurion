@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import centurion.activity;
 import centurion.async;
@@ -48,6 +49,17 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
   return std::move(*connection);
+}
+
+auto execute_sql(const std::filesystem::path& path, std::string_view sql) -> void {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message{};
+  const auto code = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  INFO((message == nullptr ? "" : message));
+  sqlite3_free(message);
+  REQUIRE(code == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }
 
 auto prepare_running_workflow(centurion::store::workflow_repository& workflows, std::string run_id, std::uint64_t event_base = 2,
@@ -309,6 +321,65 @@ TEST_CASE("worker heartbeats a delayed fake activity and commits success", "[act
   auto events = workflows.events(run.id_);
   REQUIRE(events.has_value());
   CHECK(events->back().event_type_ == "activity.completed");
+}
+
+TEST_CASE("activity cancellation fence after the stop check exits cleanly", "[activity][worker][control][race]") {
+  worker_workspace                      workspace;
+  auto                                  connection = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(connection);
+  centurion::store::activity_repository activities(connection);
+  auto                                  run = prepare_running_workflow(workflows, "019b0000-0000-7000-8000-000000000610");
+  auto scheduled = schedule_activity(activities, run, "019b0000-0000-7000-8000-000000000620", "fake.fenced",
+                                     centurion::store::activity_effect::idempotent);
+
+  centurion::activity::activity_registry registry;
+  auto                                   registered = registry.register_activity(centurion::activity::activity_registration{
+      .activity_type_ = "fake.fenced",
+      .effect_        = centurion::store::activity_effect::idempotent,
+      .handler_       = [path = workspace.database_path()](centurion::activity::activity_context context)
+          -> centurion::async::task<centurion::activity::execution_result> {
+        execute_sql(path, std::format(R"sql(
+update workflow_runs
+set status = 'cancelled', control_intent = 'cancel', control_generation = control_generation + 1,
+    control_origin_run_id = id, control_requested_at = 20,
+    cancellation_generation = cancellation_generation + 1, completed_at = 20, updated_at = 20
+where id = '{}';
+update activities
+set status = 'cancelled', cancellation_generation = cancellation_generation + 1,
+    lease_generation = lease_generation + 1, lease_owner = null, lease_expires_at = null,
+    heartbeat_at = null, next_attempt_at = null, completed_at = 20
+where id = '{}';
+)sql",
+                                      context.claim_.activity_.run_id_, context.claim_.activity_.id_));
+        co_return centurion::activity::execution_result{
+            .status_        = centurion::activity::execution_status::succeeded,
+            .result_json_   = R"json({"late":true})json",
+            .error_class_   = {},
+            .error_message_ = {},
+            .error_json_    = std::nullopt,
+            .retry_after_   = std::nullopt,
+        };
+      },
+  });
+  REQUIRE(registered.has_value());
+  centurion::async::manual_executor                              executor;
+  deterministic_ids                                              ids(700);
+  auto                                                           worker     = make_worker(activities, registry, executor, ids);
+  auto                                                           supervisor = make_supervisor(activities, worker, executor);
+  std::optional<std::expected<void, centurion::activity::error>> outcome;
+  centurion::async::task_scope                                   daemon_scope(executor);
+  REQUIRE(daemon_scope.spawn(run_supervisor(supervisor, outcome)));
+  REQUIRE(executor.run_until_idle() > 0U);
+  daemon_scope.request_stop();
+  auto joined = daemon_scope.join();
+  CHECK(joined.failures_.empty());
+  REQUIRE(outcome.has_value());
+  CHECK(outcome->has_value());
+  auto durable = activities.find(scheduled.id_);
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).status_ == centurion::store::activity_status::cancelled);
+  CHECK_FALSE((**durable).result_json_.has_value());
 }
 
 TEST_CASE("worker converts a transient fake failure into a durable retry", "[activity][worker][retry]") {

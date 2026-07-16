@@ -68,3 +68,10 @@ message ActivityCancelledEvent {
   string activity_id = 2;
   string reason = 3;
 }
+
+// TimerCancelledEvent records authoritative cancellation of a pending retry timer.
+message TimerCancelledEvent {
+  uint32 schema_version = 1;
+  string timer_id = 2;
+  string reason = 3;
+}

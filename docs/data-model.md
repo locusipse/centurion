@@ -16,7 +16,9 @@ and indexes described below; immutable `agent_context_snapshots` plus ordered
 `agent_context_snapshot_entries` authority lineage (0006); and the redacted
 `agent_sessions`, `model_attempts`, `model_effects`, and `model_usage` chat
 lineage ledger (0007); and the trusted model registry, discovery snapshots,
-qualification generations, and frozen attempt route provenance (0008). All
+qualification generations, and frozen attempt route provenance (0008); and
+durable run-control intent, cancellation fencing, and exact control outcomes
+(0009). All
 other domains (signals, generalized model turns,
 prompts, messages, skills, context, tools, workspaces,
 integration sagas, interactions, RPC audit, configuration, budgets, logs,
@@ -234,14 +236,16 @@ nondeterministic
 Terminal states are `completed`, `failed`, `cancelled`, and
 `nondeterministic`. A terminal run cannot transition to another state.
 
-The control columns above are the target schema fixed by
-[ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md); they are not
-implemented yet. The three nullable intent fields are all null or all present.
+The control columns above implement the schema fixed by
+[ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) in migration
+0009. The three nullable intent fields are all null or all present.
 `paused` requires pause intent, `cancelled` requires cancel intent, resume clears
 pause intent, and no generation decreases. Control intent is distinct from
 observable run status: a run remains in its execution state after
 `workflow.pause_requested` until the durable safe-point predicate permits
-`workflow.paused`.
+`workflow.paused`. The quiescence transaction requires an explicit per-run
+acknowledgement that the live evaluator coroutine has drained; absence of
+activity or child rows is not accepted as a substitute for that proof.
 
 Recommended indexes:
 
@@ -534,10 +538,9 @@ Constraints:
 - Claim, completion, retry, timer, and late-result mutations must match both
   the activity lease generation and the owning run cancellation generation.
 
-The activity cancellation-generation column is the target schema fixed by
-ADR-0018 and is not implemented yet. Existing lease generation continues to
-identify worker ownership; an activity late-result policy cannot override a
-run cancellation-generation mismatch.
+The activity cancellation-generation column is implemented by migration 0009.
+Existing lease generation continues to identify worker ownership; an activity
+late-result policy cannot override a run cancellation-generation mismatch.
 
 Activity status values:
 
@@ -1159,6 +1162,28 @@ deterministic `invalid_argument` failures: the semantic request hash is computed
 without Protobuf JSON conversion, one failed ledger row commits, and no run or
 event row is created. Read-only inspection and event replay use scoped read
 connections and never decide ledger admission.
+
+#### `run_control_outcomes`
+
+| Column | Meaning |
+|---|---|
+| `rpc_request_id` | Primary key and owning authenticated ledger row |
+| `run_id`, `operation` | Controlled run and `pause`, `resume`, or `cancel` operation |
+| Definition, lineage, input, policy, and budget columns | Exact immutable identity and request projection returned on first delivery |
+| `run_status`, `event_sequence` | Exact first-delivery projection status and cursor |
+| `result_json`, `error_json`, `auto_resume` | Exact first-delivery result and execution policy flags |
+| `control_intent`, `control_generation` | First-delivery intent and monotonic generation |
+| `control_origin_run_id`, `control_requested_at` | Propagation lineage at the decision boundary |
+| `cancellation_generation` | First-delivery authoritative cancellation fence |
+| `replay_count`, `resume_count` | First-delivery recovery counters |
+| `achieved_state`, `quiesced` | Stable response classification flags |
+| `started_at`, `suspended_at`, `completed_at`, `created_at`, `updated_at` | Complete first-delivery timestamp projection |
+
+Migration 0009 stores this normalized snapshot in the same transaction as the
+control mutation and completed `rpc_requests` row. An identical retry therefore
+reconstructs the complete original normalized projection from this table alone,
+even if later quiescence, resume, cancellation, or terminal completion has
+changed the live run row.
 
 #### `rpc_audit_entries`
 

@@ -180,6 +180,36 @@ struct model_refresh_call {
 using model_refresh_operation  = std::function<std::expected<model_refresh_value, console_error>(const model_refresh_call&)>;
 using model_refresh_authorizer = std::function<bool(std::string_view)>;
 
+/** @brief Run-control action selected by one daemon catalog command. */
+enum class console_run_control_action { pause, resume, cancel };
+
+/** @brief Canonical call supplied to the shared typed RunService boundary. */
+struct console_run_control_call {
+  console_run_control_action action_;                  /**< Requested pause, resume, or cancellation. */
+  std::string                principal_;               /**< Transport-authenticated principal. */
+  std::string                request_id_;              /**< Derived UUIDv7 idempotency identity. */
+  std::string                console_session_id_;      /**< Selected authorizing console. */
+  std::string                run_id_;                  /**< Authorized target run. */
+  std::uint64_t              expected_event_sequence_; /**< Optimistic durable cursor. */
+};
+
+/** @brief Stable run-control projection returned to console result rendering. */
+struct console_run_control_value {
+  std::string   run_id_;                    /**< Controlled root run. */
+  std::string   run_status_;                /**< Stable lowercase durable run status. */
+  std::uint64_t event_sequence_{};          /**< Result projection event cursor. */
+  std::string   intent_;                    /**< `pause`, `cancel`, or `none`. */
+  std::uint64_t control_generation_{};      /**< Monotonic control generation. */
+  std::uint64_t cancellation_generation_{}; /**< Authoritative cancellation fence. */
+  bool          replayed_{};                /**< Whether the typed request replayed. */
+  bool          achieved_state_{};          /**< Whether no new domain event was needed. */
+  bool          quiesced_{};                /**< Whether the root is paused or terminal. */
+};
+
+/** @brief Injected adapter to the canonical typed daemon RunService boundary. */
+using console_run_control_operation =
+    std::function<std::expected<console_run_control_value, console_error>(const console_run_control_call&)>;
+
 /** @brief Domain request for replaying and optionally following a console. */
 struct watch_console_request {
   std::string   console_session_id_;
@@ -277,7 +307,7 @@ public:
   /** @brief Construct console operations with the daemon's shared model-refresh boundary. */
   explicit console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
                           model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
-                          clock_source clock = {});
+                          clock_source clock = {}, console_run_control_operation control_run = {});
   ~console_engine();
 
   auto create(const console_principal& principal, const create_console_request& request)
@@ -324,6 +354,7 @@ private:
   std::shared_ptr<chat_prerequisite_gate> _chat_gate;
   model_refresh_operation                 _refresh_models;
   model_refresh_authorizer                _authorize_model_admin;
+  console_run_control_operation           _control_run;
   std::unique_ptr<notification_state>     _notifications;
   mutable std::atomic_size_t              _active_watchers{};
 };

@@ -15,6 +15,7 @@
 
 namespace centurion::store {
 class console_repository;
+class run_control_repository;
 class workflow_repository;
 } // namespace centurion::store
 
@@ -50,6 +51,19 @@ using prepare_run_follow_request = ::centurion::v1::PrepareRunFollowRequest;
 
 /** @brief Protobuf response containing an authorized follow directive. */
 using prepare_run_follow_response = ::centurion::v1::PrepareRunFollowResponse;
+
+using pause_run_request   = ::centurion::v1::PauseRunRequest;
+using pause_run_response  = ::centurion::v1::PauseRunResponse;
+using resume_run_request  = ::centurion::v1::ResumeRunRequest;
+using resume_run_response = ::centurion::v1::ResumeRunResponse;
+using cancel_run_request  = ::centurion::v1::CancelRunRequest;
+using cancel_run_response = ::centurion::v1::CancelRunResponse;
+
+/** @brief Durable control action supplied to the non-blocking runtime hint. */
+enum class run_control_action { pause, resume, cancel };
+
+/** @brief Non-blocking post-commit hint used to stop live work and wake supervisors. */
+using run_control_signal = std::function<void(std::string_view run_id, run_control_action action)>;
 
 /** @brief Stable transport-independent application-service error classification. */
 enum class error_code {
@@ -148,11 +162,13 @@ public:
 
 /** @brief Daemon application service for durable workflow-run operations. */
 class run_service {
-  store::workflow_repository* _repository;
-  store::console_repository*  _console_repository;
-  clock_source                _clock;
-  notify::run_notifier*       _notifier;
-  std::chrono::milliseconds   _poll_interval;
+  store::workflow_repository*    _repository;
+  store::console_repository*     _console_repository;
+  store::run_control_repository* _control_repository;
+  clock_source                   _clock;
+  notify::run_notifier*          _notifier;
+  std::chrono::milliseconds      _poll_interval;
+  run_control_signal             _control_signal;
 
 public:
   /** @brief Stable principal used by the trusted in-process embedded adapter. */
@@ -168,10 +184,22 @@ public:
    *                      when follow_run uses polling. Has no effect when a
    *                      notifier is supplied.
    * @param console_repository Optional selected-console authorization repository.
+   * @param control_repository Optional durable run-control repository.
+   * @param control_signal Optional post-commit live-work coordination hint.
    */
   explicit run_service(store::workflow_repository& repository, clock_source clock = {}, notify::run_notifier* notifier = nullptr,
-                       std::chrono::milliseconds  poll_interval      = std::chrono::milliseconds{250},
-                       store::console_repository* console_repository = nullptr);
+                       std::chrono::milliseconds      poll_interval      = std::chrono::milliseconds{250},
+                       store::console_repository*     console_repository = nullptr,
+                       store::run_control_repository* control_repository = nullptr, run_control_signal control_signal = {});
+
+  /** @brief Admit or replay durable pause intent through selected-console lineage. */
+  auto pause_run(const pause_run_request& request, std::string_view principal) -> std::expected<pause_run_response, error>;
+
+  /** @brief Release a safely paused lineage through selected-console authorization. */
+  auto resume_run(const resume_run_request& request, std::string_view principal) -> std::expected<resume_run_response, error>;
+
+  /** @brief Atomically cancel a run subtree through selected-console lineage. */
+  auto cancel_run(const cancel_run_request& request, std::string_view principal) -> std::expected<cancel_run_response, error>;
 
   /**
    * @brief Authorize and validate a durable follow cursor through selected-console lineage.

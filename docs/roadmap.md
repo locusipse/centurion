@@ -26,10 +26,10 @@ not-found result, enforce UUIDv7/title/page bounds, and advertise
 bounded `WatchConsole` replay-then-follow now use committed session sequences,
 subscribe-before-replay notification handoff, resumable slow-consumer errors,
 and cooperative disconnect cancellation. The daemon now owns command catalog
-version 6, bounded deterministic slash-command lexing, catalog-derived help and
+version 7, bounded deterministic slash-command lexing, catalog-derived help and
 completion metadata, and atomic transcript admission for read-only results and
 workflow-start commands. Health advertises
-`centurion.console.command_catalog = 6`, and the additive catalog RPC exposes
+`centurion.console.command_catalog = 7`, and the additive catalog RPC exposes
 stable keys plus explicit availability requirements. Bounded workflow summary
 pages are ordered by name/version/id, use immutable-boundary continuation
 tokens, omit source and internal authoring data, and execute `/workflow list`
@@ -43,8 +43,14 @@ non-leaking not-found result. Health advertises
 `centurion.console.run_query = 1`. `/run follow <run-id> <after-sequence>` now
 commits an authorized explicit-cursor directive; REPL and TUI activate it via
 the typed `PrepareRunFollow` boundary and gap-free bounded `WatchRun` replay,
-reauthorizing selected-console lineage on every reconnect. Run controls,
-interactions, model
+reauthorizing selected-console lineage on every reconnect. `/run pause
+<run-id>`, `/run resume <run-id>`, and `/run cancel <run-id>` now authorize the
+selected console lineage, freeze the current durable cursor, and adapt through
+the same typed `RunService` boundary as direct callers. Outer console request
+replay returns the admitted transcript before reinvoking the mutation, while
+the typed request ledger remains the control authority. Health advertises
+`centurion.console.run_control = 1` only when the repository, adapter, and
+dispatch composition are executable. Interactions, model
 explanation, and session-close commands remain unavailable general
 capability slices. The CLI-private console
 controller and line-oriented REPL are implemented with durable cursor replay,
@@ -115,13 +121,20 @@ atomically fences descendants and activities, ordered events remain the cursor
 authority, and startup converges durable intent before normal admission. The
 additive `RunService` wire surface now freezes selected-console request
 identity, expected cursors, durable control intent/generations, quiescence, and
-replay/achieved-state results. The reversible migration, store transactions,
-supervisor reconciliation, daemon application service, console execution, and
-fault coverage remain unimplemented. The additive wire messages and field
-numbers, generated-schema integration, and golden compatibility coverage have
-landed, but runtime transport dispatch has not. Health therefore advertises run
-control as unavailable, and no implementation milestone or P0 gap is closed by
-the contract alone.
+replay/achieved-state results. Migration 0009 and the typed store repository now
+implement transactional selected-console authorization, exact request replay,
+owned-tree propagation, safe-point persistence, ordered cancellation, activity
+fencing, and startup recovery reads, with reversible and fault-oriented store
+coverage. The daemon now also owns pre-admission control reconciliation,
+per-run cooperative stop sources, cancellation-generation commit fences, typed
+`PauseRun`, `ResumeRun`, and `CancelRun` application services, and additive
+loopback transport dispatch. The catalog-version-7 console adapter and existing
+REPL/TUI catalog-derived intents now execute those exact typed services with
+selected-console authorization, stable bounded results, and durable outer
+request replay. Restart recovery defers controlled runs until that
+reconciliation converges, and notifier delivery remains a wake hint rather than
+the source of truth. The remaining process-crash matrix is deferred to the next
+increment; no P0 gap is closed by this operator-surface increment alone.
 
 Accepted
 [ADR-0019](adr/0019-durable-workflow-interactions.md) now freezes the durable
@@ -153,8 +166,8 @@ session reconnects from its committed cursor. In the REPL, `:quit` detaches and
 come from the daemon catalog, not a CLI-owned parser. TUI Escape/Ctrl-Q detaches,
 Ctrl-C cancels the local client, Tab completes, Ctrl-F/Ctrl-B move pane focus,
 and Ctrl-P/Ctrl-R/Ctrl-K prepare catalog-gated pause/resume/cancel intents for a
-selected linked run. These shortcuts do not widen the currently advertised
-daemon capabilities.
+selected linked run. Those shortcuts execute only when catalog version 7
+advertises the corresponding run-control commands.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog
 contains at least one explicitly capability-qualified streaming chat route for

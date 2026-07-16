@@ -59,7 +59,8 @@ export struct execution_result {
 
 /** @brief Immutable execution context passed to a registered activity handler. */
 export struct activity_context {
-  store::activity_claim claim_; /**< Claimed activity and fenced attempt. */
+  store::activity_claim claim_;        /**< Claimed activity and fenced attempt. */
+  std::stop_token       cancellation_; /**< Per-run authoritative cancellation request. */
 };
 
 /** @brief Coroutine handler for one registered activity type. */
@@ -172,6 +173,13 @@ public:
    * @return `true` when an activity was claimed, `false` when idle, or a dispatch error.
    */
   auto dispatch_one(async::task_scope& scope) -> std::expected<bool, error>;
+
+  /**
+   * @brief Request cooperative stop for live activities owned by one run.
+   * @param run_id Durable owning run identifier.
+   * @return Number of matching executions that received the request.
+   */
+  auto request_stop_run(std::string_view run_id) noexcept -> std::size_t;
 
   /**
    * @brief Return the number of claimed activities whose execution child is active.

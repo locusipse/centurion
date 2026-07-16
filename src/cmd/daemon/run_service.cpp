@@ -388,6 +388,17 @@ auto protobuf_run(store::workflow_repository& repository, const store::workflow_
   if (run.completed_at_) {
     *result.mutable_completed_at() = protobuf_timestamp(*run.completed_at_);
   }
+  if (run.control_intent_) {
+    result.set_control_intent(*run.control_intent_ == store::run_control_intent::pause
+                                  ? ::centurion::v1::RUN_CONTROL_INTENT_PAUSE
+                                  : ::centurion::v1::RUN_CONTROL_INTENT_CANCEL);
+  }
+  result.set_control_generation(run.control_generation_);
+  if (run.control_origin_run_id_)
+    result.set_control_origin_run_id(*run.control_origin_run_id_);
+  if (run.control_requested_at_)
+    *result.mutable_control_requested_at() = protobuf_timestamp(*run.control_requested_at_);
+  result.set_cancellation_generation(run.cancellation_generation_);
   return result;
 }
 
@@ -512,6 +523,26 @@ auto protobuf_event(const store::workflow_event& event) -> std::expected<::centu
         !parsed) {
       return std::unexpected(std::move(parsed.error()));
     }
+  } else if (event.event_type_ == "workflow.pause_requested") {
+    if (auto parsed =
+            parse_json(event.payload_json_, *result.mutable_pause_requested(), "parse workflow.pause_requested payload");
+        !parsed)
+      return std::unexpected(std::move(parsed.error()));
+  } else if (event.event_type_ == "workflow.paused") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_paused(), "parse workflow.paused payload"); !parsed)
+      return std::unexpected(std::move(parsed.error()));
+  } else if (event.event_type_ == "workflow.resumed") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_resumed(), "parse workflow.resumed payload"); !parsed)
+      return std::unexpected(std::move(parsed.error()));
+  } else if (event.event_type_ == "workflow.cancel_requested") {
+    if (auto parsed =
+            parse_json(event.payload_json_, *result.mutable_cancel_requested(), "parse workflow.cancel_requested payload");
+        !parsed)
+      return std::unexpected(std::move(parsed.error()));
+  } else if (event.event_type_ == "timer.cancelled") {
+    if (auto parsed = parse_json(event.payload_json_, *result.mutable_timer_cancelled(), "parse timer.cancelled payload");
+        !parsed)
+      return std::unexpected(std::move(parsed.error()));
   } else {
     return std::unexpected(
         error(error_code::internal, std::format("event type {} has no v1 Protobuf payload", event.event_type_)));
@@ -528,6 +559,95 @@ constexpr auto is_terminal_event(std::string_view event_type) noexcept -> bool {
 constexpr auto is_terminal_status(store::run_status status) noexcept -> bool {
   return status == store::run_status::completed || status == store::run_status::failed ||
          status == store::run_status::cancelled || status == store::run_status::nondeterministic;
+}
+
+auto canonical_control_request(std::string_view console_session_id, std::string_view run_id,
+                               std::uint64_t expected_event_sequence) -> std::string {
+  std::string canonical;
+  append_canonical_component(canonical, console_session_id);
+  append_canonical_component(canonical, run_id);
+  std::format_to(std::back_inserter(canonical), "{}", expected_event_sequence);
+  return canonical;
+}
+
+auto control_payload(std::string_view root_run_id, std::string_view run_id, std::string_view event_type,
+                     std::optional<std::string_view> activity_id, std::uint64_t control_generation,
+                     std::uint64_t cancellation_generation) -> std::string {
+  if (event_type == "workflow.cancelled")
+    return R"json({"schema_version":1,"reason":"operator requested"})json";
+  if (event_type == "activity.cancelled")
+    return std::format(R"json({{"schema_version":1,"activity_id":"{}","reason":"operator requested"}})json",
+                       activity_id.value_or(""));
+  if (event_type == "timer.cancelled")
+    return std::format(R"json({{"schema_version":1,"timer_id":"{}","reason":"operator requested"}})json",
+                       activity_id.value_or(""));
+  if (event_type == "workflow.cancel_requested")
+    return std::format(
+        R"json({{"schema_version":1,"control_generation":{},"cancellation_generation":{},"control_origin_run_id":"{}"}})json",
+        control_generation, cancellation_generation, root_run_id);
+  if (event_type == "workflow.pause_requested" || event_type == "workflow.paused" || event_type == "workflow.resumed")
+    return std::format(R"json({{"schema_version":1,"control_generation":{},"control_origin_run_id":"{}"}})json",
+                       control_generation, root_run_id);
+  return std::format(R"json({{"schema_version":1,"run_id":"{}"}})json", run_id);
+}
+
+auto admit_control(store::run_control_repository* repository, store::run_control_operation operation, std::string_view method,
+                   std::string_view request_id, std::string_view console_session_id, std::string_view run_id,
+                   std::uint64_t expected_event_sequence, std::string_view principal, timestamp requested_at)
+    -> std::expected<store::run_control_result, error> {
+  if (repository == nullptr)
+    return std::unexpected(error(error_code::unavailable, "run control is unavailable"));
+  if (principal.empty())
+    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+  if (!is_uuid_v7(request_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(run_id))
+    return std::unexpected(
+        error(error_code::invalid_argument, "request_id, console_session_id, and run_id must be canonical UUIDv7 values"));
+
+  static identity::uuid_v7_source identifiers;
+  const auto                      semantic = canonical_control_request(console_session_id, run_id, expected_event_sequence);
+  auto                            result   = repository->control(store::run_control_request{
+      .operation_               = operation,
+      .console_session_id_      = std::string(console_session_id),
+      .run_id_                  = std::string(run_id),
+      .expected_event_sequence_ = expected_event_sequence,
+      .correlation_id_          = std::string(request_id),
+      .reason_                  = "operator requested",
+      .requested_at_            = requested_at,
+      .rpc_request_             = {.principal_      = std::string(principal),
+                                   .request_id_     = std::string(request_id),
+                                   .api_version_    = "centurion.v1",
+                                   .service_        = "centurion.v1.RunService",
+                                   .method_         = std::string(method),
+                                   .request_sha256_ = sha256(semantic)},
+      .event_factory_ = [root = std::string(run_id)](std::string_view event_run_id, std::string_view event_type,
+                                                     std::optional<std::string_view> activity_id,
+                                                     std::uint64_t control_generation, std::uint64_t cancellation_generation)
+          -> std::expected<store::run_control_event_values, store::error> {
+        return store::run_control_event_values{.id_           = identifiers(),
+                                               .payload_json_ = control_payload(root, event_run_id, event_type, activity_id,
+                                                                                control_generation, cancellation_generation)};
+      }});
+  if (!result)
+    return std::unexpected(service_error(std::move(result.error())));
+  return std::move(*result);
+}
+
+auto protobuf_control_result(store::workflow_repository& repository, const store::run_control_result& result)
+    -> std::expected<::centurion::v1::RunControlResult, error> {
+  auto run = protobuf_run(repository, result.run_);
+  if (!run)
+    return std::unexpected(std::move(run.error()));
+  ::centurion::v1::RunControlResult response;
+  *response.mutable_run() = std::move(*run);
+  if (result.intent_)
+    response.set_intent(*result.intent_ == store::run_control_intent::pause ? ::centurion::v1::RUN_CONTROL_INTENT_PAUSE
+                                                                            : ::centurion::v1::RUN_CONTROL_INTENT_CANCEL);
+  response.set_control_generation(result.control_generation_);
+  response.set_cancellation_generation(result.cancellation_generation_);
+  response.set_replayed(result.replayed_);
+  response.set_achieved_state(result.achieved_state_);
+  response.set_quiesced(result.quiesced_);
+  return response;
 }
 
 } // namespace
@@ -555,12 +675,64 @@ auto error::detail() const -> error_detail {
 }
 
 run_service::run_service(store::workflow_repository& repository, clock_source clock, notify::run_notifier* notifier,
-                         std::chrono::milliseconds poll_interval, store::console_repository* console_repository)
-    : _repository(std::addressof(repository)), _console_repository(console_repository), _clock(std::move(clock)),
-      _notifier(notifier), _poll_interval(poll_interval) {
+                         std::chrono::milliseconds poll_interval, store::console_repository* console_repository,
+                         store::run_control_repository* control_repository, run_control_signal control_signal)
+    : _repository(std::addressof(repository)), _console_repository(console_repository), _control_repository(control_repository),
+      _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval), _control_signal(std::move(control_signal)) {
   if (!_clock) {
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
   }
+}
+
+auto run_service::pause_run(const pause_run_request& request, std::string_view principal)
+    -> std::expected<pause_run_response, error> {
+  auto result =
+      admit_control(_control_repository, store::run_control_operation::pause, "PauseRun", request.request_id(),
+                    request.console_session_id(), request.run_id(), request.expected_event_sequence(), principal, _clock());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  auto converted = protobuf_control_result(*_repository, *result);
+  if (!converted)
+    return std::unexpected(std::move(converted.error()));
+  if (!result->replayed_ && !result->achieved_state_ && _control_signal)
+    _control_signal(request.run_id(), run_control_action::pause);
+  pause_run_response response;
+  *response.mutable_result() = std::move(*converted);
+  return response;
+}
+
+auto run_service::resume_run(const resume_run_request& request, std::string_view principal)
+    -> std::expected<resume_run_response, error> {
+  auto result =
+      admit_control(_control_repository, store::run_control_operation::resume, "ResumeRun", request.request_id(),
+                    request.console_session_id(), request.run_id(), request.expected_event_sequence(), principal, _clock());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  auto converted = protobuf_control_result(*_repository, *result);
+  if (!converted)
+    return std::unexpected(std::move(converted.error()));
+  if (!result->replayed_ && !result->achieved_state_ && _control_signal)
+    _control_signal(request.run_id(), run_control_action::resume);
+  resume_run_response response;
+  *response.mutable_result() = std::move(*converted);
+  return response;
+}
+
+auto run_service::cancel_run(const cancel_run_request& request, std::string_view principal)
+    -> std::expected<cancel_run_response, error> {
+  auto result =
+      admit_control(_control_repository, store::run_control_operation::cancel, "CancelRun", request.request_id(),
+                    request.console_session_id(), request.run_id(), request.expected_event_sequence(), principal, _clock());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  auto converted = protobuf_control_result(*_repository, *result);
+  if (!converted)
+    return std::unexpected(std::move(converted.error()));
+  if (!result->replayed_ && !result->achieved_state_ && _control_signal)
+    _control_signal(request.run_id(), run_control_action::cancel);
+  cancel_run_response response;
+  *response.mutable_result() = std::move(*converted);
+  return response;
 }
 
 auto run_service::prepare_run_follow(const prepare_run_follow_request& request, std::string_view principal) const

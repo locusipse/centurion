@@ -55,6 +55,9 @@ constexpr std::uint8_t method_watch_console              = 10;
 constexpr std::uint8_t method_command_catalog            = 11;
 constexpr std::uint8_t method_refresh_models             = 12;
 constexpr std::uint8_t method_prepare_run_follow         = 13;
+constexpr std::uint8_t method_pause_run                  = 14;
+constexpr std::uint8_t method_resume_run                 = 15;
+constexpr std::uint8_t method_cancel_run                 = 16;
 constexpr std::uint8_t frame_message                     = 1;
 constexpr std::uint8_t frame_end                         = 2;
 constexpr std::uint8_t frame_error                       = 3;
@@ -346,7 +349,8 @@ struct tcp_listener::impl {
     }
     ++active_jobs_;
     const auto mutating = method == method_start_run || method == method_create_console || method == method_close_console ||
-                          method == method_submit_console || method == method_refresh_models;
+                          method == method_submit_console || method == method_refresh_models || method == method_pause_run ||
+                          method == method_resume_run || method == method_cancel_run;
     auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                    : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted =
@@ -373,11 +377,20 @@ struct tcp_listener::impl {
       if (notifier != nullptr) {
         hook = [notifier](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
       }
-      store::workflow_repository repository(*database, std::move(hook));
-      store::console_repository  console_repository(*database);
-      run_service                service(repository, {}, notifier, configuration_.poll_interval_, &console_repository);
-      console_service            consoles(*console_engine_);
-      const auto                 principal = loopback_token_principal(configuration_.expected_token_);
+      store::workflow_repository    repository(*database, std::move(hook));
+      store::console_repository     console_repository(*database);
+      store::run_control_repository control_repository(
+          *database, notifier == nullptr ? store::event_hook{}
+                                         : store::event_hook{[notifier](std::string_view run_id, std::uint64_t sequence) {
+                                             notifier->publish(run_id, sequence);
+                                           }});
+      run_service     service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
+                              [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
+                            if (signal)
+                              signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
+                              });
+      console_service consoles(*console_engine_);
+      const auto      principal = loopback_token_principal(configuration_.expected_token_);
       if (method == method_start_run) {
         start_run_request request;
         if (!request.ParseFromString(request_bytes)) {
@@ -459,6 +472,36 @@ struct tcp_listener::impl {
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
         } else if (auto result = service.prepare_run_follow(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_pause_run) {
+        pause_run_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = service.pause_run(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_resume_run) {
+        resume_run_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = service.resume_run(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_cancel_run) {
+        cancel_run_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = service.cancel_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));

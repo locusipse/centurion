@@ -1,5 +1,6 @@
 #include "console_engine.hpp"
 #include "console_service.hpp"
+#include "run_control_console_bridge.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
@@ -301,7 +302,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 6U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 7U);
   CHECK(health.capabilities().at("centurion.console.models_refresh") == 0U);
   CHECK(health.capabilities().at("centurion.console.workflow_list") == 1U);
   CHECK(health.capabilities().at("centurion.console.run_query") == 1U);
@@ -318,7 +319,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
   REQUIRE(catalog.has_value());
-  CHECK(catalog->catalog().version() == 6U);
+  CHECK(catalog->catalog().version() == 7U);
   REQUIRE(catalog->catalog().commands_size() == 17);
   CHECK(catalog->catalog().commands(0).key() == "help");
   const auto refresh =
@@ -689,6 +690,175 @@ TEST_CASE("console submission validates blank, malformed, oversized, closed, and
   auto closed = adapter.submit(submit, alice);
   REQUIRE_FALSE(closed.has_value());
   CHECK(closed.error().code() == centurion::service::error_code::unavailable);
+}
+
+TEST_CASE("console run control authorizes selected lineage and invokes the shared typed boundary",
+          "[daemon][console][command][run-control][authorization]") {
+  workspace target("run-control-command");
+  prepare(target);
+  std::vector<centurion::service::console_run_control_call> calls;
+  auto control = [&calls](const centurion::service::console_run_control_call& call)
+      -> std::expected<centurion::service::console_run_control_value, centurion::service::console_error> {
+    calls.push_back(call);
+    const auto intent = call.action_ == centurion::service::console_run_control_action::pause    ? "pause"
+                        : call.action_ == centurion::service::console_run_control_action::cancel ? "cancel"
+                                                                                                 : "none";
+    return centurion::service::console_run_control_value{.run_id_                  = call.run_id_,
+                                                         .run_status_              = "paused",
+                                                         .event_sequence_          = call.expected_event_sequence_ + 1U,
+                                                         .intent_                  = intent,
+                                                         .control_generation_      = 4U,
+                                                         .cancellation_generation_ = 2U,
+                                                         .replayed_                = false,
+                                                         .achieved_state_          = true,
+                                                         .quiesced_                = true};
+  };
+  centurion::service::console_engine operations(
+      target.database_path(), std::make_shared<centurion::service::chat_prerequisite_gate>(),
+      centurion::service::model_refresh_operation{}, centurion::service::model_refresh_authorizer{}, now, control);
+  centurion::service::console_service adapter(operations);
+
+  CHECK(adapter.health().capabilities().at("centurion.console.run_control") == 1U);
+  ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
+  auto                                             catalog = adapter.command_catalog(catalog_request);
+  REQUIRE(catalog.has_value());
+  for (const auto key : {"run.pause", "run.resume", "run.cancel"}) {
+    const auto command =
+        std::ranges::find(catalog->catalog().commands(), std::string{key}, &::centurion::v1::ConsoleCommand::key);
+    REQUIRE(command != catalog->catalog().commands().end());
+    CHECK(command->available());
+    CHECK(command->required_capability().empty());
+  }
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005212");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest start;
+  start.set_request_id("01990000-0000-7000-8000-000000005213");
+  start.set_console_session_id(session->session().id());
+  start.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+  auto started = adapter.submit(start, alice);
+  REQUIRE(started.has_value());
+  const auto run_id = started->result().input_entry().run_links(0).run_id();
+
+  std::uint64_t suffix = 0x5214U;
+  for (const auto action : {"pause", "resume", "cancel"}) {
+    ::centurion::v1::SubmitConsoleInputRequest submit;
+    submit.set_request_id(std::format("01990000-0000-7000-8000-{:012x}", suffix++));
+    submit.set_console_session_id(session->session().id());
+    submit.set_input(std::format("/run {} {}", action, run_id));
+    auto result = adapter.submit(submit, alice);
+    REQUIRE(result.has_value());
+    const auto& fields = result->result().result_entry().content().fields();
+    CHECK(fields.at("catalog_version").number_value() == 7.0);
+    CHECK(fields.at("command_key").string_value() == std::format("run.{}", action));
+    const auto& controlled = fields.at("control").struct_value().fields();
+    CHECK(controlled.at("run_id").string_value() == run_id);
+    CHECK(controlled.at("achieved_state").bool_value());
+    CHECK(controlled.at("quiesced").bool_value());
+  }
+  REQUIRE(calls.size() == 3U);
+  CHECK(calls.front().principal_ == alice);
+  CHECK(calls.front().console_session_id_ == session->session().id());
+  CHECK(calls.front().run_id_ == run_id);
+  CHECK(calls.front().expected_event_sequence_ == 1U);
+  CHECK(calls.front().request_id_.size() == 36U);
+  CHECK(calls.front().request_id_[14] == '7');
+
+  ::centurion::v1::SubmitConsoleInputRequest hidden;
+  hidden.set_request_id("01990000-0000-7000-8000-000000005217");
+  hidden.set_console_session_id(session->session().id());
+  hidden.set_input(std::format("/run pause {}", run_id));
+  auto foreign = adapter.submit(hidden, bob);
+  REQUIRE_FALSE(foreign.has_value());
+  CHECK(foreign.error().code() == centurion::service::error_code::not_found);
+  CHECK(calls.size() == 3U);
+}
+
+TEST_CASE("console run control preserves stable durable service failures across retries",
+          "[daemon][console][command][run-control][conflict][replay]") {
+  workspace target("run-control-command-failure");
+  prepare(target);
+  std::vector<std::string> request_ids;
+  auto                     control = [&request_ids](const centurion::service::console_run_control_call& call)
+      -> std::expected<centurion::service::console_run_control_value, centurion::service::console_error> {
+    request_ids.push_back(call.request_id_);
+    return std::unexpected(
+        centurion::service::console_error(centurion::service::console_error_code::conflict, "run event cursor has advanced"));
+  };
+  centurion::service::console_engine operations(
+      target.database_path(), std::make_shared<centurion::service::chat_prerequisite_gate>(),
+      centurion::service::model_refresh_operation{}, centurion::service::model_refresh_authorizer{}, now, control);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005218");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest start;
+  start.set_request_id("01990000-0000-7000-8000-000000005219");
+  start.set_console_session_id(session->session().id());
+  start.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+  auto started = adapter.submit(start, alice);
+  REQUIRE(started.has_value());
+
+  ::centurion::v1::SubmitConsoleInputRequest pause;
+  pause.set_request_id("01990000-0000-7000-8000-00000000521a");
+  pause.set_console_session_id(session->session().id());
+  pause.set_input(std::format("/run pause {}", started->result().input_entry().run_links(0).run_id()));
+  auto failed = adapter.submit(pause, alice);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == centurion::service::error_code::conflict);
+  CHECK(failed.error().message() == "run event cursor has advanced");
+  auto replayed = adapter.submit(pause, alice);
+  REQUIRE_FALSE(replayed.has_value());
+  CHECK(replayed.error().code() == failed.error().code());
+  CHECK(replayed.error().message() == failed.error().message());
+  CHECK(request_ids.size() == 1U);
+}
+
+TEST_CASE("console pause crosses the real typed RunService boundary with idempotent worker signaling",
+          "[daemon][console][command][run-control][service][integration]") {
+  workspace target("run-control-typed-bridge");
+  prepare(target);
+  std::vector<std::pair<std::string, bool>> signals;
+  auto                                      control = centurion::service::make_console_run_control_operation(
+      target.database_path(), std::chrono::milliseconds{10}, {},
+      [&signals](std::string_view run_id, bool stop_activities) { signals.emplace_back(run_id, stop_activities); });
+  centurion::service::console_engine operations(
+      target.database_path(), std::make_shared<centurion::service::chat_prerequisite_gate>(),
+      centurion::service::model_refresh_operation{}, centurion::service::model_refresh_authorizer{}, now, std::move(control));
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005220");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest start;
+  start.set_request_id("01990000-0000-7000-8000-000000005221");
+  start.set_console_session_id(session->session().id());
+  start.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+  auto started = adapter.submit(start, alice);
+  REQUIRE(started.has_value());
+  const auto run_id = started->result().input_entry().run_links(0).run_id();
+
+  ::centurion::v1::SubmitConsoleInputRequest pause;
+  pause.set_request_id("01990000-0000-7000-8000-000000005222");
+  pause.set_console_session_id(session->session().id());
+  pause.set_input(std::format("/run pause {}", run_id));
+  auto paused = adapter.submit(pause, alice);
+  REQUIRE(paused.has_value());
+  const auto& control_fields = paused->result().result_entry().content().fields().at("control").struct_value().fields();
+  CHECK(control_fields.at("intent").string_value() == "pause");
+  CHECK(control_fields.at("event_sequence").number_value() == 2.0);
+  CHECK_FALSE(control_fields.at("replayed").bool_value());
+  REQUIRE(signals.size() == 1U);
+  CHECK(signals.front().first == run_id);
+  CHECK_FALSE(signals.front().second);
+
+  auto replayed = adapter.submit(pause, alice);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->result().result_entry().id() == paused->result().result_entry().id());
+  CHECK(signals.size() == 1U);
 }
 
 TEST_CASE("session list command persists one bounded page with a stable continuation token",

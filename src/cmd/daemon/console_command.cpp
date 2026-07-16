@@ -21,7 +21,7 @@ auto catalog_value() -> command_catalog {
     return command_argument{
         .name_ = std::move(name), .required_ = required, .repeated_ = repeated, .candidates_ = std::move(candidates)};
   };
-  command_catalog result{.version_  = 6U,
+  command_catalog result{.version_  = 7U,
                          .commands_ = {
                              {.key_                 = "help",
                               .path_                = {"help"},

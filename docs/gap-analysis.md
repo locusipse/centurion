@@ -65,14 +65,19 @@ remain unrecorded in [adr/](adr/).
   [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) fixes the
   additional operator-cancellation fence: a run cancellation generation is
   independent of activity lease ownership and rejects every stale completion.
-  Its schema and implementation have not landed, so GAP-001 remains open.
+  Migration 0009 and the store repository now implement that fence and atomic
+  activity cancellation; the reconciler and remaining crash matrix still keep
+  GAP-001 open.
 - **GAP-002** — semantics are normative in the tech spec; in code only
   single-activity commands and nondeterminism detection exist. Children,
   parallelism, signals, timers-as-commands, and ceilings are unimplemented.
   ADR-0018 fixes pause safe points, owned-child propagation, independent child
   pause lineage, and whole-tree cancellation for the run-control slice. The
-  child runtime and the control implementation remain absent, so GAP-002
-  remains open.
+  migration, store transactions, cooperative worker stops, pre-admission
+  supervisor convergence, typed daemon service/transport path, and the
+  catalog-version-7 `/run pause|resume|cancel` console adapter now implement
+  that slice. General child execution, parallelism, signals,
+  timers-as-commands, and ceilings remain absent, so GAP-002 remains open.
   [ADR-0019](adr/0019-durable-workflow-interactions.md) additionally fixes the
   deterministic `workflow.interact` host version, normalized waiting/response
   history, expiry/cancellation convergence, and atomic answer/run-release

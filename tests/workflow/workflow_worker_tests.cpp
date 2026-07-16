@@ -1,4 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <sqlite3.h>
 
 import centurion.async;
 import centurion.notify;
@@ -43,6 +45,31 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   REQUIRE(migrations.has_value());
   REQUIRE(migrations->run(*database).has_value());
   return std::move(*database);
+}
+
+auto execute_sql(const std::filesystem::path& path, std::string_view sql) -> void {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message{};
+  const auto code = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  INFO((message == nullptr ? "" : message));
+  sqlite3_free(message);
+  REQUIRE(code == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+}
+
+auto link_control_console(const std::filesystem::path& path, std::string_view run_id) -> void {
+  execute_sql(path, std::format(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('019d0000-0000-7000-8000-000000000080', 'principal:test', 'open', 1, 1);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('019d0000-0000-7000-8000-000000000081', '019d0000-0000-7000-8000-000000000080',
+        1, 'command_request', '{{}}', 1);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('019d0000-0000-7000-8000-000000000080', '{}',
+        '019d0000-0000-7000-8000-000000000081', 'workflow_command', 1);
+)sql",
+                                run_id));
 }
 
 auto seed_runnable(centurion::store::workflow_repository& repository, std::string engine_version = "fake-1") -> std::string {
@@ -118,7 +145,7 @@ auto seed_pending(centurion::store::workflow_repository& repository, std::string
                   .engine_version_        = std::move(engine_version),
                   .capabilities_json_     = "{}",
                   .default_policy_json_   = "{}",
-                  .origin_               = centurion::store::workflow_origin::builtin,
+                  .origin_                = centurion::store::workflow_origin::builtin,
                   .created_by_session_id_ = std::nullopt,
                   .created_at_            = workflow_time(),
               })
@@ -261,6 +288,92 @@ TEST_CASE("workflow worker claims and completes one compatible runnable run", "[
   auto redispatched = worker->dispatch_one(scope);
   REQUIRE(redispatched.has_value());
   CHECK_FALSE(*redispatched);
+}
+
+TEST_CASE("post-evaluation run control fence is a clean drain", "[workflow][worker][control][race]") {
+  using enum centurion::store::run_control_operation;
+  const auto                            operation = GENERATE(pause, cancel);
+  workflow_workspace                    workspace;
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository repository(database);
+  centurion::store::activity_repository activities(database);
+  const auto                            run_id = seed_runnable(repository);
+  link_control_console(workspace.database_path(), run_id);
+  centurion::store::run_control_repository controls(database);
+  centurion::workflow::evaluator_registry  registry;
+  REQUIRE(registry
+              .register_evaluator(centurion::workflow::evaluator_registration{
+                  .engine_version_ = "fake-1",
+                  .handler_        = [&controls, operation](centurion::workflow::evaluation_context context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    static std::atomic<std::uint64_t> event_counter{0x700};
+                    const auto method     = operation == pause ? std::string("PauseRun") : std::string("CancelRun");
+                    auto       controlled = controls.control(centurion::store::run_control_request{
+                        .operation_               = operation,
+                        .console_session_id_      = "019d0000-0000-7000-8000-000000000080",
+                        .run_id_                  = context.run_.id_,
+                        .expected_event_sequence_ = context.run_.last_event_sequence_,
+                        .correlation_id_          = context.run_.id_,
+                        .reason_                  = "deterministic worker race",
+                        .requested_at_            = workflow_time(20),
+                        .rpc_request_             = {.principal_      = "principal:test",
+                                                     .request_id_     = operation == pause ? "019d0000-0000-7000-8000-000000000090"
+                                                                                           : "019d0000-0000-7000-8000-000000000091",
+                                                     .api_version_    = "centurion.v1",
+                                                     .service_        = "centurion.v1.RunService",
+                                                     .method_         = method,
+                                                     .request_sha256_ = std::string(64, operation == pause ? 'a' : 'b')},
+                        .event_factory_ = [](std::string_view, std::string_view, std::optional<std::string_view>, std::uint64_t,
+                                             std::uint64_t)
+                            -> std::expected<centurion::store::run_control_event_values, centurion::store::error> {
+                          return centurion::store::run_control_event_values{
+                              .id_           = std::format("019d0000-0000-7000-8000-{:012x}", event_counter.fetch_add(1)),
+                              .payload_json_ = "{}"};
+                        }});
+                    if (!controlled)
+                      throw std::runtime_error(std::string(controlled.error().message()));
+                    co_return centurion::workflow::evaluation_result{
+                        .status_            = centurion::workflow::evaluation_status::completed,
+                        .result_json_       = context.run_.input_json_,
+                        .error_json_        = std::nullopt,
+                        .replayed_commands_ = {},
+                        .activity_          = std::nullopt,
+                    };
+                  },
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); });
+  REQUIRE(worker.has_value());
+  centurion::async::manual_executor executor;
+  auto supervisor = centurion::workflow::workflow_supervisor::create(*worker,
+                                                                     centurion::workflow::supervisor_config{
+                                                                         .max_concurrency_   = 1,
+                                                                         .poll_interval_     = std::chrono::milliseconds(1),
+                                                                         .notifier_          = nullptr,
+                                                                         .control_reconcile_ = {},
+                                                                     },
+                                                                     executor);
+  REQUIRE(supervisor.has_value());
+  auto                         outcome = std::make_shared<std::optional<std::expected<void, centurion::workflow::error>>>();
+  centurion::async::task_scope daemon_scope(executor);
+  REQUIRE(daemon_scope.spawn(capture_supervisor(*supervisor, outcome)));
+  REQUIRE(executor.run_until_idle() > 0U);
+  CHECK(worker->evaluator_drained(run_id));
+  daemon_scope.request_stop();
+  auto joined = daemon_scope.join();
+  CHECK(joined.failures_.empty());
+  REQUIRE(outcome->has_value());
+  CHECK(outcome->value().has_value());
+  CHECK(worker->evaluator_drained(run_id));
+  auto run = repository.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).control_intent_ ==
+        (operation == pause ? centurion::store::run_control_intent::pause : centurion::store::run_control_intent::cancel));
+  CHECK((**run).status_ ==
+        (operation == pause ? centurion::store::run_status::running : centurion::store::run_status::cancelled));
 }
 
 TEST_CASE("workflow worker leaves unsupported engine versions runnable", "[workflow][worker][compatibility]") {
@@ -498,8 +611,10 @@ TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverab
   centurion::async::manual_executor executor;
   auto supervisor = centurion::workflow::workflow_supervisor::create(*worker,
                                                                      centurion::workflow::supervisor_config{
-                                                                         .max_concurrency_ = 1,
-                                                                         .poll_interval_   = std::chrono::milliseconds(10),
+                                                                         .max_concurrency_   = 1,
+                                                                         .poll_interval_     = std::chrono::milliseconds(10),
+                                                                         .notifier_          = nullptr,
+                                                                         .control_reconcile_ = {},
                                                                      },
                                                                      executor);
   REQUIRE(supervisor.has_value());
@@ -508,6 +623,7 @@ TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverab
   REQUIRE(daemon_scope.spawn(capture_supervisor(*supervisor, outcome)));
   executor.run_until_idle();
   CHECK(worker->active() == 1U);
+  CHECK_FALSE(worker->evaluator_drained(run_id));
 
   daemon_scope.request_stop();
   auto joined = daemon_scope.join();
@@ -515,6 +631,7 @@ TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverab
   REQUIRE(outcome->has_value());
   CHECK(outcome->value().has_value());
   CHECK(worker->active() == 0U);
+  CHECK(worker->evaluator_drained(run_id));
   auto run = repository.run(run_id);
   REQUIRE(run.has_value());
   REQUIRE(run->has_value());
@@ -526,8 +643,7 @@ TEST_CASE("workflow supervisor shutdown leaves an in-flight evaluation recoverab
 // Scenario 1495 — admit_pending transitions a pending run to runnable so the
 // worker can subsequently dispatch and complete it.
 // ---------------------------------------------------------------------------
-TEST_CASE("admit_pending transitions a pending run to runnable and worker completes it",
-          "[workflow][worker][admit_pending]") {
+TEST_CASE("admit_pending transitions a pending run to runnable and worker completes it", "[workflow][worker][admit_pending]") {
   workflow_workspace                      workspace;
   auto                                    database = open_database(workspace.database_path());
   centurion::store::workflow_repository   repository(database);
@@ -615,11 +731,11 @@ TEST_CASE("admit_pending transitions a pending run to runnable and worker comple
 //      status-changed event exists in the run history.
 // ---------------------------------------------------------------------------
 TEST_CASE("admit_pending skips a run whose sequence changed since the snapshot", "[workflow][worker][admit_pending][race]") {
-  workflow_workspace                      workspace;
-  auto                                    database = open_database(workspace.database_path());
-  centurion::store::workflow_repository   repository(database);
-  centurion::store::activity_repository   activities(database);
-  const auto                              run_id = seed_pending(repository);
+  workflow_workspace                    workspace;
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository repository(database);
+  centurion::store::activity_repository activities(database);
+  const auto                            run_id = seed_pending(repository);
 
   // Capture the pending run's snapshot before any admission so we can replay
   // the stale optimistic write that the losing admitter would have attempted.
@@ -679,7 +795,7 @@ TEST_CASE("admit_pending skips a run whose sequence changed since the snapshot",
   auto conflict_result = repository.transition_run(centurion::store::run_transition{
       .run_id_             = run_id,
       .expected_status_    = centurion::store::run_status::pending,
-      .expected_sequence_  = stale_sequence,  // stale: A already moved the sequence forward
+      .expected_sequence_  = stale_sequence, // stale: A already moved the sequence forward
       .target_status_      = centurion::store::run_status::runnable,
       .result_json_        = std::nullopt,
       .error_json_         = std::nullopt,
@@ -702,8 +818,8 @@ TEST_CASE("admit_pending skips a run whose sequence changed since the snapshot",
   // rejected.  No double-commit, no state corruption.
   auto history = repository.events(run_id);
   REQUIRE(history.has_value());
-  const auto admission_count = std::ranges::count(*history, "workflow.status_changed",
-                                                   &centurion::store::workflow_event::event_type_);
+  const auto admission_count =
+      std::ranges::count(*history, "workflow.status_changed", &centurion::store::workflow_event::event_type_);
   CHECK(admission_count == 1);
 
   // The run must still be runnable (B's conflict was handled gracefully).
@@ -727,10 +843,9 @@ TEST_CASE("admit_pending skips a run whose sequence changed since the snapshot",
 //   5. Assert exactly one status-changed event exists (only the successful
 //      admission committed) and the final status is runnable.
 // ---------------------------------------------------------------------------
-TEST_CASE("admit_one returns conflict-skip when snapshot sequence is stale",
-          "[workflow][worker][admit_one][conflict]") {
+TEST_CASE("admit_one returns conflict-skip when snapshot sequence is stale", "[workflow][worker][admit_one][conflict]") {
   workflow_workspace                      workspace;
-  auto                                    database   = open_database(workspace.database_path());
+  auto                                    database = open_database(workspace.database_path());
   centurion::store::workflow_repository   repository(database);
   centurion::store::activity_repository   activities(database);
   const auto                              run_id = seed_pending(repository);
@@ -779,22 +894,24 @@ TEST_CASE("admit_one returns conflict-skip when snapshot sequence is stale",
   // sequence is now behind the committed sequence, so the store must reject it.
   identifier_sequence identifiers_b;
   // Advance B's IDs past A's to avoid duplicate event-ID collisions.
-  for (int i = 0; i < 64; ++i) { identifiers_b(); }
-  auto                worker_b = centurion::workflow::workflow_worker::create(
+  for (int i = 0; i < 64; ++i) {
+    identifiers_b();
+  }
+  auto worker_b = centurion::workflow::workflow_worker::create(
       repository, activities, registry, [] { return workflow_time(11); }, [&identifiers_b] { return identifiers_b(); });
   REQUIRE(worker_b.has_value());
 
   // Step 4: admit_one with the stale snapshot must return false (conflict-skip),
   // NOT a store error — the conflict-skip branch inside admit_one() handles this.
   auto conflict = worker_b->admit_one(stale_snapshot);
-  REQUIRE(conflict.has_value());           // not an error
-  CHECK_FALSE(*conflict);                  // false == conflict-skipped
+  REQUIRE(conflict.has_value()); // not an error
+  CHECK_FALSE(*conflict);        // false == conflict-skipped
 
   // Step 5: exactly one status-changed event must exist (A's; B's was rejected).
   auto history = repository.events(run_id);
   REQUIRE(history.has_value());
-  const auto admission_count = std::ranges::count(*history, "workflow.status_changed",
-                                                   &centurion::store::workflow_event::event_type_);
+  const auto admission_count =
+      std::ranges::count(*history, "workflow.status_changed", &centurion::store::workflow_event::event_type_);
   CHECK(admission_count == 1);
 
   // The run must still be runnable — B's conflict did not corrupt state.
@@ -839,15 +956,20 @@ TEST_CASE("supervisor wakes early on notifier hint before poll interval expires"
 
   centurion::notify::run_notifier   notifier;
   centurion::async::manual_executor executor;
+  std::size_t                       reconciliations = 0;
   // One-hour poll interval: without an early wake the test would stall.
-  auto supervisor = centurion::workflow::workflow_supervisor::create(
-      *worker,
-      centurion::workflow::supervisor_config{
-          .max_concurrency_ = 4,
-          .poll_interval_   = std::chrono::hours(1),
-          .notifier_        = &notifier,
-      },
-      executor);
+  auto supervisor =
+      centurion::workflow::workflow_supervisor::create(*worker,
+                                                       centurion::workflow::supervisor_config{
+                                                           .max_concurrency_   = 4,
+                                                           .poll_interval_     = std::chrono::hours(1),
+                                                           .notifier_          = &notifier,
+                                                           .control_reconcile_ = [&]() -> std::expected<void, std::string> {
+                                                             ++reconciliations;
+                                                             return {};
+                                                           },
+                                                       },
+                                                       executor);
   REQUIRE(supervisor.has_value());
 
   auto                         outcome = std::make_shared<std::optional<std::expected<void, centurion::workflow::error>>>();
@@ -857,6 +979,7 @@ TEST_CASE("supervisor wakes early on notifier hint before poll interval expires"
   // Let the supervisor run its first poll (no pending runs yet) and enter sleep.
   executor.run_until_idle();
   CHECK(calls->load(std::memory_order_acquire) == 0U);
+  CHECK(reconciliations == 1U);
 
   // Seed a pending run and publish a hint simulating the store commit hook.
   const auto run_id = seed_pending(repository);
@@ -867,6 +990,7 @@ TEST_CASE("supervisor wakes early on notifier hint before poll interval expires"
   // calls admit_pending(), dispatches the run, and completes it.
   executor.run_until_idle();
   CHECK(calls->load(std::memory_order_acquire) == 1U);
+  CHECK(reconciliations >= 2U);
 
   // Stop and drain the supervisor.
   daemon_scope.request_stop();

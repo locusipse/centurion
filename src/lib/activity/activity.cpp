@@ -88,17 +88,31 @@ auto validate_result(execution_result result) -> execution_result {
 class execution_completion {
   std::stop_source*                   _source;
   std::shared_ptr<std::atomic_size_t> _active;
+  std::function<void()>               _cleanup;
 
 public:
-  execution_completion(std::stop_source& source, std::shared_ptr<std::atomic_size_t> active) noexcept
-      : _source(std::addressof(source)), _active(std::move(active)) {
+  execution_completion(std::stop_source& source, std::shared_ptr<std::atomic_size_t> active,
+                       std::function<void()> cleanup) noexcept
+      : _source(std::addressof(source)), _active(std::move(active)), _cleanup(std::move(cleanup)) {
   }
 
   ~execution_completion() {
     _source->request_stop();
+    _cleanup();
     _active->fetch_sub(1, std::memory_order_acq_rel);
   }
 };
+
+auto expected_control_fence(store::activity_repository& repository, const store::activity_claim& claim,
+                            const store::error& failure) -> bool {
+  if (failure.code() != store::error_code::conflict)
+    return false;
+  auto current = repository.find(claim.activity_.id_);
+  if (!current || !*current)
+    return false;
+  return (**current).status_ == store::activity_status::cancelled ||
+         (**current).cancellation_generation_ != claim.activity_.cancellation_generation_;
+}
 
 } // namespace
 
@@ -106,11 +120,14 @@ struct activity_worker::execution_state {
   store::activity_claim                claim_;
   std::optional<activity_registration> registration_;
   std::stop_source                     heartbeat_stop_;
+  std::stop_source                     control_stop_;
   std::shared_ptr<std::atomic_size_t>  active_;
 };
 
 struct activity_worker::runtime_state {
-  std::shared_ptr<std::atomic_size_t> active_{std::make_shared<std::atomic_size_t>(0)};
+  std::shared_ptr<std::atomic_size_t>                                  active_{std::make_shared<std::atomic_size_t>(0)};
+  std::mutex                                                           mutex_;
+  std::unordered_multimap<std::string, std::weak_ptr<execution_state>> executions_;
 };
 
 error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
@@ -190,15 +207,30 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
       .claim_          = std::move(**claimed),
       .registration_   = std::move(registration),
       .heartbeat_stop_ = {},
+      .control_stop_   = {},
       .active_         = _runtime->active_,
   });
+  {
+    std::scoped_lock lock(_runtime->mutex_);
+    _runtime->executions_.emplace(state->claim_.activity_.run_id_, state);
+  }
   state->active_->fetch_add(1, std::memory_order_acq_rel);
   if (!scope.spawn(heartbeat(state))) {
+    std::scoped_lock lock(_runtime->mutex_);
+    std::erase_if(_runtime->executions_, [state](const auto& entry) {
+      const auto execution = entry.second.lock();
+      return !execution || execution == state;
+    });
     state->active_->fetch_sub(1, std::memory_order_acq_rel);
     return std::unexpected(error(error_code::scope_stopped, "activity scope stopped before heartbeat dispatch"));
   }
   if (!scope.spawn(execute(state))) {
     state->heartbeat_stop_.request_stop();
+    std::scoped_lock lock(_runtime->mutex_);
+    std::erase_if(_runtime->executions_, [state](const auto& entry) {
+      const auto execution = entry.second.lock();
+      return !execution || execution == state;
+    });
     state->active_->fetch_sub(1, std::memory_order_acq_rel);
     return std::unexpected(error(error_code::scope_stopped, "activity scope stopped before execution dispatch"));
   }
@@ -206,8 +238,15 @@ auto activity_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
 }
 
 auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::task<void> {
-  execution_completion completion(state->heartbeat_stop_, state->active_);
+  execution_completion completion(state->heartbeat_stop_, state->active_, [runtime = _runtime, state] {
+    std::scoped_lock lock(runtime->mutex_);
+    std::erase_if(runtime->executions_, [state](const auto& entry) {
+      const auto execution = entry.second.lock();
+      return !execution || execution == state;
+    });
+  });
   const auto           cancellation = co_await async::current_stop_token();
+  std::stop_callback   linked_stop(cancellation, [state] { state->control_stop_.request_stop(); });
   execution_result     result;
   if (!state->registration_) {
     result = internal_failure("unregistered_activity", "activity type is not registered with its durable effect contract");
@@ -222,10 +261,13 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .observed_at_      = dispatch_time,
     });
     if (!dispatched) {
+      if (expected_control_fence(*_repository, state->claim_, dispatched.error()))
+        co_return;
       throw store_failure("record activity dispatch", dispatched.error());
     }
     try {
-      result = co_await state->registration_->handler_(activity_context{.claim_ = state->claim_});
+      result = co_await state->registration_->handler_(
+          activity_context{.claim_ = state->claim_, .cancellation_ = state->control_stop_.get_token()});
       result = validate_result(std::move(result));
     } catch (const std::exception& failure) {
       result = internal_failure("handler_exception", failure.what());
@@ -234,7 +276,7 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
     }
   }
 
-  if (cancellation.stop_requested()) {
+  if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
     co_return;
   }
 
@@ -252,6 +294,8 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .completed_at_       = finished_at,
     });
     if (!completed) {
+      if (expected_control_fence(*_repository, state->claim_, completed.error()))
+        co_return;
       throw store_failure("complete activity", completed.error());
     }
     co_return;
@@ -274,12 +318,32 @@ auto activity_worker::execute(std::shared_ptr<execution_state> state) -> async::
       .failed_at_          = finished_at,
   });
   if (!failed) {
+    if (expected_control_fence(*_repository, state->claim_, failed.error()))
+      co_return;
     throw store_failure("fail activity", failed.error());
   }
 }
 
 auto activity_worker::active() const noexcept -> std::size_t {
   return _runtime->active_->load(std::memory_order_acquire);
+}
+
+auto activity_worker::request_stop_run(std::string_view run_id) noexcept -> std::size_t {
+  std::vector<std::shared_ptr<execution_state>> executions;
+  {
+    std::scoped_lock lock(_runtime->mutex_);
+    const auto [first, last] = _runtime->executions_.equal_range(std::string(run_id));
+    for (auto iterator = first; iterator != last; ++iterator)
+      if (auto execution = iterator->second.lock())
+        executions.push_back(std::move(execution));
+    std::erase_if(_runtime->executions_, [](const auto& entry) { return entry.second.expired(); });
+  }
+  std::size_t stopped = 0;
+  for (const auto& execution : executions) {
+    stopped += execution->control_stop_.request_stop() ? 1U : 0U;
+    execution->heartbeat_stop_.request_stop();
+  }
+  return stopped;
 }
 
 activity_supervisor::activity_supervisor(store::activity_repository& repository, activity_worker& worker,
@@ -370,6 +434,8 @@ auto activity_worker::heartbeat(std::shared_ptr<execution_state> state) -> async
         .lease_expires_at_ = now + _configuration.lease_duration_,
     });
     if (!renewed) {
+      if (expected_control_fence(*_repository, state->claim_, renewed.error()))
+        co_return;
       throw store_failure("heartbeat activity", renewed.error());
     }
   }

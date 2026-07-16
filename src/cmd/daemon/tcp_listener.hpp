@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 
 // This header is deliberately free of Protocol Buffer and `centurion.store`
 // types so it can be included from the `centurion.daemon` module unit without
@@ -107,7 +109,8 @@ public:
     async::blocking_executor* blocking_executor_{}; /**< Bounded synchronous service/store executor. */
     async::thread_executor*   writer_executor_{};   /**< Process-owned serialized queue for every mutating SQLite transaction. */
     console_engine* console_engine_{}; /**< Required daemon-owned console operations, reconciled before socket readiness. */
-    bool            bind_all_interfaces_{
+    std::function<void(std::string_view, bool, bool)> control_signal_{}; /**< Stop workflow/activity work after control commit. */
+    bool                                              bind_all_interfaces_{
         false}; /**< ADR-0004 container-only opt-in; see the class doc comment. Never set from a CLI flag. */
   };
 

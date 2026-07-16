@@ -94,12 +94,15 @@ auto replay_matches(const evaluation_result& result, std::span<const store::acti
 
 class execution_completion {
   std::shared_ptr<std::atomic_size_t> _active;
+  std::function<void()>               _cleanup;
 
 public:
-  explicit execution_completion(std::shared_ptr<std::atomic_size_t> active) : _active(std::move(active)) {
+  execution_completion(std::shared_ptr<std::atomic_size_t> active, std::function<void()> cleanup)
+      : _active(std::move(active)), _cleanup(std::move(cleanup)) {
   }
 
   ~execution_completion() {
+    _cleanup();
     _active->fetch_sub(1, std::memory_order_acq_rel);
   }
 };
@@ -113,10 +116,13 @@ struct workflow_worker::execution_state {
   std::vector<store::activity>        activities_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
+  std::stop_source                    control_stop_;
 };
 
 struct workflow_worker::runtime_state {
-  std::shared_ptr<std::atomic_size_t> active_{std::make_shared<std::atomic_size_t>(0)};
+  std::shared_ptr<std::atomic_size_t>                             active_{std::make_shared<std::atomic_size_t>(0)};
+  std::mutex                                                      mutex_;
+  std::unordered_map<std::string, std::weak_ptr<execution_state>> executions_;
 };
 
 error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
@@ -227,9 +233,16 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .activities_   = std::move(*activities),
         .registration_ = std::move(*registration),
         .active_       = _runtime->active_,
+        .control_stop_ = {},
     });
+    {
+      std::scoped_lock lock(_runtime->mutex_);
+      _runtime->executions_[state->run_.id_] = state;
+    }
     state->active_->fetch_add(1, std::memory_order_acq_rel);
     if (!scope.spawn(execute(state))) {
+      std::scoped_lock lock(_runtime->mutex_);
+      _runtime->executions_.erase(state->run_.id_);
       state->active_->fetch_sub(1, std::memory_order_acq_rel);
       return std::unexpected(error(error_code::scope_stopped, "workflow scope stopped before evaluator dispatch"));
     }
@@ -289,15 +302,21 @@ auto workflow_worker::admit_pending() -> std::expected<std::size_t, error> {
 }
 
 auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::task<void> {
-  execution_completion completion(state->active_);
+  const auto           run_id = state->run_.id_;
+  execution_completion completion(state->active_, [runtime = _runtime, run_id] {
+    std::scoped_lock lock(runtime->mutex_);
+    runtime->executions_.erase(run_id);
+  });
   const auto           cancellation = co_await async::current_stop_token();
+  std::stop_callback   linked_stop(cancellation, [state] { state->control_stop_.request_stop(); });
   evaluation_result    result;
   try {
     result = co_await state->registration_.handler_(evaluation_context{
-        .definition_ = state->definition_,
-        .run_        = state->run_,
-        .history_    = state->history_,
-        .activities_ = state->activities_,
+        .definition_   = state->definition_,
+        .run_          = state->run_,
+        .history_      = state->history_,
+        .activities_   = state->activities_,
+        .cancellation_ = state->control_stop_.get_token(),
     });
     result = validate_result(std::move(result));
   } catch (const std::exception&) {
@@ -305,9 +324,19 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
   } catch (...) {
     result = internal_failure();
   }
-  if (cancellation.stop_requested()) {
+  if (cancellation.stop_requested() || state->control_stop_.stop_requested()) {
     co_return;
   }
+  const auto expected_control_race = [this, &state](const store::error& failure) {
+    if (failure.code() != store::error_code::conflict && failure.code() != store::error_code::invalid_state)
+      return false;
+    auto current = _repository->run(state->run_.id_);
+    if (!current || !*current)
+      return false;
+    const auto& run = **current;
+    return run.control_intent_.has_value() || run.control_generation_ != state->run_.control_generation_ ||
+           run.cancellation_generation_ != state->run_.cancellation_generation_;
+  };
 
   if (!replay_matches(result, state->activities_)) {
     auto nondeterministic = _repository->transition_run(store::run_transition{
@@ -328,6 +357,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .created_at_         = _clock(),
     });
     if (!nondeterministic) {
+      if (expected_control_race(nondeterministic.error()))
+        co_return;
       throw store_failure("commit workflow nondeterminism", nondeterministic.error());
     }
     co_return;
@@ -356,6 +387,8 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .created_at_                 = _clock(),
     });
     if (!scheduled) {
+      if (expected_control_race(scheduled.error()))
+        co_return;
       throw store_failure("schedule workflow activity command", scheduled.error());
     }
     co_return;
@@ -381,12 +414,41 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
       .created_at_         = _clock(),
   });
   if (!transitioned) {
+    if (expected_control_race(transitioned.error()))
+      co_return;
     throw store_failure("commit workflow evaluation", transitioned.error());
   }
 }
 
 auto workflow_worker::active() const noexcept -> std::size_t {
   return _runtime->active_->load(std::memory_order_acquire);
+}
+
+auto workflow_worker::request_stop(std::string_view run_id) noexcept -> bool {
+  std::shared_ptr<execution_state> execution;
+  {
+    std::scoped_lock lock(_runtime->mutex_);
+    const auto       found = _runtime->executions_.find(std::string(run_id));
+    if (found == _runtime->executions_.end())
+      return false;
+    execution = found->second.lock();
+    if (!execution) {
+      _runtime->executions_.erase(found);
+      return false;
+    }
+  }
+  return execution->control_stop_.request_stop();
+}
+
+auto workflow_worker::evaluator_drained(std::string_view run_id) noexcept -> bool {
+  std::scoped_lock lock(_runtime->mutex_);
+  const auto       found = _runtime->executions_.find(std::string(run_id));
+  if (found == _runtime->executions_.end())
+    return true;
+  if (!found->second.expired())
+    return false;
+  _runtime->executions_.erase(found);
+  return true;
 }
 
 workflow_supervisor::workflow_supervisor(workflow_worker& worker, supervisor_config configuration, async::executor& executor)
@@ -434,15 +496,20 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
     // executor); the notifier quiesce helps by preventing new publishes but
     // is not the primary safety mechanism.
     {
-      auto              wake_source = std::make_shared<std::stop_source>();
-      std::stop_callback linked_cancel(cancellation, [ws = wake_source] { ws->request_stop(); });
+      auto                 wake_source = std::make_shared<std::stop_source>();
+      std::stop_callback   linked_cancel(cancellation, [ws = wake_source] { ws->request_stop(); });
       notify::registration wake_reg;
       if (_configuration.notifier_) {
-        wake_reg = _configuration.notifier_->subscribe([ws = wake_source](auto /*run_id*/, auto /*seq*/) {
-          ws->request_stop();
-        });
+        wake_reg = _configuration.notifier_->subscribe([ws = wake_source](auto /*run_id*/, auto /*seq*/) { ws->request_stop(); });
       }
       // Admit and dispatch while the subscription is live so no hint is missed.
+      if (_configuration.control_reconcile_) {
+        auto reconciled = _configuration.control_reconcile_();
+        if (!reconciled) {
+          stop_children();
+          co_return std::unexpected(error(error_code::store, std::move(reconciled.error())));
+        }
+      }
       auto admitted = _worker->admit_pending();
       if (!admitted) {
         stop_children();

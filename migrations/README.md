@@ -110,3 +110,11 @@ generations, single-active-generation enforcement, and all-or-none frozen
 registry/discovery provenance on new model attempts. Its downgrade removes only
 that registry state and the additive attempt columns, preserving migration-0007
 chat lineage.
+
+`0009_run_control` adds durable pause/cancel intent and monotonic control and
+cancellation generations to workflow runs, captures the owning cancellation
+fence on activities (including backfill from legacy cancelled runs), and stores
+the complete normalized first-delivery run-control projection keyed
+to the authenticated RPC request ledger. Its indexes support stable owned-tree
+propagation and startup recovery scans; its downgrade removes only these
+additive control fields and outcomes.

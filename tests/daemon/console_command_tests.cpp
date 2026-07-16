@@ -7,7 +7,7 @@
 
 TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
   const auto& catalog = centurion::service::daemon_command_catalog();
-  CHECK(catalog.version_ == 6U);
+  CHECK(catalog.version_ == 7U);
   REQUIRE(catalog.commands_.size() == 17U);
   CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
   const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
@@ -49,6 +49,18 @@ TEST_CASE("run follow requires an explicit durable cursor", "[daemon][console][c
   CHECK(parsed->arguments_ == std::vector<std::string>{"01990000-0000-7000-8000-000000005201", "18446744073709551615"});
   CHECK_FALSE(centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201").has_value());
   CHECK_FALSE(centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201 0 extra").has_value());
+}
+
+TEST_CASE("run control commands require exactly one canonical run identity", "[daemon][console][command][run-control]") {
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000005211";
+  for (const auto action : {"pause", "resume", "cancel"}) {
+    auto parsed = centurion::service::parse_daemon_command(std::format("/run {} {}", action, run_id));
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->descriptor_->key_ == std::format("run.{}", action));
+    CHECK(parsed->arguments_ == std::vector<std::string>{std::string(run_id)});
+    CHECK_FALSE(centurion::service::parse_daemon_command(std::format("/run {}", action)).has_value());
+    CHECK_FALSE(centurion::service::parse_daemon_command(std::format("/run {} {} extra", action, run_id)).has_value());
+  }
 }
 
 TEST_CASE("models refresh command is exact and takes no arguments", "[daemon][console][command][models]") {
@@ -128,5 +140,8 @@ TEST_CASE("daemon command completion is catalog-derived sorted and deterministic
   CHECK(first == second);
   CHECK(std::ranges::is_sorted(first));
   CHECK(first == std::vector<std::string>{"/workflow list", "/workflow run", "/workflow show"});
+  CHECK(centurion::service::complete_daemon_command("/run p") == std::vector<std::string>{"/run pause"});
+  CHECK(centurion::service::complete_daemon_command("/run r") == std::vector<std::string>{"/run resume"});
+  CHECK(centurion::service::complete_daemon_command("/run c") == std::vector<std::string>{"/run cancel"});
   CHECK(centurion::service::complete_daemon_command("/run s") == std::vector<std::string>{"/run show"});
 }

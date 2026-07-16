@@ -138,6 +138,7 @@ message RunEvent {
     InteractionRequestedEvent interaction_requested = 25;
     InteractionAnsweredEvent interaction_answered = 26;
     InteractionTerminalEvent interaction_terminal = 27;
+    TimerCancelledEvent timer_cancelled = 28;
   }
 }
 

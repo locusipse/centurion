@@ -203,6 +203,12 @@ auto nested_refresh_request_id(std::string_view request_id) -> std::string {
          digest.substr(6, 12);
 }
 
+auto nested_control_request_id(std::string_view request_id, std::string_view command_key) -> std::string {
+  const auto digest = sha256(std::string(command_key) + ":" + std::string(request_id));
+  return std::string(request_id.substr(0, 14)) + "7" + digest.substr(0, 3) + "-8" + digest.substr(3, 3) + "-" +
+         digest.substr(6, 12);
+}
+
 auto json_string(std::string_view value) -> std::string;
 
 auto refresh_result_json(const model_refresh_value& result) -> std::string {
@@ -217,6 +223,14 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
                      result.generation_id_ ? json_string(*result.generation_id_) : "null", result.qualified_count_,
                      json_string(result.readiness_detail_), result.replayed_, json_string(result.snapshot_id_),
                      json_string(result.succeeded_ ? "succeeded" : "failed"), result.unqualified_count_);
+}
+
+auto run_control_result_json(const console_run_control_value& result) -> std::string {
+  return std::format("{{\"achieved_state\":{},\"cancellation_generation\":{},\"control_generation\":{},\"event_sequence\":{},"
+                     "\"intent\":{},\"quiesced\":{},\"replayed\":{},\"run_id\":{},\"run_status\":{}}}",
+                     result.achieved_state_, result.cancellation_generation_, result.control_generation_, result.event_sequence_,
+                     json_string(result.intent_), result.quiesced_, result.replayed_, json_string(result.run_id_),
+                     json_string(result.run_status_));
 }
 
 auto json_string(std::string_view value) -> std::string {
@@ -646,10 +660,10 @@ console_engine::console_engine(std::filesystem::path database_path, std::shared_
 
 console_engine::console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
                                model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
-                               clock_source clock)
+                               clock_source clock, console_run_control_operation control_run)
     : _database_path(std::move(database_path)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
       _refresh_models(std::move(refresh_models)), _authorize_model_admin(std::move(authorize_model_admin)),
-      _notifications(std::make_unique<notification_state>()) {
+      _control_run(std::move(control_run)), _notifications(std::make_unique<notification_state>()) {
   if (!_chat_gate)
     _chat_gate = std::make_shared<chat_prerequisite_gate>();
   if (!_clock)
@@ -694,6 +708,22 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
         run_show->required_capability_.reset();
         run_follow->available_ = true;
         run_follow->required_capability_.reset();
+      }
+    }
+  }
+  auto run_pause  = std::ranges::find(result.commands_, std::string{"run.pause"}, &command_descriptor::key_);
+  auto run_resume = std::ranges::find(result.commands_, std::string{"run.resume"}, &command_descriptor::key_);
+  auto run_cancel = std::ranges::find(result.commands_, std::string{"run.cancel"}, &command_descriptor::key_);
+  if (_control_run && run_pause != result.commands_.end() && run_resume != result.commands_.end() &&
+      run_cancel != result.commands_.end()) {
+    auto database = open_database(_database_path);
+    if (database) {
+      store::run_control_repository controls(*database);
+      if (auto probe = controls.probe(); probe) {
+        for (auto* command : {std::addressof(*run_pause), std::addressof(*run_resume), std::addressof(*run_cancel)}) {
+          command->available_ = true;
+          command->required_capability_.reset();
+        }
       }
     }
   }
@@ -957,6 +987,19 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     auto parsed = parse_daemon_command(request.input_);
     if (!parsed)
       return durable_error(parse_failure(std::move(parsed.error())));
+    if (parsed->descriptor_->key_ == "run.pause" || parsed->descriptor_->key_ == "run.resume" ||
+        parsed->descriptor_->key_ == "run.cancel") {
+      auto replayed = consoles.replay_command(ledger, request.console_session_id_);
+      if (!replayed)
+        return std::unexpected(domain_error(std::move(replayed.error())));
+      if (*replayed) {
+        return submit_console_result{.disposition_  = console_input_disposition::command,
+                                     .input_entry_  = entry_value((**replayed).request_entry_),
+                                     .result_entry_ = entry_value((**replayed).result_entry_),
+                                     .turn_         = std::nullopt,
+                                     .run_links_    = {}};
+      }
+    }
     const auto catalog  = effective_command_catalog();
     const auto resolved = std::ranges::find(catalog.commands_, parsed->descriptor_->key_, &command_descriptor::key_);
     if (resolved == catalog.commands_.end())
@@ -1140,6 +1183,30 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                       "\"console_session_id\":{},\"run_id\":{},\"after_sequence\":{},\"current_sequence\":{}}}}}",
                       catalog.version_, json_string(request.console_session_id_), json_string((**run).id_),
                       json_string(std::to_string(*cursor)), json_string(std::to_string((**run).last_event_sequence_))));
+    }
+
+    if (command.key_ == "run.pause" || command.key_ == "run.resume" || command.key_ == "run.cancel") {
+      if (parsed->arguments_.size() != 1U || !is_uuid_v7(parsed->arguments_.front()))
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "run control requires one canonical UUIDv7 run-id"));
+      auto run = consoles.linked_run(principal.id_, request.console_session_id_, parsed->arguments_.front());
+      if (!run)
+        return std::unexpected(domain_error(std::move(run.error())));
+      if (!*run)
+        return durable_error(console_error(console_error_code::not_found, "workflow run does not exist"));
+      const auto action     = command.key_ == "run.pause"    ? console_run_control_action::pause
+                              : command.key_ == "run.resume" ? console_run_control_action::resume
+                                                             : console_run_control_action::cancel;
+      auto       controlled = _control_run({.action_             = action,
+                                            .principal_          = principal.id_,
+                                            .request_id_         = nested_control_request_id(request.request_id_, command.key_),
+                                            .console_session_id_ = request.console_session_id_,
+                                            .run_id_             = parsed->arguments_.front(),
+                                            .expected_event_sequence_ = (**run).last_event_sequence_});
+      if (!controlled)
+        return durable_error(std::move(controlled.error()));
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"control\":{},\"status\":\"ok\"}}",
+                                          catalog.version_, json_string(command.key_), run_control_result_json(*controlled)));
     }
 
     if (command.key_ == "workflow.list") {

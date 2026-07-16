@@ -66,6 +66,7 @@ export struct options {
 export class migrator;
 export class workflow_repository;
 export class activity_repository;
+export class run_control_repository;
 export class console_repository;
 export class model_registry_repository;
 
@@ -78,6 +79,7 @@ export class database {
   friend class migrator;
   friend class workflow_repository;
   friend class activity_repository;
+  friend class run_control_repository;
   friend class console_repository;
   friend class model_registry_repository;
 
@@ -229,6 +231,19 @@ export enum class run_status {
   nondeterministic, /**< Replay disagreed with committed history. */
 };
 
+/** @brief Durable operator intent held independently from run execution status. */
+export enum class run_control_intent {
+  pause,  /**< Stop new admission and converge to a safe paused boundary. */
+  cancel, /**< Fence owned work and converge the owned tree to cancellation. */
+};
+
+/** @brief Typed mutation accepted by the durable run-control repository. */
+export enum class run_control_operation {
+  pause,  /**< Record or replay pause intent. */
+  resume, /**< Release a safely paused propagated set. */
+  cancel, /**< Cancel and fence a complete owned subtree. */
+};
+
 /** @brief Immutable workflow definition persisted for deterministic replay. */
 export struct workflow_definition {
   std::string                id_;                    /**< Definition-version identifier. */
@@ -297,28 +312,33 @@ export struct new_workflow_run {
 
 /** @brief Current durable projection of one workflow run. */
 export struct workflow_run {
-  std::string                id_;                    /**< Run identifier. */
-  std::string                definition_id_;         /**< Frozen definition-version identifier. */
-  std::optional<std::string> parent_run_id_;         /**< Optional parent run. */
-  std::string                root_run_id_;           /**< Root run in this execution tree. */
-  std::optional<std::string> continued_from_run_id_; /**< Optional preceding history generation. */
-  std::uint64_t              history_generation_;    /**< Generation within the root lineage. */
-  std::optional<std::string> parent_command_key_;    /**< Parent command that created this run. */
-  run_status                 status_;                /**< Current durable lifecycle state. */
-  std::string                input_json_;            /**< Validated workflow input as JSON. */
-  std::optional<std::string> result_json_;           /**< Terminal success result as JSON. */
-  std::optional<std::string> error_json_;            /**< Terminal or suspension error as JSON. */
-  std::string                policy_snapshot_json_;  /**< Immutable effective policy as JSON. */
-  std::string                budget_snapshot_json_;  /**< Immutable effective budgets as JSON. */
-  bool                       auto_resume_;           /**< Whether startup recovery may resume the run. */
-  std::uint64_t              replay_count_;          /**< Completed deterministic replay evaluations. */
-  std::uint64_t              resume_count_;          /**< Completed interruption recoveries. */
-  std::uint64_t              last_event_sequence_;   /**< Latest committed history sequence. */
-  std::optional<timestamp>   started_at_;            /**< First transition to running. */
-  std::optional<timestamp>   suspended_at_;          /**< Most recent suspension time. */
-  std::optional<timestamp>   completed_at_;          /**< Terminal transition time. */
-  timestamp                  created_at_;            /**< Run creation time. */
-  timestamp                  updated_at_;            /**< Latest projection update time. */
+  std::string                       id_;                      /**< Run identifier. */
+  std::string                       definition_id_;           /**< Frozen definition-version identifier. */
+  std::optional<std::string>        parent_run_id_;           /**< Optional parent run. */
+  std::string                       root_run_id_;             /**< Root run in this execution tree. */
+  std::optional<std::string>        continued_from_run_id_;   /**< Optional preceding history generation. */
+  std::uint64_t                     history_generation_;      /**< Generation within the root lineage. */
+  std::optional<std::string>        parent_command_key_;      /**< Parent command that created this run. */
+  run_status                        status_;                  /**< Current durable lifecycle state. */
+  std::string                       input_json_;              /**< Validated workflow input as JSON. */
+  std::optional<std::string>        result_json_;             /**< Terminal success result as JSON. */
+  std::optional<std::string>        error_json_;              /**< Terminal or suspension error as JSON. */
+  std::string                       policy_snapshot_json_;    /**< Immutable effective policy as JSON. */
+  std::string                       budget_snapshot_json_;    /**< Immutable effective budgets as JSON. */
+  bool                              auto_resume_;             /**< Whether startup recovery may resume the run. */
+  std::optional<run_control_intent> control_intent_;          /**< Current durable operator intent. */
+  std::uint64_t                     control_generation_;      /**< Monotonic accepted-control generation. */
+  std::optional<std::string>        control_origin_run_id_;   /**< Directly controlled root that propagated intent. */
+  std::optional<timestamp>          control_requested_at_;    /**< Current control acceptance time. */
+  std::uint64_t                     cancellation_generation_; /**< Authoritative cancellation fence. */
+  std::uint64_t                     replay_count_;            /**< Completed deterministic replay evaluations. */
+  std::uint64_t                     resume_count_;            /**< Completed interruption recoveries. */
+  std::uint64_t                     last_event_sequence_;     /**< Latest committed history sequence. */
+  std::optional<timestamp>          started_at_;              /**< First transition to running. */
+  std::optional<timestamp>          suspended_at_;            /**< Most recent suspension time. */
+  std::optional<timestamp>          completed_at_;            /**< Terminal transition time. */
+  timestamp                         created_at_;              /**< Run creation time. */
+  timestamp                         updated_at_;              /**< Latest projection update time. */
 };
 
 /** @brief Safe operational projection of a workflow run linked to an authorized console. */
@@ -369,6 +389,56 @@ export struct run_transition {
   timestamp                  created_at_;         /**< Projection and event update time. */
 };
 
+/** @brief Store-owned event values supplied without suspending a control transaction. */
+export struct run_control_event_values {
+  std::string id_;           /**< Canonical UUIDv7 event identifier. */
+  std::string payload_json_; /**< Versioned event payload as JSON. */
+};
+
+/** @brief Non-suspending factory for dynamically discovered control events. */
+export using run_control_event_factory = std::function<std::expected<run_control_event_values, error>(
+    std::string_view run_id, std::string_view event_type, std::optional<std::string_view> activity_id,
+    std::uint64_t control_generation, std::uint64_t cancellation_generation)>;
+
+/** @brief Authenticated request for one durable root run-control mutation. */
+export struct run_control_request {
+  run_control_operation     operation_;               /**< Pause, resume, or cancel. */
+  std::string               console_session_id_;      /**< Selected console proving target lineage. */
+  std::string               run_id_;                  /**< Directly controlled run. */
+  std::uint64_t             expected_event_sequence_; /**< Optimistic root event cursor. */
+  std::string               correlation_id_;          /**< Correlation identifier shared by emitted events. */
+  std::string               reason_;                  /**< Bounded redacted cancellation reason. */
+  timestamp                 requested_at_;            /**< Control admission time. */
+  rpc_request_identity      rpc_request_;             /**< Principal-scoped idempotency identity. */
+  run_control_event_factory event_factory_;           /**< Values for every event discovered in-transaction. */
+};
+
+/** @brief Request to advance pause intent to safe durable quiescence. */
+export struct run_quiescence_request {
+  std::string                     run_id_;                    /**< Controlled root whose propagated pause is reconciled. */
+  std::string                     correlation_id_;            /**< Correlation identifier shared by paused events. */
+  timestamp                       quiesced_at_;               /**< Safe-point commit time. */
+  std::unordered_set<std::string> evaluator_drained_run_ids_; /**< Runs positively observed without a live evaluator. */
+  run_control_event_factory       event_factory_;             /**< Values for each newly paused event. */
+};
+
+/** @brief Stable first-delivery or replayed control outcome. */
+export struct run_control_result {
+  workflow_run                      run_;                     /**< Root projection at original decision time. */
+  std::optional<run_control_intent> intent_;                  /**< Durable intent after the operation. */
+  std::uint64_t                     control_generation_;      /**< Root control generation. */
+  std::uint64_t                     cancellation_generation_; /**< Root cancellation fence. */
+  bool                              replayed_;                /**< Whether the request ledger supplied this result. */
+  bool                              achieved_state_;          /**< Whether no new domain event was required. */
+  bool                              quiesced_;                /**< Whether the root is safely paused or terminal. */
+};
+
+/** @brief Durable run plus its independent control lineage for recovery scans. */
+export struct controlled_run {
+  workflow_run run_;   /**< Current controlled projection. */
+  std::size_t  depth_; /**< Owned-tree depth from its root. */
+};
+
 /**
  * @brief Post-commit callback invoked after a successful event append.
  *
@@ -382,6 +452,47 @@ export using event_hook = std::function<void(std::string_view run_id, std::uint6
 
 /** @brief Observation hook invoked whenever a workflow definition lookup is performed. */
 export using definition_lookup_hook = std::function<void()>;
+
+/** @brief Atomic run-control, safe-point, propagation, and replay operations. */
+export class run_control_repository {
+  database*          _database;
+  mutable std::mutex _hook_mutex;
+  event_hook         _hook;
+
+public:
+  /**
+   * @brief Attach run-control operations to an open database.
+   * @param target Database that must outlive this repository.
+   * @param hook Optional post-commit event notification hook.
+   */
+  explicit run_control_repository(database& target, event_hook hook = {}) noexcept;
+
+  /** @brief Verify that the migrated run-control schema is executable with bounded work. @return Success or a schema error. */
+  [[nodiscard]] auto probe() const -> std::expected<void, error>;
+
+  /**
+   * @brief Admit or replay one authorized pause, resume, or cancellation transaction.
+   * @param request Complete authenticated control request and event factory.
+   * @return Stable original/achieved result or classified failure.
+   */
+  auto control(const run_control_request& request) -> std::expected<run_control_result, error>;
+
+  /**
+   * @brief Pause every currently safe member of one propagated pause set bottom-up.
+   * @param request Controlled root, commit time, and event factory.
+   * @return Number of newly quiesced runs or a classified failure.
+   */
+  auto quiesce(const run_quiescence_request& request) -> std::expected<std::size_t, error>;
+
+  /**
+   * @brief Read all durable control intents in stable tree order for startup recovery.
+   * @return Controlled runs ordered by root, depth, and identifier.
+   */
+  [[nodiscard]] auto controlled_runs() const -> std::expected<std::vector<controlled_run>, error>;
+
+  /** @brief Detach the post-commit event hook. */
+  auto clear_event_hook() noexcept -> void;
+};
 
 /** @brief Typed access to workflow definitions, run projections, and history. */
 export class workflow_repository {
@@ -1129,6 +1240,15 @@ public:
       -> std::expected<console_command_admission_result, error>;
 
   /**
+   * @brief Replay a completed transcript-only command before executing its external adapter.
+   * @param rpc_request Principal-scoped ledger identity to inspect.
+   * @param console_session_id Expected owning console session.
+   * @return Replayed entries, empty when unused, or the durable/conflicting outcome.
+   */
+  [[nodiscard]] auto replay_command(const rpc_request_identity& rpc_request, std::string_view console_session_id) const
+      -> std::expected<std::optional<console_command_admission_result>, error>;
+
+  /**
    * @brief Replay-protect a blank submission without transcript or workflow rows.
    * @param principal Caller principal.
    * @param session_id Authorized open session.
@@ -1345,6 +1465,7 @@ export struct activity {
   std::optional<timestamp>   lease_expires_at_;           /**< Current lease deadline. */
   std::optional<timestamp>   heartbeat_at_;               /**< Latest accepted heartbeat. */
   std::uint64_t              lease_generation_;           /**< Monotonic ownership generation. */
+  std::uint64_t              cancellation_generation_;    /**< Owning run fence captured at schedule time. */
   std::uint64_t              attempt_count_;              /**< Number of attempts started. */
   timestamp                  created_at_;                 /**< Durable intent creation time. */
   std::optional<timestamp>   started_at_;                 /**< First claim time. */

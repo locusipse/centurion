@@ -131,6 +131,7 @@ TEST_CASE("run follow and control preserve cursor, identity, and generation fiel
   CHECK(field_number(centurion::v1::RunControlResult::descriptor(), "quiesced") == 7);
   CHECK(field_number(centurion::v1::RunEvent::descriptor(), "pause_requested") == 21);
   CHECK(field_number(centurion::v1::RunEvent::descriptor(), "cancel_requested") == 24);
+  CHECK(field_number(centurion::v1::RunEvent::descriptor(), "timer_cancelled") == 28);
 }
 
 TEST_CASE("interaction service freezes bounded metadata and answer replay fields", "[protocol][interaction][golden]") {

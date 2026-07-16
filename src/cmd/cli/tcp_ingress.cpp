@@ -141,6 +141,8 @@ auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::expected<st
     return "workflow.resumed";
   case ::centurion::v1::RunEvent::kCancelRequested:
     return "workflow.cancel_requested";
+  case ::centurion::v1::RunEvent::kTimerCancelled:
+    return "timer.cancelled";
   case ::centurion::v1::RunEvent::kInteractionRequested:
     return "interaction.requested";
   case ::centurion::v1::RunEvent::kInteractionAnswered:

@@ -646,6 +646,18 @@ auto parse_status(std::string_view value) -> std::expected<run_status, error> {
   return found->second;
 }
 
+auto control_intent_name(run_control_intent intent) noexcept -> std::string_view {
+  return intent == run_control_intent::pause ? "pause" : "cancel";
+}
+
+auto parse_control_intent(std::string_view value) -> std::expected<run_control_intent, error> {
+  if (value == "pause")
+    return run_control_intent::pause;
+  if (value == "cancel")
+    return run_control_intent::cancel;
+  return std::unexpected(error(error_code::sqlite, std::format("unknown workflow run control intent {}", value)));
+}
+
 auto is_terminal(run_status status) noexcept -> bool {
   return status == run_status::completed || status == run_status::failed || status == run_status::cancelled ||
          status == run_status::nondeterministic;
@@ -761,29 +773,41 @@ auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
     return sqlite3_column_type(row, column) == SQLITE_NULL ? std::nullopt
                                                            : std::optional{from_milliseconds(sqlite3_column_int64(row, column))};
   };
+  std::optional<run_control_intent> control_intent;
+  if (auto value = optional_text(row, 14)) {
+    auto parsed = parse_control_intent(*value);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    control_intent = *parsed;
+  }
   return workflow_run{
-      .id_                    = std::move(*id),
-      .definition_id_         = std::move(*definition_id),
-      .parent_run_id_         = optional_text(row, 2),
-      .root_run_id_           = std::move(*root_run_id),
-      .continued_from_run_id_ = optional_text(row, 4),
-      .history_generation_    = static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
-      .parent_command_key_    = optional_text(row, 6),
-      .status_                = *parsed_status,
-      .input_json_            = std::move(*input_json),
-      .result_json_           = optional_text(row, 9),
-      .error_json_            = optional_text(row, 10),
-      .policy_snapshot_json_  = std::move(*policy_snapshot_json),
-      .budget_snapshot_json_  = std::move(*budget_snapshot_json),
-      .auto_resume_           = sqlite3_column_int(row, 13) != 0,
-      .replay_count_          = static_cast<std::uint64_t>(sqlite3_column_int64(row, 14)),
-      .resume_count_          = static_cast<std::uint64_t>(sqlite3_column_int64(row, 15)),
-      .last_event_sequence_   = static_cast<std::uint64_t>(sqlite3_column_int64(row, 16)),
-      .started_at_            = optional_timestamp(17),
-      .suspended_at_          = optional_timestamp(18),
-      .completed_at_          = optional_timestamp(19),
-      .created_at_            = from_milliseconds(sqlite3_column_int64(row, 20)),
-      .updated_at_            = from_milliseconds(sqlite3_column_int64(row, 21)),
+      .id_                      = std::move(*id),
+      .definition_id_           = std::move(*definition_id),
+      .parent_run_id_           = optional_text(row, 2),
+      .root_run_id_             = std::move(*root_run_id),
+      .continued_from_run_id_   = optional_text(row, 4),
+      .history_generation_      = static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
+      .parent_command_key_      = optional_text(row, 6),
+      .status_                  = *parsed_status,
+      .input_json_              = std::move(*input_json),
+      .result_json_             = optional_text(row, 9),
+      .error_json_              = optional_text(row, 10),
+      .policy_snapshot_json_    = std::move(*policy_snapshot_json),
+      .budget_snapshot_json_    = std::move(*budget_snapshot_json),
+      .auto_resume_             = sqlite3_column_int(row, 13) != 0,
+      .control_intent_          = control_intent,
+      .control_generation_      = static_cast<std::uint64_t>(sqlite3_column_int64(row, 15)),
+      .control_origin_run_id_   = optional_text(row, 16),
+      .control_requested_at_    = optional_timestamp(17),
+      .cancellation_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 18)),
+      .replay_count_            = static_cast<std::uint64_t>(sqlite3_column_int64(row, 19)),
+      .resume_count_            = static_cast<std::uint64_t>(sqlite3_column_int64(row, 20)),
+      .last_event_sequence_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 21)),
+      .started_at_              = optional_timestamp(22),
+      .suspended_at_            = optional_timestamp(23),
+      .completed_at_            = optional_timestamp(24),
+      .created_at_              = from_milliseconds(sqlite3_column_int64(row, 25)),
+      .updated_at_              = from_milliseconds(sqlite3_column_int64(row, 26)),
   };
 }
 
@@ -824,7 +848,7 @@ auto initial_run_projection(sqlite3* connection, std::string_view id) -> std::ex
 SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        history_generation, parent_command_key, 'pending', input_json, NULL,
        NULL, policy_snapshot_json, budget_snapshot_json, auto_resume,
-       0, 0, 1, NULL, NULL, NULL, created_at, created_at
+       NULL, 0, NULL, NULL, 0, 0, 0, 1, NULL, NULL, NULL, created_at, created_at
 FROM workflow_runs
 WHERE id = ?1
 )sql");
@@ -1104,10 +1128,11 @@ auto read_activity_row(sqlite3_stmt* row) -> std::expected<activity, error> {
       .lease_expires_at_           = column_timestamp(row, 17),
       .heartbeat_at_               = column_timestamp(row, 18),
       .lease_generation_           = static_cast<std::uint64_t>(sqlite3_column_int64(row, 19)),
-      .attempt_count_              = static_cast<std::uint64_t>(sqlite3_column_int64(row, 20)),
-      .created_at_                 = from_milliseconds(sqlite3_column_int64(row, 21)),
-      .started_at_                 = column_timestamp(row, 22),
-      .completed_at_               = column_timestamp(row, 23),
+      .cancellation_generation_    = static_cast<std::uint64_t>(sqlite3_column_int64(row, 20)),
+      .attempt_count_              = static_cast<std::uint64_t>(sqlite3_column_int64(row, 21)),
+      .created_at_                 = from_milliseconds(sqlite3_column_int64(row, 22)),
+      .started_at_                 = column_timestamp(row, 23),
+      .completed_at_               = column_timestamp(row, 24),
   };
 }
 
@@ -2087,6 +2112,13 @@ auto workflow_repository::transition_run(const run_transition& request) -> std::
     rollback(connection);
     return std::unexpected(error(error_code::not_found, std::format("workflow run {} does not exist", request.run_id_)));
   }
+  const auto replaces_pause_with_cancel = (**current).control_intent_ == run_control_intent::pause &&
+                                          request.expected_status_ == run_status::paused &&
+                                          request.target_status_ == run_status::cancelled;
+  if ((**current).control_intent_ && !replaces_pause_with_cancel) {
+    rollback(connection);
+    return std::unexpected(error(error_code::invalid_state, "workflow control intent prevents ordinary transition"));
+  }
   if ((**current).status_ != request.expected_status_ || (**current).last_event_sequence_ != request.expected_sequence_) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "workflow run state or event sequence changed"));
@@ -2098,6 +2130,11 @@ UPDATE workflow_runs
 SET status = ?1,
     result_json = ?2,
     error_json = ?3,
+    control_intent = CASE WHEN ?1 = 'paused' THEN 'pause' WHEN ?1 = 'cancelled' THEN 'cancel' ELSE control_intent END,
+    control_generation = control_generation + CASE WHEN ?1 IN ('paused', 'cancelled') THEN 1 ELSE 0 END,
+    control_origin_run_id = CASE WHEN ?1 IN ('paused', 'cancelled') THEN id ELSE control_origin_run_id END,
+    control_requested_at = CASE WHEN ?1 IN ('paused', 'cancelled') THEN ?4 ELSE control_requested_at END,
+    cancellation_generation = cancellation_generation + CASE WHEN ?1 = 'cancelled' THEN 1 ELSE 0 END,
     resume_count = resume_count + CASE WHEN ?6 = 'suspended' AND ?1 = 'runnable' THEN 1 ELSE 0 END,
     replay_count = replay_count + ?8,
     started_at = CASE WHEN ?1 = 'running' THEN COALESCE(started_at, ?4) ELSE started_at END,
@@ -2105,6 +2142,7 @@ SET status = ?1,
     completed_at = CASE WHEN ?1 IN ('completed', 'failed', 'cancelled', 'nondeterministic') THEN ?4 ELSE completed_at END,
     updated_at = ?4
 WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
+  AND (control_intent IS NULL OR (?6 = 'paused' AND control_intent = 'pause' AND ?1 = 'cancelled'))
 )sql");
       !prepared) {
     rollback(connection);
@@ -2199,7 +2237,9 @@ auto workflow_repository::run(std::string_view id) const -> std::expected<std::o
 SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        history_generation, parent_command_key, status, input_json, result_json,
        error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
-       replay_count, resume_count, last_event_sequence, started_at, suspended_at,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       last_event_sequence, started_at, suspended_at,
        completed_at, created_at, updated_at
 FROM workflow_runs
 WHERE id = ?1
@@ -2234,7 +2274,9 @@ auto workflow_repository::non_terminal_runs() const -> std::expected<std::vector
 SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        history_generation, parent_command_key, status, input_json, result_json,
        error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
-       replay_count, resume_count, last_event_sequence, started_at, suspended_at,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       last_event_sequence, started_at, suspended_at,
        completed_at, created_at, updated_at
 FROM workflow_runs
 WHERE status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
@@ -2270,10 +2312,12 @@ auto workflow_repository::runnable_runs() const -> std::expected<std::vector<wor
 SELECT id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
        history_generation, parent_command_key, status, input_json, result_json,
        error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
-       replay_count, resume_count, last_event_sequence, started_at, suspended_at,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       last_event_sequence, started_at, suspended_at,
        completed_at, created_at, updated_at
 FROM workflow_runs
-WHERE status = 'runnable'
+WHERE status = 'runnable' AND control_intent IS NULL
 ORDER BY created_at, id
 )sql");
       !prepared) {
@@ -2357,7 +2401,8 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        reconciliation_policy_json, late_result_policy_json, status, input_json,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
-       lease_generation, attempt_count, created_at, started_at, completed_at
+       lease_generation, cancellation_generation, attempt_count, created_at,
+       started_at, completed_at
 FROM activities
 WHERE id = ?1
 )sql");
@@ -2477,7 +2522,8 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        reconciliation_policy_json, late_result_policy_json, status, input_json,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
-       lease_generation, attempt_count, created_at, started_at, completed_at
+       lease_generation, cancellation_generation, attempt_count, created_at,
+       started_at, completed_at
 FROM activities
 WHERE run_id = ?1 AND command_key = ?2
 )sql");
@@ -2531,14 +2577,19 @@ WHERE run_id = ?1 AND command_key = ?2
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "workflow run state or sequence changed before activity scheduling"));
   }
+  if ((**run).control_intent_) {
+    rollback(connection);
+    return std::unexpected(error(error_code::invalid_state, "workflow control intent prevents activity scheduling"));
+  }
 
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO activities (
     id, run_id, command_key, activity_type, effect_class, idempotency_key,
     reconciliation_policy_json, late_result_policy_json, status, input_json,
-    input_sha256, retry_policy_json, timeout_at, created_at
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12, ?13)
+    input_sha256, retry_policy_json, timeout_at, cancellation_generation,
+    created_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10, ?11, ?12, ?13, ?14)
 )sql");
       !prepared) {
     rollback(connection);
@@ -2574,7 +2625,13 @@ INSERT INTO activities (
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (sqlite3_bind_int64(value, 13, to_milliseconds(request.created_at_)) != SQLITE_OK || sqlite3_step(value) != SQLITE_DONE) {
+  auto cancellation_generation = sqlite_integer((**run).cancellation_generation_, "scheduled activity cancellation generation");
+  if (!cancellation_generation) {
+    rollback(connection);
+    return std::unexpected(std::move(cancellation_generation.error()));
+  }
+  if (sqlite3_bind_int64(value, 13, *cancellation_generation) != SQLITE_OK ||
+      sqlite3_bind_int64(value, 14, to_milliseconds(request.created_at_)) != SQLITE_OK || sqlite3_step(value) != SQLITE_DONE) {
     auto failure = constraint_error(connection, "insert activity");
     rollback(connection);
     return std::unexpected(std::move(failure));
@@ -2664,10 +2721,17 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        reconciliation_policy_json, late_result_policy_json, status, input_json,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
-       lease_generation, attempt_count, created_at, started_at, completed_at
+       lease_generation, cancellation_generation, attempt_count, created_at,
+       started_at, completed_at
 FROM activities
 WHERE status = 'pending'
 AND (timeout_at IS NULL OR timeout_at > ?1)
+AND EXISTS (
+  SELECT 1 FROM workflow_runs
+  WHERE workflow_runs.id = activities.run_id
+    AND workflow_runs.control_intent IS NULL
+    AND workflow_runs.cancellation_generation = activities.cancellation_generation
+)
 ORDER BY COALESCE(next_attempt_at, created_at), created_at, id
 LIMIT 1
 )sql");
@@ -2710,6 +2774,12 @@ SET status = 'running', lease_owner = ?1, lease_expires_at = ?2,
     heartbeat_at = ?3, lease_generation = ?4, attempt_count = ?5,
     next_attempt_at = NULL, started_at = COALESCE(started_at, ?3)
 WHERE id = ?6 AND status = ?7 AND lease_generation = ?8
+  AND EXISTS (
+    SELECT 1 FROM workflow_runs
+    WHERE workflow_runs.id = activities.run_id
+      AND workflow_runs.control_intent IS NULL
+      AND workflow_runs.cancellation_generation = activities.cancellation_generation
+  )
 )sql");
       !prepared) {
     rollback(connection);
@@ -3002,6 +3072,17 @@ auto activity_repository::complete(const complete_activity_request& request) -> 
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "activity completion has stale or expired lease ownership"));
   }
+  workflow_repository runs(*_database);
+  auto                run = runs.run((**current).run_id_);
+  if (!run) {
+    rollback(connection);
+    return std::unexpected(std::move(run.error()));
+  }
+  if (!*run || (**run).status_ == run_status::cancelled || (**run).control_intent_ == run_control_intent::cancel ||
+      (**run).cancellation_generation_ != (**current).cancellation_generation_) {
+    rollback(connection);
+    return std::unexpected(error(error_code::conflict, "activity completion crossed the owning run cancellation fence"));
+  }
 
   statement update_activity;
   if (auto prepared = update_activity.prepare(connection, R"sql(
@@ -3072,12 +3153,6 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
     return std::unexpected(error(error_code::conflict, "activity attempt changed during completion"));
   }
 
-  workflow_repository runs(*_database);
-  auto                run = runs.run((**current).run_id_);
-  if (!run) {
-    rollback(connection);
-    return std::unexpected(std::move(run.error()));
-  }
   if (!*run || (**run).status_ != run_status::waiting_activity) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "workflow run is not waiting for the completed activity"));
@@ -3090,8 +3165,10 @@ WHERE id = ?2 AND activity_id = ?3 AND worker_id = ?4
   statement update_run;
   if (auto prepared = update_run.prepare(connection, R"sql(
 UPDATE workflow_runs
-SET status = 'runnable', updated_at = ?1
+SET status = CASE WHEN control_intent = 'pause' THEN status ELSE 'runnable' END,
+    updated_at = ?1
 WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
+  AND control_intent IS NOT 'cancel' AND cancellation_generation = ?4
 )sql");
       !prepared) {
     rollback(connection);
@@ -3105,8 +3182,10 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
     rollback(connection);
     return std::unexpected(std::move(bound.error()));
   }
-  if (sqlite3_bind_int64(update_run.get(), 3, *run_sequence) != SQLITE_OK || sqlite3_step(update_run.get()) != SQLITE_DONE ||
-      sqlite3_changes(connection) != 1) {
+  auto run_cancellation_generation = sqlite_integer((**run).cancellation_generation_, "activity completion run fence");
+  if (!run_cancellation_generation || sqlite3_bind_int64(update_run.get(), 3, *run_sequence) != SQLITE_OK ||
+      sqlite3_bind_int64(update_run.get(), 4, *run_cancellation_generation) != SQLITE_OK ||
+      sqlite3_step(update_run.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1) {
     rollback(connection);
     return std::unexpected(error(error_code::conflict, "workflow run changed during activity completion"));
   }
@@ -3378,8 +3457,10 @@ VALUES (?1, ?2, 'activity_retry', ?3, 'pending', ?4)
   statement  update_run;
   if (auto prepared = update_run.prepare(connection, R"sql(
 UPDATE workflow_runs
-SET status = ?1, updated_at = ?2
+SET status = CASE WHEN control_intent = 'pause' THEN status ELSE ?1 END,
+    updated_at = ?2
 WHERE id = ?3 AND status = 'waiting_activity' AND last_event_sequence = ?4
+  AND control_intent IS NOT 'cancel'
 )sql");
       !prepared) {
     rollback(connection);
@@ -3575,8 +3656,10 @@ WHERE id = ?2 AND status = ?3
   statement update_run;
   if (auto prepared = update_run.prepare(connection, R"sql(
 UPDATE workflow_runs
-SET status = 'runnable', updated_at = ?1
+SET status = CASE WHEN control_intent = 'pause' THEN status ELSE 'runnable' END,
+    updated_at = ?1
 WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
+  AND control_intent IS NOT 'cancel'
 )sql");
       !prepared) {
     rollback(connection);
@@ -3651,6 +3734,14 @@ auto activity_repository::fire_due_timers(timestamp now) -> std::expected<std::s
 SELECT id, activity_id, fire_at, status, created_at, fired_at
 FROM durable_timers
 WHERE status = 'pending' AND fire_at <= ?1
+  AND EXISTS (
+    SELECT 1
+    FROM activities
+    INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+    WHERE activities.id = durable_timers.activity_id
+      AND workflow_runs.control_intent IS NULL
+      AND workflow_runs.cancellation_generation = activities.cancellation_generation
+  )
 ORDER BY fire_at, id
 )sql");
       !prepared) {
@@ -3745,7 +3836,8 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        reconciliation_policy_json, late_result_policy_json, status, input_json,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
-       lease_generation, attempt_count, created_at, started_at, completed_at
+       lease_generation, cancellation_generation, attempt_count, created_at,
+       started_at, completed_at
 FROM activities
 WHERE status = 'running' AND lease_expires_at <= ?1
 ORDER BY lease_expires_at, id
@@ -4080,8 +4172,8 @@ struct ledger_admission {
   std::int64_t               row_id{};
 };
 
-auto admit_ledger(sqlite3* connection, const rpc_request_identity& identity, timestamp created_at)
-    -> std::expected<ledger_admission, error> {
+auto admit_ledger(sqlite3* connection, const rpc_request_identity& identity, timestamp created_at,
+                  bool preserve_failure_type = false) -> std::expected<ledger_admission, error> {
   if (identity.principal_.empty() || identity.api_version_.empty() || identity.service_.empty() || identity.method_.empty() ||
       !is_canonical_uuid_v7(identity.request_id_) || identity.request_sha256_.size() != 64U ||
       !std::ranges::all_of(identity.request_sha256_, is_lower_hex)) {
@@ -4120,6 +4212,14 @@ FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
       auto message = required_text(query.get(), 8, "rpc_requests.error_message");
       if (!code || !message) {
         return std::unexpected(error(error_code::sqlite, "durable RPC failure outcome is malformed"));
+      }
+      if (preserve_failure_type) {
+        const auto stored_code = *code == "not_found"             ? error_code::not_found
+                                 : *code == "conflict"            ? error_code::conflict
+                                 : *code == "invalid_argument"    ? error_code::invalid_data
+                                 : *code == "failed_precondition" ? error_code::invalid_state
+                                                                  : error_code::invalid_state;
+        return std::unexpected(error(stored_code, std::move(*message)));
       }
       return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", *code, *message)));
     }
@@ -4449,6 +4549,793 @@ VALUES (?1, ?2, ?1, 0, 'pending', ?3, ?4, ?5, ?6, ?7, ?7)
 }
 
 } // namespace
+
+namespace {
+
+struct control_tree_entry {
+  workflow_run run;
+  std::size_t  depth;
+};
+
+auto control_operation_name(run_control_operation operation) noexcept -> std::string_view {
+  switch (operation) {
+  case run_control_operation::pause:
+    return "pause";
+  case run_control_operation::resume:
+    return "resume";
+  case run_control_operation::cancel:
+    return "cancel";
+  }
+  std::unreachable();
+}
+
+auto control_response_type(run_control_operation operation) noexcept -> std::string_view {
+  switch (operation) {
+  case run_control_operation::pause:
+    return "centurion.v1.PauseRunResponse";
+  case run_control_operation::resume:
+    return "centurion.v1.ResumeRunResponse";
+  case run_control_operation::cancel:
+    return "centurion.v1.CancelRunResponse";
+  }
+  std::unreachable();
+}
+
+auto load_control_tree(sqlite3* connection, std::string_view root_id) -> std::expected<std::vector<control_tree_entry>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+WITH RECURSIVE tree(id, depth) AS (
+  SELECT id, 0 FROM workflow_runs WHERE id = ?1
+  UNION ALL
+  SELECT child.id, tree.depth + 1
+  FROM workflow_runs AS child
+  INNER JOIN tree ON child.parent_run_id = tree.id
+)
+SELECT run.id, run.definition_id, run.parent_run_id, run.root_run_id,
+       run.continued_from_run_id, run.history_generation,
+       run.parent_command_key, run.status, run.input_json, run.result_json,
+       run.error_json, run.policy_snapshot_json, run.budget_snapshot_json,
+       run.auto_resume, run.control_intent, run.control_generation,
+       run.control_origin_run_id, run.control_requested_at,
+       run.cancellation_generation, run.replay_count, run.resume_count,
+       run.last_event_sequence, run.started_at, run.suspended_at,
+       run.completed_at, run.created_at, run.updated_at, tree.depth
+FROM tree
+INNER JOIN workflow_runs AS run ON run.id = tree.id
+ORDER BY tree.depth, run.id
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, root_id, "bind controlled tree root"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<control_tree_entry> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return result;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read controlled workflow tree"));
+    auto run = read_run_row(query.get());
+    if (!run)
+      return std::unexpected(std::move(run.error()));
+    result.push_back({.run = std::move(*run), .depth = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 27))});
+  }
+}
+
+auto authorized_control_target(sqlite3* connection, const run_control_request& request) -> std::expected<bool, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT 1
+FROM console_sessions
+INNER JOIN console_run_links
+  ON console_run_links.console_session_id = console_sessions.id
+WHERE console_sessions.owner_principal = ?1
+  AND console_sessions.id = ?2
+  AND console_run_links.run_id = ?3
+LIMIT 1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, request.rpc_request_.principal_, "bind control principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, request.console_session_id_, "bind control console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 3, request.run_id_, "bind control run"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_ROW)
+    return true;
+  if (step == SQLITE_DONE)
+    return false;
+  return std::unexpected(sqlite_error(connection, "authorize controlled workflow run"));
+}
+
+auto store_control_outcome(sqlite3* connection, std::int64_t ledger_id, run_control_operation operation,
+                           const run_control_result& result) -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO run_control_outcomes (
+    rpc_request_id, run_id, operation, definition_id, parent_run_id,
+    root_run_id, continued_from_run_id, history_generation, parent_command_key,
+    run_status, input_json, result_json, error_json, policy_snapshot_json,
+    budget_snapshot_json, auto_resume, control_intent, control_generation,
+    control_origin_run_id, control_requested_at, cancellation_generation,
+    replay_count, resume_count, event_sequence, started_at, suspended_at,
+    completed_at, created_at, updated_at, achieved_state, quiesced
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+    ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26,
+    ?27, ?28, ?29, ?30, ?31
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(insert.get(), 1, ledger_id) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind control outcome ledger"));
+  const std::array values{
+      std::tuple{2, std::string_view(result.run_.id_), std::string_view("bind control outcome run")},
+      std::tuple{3, control_operation_name(operation), std::string_view("bind control outcome operation")},
+      std::tuple{4, std::string_view(result.run_.definition_id_), std::string_view("bind control outcome definition")},
+      std::tuple{6, std::string_view(result.run_.root_run_id_), std::string_view("bind control outcome root")},
+      std::tuple{10, status_name(result.run_.status_), std::string_view("bind control outcome status")},
+      std::tuple{11, std::string_view(result.run_.input_json_), std::string_view("bind control outcome input")},
+      std::tuple{14, std::string_view(result.run_.policy_snapshot_json_), std::string_view("bind control outcome policy")},
+      std::tuple{15, std::string_view(result.run_.budget_snapshot_json_), std::string_view("bind control outcome budget")},
+  };
+  for (const auto& [index, value, context] : values)
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const auto       intent = result.intent_ ? std::optional<std::string>{control_intent_name(*result.intent_)} : std::nullopt;
+  const std::array optional_values{
+      std::tuple{5, result.run_.parent_run_id_, std::string_view("bind control outcome parent")},
+      std::tuple{7, result.run_.continued_from_run_id_, std::string_view("bind control outcome continuation")},
+      std::tuple{9, result.run_.parent_command_key_, std::string_view("bind control outcome parent command")},
+      std::tuple{12, result.run_.result_json_, std::string_view("bind control outcome result")},
+      std::tuple{13, result.run_.error_json_, std::string_view("bind control outcome error")},
+      std::tuple{17, intent, std::string_view("bind control outcome intent")},
+      std::tuple{19, result.run_.control_origin_run_id_, std::string_view("bind control outcome origin")},
+  };
+  for (const auto& [index, value, context] : optional_values)
+    if (auto bound = bind_optional_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const std::array optional_timestamps{
+      std::tuple{20, result.run_.control_requested_at_, std::string_view("bind control outcome requested time")},
+      std::tuple{25, result.run_.started_at_, std::string_view("bind control outcome started time")},
+      std::tuple{26, result.run_.suspended_at_, std::string_view("bind control outcome suspended time")},
+      std::tuple{27, result.run_.completed_at_, std::string_view("bind control outcome completed time")},
+  };
+  for (const auto& [index, value, context] : optional_timestamps)
+    if (auto bound = bind_optional_timestamp(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const std::array integers{
+      std::tuple{8, result.run_.history_generation_, std::string_view("control outcome history generation")},
+      std::tuple{18, result.control_generation_, std::string_view("control outcome generation")},
+      std::tuple{21, result.cancellation_generation_, std::string_view("control outcome cancellation generation")},
+      std::tuple{22, result.run_.replay_count_, std::string_view("control outcome replay count")},
+      std::tuple{23, result.run_.resume_count_, std::string_view("control outcome resume count")},
+      std::tuple{24, result.run_.last_event_sequence_, std::string_view("control outcome sequence")},
+  };
+  for (const auto& [index, value, context] : integers) {
+    auto converted = sqlite_integer(value, context);
+    if (!converted)
+      return std::unexpected(std::move(converted.error()));
+    if (sqlite3_bind_int64(insert.get(), index, *converted) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, context));
+  }
+  if (sqlite3_bind_int(insert.get(), 16, result.run_.auto_resume_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 28, to_milliseconds(result.run_.created_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 29, to_milliseconds(result.run_.updated_at_)) != SQLITE_OK ||
+      sqlite3_bind_int(insert.get(), 30, result.achieved_state_ ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int(insert.get(), 31, result.quiesced_ ? 1 : 0) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind control outcome values"));
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert durable control outcome"));
+  return {};
+}
+
+auto replay_control_outcome(database&, sqlite3* connection, std::int64_t ledger_id) -> std::expected<run_control_result, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT run_id, definition_id, parent_run_id, root_run_id, continued_from_run_id,
+       history_generation, parent_command_key, run_status, input_json, result_json,
+       error_json, policy_snapshot_json, budget_snapshot_json, auto_resume,
+       control_intent, control_generation, control_origin_run_id,
+       control_requested_at, cancellation_generation, replay_count, resume_count,
+       event_sequence, started_at, suspended_at, completed_at, created_at, updated_at,
+       achieved_state, quiesced
+FROM run_control_outcomes
+WHERE rpc_request_id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(query.get(), 1, ledger_id) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind replayed control ledger"));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::sqlite, "durable control outcome is missing"));
+  auto snapshot = read_run_row(query.get());
+  if (!snapshot)
+    return std::unexpected(std::move(snapshot.error()));
+  const auto intent = snapshot->control_intent_;
+  return run_control_result{.run_                     = std::move(*snapshot),
+                            .intent_                  = intent,
+                            .control_generation_      = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 15)),
+                            .cancellation_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 18)),
+                            .replayed_                = true,
+                            .achieved_state_          = sqlite3_column_int(query.get(), 27) != 0,
+                            .quiesced_                = sqlite3_column_int(query.get(), 28) != 0};
+}
+
+} // namespace
+
+run_control_repository::run_control_repository(database& target, event_hook hook) noexcept
+    : _database(std::addressof(target)), _hook(std::move(hook)) {
+}
+
+auto run_control_repository::control(const run_control_request& request) -> std::expected<run_control_result, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot control a workflow run in a closed database"));
+  if (!request.event_factory_ || request.run_id_.empty() || request.console_session_id_.empty() || request.reason_.size() > 1024U)
+    return std::unexpected(error(error_code::invalid_data, "run control request is incomplete or exceeds its bounds"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin run control"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto ledger = admit_ledger(connection, request.rpc_request_, request.requested_at_, true);
+  if (!ledger)
+    return std::unexpected(std::move(ledger.error()));
+  if (ledger->replay_ref) {
+    auto replay = replay_control_outcome(*_database, connection, ledger->row_id);
+    if (!replay)
+      return std::unexpected(std::move(replay.error()));
+    if (auto committed = transaction.commit("commit run control replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return replay;
+  }
+  const auto finish_failure = [&](error_code code, std::string message) -> std::expected<run_control_result, error> {
+    const auto wire_code = code == error_code::not_found      ? "not_found"
+                           : code == error_code::conflict     ? "conflict"
+                           : code == error_code::invalid_data ? "invalid_argument"
+                                                              : "failed_precondition";
+    if (auto failed =
+            fail_ledger(connection, ledger->row_id, {.error_code_ = wire_code, .error_message_ = message}, request.requested_at_);
+        !failed)
+      return std::unexpected(std::move(failed.error()));
+    if (auto committed = transaction.commit("commit run control failure"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return std::unexpected(error(code, std::move(message)));
+  };
+  auto authorized = authorized_control_target(connection, request);
+  if (!authorized)
+    return std::unexpected(std::move(authorized.error()));
+  if (!*authorized)
+    return finish_failure(error_code::not_found, "workflow run does not exist");
+  auto tree = load_control_tree(connection, request.run_id_);
+  if (!tree)
+    return std::unexpected(std::move(tree.error()));
+  if (tree->empty())
+    return finish_failure(error_code::not_found, "workflow run does not exist");
+  auto& root = tree->front().run;
+  if (root.last_event_sequence_ != request.expected_event_sequence_)
+    return finish_failure(error_code::conflict, "workflow run event sequence changed");
+
+  const auto direct_lineage        = root.control_generation_ > 0U && root.control_origin_run_id_ == root.id_;
+  const auto lineage_event_matches = [&](std::string_view event_type) -> std::expected<bool, error> {
+    statement latest;
+    if (auto prepared = latest.prepare(connection, R"sql(
+SELECT json_extract(payload_json, '$.control_origin_run_id'),
+       json_extract(payload_json, '$.control_generation')
+FROM workflow_events
+WHERE run_id = ?1 AND event_type = ?2
+ORDER BY sequence DESC LIMIT 1
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, latest.get(), 1, root.id_, "bind achieved control run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, latest.get(), 2, event_type, "bind achieved control event"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(latest.get()) != SQLITE_ROW)
+      return false;
+    return optional_text(latest.get(), 0) == root.id_ &&
+           static_cast<std::uint64_t>(sqlite3_column_int64(latest.get(), 1)) == root.control_generation_;
+  };
+  bool achieved = false;
+  if (direct_lineage && request.operation_ == run_control_operation::pause && root.status_ == run_status::paused &&
+      root.control_intent_ == run_control_intent::pause) {
+    auto matches = lineage_event_matches("workflow.paused");
+    if (!matches)
+      return std::unexpected(std::move(matches.error()));
+    achieved = *matches;
+  } else if (direct_lineage && request.operation_ == run_control_operation::cancel && root.status_ == run_status::cancelled &&
+             root.control_intent_ == run_control_intent::cancel) {
+    auto matches = lineage_event_matches("workflow.cancel_requested");
+    if (!matches)
+      return std::unexpected(std::move(matches.error()));
+    achieved = *matches;
+  }
+  bool resume_achieved = false;
+  if (request.operation_ == run_control_operation::resume && root.status_ == run_status::runnable && !root.control_intent_) {
+    statement latest;
+    if (auto prepared = latest.prepare(connection, R"sql(
+SELECT event_type,
+       json_extract(payload_json, '$.control_origin_run_id'),
+       json_extract(payload_json, '$.control_generation')
+FROM workflow_events WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, latest.get(), 1, root.id_, "bind achieved resume run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(latest.get()) == SQLITE_ROW) {
+      auto       event_type = required_text(latest.get(), 0, "workflow_events.event_type");
+      const auto origin     = optional_text(latest.get(), 1);
+      const auto generation = static_cast<std::uint64_t>(sqlite3_column_int64(latest.get(), 2));
+      resume_achieved =
+          event_type && *event_type == "workflow.resumed" && origin == root.id_ && generation == root.control_generation_;
+    }
+  }
+  std::map<std::string, std::uint64_t> high_watermarks;
+  const auto append = [&](workflow_run& run, std::string_view event_type, std::optional<std::string_view> event_activity_id,
+                          std::optional<std::string_view> payload_entity_id) -> std::expected<void, error> {
+    auto values =
+        request.event_factory_(run.id_, event_type, payload_entity_id, run.control_generation_, run.cancellation_generation_);
+    if (!values)
+      return std::unexpected(std::move(values.error()));
+    auto event = workflow_event{.id_          = std::move(values->id_),
+                                .run_id_      = run.id_,
+                                .sequence_    = run.last_event_sequence_ + 1U,
+                                .event_type_  = std::string(event_type),
+                                .command_key_ = std::nullopt,
+                                .activity_id_ = event_activity_id ? std::optional<std::string>{*event_activity_id} : std::nullopt,
+                                .causation_event_id_ = std::nullopt,
+                                .correlation_id_     = request.correlation_id_,
+                                .payload_json_       = std::move(values->payload_json_),
+                                .created_at_         = request.requested_at_};
+    if (auto inserted = insert_event(connection, event); !inserted)
+      return inserted;
+    run.last_event_sequence_ = event.sequence_;
+    high_watermarks[run.id_] = event.sequence_;
+    return {};
+  };
+
+  bool achieved_state = achieved || resume_achieved;
+  if (!achieved_state && is_terminal(root.status_))
+    return finish_failure(error_code::invalid_state, "workflow run state is incompatible with control");
+
+  if (!achieved_state && request.operation_ == run_control_operation::pause) {
+    constexpr std::array allowed{run_status::pending,          run_status::runnable,      run_status::running,
+                                 run_status::waiting_activity, run_status::waiting_retry, run_status::waiting_user,
+                                 run_status::suspended};
+    if (!std::ranges::contains(allowed, root.status_) || root.control_intent_)
+      return finish_failure(error_code::invalid_state, "workflow run cannot accept pause intent");
+    std::set<std::string> blocked;
+    for (auto& entry : *tree) {
+      auto& run = entry.run;
+      if ((run.parent_run_id_ && blocked.contains(*run.parent_run_id_)) || is_terminal(run.status_) || run.control_intent_) {
+        blocked.insert(run.id_);
+        continue;
+      }
+      statement update;
+      if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET control_intent = 'pause', control_generation = control_generation + 1,
+    control_origin_run_id = ?1, control_requested_at = ?2, updated_at = ?2
+WHERE id = ?3 AND control_intent IS NULL
+  AND status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, update.get(), 1, root.id_, "bind pause origin"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(request.requested_at_)) != SQLITE_OK)
+        return std::unexpected(sqlite_error(connection, "bind pause time"));
+      if (auto bound = bind_text(connection, update.get(), 3, run.id_, "bind paused-intent run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+        return std::unexpected(error(error_code::conflict, "workflow tree changed during pause admission"));
+      run.control_intent_ = run_control_intent::pause;
+      run.control_generation_ += 1U;
+      run.control_origin_run_id_ = root.id_;
+      run.control_requested_at_  = request.requested_at_;
+      run.updated_at_            = request.requested_at_;
+      if (auto inserted = append(run, "workflow.pause_requested", std::nullopt, std::nullopt); !inserted)
+        return std::unexpected(std::move(inserted.error()));
+    }
+  } else if (!achieved_state && request.operation_ == run_control_operation::resume) {
+    if (root.status_ != run_status::paused || root.control_intent_ != run_control_intent::pause ||
+        root.control_origin_run_id_ != root.id_)
+      return finish_failure(error_code::invalid_state, "workflow run is not safely paused by this control lineage");
+    statement unresolved;
+    if (auto prepared = unresolved.prepare(connection, R"sql(
+SELECT 1
+FROM activities
+INNER JOIN workflow_runs ON workflow_runs.id = activities.run_id
+WHERE workflow_runs.control_intent = 'pause'
+  AND workflow_runs.control_origin_run_id = ?1
+  AND (workflow_runs.status <> 'paused' OR activities.status = 'reconciliation_required')
+LIMIT 1
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, unresolved.get(), 1, root.id_, "bind resume origin"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(unresolved.get()) == SQLITE_ROW)
+      return finish_failure(error_code::invalid_state, "workflow pause lineage has unresolved reconciliation");
+    for (auto iterator = tree->rbegin(); iterator != tree->rend(); ++iterator) {
+      auto& run = iterator->run;
+      if (run.control_intent_ != run_control_intent::pause || run.control_origin_run_id_ != root.id_)
+        continue;
+      if (run.status_ != run_status::paused)
+        return finish_failure(error_code::invalid_state, "workflow pause lineage is not safely quiesced");
+      statement update;
+      if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET status = 'runnable', control_intent = NULL,
+    control_generation = control_generation + 1,
+    control_origin_run_id = NULL, control_requested_at = NULL, updated_at = ?1
+WHERE id = ?2 AND status = 'paused' AND control_intent = 'pause'
+  AND control_origin_run_id = ?3 AND control_generation = ?4
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      auto prior_generation = sqlite_integer(run.control_generation_, "resumed control generation");
+      if (!prior_generation)
+        return std::unexpected(std::move(prior_generation.error()));
+      if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(request.requested_at_)) != SQLITE_OK)
+        return std::unexpected(sqlite_error(connection, "bind resume time"));
+      if (auto bound = bind_text(connection, update.get(), 2, run.id_, "bind resumed run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (auto bound = bind_text(connection, update.get(), 3, root.id_, "bind resumed origin"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_bind_int64(update.get(), 4, *prior_generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+          sqlite3_changes(connection) != 1)
+        return std::unexpected(error(error_code::conflict, "workflow tree changed during resume"));
+      run.status_ = run_status::runnable;
+      run.control_generation_ += 1U;
+      run.control_intent_.reset();
+      run.control_origin_run_id_.reset();
+      run.control_requested_at_.reset();
+      run.updated_at_ = request.requested_at_;
+      if (auto inserted = append(run, "workflow.resumed", std::nullopt, std::nullopt); !inserted)
+        return std::unexpected(std::move(inserted.error()));
+    }
+  } else if (!achieved_state && request.operation_ == run_control_operation::cancel) {
+    for (auto& entry : *tree) {
+      auto& run = entry.run;
+      if (is_terminal(run.status_))
+        continue;
+      statement update;
+      if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET status = 'cancelled', control_intent = 'cancel',
+    control_generation = control_generation + 1,
+    control_origin_run_id = ?1, control_requested_at = ?2,
+    cancellation_generation = cancellation_generation + 1,
+    completed_at = ?2, updated_at = ?2
+WHERE id = ?3 AND status NOT IN ('completed', 'failed', 'cancelled', 'nondeterministic')
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, update.get(), 1, root.id_, "bind cancellation origin"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(request.requested_at_)) != SQLITE_OK)
+        return std::unexpected(sqlite_error(connection, "bind cancellation time"));
+      if (auto bound = bind_text(connection, update.get(), 3, run.id_, "bind cancelled run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+        return std::unexpected(error(error_code::conflict, "workflow tree changed during cancellation"));
+      run.status_         = run_status::cancelled;
+      run.control_intent_ = run_control_intent::cancel;
+      run.control_generation_ += 1U;
+      run.control_origin_run_id_ = root.id_;
+      run.control_requested_at_  = request.requested_at_;
+      run.cancellation_generation_ += 1U;
+      run.completed_at_ = request.requested_at_;
+      run.updated_at_   = request.requested_at_;
+      if (auto inserted = append(run, "workflow.cancel_requested", std::nullopt, std::nullopt); !inserted)
+        return std::unexpected(std::move(inserted.error()));
+
+      statement activities;
+      if (auto prepared = activities.prepare(connection, R"sql(
+SELECT id FROM activities
+WHERE run_id = ?1 AND status NOT IN ('completed', 'failed', 'cancelled', 'abandoned')
+ORDER BY id
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, activities.get(), 1, run.id_, "bind cancellation activity run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      std::vector<std::string> activity_ids;
+      while (true) {
+        const auto step = sqlite3_step(activities.get());
+        if (step == SQLITE_DONE)
+          break;
+        if (step != SQLITE_ROW)
+          return std::unexpected(sqlite_error(connection, "read cancellable activities"));
+        auto id = required_text(activities.get(), 0, "activities.id");
+        if (!id)
+          return std::unexpected(std::move(id.error()));
+        activity_ids.push_back(std::move(*id));
+      }
+      for (const auto& activity_id : activity_ids) {
+        statement cancel_attempt;
+        if (auto prepared = cancel_attempt.prepare(connection, R"sql(
+UPDATE activity_attempts
+SET status = 'cancelled', error_class = 'cancelled', error_message = ?1,
+    completed_at = ?2
+WHERE activity_id = ?3 AND status = 'running'
+)sql");
+            !prepared)
+          return std::unexpected(std::move(prepared.error()));
+        if (auto bound = bind_text(connection, cancel_attempt.get(), 1, request.reason_, "bind activity cancellation reason");
+            !bound)
+          return std::unexpected(std::move(bound.error()));
+        if (sqlite3_bind_int64(cancel_attempt.get(), 2, to_milliseconds(request.requested_at_)) != SQLITE_OK)
+          return std::unexpected(sqlite_error(connection, "bind attempt cancellation time"));
+        if (auto bound = bind_text(connection, cancel_attempt.get(), 3, activity_id, "bind cancelled attempt activity"); !bound)
+          return std::unexpected(std::move(bound.error()));
+        if (sqlite3_step(cancel_attempt.get()) != SQLITE_DONE)
+          return std::unexpected(sqlite_error(connection, "cancel activity attempts"));
+        statement cancel_activity;
+        if (auto prepared = cancel_activity.prepare(connection, R"sql(
+UPDATE activities
+SET status = 'cancelled', error_json = json_object('reason', ?1),
+    lease_generation = lease_generation + 1, lease_owner = NULL,
+    lease_expires_at = NULL, heartbeat_at = NULL, next_attempt_at = NULL,
+    completed_at = ?2
+WHERE id = ?3 AND status NOT IN ('completed', 'failed', 'cancelled', 'abandoned')
+)sql");
+            !prepared)
+          return std::unexpected(std::move(prepared.error()));
+        if (auto bound = bind_text(connection, cancel_activity.get(), 1, request.reason_, "bind activity cancellation JSON");
+            !bound)
+          return std::unexpected(std::move(bound.error()));
+        if (sqlite3_bind_int64(cancel_activity.get(), 2, to_milliseconds(request.requested_at_)) != SQLITE_OK)
+          return std::unexpected(sqlite_error(connection, "bind activity cancelled time"));
+        if (auto bound = bind_text(connection, cancel_activity.get(), 3, activity_id, "bind cancelled activity"); !bound)
+          return std::unexpected(std::move(bound.error()));
+        if (sqlite3_step(cancel_activity.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+          return std::unexpected(error(error_code::conflict, "activity changed during run cancellation"));
+        if (auto inserted = append(run, "activity.cancelled", activity_id, activity_id); !inserted)
+          return std::unexpected(std::move(inserted.error()));
+      }
+
+      statement timers;
+      if (auto prepared = timers.prepare(connection, R"sql(
+SELECT durable_timers.id, durable_timers.activity_id
+FROM durable_timers
+INNER JOIN activities ON activities.id = durable_timers.activity_id
+WHERE activities.run_id = ?1 AND durable_timers.status = 'pending'
+ORDER BY durable_timers.id
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, timers.get(), 1, run.id_, "bind cancellation timer run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      std::vector<std::pair<std::string, std::string>> timer_ids;
+      while (true) {
+        const auto step = sqlite3_step(timers.get());
+        if (step == SQLITE_DONE)
+          break;
+        if (step != SQLITE_ROW)
+          return std::unexpected(sqlite_error(connection, "read cancellable timers"));
+        auto timer_id    = required_text(timers.get(), 0, "durable_timers.id");
+        auto activity_id = required_text(timers.get(), 1, "durable_timers.activity_id");
+        if (!timer_id || !activity_id)
+          return std::unexpected(error(error_code::sqlite, "durable cancellation timer row is malformed"));
+        timer_ids.emplace_back(std::move(*timer_id), std::move(*activity_id));
+      }
+      for (const auto& [timer_id, activity_id] : timer_ids) {
+        statement cancel_timer;
+        if (auto prepared = cancel_timer.prepare(connection, R"sql(
+UPDATE durable_timers SET status = 'cancelled' WHERE id = ?1 AND status = 'pending'
+)sql");
+            !prepared)
+          return std::unexpected(std::move(prepared.error()));
+        if (auto bound = bind_text(connection, cancel_timer.get(), 1, timer_id, "bind cancelled timer"); !bound)
+          return std::unexpected(std::move(bound.error()));
+        if (sqlite3_step(cancel_timer.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+          return std::unexpected(error(error_code::conflict, "durable timer changed during run cancellation"));
+        if (auto inserted = append(run, "timer.cancelled", activity_id, timer_id); !inserted)
+          return std::unexpected(std::move(inserted.error()));
+      }
+      if (auto inserted = append(run, "workflow.cancelled", std::nullopt, std::nullopt); !inserted)
+        return std::unexpected(std::move(inserted.error()));
+    }
+  }
+
+  workflow_repository workflows(*_database);
+  auto                final_run = workflows.run(request.run_id_);
+  if (!final_run || !*final_run)
+    return std::unexpected(final_run ? error(error_code::sqlite, "controlled workflow run disappeared")
+                                     : std::move(final_run.error()));
+  const auto intent                  = (**final_run).control_intent_;
+  const auto control_generation      = (**final_run).control_generation_;
+  const auto cancellation_generation = (**final_run).cancellation_generation_;
+  const auto quiesced = (**final_run).status_ == run_status::paused || (**final_run).status_ == run_status::cancelled;
+  auto       result   = run_control_result{.run_                     = std::move(**final_run),
+                                           .intent_                  = intent,
+                                           .control_generation_      = control_generation,
+                                           .cancellation_generation_ = cancellation_generation,
+                                           .replayed_                = false,
+                                           .achieved_state_          = achieved_state,
+                                           .quiesced_                = quiesced};
+  if (auto stored = store_control_outcome(connection, ledger->row_id, request.operation_, result); !stored)
+    return std::unexpected(std::move(stored.error()));
+  if (auto completed = complete_ledger(connection, ledger->row_id, control_response_type(request.operation_), request.run_id_,
+                                       request.requested_at_);
+      !completed)
+    return std::unexpected(std::move(completed.error()));
+  if (auto committed = transaction.commit("commit run control"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  event_hook hook;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    hook = _hook;
+  }
+  if (hook)
+    for (const auto& [run_id, sequence] : high_watermarks)
+      hook(run_id, sequence);
+  return result;
+}
+
+auto run_control_repository::quiesce(const run_quiescence_request& request) -> std::expected<std::size_t, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot quiesce a workflow run in a closed database"));
+  if (!request.event_factory_)
+    return std::unexpected(error(error_code::invalid_data, "run quiescence requires an event factory"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin run quiescence"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto tree = load_control_tree(connection, request.run_id_);
+  if (!tree)
+    return std::unexpected(std::move(tree.error()));
+  if (tree->empty())
+    return std::unexpected(error(error_code::not_found, "controlled workflow run does not exist"));
+  std::map<std::string, std::uint64_t> high_watermarks;
+  std::size_t                          quiesced = 0;
+  for (auto iterator = tree->rbegin(); iterator != tree->rend(); ++iterator) {
+    auto& run = iterator->run;
+    if (run.control_intent_ != run_control_intent::pause || run.status_ == run_status::paused)
+      continue;
+    if (!request.evaluator_drained_run_ids_.contains(run.id_))
+      continue;
+    statement unsafe;
+    if (auto prepared = unsafe.prepare(connection, R"sql(
+SELECT 1
+WHERE EXISTS (
+  SELECT 1 FROM activities
+  WHERE run_id = ?1 AND status IN ('running', 'reconciliation_required')
+)
+OR EXISTS (
+  SELECT 1 FROM workflow_runs
+  WHERE parent_run_id = ?1
+    AND status NOT IN ('paused', 'completed', 'failed', 'cancelled', 'nondeterministic')
+)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, unsafe.get(), 1, run.id_, "bind quiescence run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(unsafe.get()) == SQLITE_ROW)
+      continue;
+    statement update;
+    if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET status = 'paused', updated_at = ?1
+WHERE id = ?2 AND control_intent = 'pause' AND control_generation = ?3
+  AND status NOT IN ('paused', 'completed', 'failed', 'cancelled', 'nondeterministic')
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    auto generation = sqlite_integer(run.control_generation_, "quiesced control generation");
+    if (!generation)
+      return std::unexpected(std::move(generation.error()));
+    if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(request.quiesced_at_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind quiescence time"));
+    if (auto bound = bind_text(connection, update.get(), 2, run.id_, "bind quiesced run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(update.get(), 3, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+        sqlite3_changes(connection) != 1)
+      return std::unexpected(error(error_code::conflict, "workflow run changed during quiescence"));
+    run.status_     = run_status::paused;
+    run.updated_at_ = request.quiesced_at_;
+    auto values =
+        request.event_factory_(run.id_, "workflow.paused", std::nullopt, run.control_generation_, run.cancellation_generation_);
+    if (!values)
+      return std::unexpected(std::move(values.error()));
+    auto event = workflow_event{.id_                 = std::move(values->id_),
+                                .run_id_             = run.id_,
+                                .sequence_           = run.last_event_sequence_ + 1U,
+                                .event_type_         = "workflow.paused",
+                                .command_key_        = std::nullopt,
+                                .activity_id_        = std::nullopt,
+                                .causation_event_id_ = std::nullopt,
+                                .correlation_id_     = request.correlation_id_,
+                                .payload_json_       = std::move(values->payload_json_),
+                                .created_at_         = request.quiesced_at_};
+    if (auto inserted = insert_event(connection, event); !inserted)
+      return std::unexpected(std::move(inserted.error()));
+    run.last_event_sequence_ = event.sequence_;
+    high_watermarks[run.id_] = event.sequence_;
+    ++quiesced;
+  }
+  if (auto committed = transaction.commit("commit run quiescence"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  event_hook hook;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    hook = _hook;
+  }
+  if (hook)
+    for (const auto& [run_id, sequence] : high_watermarks)
+      hook(run_id, sequence);
+  return quiesced;
+}
+
+auto run_control_repository::probe() const -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot probe run control in a closed database"));
+  statement query;
+  if (auto prepared =
+          query.prepare(_database->_impl->connection, "SELECT control_intent, control_generation, cancellation_generation "
+                                                      "FROM workflow_runs LIMIT 0");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_step(query.get()) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "probe run-control schema"));
+  return {};
+}
+
+auto run_control_repository::controlled_runs() const -> std::expected<std::vector<controlled_run>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot scan control intent in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+WITH RECURSIVE depths(id, depth) AS (
+  SELECT id, 0 FROM workflow_runs WHERE parent_run_id IS NULL
+  UNION ALL
+  SELECT child.id, depths.depth + 1
+  FROM workflow_runs AS child
+  INNER JOIN depths ON child.parent_run_id = depths.id
+)
+SELECT run.id, run.definition_id, run.parent_run_id, run.root_run_id,
+       run.continued_from_run_id, run.history_generation,
+       run.parent_command_key, run.status, run.input_json, run.result_json,
+       run.error_json, run.policy_snapshot_json, run.budget_snapshot_json,
+       run.auto_resume, run.control_intent, run.control_generation,
+       run.control_origin_run_id, run.control_requested_at,
+       run.cancellation_generation, run.replay_count, run.resume_count,
+       run.last_event_sequence, run.started_at, run.suspended_at,
+       run.completed_at, run.created_at, run.updated_at, depths.depth
+FROM workflow_runs AS run
+INNER JOIN depths ON depths.id = run.id
+WHERE run.control_intent IS NOT NULL
+ORDER BY run.root_run_id, depths.depth, run.id
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  std::vector<controlled_run> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return result;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "scan controlled workflow runs"));
+    auto run = read_run_row(query.get());
+    if (!run)
+      return std::unexpected(std::move(run.error()));
+    result.push_back({.run_ = std::move(*run), .depth_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 27))});
+  }
+}
+
+auto run_control_repository::clear_event_hook() noexcept -> void {
+  std::scoped_lock lock(_hook_mutex);
+  _hook = {};
+}
 
 console_repository::console_repository(database& target) noexcept : _database(&target) {
 }
@@ -5428,6 +6315,82 @@ auto console_repository::admit_command(const console_command_admission& request,
     return std::unexpected(std::move(committed.error()));
   }
   return result;
+}
+
+auto console_repository::replay_command(const rpc_request_identity& rpc_request, std::string_view console_session_id) const
+    -> std::expected<std::optional<console_command_admission_result>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot replay a console command in a closed database"));
+  }
+  if (rpc_request.principal_.empty() || rpc_request.api_version_.empty() || rpc_request.service_.empty() ||
+      rpc_request.method_.empty() || !is_canonical_uuid_v7(rpc_request.request_id_) ||
+      rpc_request.request_sha256_.size() != 64U || !std::ranges::all_of(rpc_request.request_sha256_, is_lower_hex) ||
+      console_session_id.empty()) {
+    return std::unexpected(error(error_code::invalid_data, "authenticated RPC operation identity is invalid"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement ledger;
+  if (auto prepared = ledger.prepare(connection, R"sql(
+SELECT id, api_version, service, method, request_sha256, status, response_ref, error_code, error_message
+FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, ledger.get(), 1, rpc_request.principal_, "bind ledger principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, ledger.get(), 2, rpc_request.request_id_, "bind ledger request id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(ledger.get());
+  if (step == SQLITE_DONE)
+    return std::optional<console_command_admission_result>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read durable RPC request"));
+  auto api     = required_text(ledger.get(), 1, "rpc_requests.api_version");
+  auto service = required_text(ledger.get(), 2, "rpc_requests.service");
+  auto method  = required_text(ledger.get(), 3, "rpc_requests.method");
+  auto hash    = required_text(ledger.get(), 4, "rpc_requests.request_sha256");
+  auto status  = required_text(ledger.get(), 5, "rpc_requests.status");
+  if (!api || !service || !method || !hash || !status)
+    return std::unexpected(error(error_code::sqlite, "durable RPC request row is malformed"));
+  if (*api != rpc_request.api_version_ || *service != rpc_request.service_ || *method != rpc_request.method_ ||
+      *hash != rpc_request.request_sha256_) {
+    return std::unexpected(error(error_code::conflict, "request_id was already used for a different operation"));
+  }
+  if (*status == "failed") {
+    auto code    = required_text(ledger.get(), 7, "rpc_requests.error_code");
+    auto message = required_text(ledger.get(), 8, "rpc_requests.error_message");
+    if (!code || !message)
+      return std::unexpected(error(error_code::sqlite, "durable RPC failure outcome is malformed"));
+    return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", *code, *message)));
+  }
+  if (*status != "completed")
+    return std::unexpected(error(error_code::invalid_state, "durable RPC request outcome is not replayable"));
+  auto response = required_text(ledger.get(), 6, "rpc_requests.response_ref");
+  if (!response)
+    return std::unexpected(std::move(response.error()));
+  auto result_entry = find_console_entry(connection, *response);
+  if (!result_entry || !*result_entry || !(**result_entry).rpc_request_id_)
+    return std::unexpected(result_entry ? error(error_code::sqlite, "ledger references a missing console command result")
+                                        : std::move(result_entry.error()));
+  statement request;
+  if (auto prepared = request.prepare(connection, std::format("SELECT {} FROM console_entries "
+                                                              "WHERE rpc_request_id = ?1 AND kind = 'command_request'",
+                                                              console_entry_columns));
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (sqlite3_bind_int64(request.get(), 1, *(**result_entry).rpc_request_id_) != SQLITE_OK ||
+      sqlite3_step(request.get()) != SQLITE_ROW) {
+    return std::unexpected(sqlite_error(connection, "read replayed console command request"));
+  }
+  auto request_entry = read_console_entry_row(request.get());
+  if (!request_entry)
+    return std::unexpected(std::move(request_entry.error()));
+  if (request_entry->console_session_id_ != console_session_id || (**result_entry).console_session_id_ != console_session_id)
+    return std::unexpected(error(error_code::conflict, "command replay belongs to a different console session"));
+  return std::optional<console_command_admission_result>{
+      console_command_admission_result{.request_entry_ = std::move(*request_entry), .result_entry_ = std::move(**result_entry)}};
 }
 
 auto console_repository::commit_response(const console_response_commit& request) -> std::expected<console_turn, error> {
@@ -7841,7 +8804,8 @@ SELECT id, run_id, command_key, activity_type, effect_class, idempotency_key,
        reconciliation_policy_json, late_result_policy_json, status, input_json,
        input_sha256, result_json, error_json, retry_policy_json, timeout_at,
        next_attempt_at, lease_owner, lease_expires_at, heartbeat_at,
-       lease_generation, attempt_count, created_at, started_at, completed_at
+       lease_generation, cancellation_generation, attempt_count, created_at,
+       started_at, completed_at
 FROM activities
 WHERE run_id = ?1 AND command_key = 'interactive.chat.turn.agent' AND activity_type = 'agent.run'
 )sql");

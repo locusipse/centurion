@@ -2003,7 +2003,7 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   });
 
   REQUIRE(controller.connect().has_value());
-  CHECK(controller.state().command_catalog_version_ == 6U);
+  CHECK(controller.state().command_catalog_version_ == 7U);
   CHECK(controller.state().commands_.size() == 17U);
   CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list [page-token]",
                                                                   "/workflow run <definition-id> [input-json]",

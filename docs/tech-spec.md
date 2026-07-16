@@ -315,6 +315,11 @@ non-terminal descendant and work item, advances a run cancellation generation,
 and fences worker completions whose lease or cancellation generation is stale.
 The supervisor reconstructs these rules from SQLite before normal admission;
 post-commit wake/stop notifications are hints, never durable control state.
+Evaluator drain is a positive in-memory lifecycle observation: reconciliation
+requests stop, yields to the structured worker scope, and only a later pass may
+present drained run IDs to the store safe-point transaction. A restarted worker
+has an empty live registry and can therefore converge without persisting an
+in-memory acknowledgement.
 
 The initial `fake-1` evaluator is deliberately narrow: it completes with the
 run input or, for the `fake.echo(input)` fixture, emits one pure activity

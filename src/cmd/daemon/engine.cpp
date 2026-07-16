@@ -2,6 +2,7 @@ module;
 
 #include "console_engine.hpp"
 #include "ingress.hpp"
+#include "run_control_console_bridge.hpp"
 
 #include <chat_prerequisites.hpp>
 #include <simdjson.h>
@@ -428,6 +429,10 @@ auto recover_workflows(store::workflow_repository& workflows, identity::uuid_v7_
   }
   recovery_summary summary{.scanned_ = runs->size()};
   for (auto& run : *runs) {
+    if (run.control_intent_) {
+      ++summary.deferred_;
+      continue;
+    }
     if (run.status_ == store::run_status::running) {
       auto suspended = workflows.transition_run(store::run_transition{
           .run_id_            = run.id_,
@@ -507,6 +512,45 @@ auto recover_workflows(store::workflow_repository& workflows, identity::uuid_v7_
   return summary;
 }
 
+auto reconcile_run_controls(store::run_control_repository& controls, workflow::workflow_worker& workflows,
+                            activity::activity_worker& activities, identity::uuid_v7_source& identifiers)
+    -> std::expected<void, std::string> {
+  auto controlled = controls.controlled_runs();
+  if (!controlled)
+    return std::unexpected(std::string(controlled.error().message()));
+  std::set<std::string>           pause_roots;
+  std::unordered_set<std::string> evaluator_drained;
+  for (const auto& entry : *controlled) {
+    workflows.request_stop(entry.run_.id_);
+    if (workflows.evaluator_drained(entry.run_.id_))
+      evaluator_drained.insert(entry.run_.id_);
+    if (entry.run_.control_intent_ == store::run_control_intent::cancel) {
+      activities.request_stop_run(entry.run_.id_);
+    } else if (entry.run_.control_origin_run_id_) {
+      pause_roots.insert(*entry.run_.control_origin_run_id_);
+    }
+  }
+  for (const auto& root : pause_roots) {
+    auto quiesced = controls.quiesce(store::run_quiescence_request{
+        .run_id_                    = root,
+        .correlation_id_            = root,
+        .quiesced_at_               = utc_now(),
+        .evaluator_drained_run_ids_ = evaluator_drained,
+        .event_factory_ = [&identifiers, root](std::string_view, std::string_view event_type, std::optional<std::string_view>,
+                                               std::uint64_t control_generation,
+                                               std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
+          return store::run_control_event_values{
+              .id_           = identifiers(),
+              .payload_json_ = std::format(
+                  R"json({{"schema_version":1,"control_generation":{},"control_origin_run_id":"{}","event_type":"{}"}})json",
+                  control_generation, root, event_type)};
+        }});
+    if (!quiesced)
+      return std::unexpected(std::string(quiesced.error().message()));
+  }
+  return {};
+}
+
 auto run_supervisor(activity::activity_supervisor&                                       supervisor,
                     std::shared_ptr<std::optional<std::expected<void, activity::error>>> outcome,
                     std::shared_ptr<std::mutex>                                          outcome_mutex) -> async::task<void> {
@@ -563,7 +607,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                        std::optional<std::string> base_url, std::optional<std::string> api_key, engine_model_child_fault fault,
                        identity::uuid_v7_source& identifiers) -> async::task<activity::execution_result> {
   co_await async::reschedule();
-  const auto cancellation = co_await async::current_stop_token();
+  const auto cancellation = context.cancellation_;
   auto       input        = parse_chat_activity_input(context.claim_.activity_.input_json_);
   if (!input)
     co_return agent_failure("invalid_agent_input", input.error());
@@ -724,10 +768,11 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     const auto                                                began = std::chrono::steady_clock::now();
     std::optional<std::expected<http::response, http::error>> response;
     async::task_scope                                         model_scope(*io_executor);
-    const auto                                                terminal_effect_id = identifiers();
-    const auto                                                usage_id           = identifiers();
-    const auto finish_failure = [&](std::string code, store::model_effect_kind kind,
-                                    std::size_t latency) -> std::expected<void, std::string> {
+    std::stop_callback linked_model_stop(cancellation, [&model_scope] { model_scope.request_stop(); });
+    const auto         terminal_effect_id = identifiers();
+    const auto         usage_id           = identifiers();
+    const auto         finish_failure     = [&](std::string code, store::model_effect_kind kind,
+                                                std::size_t latency) -> std::expected<void, std::string> {
       auto finished = repository.finish_model_attempt({.effect_ = {.id_                  = terminal_effect_id,
                                                                    .attempt_id_          = attempt_id,
                                                                    .ordinal_             = 2U,
@@ -941,6 +986,7 @@ class engine::state {
   std::unique_ptr<store::database>                                     _database;
   std::unique_ptr<notify::run_notifier>                                _notifier;
   std::unique_ptr<store::workflow_repository>                          _workflows;
+  std::unique_ptr<store::run_control_repository>                       _run_controls;
   std::unique_ptr<store::activity_repository>                          _activities;
   std::unique_ptr<service::console_engine>                             _consoles;
   std::shared_ptr<service::chat_prerequisite_gate>                     _chat_prerequisites;
@@ -1081,18 +1127,31 @@ auto engine::initialize() -> std::expected<void, error> {
                                                 refreshed->failure_class_ ? std::optional(health.detail_) : std::nullopt};
       };
     }
-    runtime._consoles = std::make_unique<service::console_engine>(configuration.database_path_, runtime._chat_prerequisites,
-                                                                  std::move(refresh_models),
-                                                                  [](std::string_view principal) { return !principal.empty(); });
-    auto make_hook    = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
-                                                                                                 std::uint64_t    sequence) {
+    auto control_run = service::make_console_run_control_operation(
+        configuration.database_path_, configuration.poll_interval_,
+        [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
+          notifier->publish(run_id, sequence);
+        },
+        [&runtime](std::string_view run_id, bool stop_activities) {
+          if (runtime._workflow_worker)
+            runtime._workflow_worker->request_stop(run_id);
+          if (stop_activities && runtime._activity_worker)
+            runtime._activity_worker->request_stop_run(run_id);
+        });
+    runtime._consoles = std::make_unique<service::console_engine>(
+        configuration.database_path_, runtime._chat_prerequisites, std::move(refresh_models),
+        [](std::string_view principal) { return !principal.empty(); }, service::console_engine::clock_source{},
+        std::move(control_run));
+    auto make_hook = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
+                                                                                              std::uint64_t    sequence) {
       notifier->publish(run_id, sequence);
       if (auto reconciled = consoles->reconcile(); !reconciled) {
         spdlog::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
                       reconciled.error().message());
       }
     };
-    runtime._workflows = std::make_unique<store::workflow_repository>(*runtime._database, make_hook);
+    runtime._workflows    = std::make_unique<store::workflow_repository>(*runtime._database, make_hook);
+    runtime._run_controls = std::make_unique<store::run_control_repository>(*runtime._database, make_hook);
     if (auto ensured = store::ensure_builtin_workflow_definition(*runtime._workflows, utc_now()); !ensured) {
       return std::unexpected(error(std::format("ensure builtin workflow definition: {}", ensured.error().message())));
     }
@@ -1416,14 +1475,18 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(error(std::string(activity_supervisor.error().message())));
     }
     runtime._activity_supervisor = std::make_unique<activity::activity_supervisor>(std::move(*activity_supervisor));
-    auto workflow_supervisor =
-        workflow::workflow_supervisor::create(*runtime._workflow_worker,
-                                              workflow::supervisor_config{
-                                                  .max_concurrency_ = configuration.max_workflow_concurrency_,
-                                                  .poll_interval_   = configuration.poll_interval_,
-                                                  .notifier_        = runtime._notifier.get(),
-                                              },
-                                              *runtime._executor);
+    auto workflow_supervisor     = workflow::workflow_supervisor::create(
+        *runtime._workflow_worker,
+        workflow::supervisor_config{
+            .max_concurrency_   = configuration.max_workflow_concurrency_,
+            .poll_interval_     = configuration.poll_interval_,
+            .notifier_          = runtime._notifier.get(),
+            .control_reconcile_ = [&runtime]() -> std::expected<void, std::string> {
+              return reconcile_run_controls(*runtime._run_controls, *runtime._workflow_worker, *runtime._activity_worker,
+                                            runtime._identifiers);
+            },
+        },
+        *runtime._executor);
     if (!workflow_supervisor) {
       return std::unexpected(error(std::string(workflow_supervisor.error().message())));
     }
@@ -1454,15 +1517,22 @@ auto engine::initialize() -> std::expected<void, error> {
         return std::unexpected(std::move(token.error()));
       }
       auto listener = service::tcp_listener::create(service::tcp_listener::config{
-          .database_path_       = configuration.database_path_,
-          .port_                = *port,
-          .notifier_            = runtime._notifier.get(),
-          .poll_interval_       = configuration.poll_interval_,
-          .expected_token_      = std::move(*token),
-          .io_executor_         = runtime._io_executor.get(),
-          .blocking_executor_   = runtime._blocking_executor.get(),
-          .writer_executor_     = runtime._executor.get(),
-          .console_engine_      = runtime._consoles.get(),
+          .database_path_     = configuration.database_path_,
+          .port_              = *port,
+          .notifier_          = runtime._notifier.get(),
+          .poll_interval_     = configuration.poll_interval_,
+          .expected_token_    = std::move(*token),
+          .io_executor_       = runtime._io_executor.get(),
+          .blocking_executor_ = runtime._blocking_executor.get(),
+          .writer_executor_   = runtime._executor.get(),
+          .console_engine_    = runtime._consoles.get(),
+          .control_signal_ =
+              [&runtime](std::string_view run_id, bool stop_workflow, bool stop_activities) {
+                if (stop_workflow && runtime._workflow_worker)
+                  runtime._workflow_worker->request_stop(run_id);
+                if (stop_activities && runtime._activity_worker)
+                  runtime._activity_worker->request_stop_run(run_id);
+              },
           .bind_all_interfaces_ = container_bind_opt_in(),
       });
       if (!listener) {
@@ -1511,6 +1581,9 @@ auto engine::shutdown() -> std::expected<void, error> {
   if (runtime._workflows) {
     runtime._workflows->clear_event_hook();
   }
+  if (runtime._run_controls) {
+    runtime._run_controls->clear_event_hook();
+  }
   if (runtime._activities) {
     runtime._activities->clear_event_hook();
   }
@@ -1546,6 +1619,7 @@ auto engine::shutdown() -> std::expected<void, error> {
   runtime._registry.reset();
   runtime._evaluators.reset();
   runtime._activities.reset();
+  runtime._run_controls.reset();
   runtime._workflows.reset();
   runtime._notifier.reset();
   runtime._consoles.reset();

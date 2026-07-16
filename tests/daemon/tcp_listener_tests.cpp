@@ -554,7 +554,7 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   REQUIRE(catalog_frame.has_value());
   ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
   REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
-  CHECK(catalog.catalog().version() == 6U);
+  CHECK(catalog.catalog().version() == 7U);
   CHECK(catalog.catalog().commands_size() == 17);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
 

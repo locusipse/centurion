@@ -74,10 +74,11 @@ export struct evaluation_result {
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */
 export struct evaluation_context {
-  store::workflow_definition         definition_; /**< Immutable workflow definition version. */
-  store::workflow_run                run_;        /**< Claimed running projection. */
-  std::vector<store::workflow_event> history_;    /**< History preceding this evaluation attempt. */
-  std::vector<store::activity>       activities_; /**< Scheduled activity projections in command-history order. */
+  store::workflow_definition         definition_;     /**< Immutable workflow definition version. */
+  store::workflow_run                run_;            /**< Claimed running projection. */
+  std::vector<store::workflow_event> history_;        /**< History preceding this evaluation attempt. */
+  std::vector<store::activity>       activities_;     /**< Scheduled activity projections in command-history order. */
+  std::stop_token                    cancellation_{}; /**< Per-run cooperative stop requested by durable pause/cancellation. */
 };
 
 /** @brief Coroutine handler for one compatible workflow engine version. */
@@ -214,6 +215,20 @@ public:
   auto admit_pending() -> std::expected<std::size_t, error>;
 
   /**
+   * @brief Request cooperative stop for one live evaluator, if present.
+   * @param run_id Durable run whose in-memory evaluator should release state.
+   * @return True when a matching live evaluator received the request.
+   */
+  auto request_stop(std::string_view run_id) noexcept -> bool;
+
+  /**
+   * @brief Positively observe that no evaluator coroutine is live for a run.
+   * @param run_id Durable run whose evaluator lifecycle is inspected.
+   * @return True only when the runtime registry contains no live evaluator.
+   */
+  [[nodiscard]] auto evaluator_drained(std::string_view run_id) noexcept -> bool;
+
+  /**
    * @brief Return the number of workflow evaluations currently active.
    * @return Current logical workflow concurrency.
    */
@@ -225,6 +240,7 @@ export struct supervisor_config {
   std::size_t               max_concurrency_;   /**< Maximum simultaneous workflow evaluations. */
   std::chrono::milliseconds poll_interval_;     /**< Delay between durable runnable scans. */
   notify::run_notifier*     notifier_{nullptr}; /**< Optional notifier for early wake; null disables early wake. */
+  std::function<std::expected<void, std::string>()> control_reconcile_; /**< Durable control scan before admission. */
 };
 
 /** @brief Continuous bounded dispatcher for durable workflow evaluations. */
