@@ -5,6 +5,7 @@
 #include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workflow.pb.h>
+#include <centurion/v1/workspace.pb.h>
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/unknown_field_set.h>
 #include <string_view>
@@ -21,7 +22,7 @@ auto field_number(const google::protobuf::Descriptor* message, std::string_view 
 
 } // namespace
 
-TEST_CASE("generated schema bridge includes the additive interaction contract", "[protocol][bridge][golden]") {
+TEST_CASE("generated schema bridge appends additive contracts", "[protocol][bridge][golden]") {
   constexpr std::array original_files{
       std::string_view{"centurion/v1/common.proto"},   std::string_view{"centurion/v1/workflow.proto"},
       std::string_view{"centurion/v1/activity.proto"}, std::string_view{"centurion/v1/run.proto"},
@@ -30,7 +31,56 @@ TEST_CASE("generated schema bridge includes the additive interaction contract", 
   for (unsigned index = 0; index < original_files.size(); ++index)
     CHECK(std::string_view{centurion_protocol_schema_file(index)} == original_files[index]);
   CHECK(std::string_view{centurion_protocol_schema_file(6)} == "centurion/v1/interaction.proto");
-  CHECK(std::string_view{centurion_protocol_schema_file(7)}.empty());
+  CHECK(std::string_view{centurion_protocol_schema_file(7)} == "centurion/v1/workspace.proto");
+  CHECK(std::string_view{centurion_protocol_schema_file(8)}.empty());
+}
+
+TEST_CASE("workspace service freezes explicit lifecycle operations", "[protocol][workspace][contract][golden]") {
+  const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.WorkspaceService");
+  REQUIRE(service != nullptr);
+  REQUIRE(service->method_count() == 5);
+
+  constexpr std::array methods{
+      std::string_view{"RegisterWorkspace"}, std::string_view{"UnregisterWorkspace"}, std::string_view{"ListWorkspaces"},
+      std::string_view{"ShowWorkspace"},     std::string_view{"SelectWorkspace"},
+  };
+  for (int index = 0; index < service->method_count(); ++index) {
+    CHECK(service->method(index)->name() == methods[static_cast<std::size_t>(index)]);
+    CHECK_FALSE(service->method(index)->client_streaming());
+    CHECK_FALSE(service->method(index)->server_streaming());
+  }
+}
+
+TEST_CASE("workspace requests preserve identity revision and idempotency fields", "[protocol][workspace][golden]") {
+  CHECK(centurion::v1::WORKSPACE_REGISTRATION_MODE_UNSPECIFIED == 0);
+  CHECK(centurion::v1::WORKSPACE_MOUNT_MODE_UNSPECIFIED == 0);
+  CHECK(centurion::v1::WORKSPACE_STATUS_UNSPECIFIED == 0);
+  CHECK(centurion::v1::WORKSPACE_FAILURE_REASON_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::RegisterWorkspaceRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::RegisterWorkspaceRequest::descriptor(), "requested_workspace_id") == 2);
+  CHECK(field_number(centurion::v1::RegisterWorkspaceRequest::descriptor(), "registration") == 3);
+  CHECK(field_number(centurion::v1::WorkspaceRegistration::descriptor(), "canonical_host_path") == 2);
+  CHECK(field_number(centurion::v1::WorkspaceRegistration::descriptor(), "daemon_path") == 3);
+  CHECK(field_number(centurion::v1::UnregisterWorkspaceRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::UnregisterWorkspaceRequest::descriptor(), "expected_revision") == 3);
+  CHECK(field_number(centurion::v1::SelectWorkspaceRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::SelectWorkspaceRequest::descriptor(), "console_session_id") == 2);
+  CHECK(field_number(centurion::v1::SelectWorkspaceRequest::descriptor(), "workspace_id") == 3);
+  CHECK(field_number(centurion::v1::SelectWorkspaceRequest::descriptor(), "expected_workspace_revision") == 4);
+}
+
+TEST_CASE("workspace responses are safe projections without canonical roots", "[protocol][workspace][security][golden]") {
+  const auto* projection = centurion::v1::Workspace::descriptor();
+  CHECK(field_number(projection, "id") == 1);
+  CHECK(field_number(projection, "revision") == 2);
+  CHECK(field_number(projection, "mount_mode") == 6);
+  CHECK(projection->FindFieldByName("canonical_host_path") == nullptr);
+  CHECK(projection->FindFieldByName("daemon_path") == nullptr);
+  CHECK(projection->FindFieldByName("root_path") == nullptr);
+  CHECK(field_number(centurion::v1::ConsoleWorkspaceSelection::descriptor(), "console_session_id") == 1);
+  CHECK(field_number(centurion::v1::ConsoleWorkspaceSelection::descriptor(), "workspace_revision") == 3);
+  CHECK(field_number(centurion::v1::WorkspaceErrorDetail::descriptor(), "reason") == 1);
+  CHECK(field_number(centurion::v1::WorkspaceErrorDetail::descriptor(), "required_capability") == 4);
 }
 
 TEST_CASE("ConsoleService has the accepted additive v1 surface", "[protocol][console][contract]") {
@@ -161,6 +211,7 @@ TEST_CASE("health negotiation has an additive capability-version map", "[protoco
   REQUIRE(capabilities != nullptr);
   CHECK(capabilities->number() == 4);
   CHECK(capabilities->is_map());
+  CHECK(field_number(centurion::v1::ErrorDetail::descriptor(), "details") == 6);
 }
 
 TEST_CASE("every v1 enum keeps an unspecified zero and unknown values remain non-authoritative",
@@ -169,7 +220,7 @@ TEST_CASE("every v1 enum keeps an unspecified zero and unknown values remain non
       std::string_view{"centurion/v1/common.proto"},      std::string_view{"centurion/v1/workflow.proto"},
       std::string_view{"centurion/v1/activity.proto"},    std::string_view{"centurion/v1/run.proto"},
       std::string_view{"centurion/v1/console.proto"},     std::string_view{"centurion/v1/health.proto"},
-      std::string_view{"centurion/v1/interaction.proto"},
+      std::string_view{"centurion/v1/interaction.proto"}, std::string_view{"centurion/v1/workspace.proto"},
   };
   for (const auto file_name : files) {
     const auto* file = google::protobuf::DescriptorPool::generated_pool()->FindFileByName(std::string(file_name));

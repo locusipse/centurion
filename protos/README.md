@@ -14,6 +14,7 @@ protos/
       workflow.proto
       run.proto
       interaction.proto
+      workspace.proto
       console.proto
       health.proto
 ```
@@ -34,6 +35,43 @@ explicitly changes the generation policy.
 The first implementation slices include the common run, workflow, activity
 event, health, and durable operator-console contracts required by the
 durable-kernel walking skeleton.
+
+## Workspace registration and selection contract
+
+`WorkspaceService` additively defines register, unregister, list, show, and
+explicit console-selection operations. Mutations put a client-generated
+`request_id` at field 1 and return stable replay/achieved-state results.
+Unregister and selection carry the expected workspace revision so a client
+cannot silently change the root beneath an active turn.
+
+Registration input contains the canonical host and daemon-visible roots needed
+for host-native or installed-stack validation. Those sensitive values are
+deliberately absent from `Workspace`, list/show results, selection results, and
+typed failures. Safe projections contain only authorized identity, revision,
+optional display name, lifecycle, registration and mount modes, and timestamps.
+The mount mode reports process visibility only; in particular, a read/write
+mount does not grant a model any write capability.
+
+Workspace failures remain transport failures carrying the canonical bounded
+`ErrorDetail`. Its additive `details` field may contain a
+`WorkspaceErrorDetail` with a stable failure reason, safe identifiers/revision,
+and the required capability. Neither error metadata nor typed details may
+contain canonical roots, file bytes, raw tool arguments, or another principal's
+identity. Missing and unauthorized workspaces use the same not-found policy.
+
+Health negotiation keeps executable layers independent. Version 1 of
+`centurion.workspace.registry` covers register/unregister/list/show, version 1
+of `centurion.workspace.selection` covers explicit console selection, and
+version 1 of `workspace.read_file.v1` means the complete schema, compiled
+registry, selected-workspace grant, bounded executor, and installed mapping (if
+applicable) are executable. The only model capability associated with that tool
+is `filesystem.workspace.read`. Contract or mount presence is insufficient:
+each health key remains absent or `0` until its complete runtime slice lands.
+
+This change implements only the additive contract, generated C++ integration,
+and golden compatibility checks. It does not implement the service, mapping,
+selection store, tool registry, or executor, so no workspace capability is
+advertised by the daemon yet.
 
 ## Operational query and control contracts
 
@@ -118,7 +156,8 @@ client surface lands.
 compatibility order. The original six positions remain `common`, `workflow`,
 `activity`, `run`, `console`, and `health`; additive schemas append, so
 `interaction` occupies position 6. This order is an API compatibility contract,
-not a dependency-topological ordering.
+not a dependency-topological ordering. The workspace schema appends at position
+7 without renumbering any earlier entry.
 
 ## ConsoleService v1 contract
 

@@ -32,11 +32,11 @@ than optimistic retry.
 | GAP-002 | P0 | Incomplete Lua workflow semantics | Normative semantics for children, parallelism, cancellation, timers, signals, retries, and limits |
 | GAP-003 | P0 | Planar and Centurion dual-write consistency | Integration saga, outbox, idempotency, ownership contract |
 | GAP-004 | P0 | Unspecified coroutine/thread/SQLite topology | Executor, blocking pool, database-writer, queue, and shutdown design |
-| GAP-005 | P0 | Tool execution isolation | Capability taxonomy, sandbox, secrets, network, resource, and process-tree policy |
+| GAP-005 | P0 | Tool execution isolation | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for the first read-only workspace tool; broader sandbox, secrets, network, resource, and process-tree policy |
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
-| GAP-007 | P1 | Incomplete remote authorization | Principal, scope, workspace ACL, credential lifecycle, and audit model |
-| GAP-008 | P1 | Remote workspace and artifact identity | Workspace registry, checkout policy, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | Turn state machine, accepted tool-call semantics, fallback handoff rules, trusted registry/qualification evidence |
+| GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
+| GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for accepted tool-call/result recovery; broader fallback handoff and trusted registry/qualification evidence |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -53,8 +53,9 @@ than optimistic retry.
 Design-level closure (contract present in the specs above) is distinct from
 implementation. Where the P0 contracts stand in code today: GAP-004's topology
 decision is closed by ADR-0002, and ADR-0018 now records the run-control portion
-of GAP-001/GAP-002 without closing either gap. Other required P0 decisions
-remain unrecorded in [adr/](adr/).
+of GAP-001/GAP-002 without closing either gap. ADR-0020 records the bounded
+read-only workspace/tool portion of GAP-005; the broader P0 isolation decision
+remains open.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -104,7 +105,14 @@ remain unrecorded in [adr/](adr/).
   loopback `StartRun` is posted there while read/follow replay remains on the
   bounded blocking pool with scoped read connections. Writer saturation
   telemetry remains unimplemented.
-- **GAP-005** — design only. No tool runtime exists.
+- **GAP-005** — [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md)
+  accepts the first bounded read-only slice: explicit registered-workspace
+  selection, mount/capability separation, handle-relative file access,
+  daemon-only execution, and canonical durable call/result recovery. It remains
+  design only; no workspace service, mapping lifecycle, tool registry, ledger,
+  executor, or model/tool runtime exists. Writable/process tools, platform
+  sandboxing, secrets, network, resource/process-tree policy, and their escape
+  tests remain open, so GAP-005 is not closed.
 - **GAP-006** — schema carries continuation lineage (`continued_from_run_id`,
   `history_generation`, `replay_count`) and lineage invariants are tested;
   `continue_as_new` behavior itself is unimplemented.
@@ -117,7 +125,15 @@ remain unrecorded in [adr/](adr/).
   do not yet exist.
 
 The P1/P2 implementation remains partial. The daemon-owned interactive-chat
-milestone materially advances two P1 gaps without closing either one:
+milestone and accepted workspace/tool contract advance several P1 gaps without
+closing them:
+
+- **GAP-007/GAP-008** — ADR-0020 accepts a bounded local workspace slice: one
+  stable registered-root identity, owner grant, explicit selected revision,
+  and stack-owned exact read/write mapping whose visibility does not grant a
+  model capability. This slice is unimplemented. General remote principals,
+  workspace ACLs and credentials, checkout policy, artifact transfer, and Git
+  credential contracts remain open, so neither gap is closed.
 
 - **GAP-009** — the frozen version-1 zero-tool chat profile now durably records
   qualified route selection, ordered provider attempts, dispatch and terminal
@@ -142,10 +158,13 @@ milestone materially advances two P1 gaps without closing either one:
   capability/degraded-state reporting, exact trusted-route chat admission, and
   credential-free installed-stack proof have landed. This accepted slice does
   not close GAP-009.
-  Still open: the general multi-turn/tool-call state machine, accepted and
-  committed tool-result semantics, broader fallback handoff/checkpoint rules,
-  and complete per-attempt capability/prompt-adapter snapshotting described by
-  the GAP-009 contract.
+  [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
+  the design for one sequential read-only tool: durable admission before
+  dispatch, generation-fenced single-assignment terminal results, exact
+  committed-result reuse, and fail-closed post-dispatch ambiguity. None of that
+  tool slice is implemented. The broader multi-turn state machine, fallback
+  handoff/checkpoint rules, and complete per-attempt capability/prompt-adapter
+  snapshotting remain open, so GAP-009 is not closed.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and migration 0006 implement an authority-preserving console-context slice:
   each `agent.run` freezes compiler/tokenizer versions and entry, byte, and token
@@ -360,6 +379,11 @@ allowlist, secret references, network policy, CPU/memory/output/time limits, and
 process-tree cancellation behavior. Canonical path validation must account for
 symlinks and paths created after validation.
 
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
+first narrower slice: an explicitly selected registered workspace exposes only
+`filesystem.workspace.read`, and file containment is enforced by
+handle-relative opens. It does not close the general isolation contract below.
+
 #### Closure criteria
 
 - A platform sandbox decision is documented for macOS and any supported remote
@@ -410,6 +434,10 @@ A remote run selects a server-side workspace ID, not a client-local path. The
 workspace registry owns repository origin, canonical path, allowed principals,
 credential references, checkout policy, and artifact-transfer policy.
 
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
+local registered-root, owner-grant, selected-revision, and installed mapping
+slice. Remote principal, credential, checkout, and artifact policy remain open.
+
 ### GAP-009 — Model-turn ambiguity
 
 Persist model requests and turns with explicit states:
@@ -425,6 +453,10 @@ Fallback receives only accepted assistant content and committed tool results.
 Partial structured output is discarded unless the response schema explicitly
 supports resumable fragments. Capability-registry and prompt-adapter versions
 are snapshotted per attempt.
+
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
+first sequential tool-call/result and restart-recovery slice. Its implementation
+and the broader fallback/checkpoint contract remain open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).

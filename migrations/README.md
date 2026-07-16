@@ -124,3 +124,13 @@ ledger, exact terminal-state checks, deterministic command and event-sequence
 identity, one-pending-per-run enforcement, selected-console and expiry indexes,
 and the same-run `workflow_events.interaction_id` link. Its downgrade removes
 only the additive event link and interaction schema.
+
+There is currently no workspace/tool migration. The accepted target in
+[ADR-0020](../docs/adr/0020-durable-read-only-workspace-tool-boundary.md) must
+arrive as a later reversible pair that evolves the canonical `workspaces`,
+`workspace_grants`, `tool_calls`, and `tool_call_attempts` model and adds
+`console_session_workspaces`, `tool_definitions`, and immutable
+`agent_tool_snapshots` (with ordered definition entries). It must not introduce
+parallel chat-only workspace or tool-result tables. Until that pair and its
+down/up round-trip tests land, those entities remain documentation-only and no
+workspace-tool capability may be advertised.

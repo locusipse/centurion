@@ -12,6 +12,12 @@ models locally. General tools, skills, typed context/capsules, multi-turn tool
 loops, broad model failover, remote gRPC/TLS, and the complete workflow-command
 surface remain roadmap work.
 
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
+the product boundary for the first workspace-backed tool, and the additive
+`centurion.v1` workspace registration/selection messages are defined. No
+workspace registry, installed mapping lifecycle, file reader, model/tool loop,
+or workspace client command is implemented or advertised yet.
+
 ## Product summary
 
 Centurion is a local-first workflow agent runner. It combines a deterministic,
@@ -208,6 +214,18 @@ reviewer, or janitor.
 - Run deterministic build and test gates independently of agent claims.
 - Support bounded parallel lanes and deterministic fan-in order.
 
+The accepted first workspace slice is deliberately narrower. An operator must
+register and explicitly select one stable workspace identity; neither client nor
+daemon cwd is authority. The installed stack owns each exact read/write host
+bind and its compensated add/remove lifecycle, but mount and process visibility
+do not grant a model capability. The only initial definition is
+`workspace.read_file.v1`, authorized by `filesystem.workspace.read` and
+executed in the daemon. Interactive chat and workflow-started activities share
+that same frozen definition, grant, ledger, executor, and recovery contract.
+The CLI/TUI remains a protocol client: it selects and renders state but never
+opens a workspace file or executes a workflow tool. See
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md).
+
 ### Observability
 
 - Stream progress events to connected CLI clients.
@@ -265,6 +283,28 @@ reviewer, or janitor.
 4. Completed commands return their recorded results.
 5. The first new command is the build gate; the edit is not repeated.
 6. Clients may reattach and see both the interruption and recovery events.
+
+### Inspect an explicitly selected workspace
+
+This journey describes the accepted target contract; it is not implemented.
+
+1. An installed operator asks `centurion-stack workspace add` to expose one
+   canonical project root. The stack records an owner-only mapping, renders one
+   exact read/write bind, recreates the daemon, waits for readiness, and
+   registers the stable workspace identity. A host-native operator instead
+   registers the root through the daemon service without changing mounts.
+2. The operator explicitly selects that identity for an idle console. No cwd is
+   inferred, and a console with no selection receives no workspace tool.
+3. An eligible model session freezes the selected revision, owner grant,
+   lowered limits, and exactly `workspace.read_file.v1`.
+4. The daemon validates and durably admits a bounded relative-path request,
+   performs the read, commits the exact canonical result, and only then
+   continues the model turn.
+5. Restart or reconnect rebuilds the continuation from the frozen snapshot,
+   accepted call, and committed result without reopening the file.
+6. Installed removal rejects active dependencies and otherwise uses the inverse
+   compensated lifecycle. A failure restores the prior healthy mapping and
+   registration rather than leaving a half-mapped workspace.
 
 ### Operate a remote daemon
 
@@ -362,6 +402,11 @@ wire contract and never changes console or workflow state.
 - Generated Lua cannot access undeclared processes, network, environment, time,
   randomness, or filesystem paths.
 - The daemon can explain every terminal workflow outcome from durable events.
+- A committed workspace-read result is attributable to the session, activity,
+  selected workspace revision, grant, tool definition, logical call, and
+  attempt, and recovery never repeats that completed read.
+- An installed read/write workspace mount grants no model write authority; the
+  first workspace tool surface contains only `filesystem.workspace.read`.
 
 ## Initial operating targets
 

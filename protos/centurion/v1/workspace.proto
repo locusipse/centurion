@@ -1,0 +1,178 @@
+syntax = "proto3";
+
+package centurion.v1;
+
+import "centurion/v1/common.proto";
+import "google/protobuf/timestamp.proto";
+
+option cc_enable_arenas = true;
+
+// WorkspaceRegistrationMode identifies who owns root visibility changes.
+enum WorkspaceRegistrationMode {
+  WORKSPACE_REGISTRATION_MODE_UNSPECIFIED = 0;
+  WORKSPACE_REGISTRATION_MODE_HOST_NATIVE = 1;
+  WORKSPACE_REGISTRATION_MODE_INSTALLED_STACK = 2;
+}
+
+// WorkspaceMountMode describes process visibility, not model authorization.
+enum WorkspaceMountMode {
+  WORKSPACE_MOUNT_MODE_UNSPECIFIED = 0;
+  WORKSPACE_MOUNT_MODE_READ_ONLY = 1;
+  WORKSPACE_MOUNT_MODE_READ_WRITE = 2;
+}
+
+// WorkspaceStatus is the durable lifecycle of a registered root.
+enum WorkspaceStatus {
+  WORKSPACE_STATUS_UNSPECIFIED = 0;
+  WORKSPACE_STATUS_REGISTERING = 1;
+  WORKSPACE_STATUS_ACTIVE = 2;
+  WORKSPACE_STATUS_UNAVAILABLE = 3;
+  WORKSPACE_STATUS_DISABLING = 4;
+  WORKSPACE_STATUS_DISABLED = 5;
+}
+
+// WorkspaceFailureReason classifies a bounded workspace operation failure.
+enum WorkspaceFailureReason {
+  WORKSPACE_FAILURE_REASON_UNSPECIFIED = 0;
+  WORKSPACE_FAILURE_REASON_INVALID_ROOT = 1;
+  WORKSPACE_FAILURE_REASON_REVISION_MISMATCH = 2;
+  WORKSPACE_FAILURE_REASON_ACTIVE_TURN = 3;
+  WORKSPACE_FAILURE_REASON_ACTIVE_SELECTION = 4;
+  WORKSPACE_FAILURE_REASON_UNAVAILABLE = 5;
+  WORKSPACE_FAILURE_REASON_MAPPING_AUTHORITY_REQUIRED = 6;
+  WORKSPACE_FAILURE_REASON_MAPPING_MISMATCH = 7;
+  WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE = 8;
+}
+
+// Workspace is a safe authorized projection. Canonical roots are deliberately absent.
+message Workspace {
+  string id = 1;
+  uint64 revision = 2;
+  optional string display_name = 3;
+  WorkspaceStatus status = 4;
+  WorkspaceRegistrationMode registration_mode = 5;
+  WorkspaceMountMode mount_mode = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+// WorkspaceRegistration carries sensitive roots only into an authorized mutation.
+// Installed-stack callers prove both sides of the exact mapping; host-native
+// callers provide the same canonical path in both fields.
+message WorkspaceRegistration {
+  WorkspaceRegistrationMode mode = 1;
+  string canonical_host_path = 2;
+  string daemon_path = 3;
+  WorkspaceMountMode mount_mode = 4;
+}
+
+// WorkspaceErrorDetail is an optional typed detail attached to ErrorDetail.details.
+// It never carries canonical roots, file bytes, or provider-controlled arguments.
+message WorkspaceErrorDetail {
+  WorkspaceFailureReason reason = 1;
+  optional string workspace_id = 2;
+  optional uint64 current_revision = 3;
+  optional string required_capability = 4;
+}
+
+// ConsoleWorkspaceSelection is one explicit authorized console binding.
+message ConsoleWorkspaceSelection {
+  string console_session_id = 1;
+  Workspace workspace = 2;
+  uint64 workspace_revision = 3;
+  google.protobuf.Timestamp selected_at = 4;
+  google.protobuf.Timestamp updated_at = 5;
+}
+
+// RegisterWorkspaceRequest creates or idempotently replays one registered root.
+// requested_workspace_id is supplied by the installed stack and omitted for a
+// daemon-assigned host-native identity.
+message RegisterWorkspaceRequest {
+  string request_id = 1;
+  optional string requested_workspace_id = 2;
+  WorkspaceRegistration registration = 3;
+  optional string display_name = 4;
+}
+
+// RegisterWorkspaceResult is the stable registration outcome.
+message RegisterWorkspaceResult {
+  Workspace workspace = 1;
+  bool replayed = 2;
+  bool achieved_state = 3;
+}
+
+// RegisterWorkspaceResponse contains one safe registration result.
+message RegisterWorkspaceResponse {
+  RegisterWorkspaceResult result = 1;
+}
+
+// UnregisterWorkspaceRequest disables one root at its expected revision.
+message UnregisterWorkspaceRequest {
+  string request_id = 1;
+  string workspace_id = 2;
+  uint64 expected_revision = 3;
+}
+
+// UnregisterWorkspaceResult is the stable disable/release outcome.
+message UnregisterWorkspaceResult {
+  Workspace workspace = 1;
+  bool replayed = 2;
+  bool achieved_state = 3;
+}
+
+// UnregisterWorkspaceResponse contains one safe unregister result.
+message UnregisterWorkspaceResponse {
+  UnregisterWorkspaceResult result = 1;
+}
+
+// ListWorkspacesRequest selects a bounded authorized workspace page.
+message ListWorkspacesRequest {
+  PageRequest page = 1;
+  repeated WorkspaceStatus statuses = 2;
+}
+
+// ListWorkspacesResponse contains one stable authorized workspace page.
+message ListWorkspacesResponse {
+  repeated Workspace workspaces = 1;
+  PageInfo page = 2;
+}
+
+// ShowWorkspaceRequest selects one authorized safe workspace projection.
+message ShowWorkspaceRequest {
+  string workspace_id = 1;
+}
+
+// ShowWorkspaceResponse contains the selected safe workspace projection.
+message ShowWorkspaceResponse {
+  Workspace workspace = 1;
+}
+
+// SelectWorkspaceRequest explicitly binds one workspace revision to a console.
+message SelectWorkspaceRequest {
+  string request_id = 1;
+  string console_session_id = 2;
+  string workspace_id = 3;
+  uint64 expected_workspace_revision = 4;
+}
+
+// SelectWorkspaceResult is the stable original or achieved selection outcome.
+message SelectWorkspaceResult {
+  ConsoleWorkspaceSelection selection = 1;
+  bool replayed = 2;
+  bool achieved_state = 3;
+}
+
+// SelectWorkspaceResponse contains one explicit safe selection result.
+message SelectWorkspaceResponse {
+  SelectWorkspaceResult result = 1;
+}
+
+// WorkspaceService manages registered roots and explicit console selection.
+// Authentication supplies the principal out of band; identifiers are not bearer capabilities.
+service WorkspaceService {
+  rpc RegisterWorkspace(RegisterWorkspaceRequest) returns (RegisterWorkspaceResponse);
+  rpc UnregisterWorkspace(UnregisterWorkspaceRequest) returns (UnregisterWorkspaceResponse);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc ShowWorkspace(ShowWorkspaceRequest) returns (ShowWorkspaceResponse);
+  rpc SelectWorkspace(SelectWorkspaceRequest) returns (SelectWorkspaceResponse);
+}

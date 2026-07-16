@@ -14,6 +14,14 @@ describe the current slice of each subsystem. General tools, skills, context
 capsules, multi-turn model/tool behavior, and gRPC/local-socket/remote
 transports remain design or later roadmap work.
 
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
+architecture for the first registered workspace and read-only tool. The
+additive `centurion.v1` workspace messages and generated schema integration
+exist, but the workspace application service, stack mapping lifecycle, schema
+migration, registry, executor, model/tool continuation, and client commands do
+not. Health must not advertise workspace-tool readiness until all of those
+runtime dependencies are executable.
+
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
 accepted adversarial worklist and closure criteria are tracked in
@@ -643,6 +651,71 @@ behavior. Path confinement accounts for symlinks and paths created after
 validation. Generated workflows may narrow but never expand the run's root
 capability set.
 
+The accepted first tool slice is the closed
+`workspace.read_file.v1` definition with effect class `idempotent_read` and
+capability `filesystem.workspace.read`. Its immutable definition records the
+argument and result schemas, implementation/schema hash, and configured bounds.
+An admitted agent freezes an ordered tool snapshot tied to one selected
+workspace revision and owner grant. Mount/process visibility is not
+authorization: an installed workspace is mounted read/write for later
+capability-gated tools while this snapshot contains either the read tool or no
+tool at all. Interactive and workflow-started agents use the same snapshot,
+logical-call ledger, and executor. See
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md).
+
+#### Workspace application service
+
+The target daemon application boundary owns register, unregister, list, show,
+and explicit console selection. A workspace is a stable registered-root
+identity with canonical host and daemon paths, mount mode, revision, lifecycle,
+and owner grant. Selection binds one authorized revision to a console and
+cannot change beneath an active turn. Neither client cwd nor daemon cwd creates
+or selects a workspace.
+
+For an installed stack, only the future `centurion-stack workspace add/remove`
+surface may change mappings. Under the stack ownership lock it stages an
+owner-only mapping, renders one exact long-form read/write bind to
+`/workspaces/<workspace-id>`, verifies the resolved Compose JSON, recreates the
+daemon, waits for readiness, and registers or releases the same identity.
+Requests are resumable. Any failure performs bounded compensation to restore
+the prior mapping, healthy Compose model, and registration state, recording
+both primary and compensation outcomes. Host-native registration invokes the
+daemon service directly and never mutates installed mounts. None of these
+operations is implemented in the current stack.
+
+#### Workspace file reader
+
+The daemon-owned executor accepts only a UTF-8 relative path and optional byte
+range. It rejects absolute paths, parent traversal, NUL, invalid UTF-8, and
+over-limit input before dispatch. Starting at an already-open registered root,
+it opens each path component relative to the prior directory handle without
+following symbolic links. Only regular files are accepted. Canonical results
+contain the normalized path, requested and actual range, truncation, `utf8` or
+lossless `base64` encoding, content, and SHA-256.
+
+Reads execute on the bounded blocking pool. No SQLite transaction, mutex,
+borrowed request state, or coroutine-only authority crosses the filesystem
+operation. Logs and status may contain stable identifiers, path hashes, sizes,
+latency, and failure class, but never raw arguments, file bytes, absolute host
+paths, secrets, or provider-private reasoning.
+
+#### Durable sequential model/tool loop
+
+The target loop advances durably through `model_pending`, `model_streaming`,
+`tool_call_accepted`, `tool_pending`, `tool_dispatched`, one terminal
+`tool_succeeded` or `tool_failed`, and then `model_pending` or `completed`.
+Admission persists a complete known schema-valid call before dispatch.
+Dispatch and terminal commitment are separate transactions; the terminal
+result is generation-fenced and single-assignment.
+
+Recovery may admit a reproduced call before admission and may dispatch admitted
+pre-dispatch work. Recorded dispatch without a terminal result is ambiguous and
+fails closed in version 1; it is not automatically repeated. Once a terminal
+result commits, every resume rebuilds the continuation from the frozen tool
+snapshot, accepted assistant call, and exact recorded result without reopening
+the file. Cancellation before dispatch performs no read; authoritative
+cancellation after dispatch prevents a late result from entering model context.
+
 ## Deterministic workflow replay
 
 ### Command history
@@ -1021,6 +1094,24 @@ activity boundary; values are injected into the narrowest environment and
 redacted before persistence. Configuration validation reports source and
 precedence without exposing secret content.
 
+For `workspace.read_file.v1`, the following startup-configured defaults are
+frozen into the immutable tool definition and each admitted agent snapshot:
+
+| Limit | Version-1 default |
+|---|---:|
+| Canonical relative path | 4 KiB |
+| Bytes returned by one read | 256 KiB |
+| Serialized canonical result | 384 KiB |
+| Sequential calls per turn | 8 |
+| Model continuations per turn | 8 |
+| Read deadline | 10 seconds |
+| Blocking-queue admission | 1 second |
+
+Policy may lower these values but cannot raise them for an already-admitted
+session. These keys and defaults are accepted design, not current entries in
+`~/.centurion/config`; the workspace tool runtime and its configuration parser
+have not landed.
+
 ## Persistence and concurrency
 
 SQLite runs in WAL mode with foreign keys enabled and short transactions. The
@@ -1087,6 +1178,14 @@ service InteractionService {
   rpc AnswerInteraction(AnswerInteractionRequest) returns (Interaction);
 }
 
+service WorkspaceService {
+  rpc RegisterWorkspace(RegisterWorkspaceRequest) returns (RegisterWorkspaceResponse);
+  rpc UnregisterWorkspace(UnregisterWorkspaceRequest) returns (UnregisterWorkspaceResponse);
+  rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
+  rpc ShowWorkspace(ShowWorkspaceRequest) returns (ShowWorkspaceResponse);
+  rpc SelectWorkspace(SelectWorkspaceRequest) returns (SelectWorkspaceResponse);
+}
+
 service HealthService {
   rpc Check(CheckRequest) returns (CheckResponse);
 }
@@ -1094,6 +1193,13 @@ service HealthService {
 
 Log, artifact, configuration, and administrative services can be added without
 placing their operations on the core `RunService` surface.
+
+The additive `WorkspaceService` schema is present and freezes idempotent
+register/unregister, bounded list/show, and explicit console selection with safe
+projections and typed errors. Canonical host and daemon roots appear only on
+registration input and never in ordinary projections or failures. The generated
+contract is not evidence of an executable handler; no workspace service or
+health capability is currently composed.
 
 ### Adapters
 
@@ -1284,6 +1390,20 @@ declared only in `cmake/dependencies.cmake`, cached and committed under
 `.grpc.pb` sources are reproducible build outputs or checked-in generated
 artifacts according to a single recorded decision; do not mix both approaches.
 
+## Retention and workspace-tool content
+
+A canonical successful tool result contains workspace bytes and is therefore
+sensitive transcript/tool-output content. Logs, status events, and failures are
+redacted, but the exact normalized result required for model continuation is
+stored once with its digest and bounds. It is not implicitly pruned while
+referenced by a live run or session, replay lineage, an export, or an audit
+hold. Only the explicit archive/retention lifecycle may remove eligible
+content; restart and continuation must never substitute a reread of a possibly
+changed file for retained canonical bytes.
+
+This accepted retention rule has no current workspace-tool rows to operate on.
+The retention/archive executor itself remains roadmap work.
+
 ## Observability
 
 Workflow events represent durable state transitions. Structured logs explain
@@ -1328,6 +1448,12 @@ readiness endpoints remain useful even when detailed database queries are slow.
   ceiling.
 - Workspace paths are canonicalized and confined before access.
 - Tool authorization is checked at execution time, not only prompt assembly.
+- Workspace authority requires the authenticated principal, explicit console
+  selection, exact workspace revision, owner grant, and frozen agent capability;
+  a process-visible read/write mount proves none of those facts.
+- The first tool snapshot can contain only `workspace.read_file.v1` with
+  `filesystem.workspace.read`; it grants no shell, Git, process, network,
+  environment, credential, secret, write, or dynamic-loading authority.
 - Destructive operations require an explicit policy and may require an operator
   interaction.
 - Provider safety refusals are not treated as availability failures.

@@ -67,6 +67,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0017 — SQLite model registry and discovery readiness](0017-sqlite-model-registry-and-discovery-readiness.md) (accepted)
 - [0018 — Durable run control and safe quiescence](0018-durable-run-control-and-safe-quiescence.md) (accepted)
 - [0019 — Durable workflow interactions](0019-durable-workflow-interactions.md) (accepted)
+- [0020 — Durable read-only workspace tool boundary](0020-durable-read-only-workspace-tool-boundary.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -94,6 +95,13 @@ answer and eligible run release share one idempotent writer transaction. The
 schema, producer/replay, repositories, recovery, service/transport, and
 catalog-v8 console slices are implemented and advertise
 `centurion.interactions`; the broader GAP-002/GAP-013 contracts remain open.
+
+Registered workspace authority, installed read/write mapping, the first
+read-only tool capability, race-resistant file access, and canonical durable
+tool-call recovery are fixed by
+[ADR-0020](0020-durable-read-only-workspace-tool-boundary.md). The contract is
+accepted but remains unimplemented; GAP-005, GAP-007/GAP-008, and GAP-009 remain
+open beyond this bounded slice.
 
 ## Retroactive backlog
 

@@ -7,6 +7,17 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
+Walking skeleton 3 has completed only its first architecture/contract-freeze
+slice. [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
+accepted, its index/gap cross-links are recorded, and the additive
+`centurion.v1` workspace register/unregister/list/show/select schema plus
+generated C++ integration and compatibility fixtures have landed. The accepted
+contract does not change the current zero-tool runtime: migrations 0001–0010
+contain no workspace/tool schema; the installed stack has no workspace mapping
+commands; the daemon has no workspace service, registry, reader, durable
+model/tool continuation, or workspace health capability; and the CLI/TUI has no
+workspace command surface. Those implementation slices remain ordered below.
+
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and
 replay boundaries, accepted ADR-0012 fixes the additive `centurion.v1` service
@@ -584,7 +595,9 @@ path.
 2. **One model activity:** one role profile → CLIProxyAPI → persisted prompt,
    messages, usage, and schema-valid result.
 3. **One tool turn:** read-only idempotent tool → durable result → restart → model
-   continuation without repeated execution.
+   continuation without repeated execution. ADR-0020 and the additive wire
+   schema are frozen; schema, stack, daemon, client, executor, model-loop, and
+   end-to-end implementation remain.
 4. **Sequential coding loop:** coder → deterministic gates → independent reviewer
    → bounded terminal verdict.
 5. **Remote control plane:** authenticated TLS client → registered remote
@@ -856,12 +869,26 @@ Turn model calls into bounded, resumable logical agent assignments.
   required/optional metadata with injection regression fixtures.
 - Provider-neutral agent checkpoints.
 - Tool registry, schemas, authorization, and idempotency keys.
+- One compiled `workspace.read_file.v1` definition with
+  `filesystem.workspace.read`, immutable agent tool snapshots, and frozen
+  version-1 path/read/result/call/continuation/deadline/queue limits.
 - Tool effect classes, granular capabilities, sandbox/resource policies, secret
   references, and reconcilers.
 - Unified configuration precedence, snapshot, reloadability, and secret-reference
   model.
 - Recorded model/tool loop with no repeated completed tool effect.
 - Workspace records and scoped read/write modes.
+- Explicit registered-root selection with no cwd inference; stack-owned exact
+  read/write installed binds with resumable compensated add/remove; and
+  daemon-owned handle-relative regular-file reads whose mounted visibility
+  grants no model write capability.
+- Canonical `workspaces`, `workspace_grants`,
+  `console_session_workspaces`, `tool_definitions`, `agent_tool_snapshots`,
+  `tool_calls`, and `tool_call_attempts` schema evolution through a reversible
+  migration pair.
+- Generation-fenced, single-assignment tool results, fail-closed ambiguous
+  dispatch recovery, exact committed-result continuation, and explicit
+  archive/retention protection for replay-required bytes.
 - Redaction before persistence.
 
 ### Verification
@@ -871,6 +898,9 @@ Turn model calls into bounded, resumable logical agent assignments.
 - A resumed session uses frozen skills by default.
 - Failover receives a portable checkpoint without provider-private reasoning.
 - A completed tool call is reused after a simulated stream disconnect.
+- Installed add/remove either converges completely or restores the prior
+  healthy mapping and registry state, and the resolved Compose model contains
+  only the exact registered read/write roots.
 - A reviewer profile cannot obtain write tools under the default policy.
 - Context compaction retains decisions, risks, artifacts, outstanding work, and
   provenance while excluding redundant raw output.

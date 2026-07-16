@@ -293,6 +293,19 @@ centurion-stack logs -f
 centurion-stack down
 ```
 
+Workspace deployment is an accepted, not-yet-implemented contract. A future
+`centurion-stack workspace add/remove` surface will exclusively own installed
+workspace mappings: one exact long-form read/write bind per registered root,
+owner-only mapping state, daemon recreation/readiness, idempotent registration,
+and bounded compensation back to the prior healthy mapping and registry state.
+Mount visibility will not grant model authority; the first eligible agent
+snapshot may expose only `workspace.read_file.v1` with
+`filesystem.workspace.read`. These commands, mappings, daemon services, and
+tool runtime do not exist in the current installed bundle, and health does not
+advertise them. Host-native registration/selection is likewise future daemon
+and client work. See
+[ADR-0020](docs/adr/0020-durable-read-only-workspace-tool-boundary.md).
+
 `up` verifies the selected release digests, the local daemon tag, its exact
 recorded image ID, and an isolated Compose candidate before replacing or
 starting the stable `centurion` project. `down` removes only containers and
@@ -545,6 +558,15 @@ invocation`) narrowed to the three concrete tiers this slice defines —
 `~/.centurion/config` is the "user" tier; no "system" or "project" tier is
 defined for Centurion configuration yet.
 
+**Accepted workspace-tool limits.** Version 1 freezes defaults of a 4 KiB
+canonical relative path, 256 KiB read, 384 KiB serialized result, eight
+sequential calls, eight model continuations, a ten-second read deadline, and a
+one-second blocking-queue admission timeout into the compiled
+`workspace.read_file.v1` definition and each admitted agent snapshot. Policy
+may lower but cannot raise them for an admitted session. These are target
+configuration ceilings only: no corresponding keys are accepted by the current
+`~/.centurion/config`, whose only implemented setting remains `port`.
+
 For the Compose stack, `scripts/compose.sh` validates that same JSON and
 precedence before invoking Docker. The resolved value is the host-loopback
 published port and therefore the endpoint discovered by the host CLI. Per
@@ -590,6 +612,14 @@ shipped. There is no supported host file path to the live database: host
 access to durable run history goes only through the `centurion.v1` service
 API. Dedicated backup/export commands are future GAP-014 work and do not
 exist yet.
+
+**Retention of future tool results.** A successful workspace read will persist
+the exact canonical bytes needed for continuation, not merely a digest or
+redacted summary. Logs and projections remain redacted, but replay-required
+results cannot be implicitly pruned while referenced by a live run/session,
+replay lineage, export, or audit hold. Removal is limited to the explicit
+archive/retention lifecycle, which is also future work; there are currently no
+workspace-tool result rows or retention command to operate on them.
 
 ## Design documents
 

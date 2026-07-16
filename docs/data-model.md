@@ -24,6 +24,13 @@ prompts, messages, skills, context, tools, workspaces,
 integration sagas, RPC audit, configuration, budgets, logs,
 schedules) are design only.
 
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts a
+target workspace/tool evolution, but no corresponding migration exists. The
+canonical target entities are `workspaces`, `workspace_grants`,
+`console_session_workspaces`, `tool_definitions`, `agent_tool_snapshots`,
+`tool_calls`, and `tool_call_attempts`; this document's target-schema tables
+below must not be read as current migration state.
+
 ## Scope
 
 SQLite stores all orchestration state and audit data:
@@ -107,6 +114,7 @@ erDiagram
     CONSOLE_SESSIONS ||--o{ CONSOLE_ENTRIES : contains
     CONSOLE_SESSIONS ||--o{ CONSOLE_TURNS : admits
     CONSOLE_SESSIONS ||--o{ CONSOLE_RUN_LINKS : links
+    CONSOLE_SESSIONS ||--o| CONSOLE_SESSION_WORKSPACES : selects
     CONSOLE_ENTRIES ||--o| CONSOLE_TURNS : accepts_input_for
     CONSOLE_ENTRIES ||--o| CONSOLE_TURNS : commits_response_for
     WORKFLOW_RUNS ||--o| CONSOLE_RUN_LINKS : referenced_by
@@ -126,12 +134,18 @@ erDiagram
     AGENT_SESSIONS ||--o{ PROMPT_SNAPSHOTS : compiles
     AGENT_SESSIONS ||--o{ MESSAGES : contains
     AGENT_SESSIONS ||--o{ TOOL_CALLS : invokes
+    AGENT_SESSIONS ||--o| AGENT_TOOL_SNAPSHOTS : freezes
     AGENT_SESSIONS ||--o{ SKILL_SNAPSHOTS : loads
 
     MODEL_ATTEMPTS ||--o{ MESSAGES : produces
     MODEL_ATTEMPTS ||--o{ MODEL_TURNS : contains
     MODEL_ATTEMPTS ||--o{ MODEL_USAGE : consumes
     TOOL_CALLS ||--o{ TOOL_CALL_ATTEMPTS : retries
+    AGENT_TOOL_SNAPSHOTS ||--o{ AGENT_TOOL_SNAPSHOT_ENTRIES : orders
+    TOOL_DEFINITIONS ||--o{ AGENT_TOOL_SNAPSHOT_ENTRIES : freezes
+    WORKSPACES ||--o{ CONSOLE_SESSION_WORKSPACES : selected_by
+    WORKSPACES ||--o{ AGENT_TOOL_SNAPSHOTS : authorizes
+    WORKSPACES ||--o{ TOOL_CALLS : bounds
 
     CONTEXT_RECORDS ||--o{ CONTEXT_RECORD_SOURCES : capsule
     CONTEXT_RECORDS ||--o{ CONTEXT_RECORD_SOURCES : source
@@ -963,6 +977,51 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 
 ### Tools and authorization
 
+This entire section is target schema accepted by ADR-0020; migrations 0001–0010
+create none of these tool tables.
+
+#### `tool_definitions`
+
+| Column | Meaning |
+|---|---|
+| `id`, `name`, `version` | Immutable compiled definition identity; version 1 names `workspace.read_file.v1` |
+| `effect_class`, `capability` | `idempotent_read` and `filesystem.workspace.read` |
+| `arguments_schema_json`, `result_schema_json` | Canonical bounded JSON schemas |
+| `implementation_version`, `definition_sha256` | Executable/schema provenance verified at startup |
+| `limits_json` | Startup-configured path, byte, result, call, continuation, deadline, and queue-admission ceilings |
+| `created_at` | Reconciliation time |
+
+Definition identity and hash are immutable. The initial registry contains no
+second tool and no write-capable definition.
+
+#### `agent_tool_snapshots`
+
+| Column | Meaning |
+|---|---|
+| `id` | Immutable per-agent snapshot identity |
+| `session_id` | Owning agent session; unique |
+| `workspace_id`, `workspace_revision` | Explicit selected registered root and frozen revision |
+| `workspace_grant_id`, `grant_revision` | Exact owner authorization evidence |
+| `limits_json` | Effective limits, each no greater than the definition/operator ceiling |
+| `snapshot_sha256` | Digest of ordered entries and authority evidence |
+| `created_at` | Admission time |
+
+Ordered snapshot entries freeze definition ID/version/hash and ordinal. An
+eligible session receives exactly `workspace.read_file.v1`; a session without
+the selected grant receives an empty snapshot. Interactive and workflow-started
+agents use the same entity.
+
+#### `agent_tool_snapshot_entries`
+
+| Column | Meaning |
+|---|---|
+| `snapshot_id`, `ordinal` | Owning snapshot and stable presentation order |
+| `tool_definition_id` | Exact immutable compiled definition |
+| `definition_sha256` | Frozen definition/schema/implementation evidence |
+
+Unique `(snapshot_id, ordinal)` and `(snapshot_id, tool_definition_id)` prevent
+ordering drift and duplicate presentation.
+
 #### `tool_calls`
 
 | Column | Meaning |
@@ -971,13 +1030,19 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 | `session_id` | Requesting agent session |
 | `model_attempt_id` | Attempt that requested the call |
 | `call_key` | Stable idempotency key within the session |
-| `tool_name` | Registered tool |
+| `tool_definition_id`, `tool_snapshot_id` | Exact compiled definition and frozen presentation lineage |
+| `tool_name` | Normalized registered name |
+| `workspace_id`, `workspace_revision`, `workspace_grant_id` | Selected root and authorization lineage |
 | `effect_class` | Tool effect/idempotency classification |
 | `capability` | Authorized granular capability |
 | `status` | Call lifecycle state |
 | `arguments_json` | Validated canonical arguments |
 | `arguments_sha256` | Replay/idempotency hash |
+| `generation` | Cancellation/completion fence |
+| `provider_call_id` | Optional provider provenance, never logical identity |
+| `dispatch_evidence_json` | Bounded dispatch generation and timing facts |
 | `result_json` | Completed normalized result |
+| `result_sha256` | Digest of the exact terminal result |
 | `error_json` | Classified failure |
 | `authorization_json` | Policy decision and approval reference |
 | `reconciliation_policy_json` | Ambiguous-effect policy |
@@ -985,24 +1050,37 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 
 Unique `(session_id, call_key)`.
 
+The accepted version-1 states are `tool_call_accepted`, `tool_pending`,
+`tool_dispatched`, `tool_succeeded`, and `tool_failed`. Legal-transition
+triggers, generation fencing, and terminal single-assignment prevent a provider
+retry or late worker from creating or overwriting a logical result.
+
 #### `tool_call_attempts`
 
-Tracks bounded execution attempts separately from the logical tool call. It
-contains ordinal, worker, lease, status, error, start, heartbeat, and completion
-fields analogous to `activity_attempts`.
+Tracks bounded dispatch/reconciliation attempts separately from the logical
+tool call. It contains ordinal, captured call generation, dispatch state,
+worker, bounded redacted evidence, stable outcome/error, and start/completion
+times. Version 1 does not automatically create a second attempt after recorded
+dispatch without terminal commitment; that state is ambiguous and fails
+closed.
 
 ### Workspaces and artifacts
+
+The workspace rows below are also target schema. Current migrations do not
+create `workspaces`, grants, or console selection.
 
 #### `workspaces`
 
 | Column | Meaning |
 |---|---|
 | `id` | Workspace identifier |
-| `run_id` | Owning root or child run |
-| `kind` | `checkout` or `worktree` |
+| `run_id` | Optional owning root or child run for checkout/worktree compatibility |
+| `kind` | `registered_root`, `checkout`, or `worktree` |
 | `workspace_key` | Stable server-side selector used by remote clients |
-| `repo_root` | Canonical repository root |
-| `path` | Canonical workspace path |
+| `canonical_host_path` | Operator-approved host root; sensitive and omitted from safe projections |
+| `canonical_daemon_path` | Opened daemon-visible root; sensitive and omitted from safe projections |
+| `mount_mode`, `registration_mode` | Process visibility and host-native/installed ownership; not model authority |
+| `revision` | Monotonic selection and active-turn fence |
 | `repository_origin` | Registered repository identity/origin |
 | `checkout_policy_json` | Clone/fetch/branch/worktree policy |
 | `credential_refs_json` | Secret references, never resolved values |
@@ -1011,19 +1089,34 @@ fields analogous to `activity_attempts`.
 | `base_sha` | Starting revision |
 | `head_sha` | Latest observed revision |
 | `dirty` | Latest observed dirty state |
-| `status` | `active`, `merged`, `released`, or `orphaned` |
-| `created_at`, `released_at` | Lifecycle timestamps |
+| `status` | `registering`, `active`, `unavailable`, `disabling`, or `disabled` for a registered root; checkout/worktree states remain compatible |
+| `created_at`, `updated_at`, `released_at` | Lifecycle timestamps |
 
 #### `workspace_grants`
 
 | Column | Meaning |
 |---|---|
+| `id` | Grant identity used by selections and snapshots |
 | `workspace_id` | Registered workspace |
 | `principal` | Authenticated principal or group |
-| `scopes_json` | Allowed workspace operations |
+| `scopes_json` | Allowed operations; the initial model scope is exactly `filesystem.workspace.read` |
+| `revision`, `status` | Frozen authorization generation and active/revoked lifecycle |
 | `created_at`, `expires_at` | Grant lifetime |
 
 Unique `(workspace_id, principal)` for active grants.
+
+#### `console_session_workspaces`
+
+| Column | Meaning |
+|---|---|
+| `console_session_id` | Selected console; unique |
+| `workspace_id`, `workspace_revision` | Explicit selected identity and exact revision |
+| `workspace_grant_id`, `grant_revision` | Principal authorization proven at selection |
+| `selected_at`, `released_at` | Selection lifecycle |
+
+Selection never derives from cwd and cannot change while a console turn is
+active. Removal must reject before registry or mount mutation while an active
+turn or selection depends on the workspace.
 
 #### `artifacts`
 
@@ -1316,10 +1409,19 @@ it can alter state.
 
 ### Tool execution
 
-Before execution, persist the validated call, canonical arguments, authorization
-decision, and idempotency key. After execution, persist the result before
-returning it to the model. A crash between these transactions may require tool-
-specific reconciliation, but must not silently rerun an unknown side effect.
+For `workspace.read_file.v1`, admission transactionally proves the session,
+selected workspace/grant revisions, immutable tool snapshot, definition,
+schema, limits, call key, and current generation before inserting the logical
+call. A later short transaction records dispatch evidence. No transaction or
+borrowed row crosses the filesystem operation.
+
+Terminal commitment conditionally matches the captured generation and assigns
+exactly one canonical result or deterministic error. It closes the attempt and
+advances the call terminally in the same transaction before the result is
+returned to the model. A crash before dispatch may resume pending work; a crash
+after recorded dispatch without a terminal result is ambiguous and fails
+closed in version 1. A committed terminal result is always reused byte-for-byte
+and never replaced by a reread.
 
 ### User response
 
@@ -1516,6 +1618,13 @@ resumes at activity completion without provider I/O. A dispatched attempt with
 no terminal effect becomes an ambiguous terminal session; availability never
 overrides the at-most-once dispatch decision.
 
+When the workspace/tool schema lands, recovery must additionally scan
+non-terminal `tool_calls`. Admitted pre-dispatch calls may become dispatchable;
+recorded dispatch without a terminal result becomes an ambiguous failed-closed
+outcome; and terminal calls supply their exact stored `result_json` to model
+continuation. Recovery revalidates workspace and grant revisions for new work
+without reopening or reauthorizing an already committed result.
+
 ## Retention and privacy
 
 - Default database file permissions are user-only.
@@ -1527,6 +1636,11 @@ overrides the at-most-once dispatch decision.
   provenance, or an audit-retention hold.
 - Large stream chunks and verbose tool output may have shorter retention than
   final normalized messages and results.
+- Successful workspace-read results are final normalized results containing
+  workspace bytes. They remain byte-identical while referenced by a live
+  run/session, replay lineage, export, or audit hold; no implicit pruning or
+  reread may substitute for them. Logs, failures, and projections retain only
+  the permitted redacted lineage.
 - WAL checkpointing, incremental vacuum, backup, and integrity-check operations
   are explicit maintenance tasks with observable results.
 - Disk-full, corruption, lock-timeout, WAL-limit, and partial-migration failures
