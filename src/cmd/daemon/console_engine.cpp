@@ -309,6 +309,47 @@ auto json_array(const std::vector<std::string>& values) -> std::string {
   return result;
 }
 
+auto interaction_status_name(console_interaction_status status) -> std::string_view {
+  switch (status) {
+  case console_interaction_status::pending:
+    return "pending";
+  case console_interaction_status::answered:
+    return "answered";
+  case console_interaction_status::expired:
+    return "expired";
+  case console_interaction_status::cancelled:
+    return "cancelled";
+  }
+  std::unreachable();
+}
+
+auto parse_interaction_status(std::string_view value) -> std::optional<console_interaction_status> {
+  if (value == "pending")
+    return console_interaction_status::pending;
+  if (value == "answered")
+    return console_interaction_status::answered;
+  if (value == "expired")
+    return console_interaction_status::expired;
+  if (value == "cancelled")
+    return console_interaction_status::cancelled;
+  return std::nullopt;
+}
+
+auto interaction_json(const console_interaction_value& interaction) -> std::string {
+  return std::format("{{\"id\":{},\"run_id\":{},\"interaction_version\":{},\"interaction_type\":{},"
+                     "\"interaction_status\":{},\"prompt\":{},\"options\":{},\"response\":{},"
+                     "\"requested_event_sequence\":{},\"terminal_event_sequence\":{},\"requested_at_ms\":{},"
+                     "\"resolved_at_ms\":{},\"expires_at_ms\":{}}}",
+                     json_string(interaction.id_), json_string(interaction.run_id_), interaction.interaction_version_,
+                     json_string(interaction.type_), json_string(interaction_status_name(interaction.status_)),
+                     json_string(interaction.prompt_), json_array(interaction.options_),
+                     interaction.response_ ? json_string(*interaction.response_) : "null", interaction.requested_event_sequence_,
+                     interaction.terminal_event_sequence_ ? std::to_string(*interaction.terminal_event_sequence_) : "null",
+                     interaction.requested_at_ms_,
+                     interaction.resolved_at_ms_ ? std::to_string(*interaction.resolved_at_ms_) : "null",
+                     interaction.expires_at_ms_ ? std::to_string(*interaction.expires_at_ms_) : "null");
+}
+
 auto descriptor_json(const command_descriptor& command) -> std::string {
   std::string arguments{"["};
   for (std::size_t index = 0; index < command.arguments_.size(); ++index) {
@@ -660,10 +701,13 @@ console_engine::console_engine(std::filesystem::path database_path, std::shared_
 
 console_engine::console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
                                model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
-                               clock_source clock, console_run_control_operation control_run)
+                               clock_source clock, console_run_control_operation control_run,
+                               console_interaction_list_operation   list_interactions,
+                               console_interaction_answer_operation answer_interaction)
     : _database_path(std::move(database_path)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
       _refresh_models(std::move(refresh_models)), _authorize_model_admin(std::move(authorize_model_admin)),
-      _control_run(std::move(control_run)), _notifications(std::make_unique<notification_state>()) {
+      _control_run(std::move(control_run)), _list_interactions(std::move(list_interactions)),
+      _answer_interaction(std::move(answer_interaction)), _notifications(std::make_unique<notification_state>()) {
   if (!_chat_gate)
     _chat_gate = std::make_shared<chat_prerequisite_gate>();
   if (!_clock)
@@ -726,6 +770,15 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
         }
       }
     }
+  }
+  auto interaction_list   = std::ranges::find(result.commands_, std::string{"interaction.list"}, &command_descriptor::key_);
+  auto interaction_answer = std::ranges::find(result.commands_, std::string{"interaction.answer"}, &command_descriptor::key_);
+  if (_list_interactions && _answer_interaction && interaction_list != result.commands_.end() &&
+      interaction_answer != result.commands_.end()) {
+    interaction_list->available_ = true;
+    interaction_list->required_capability_.reset();
+    interaction_answer->available_ = true;
+    interaction_answer->required_capability_.reset();
   }
   return result;
 }
@@ -988,7 +1041,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     if (!parsed)
       return durable_error(parse_failure(std::move(parsed.error())));
     if (parsed->descriptor_->key_ == "run.pause" || parsed->descriptor_->key_ == "run.resume" ||
-        parsed->descriptor_->key_ == "run.cancel") {
+        parsed->descriptor_->key_ == "run.cancel" || parsed->descriptor_->key_ == "interaction.answer") {
       auto replayed = consoles.replay_command(ledger, request.console_session_id_);
       if (!replayed)
         return std::unexpected(domain_error(std::move(replayed.error())));
@@ -1116,6 +1169,65 @@ auto console_engine::submit(const console_principal& principal, const submit_con
           std::format("{{\"catalog_version\":{},\"command_key\":\"models.refresh\",\"refresh\":{},\"status\":{}}}",
                       daemon_command_catalog().version_, refresh_result_json(*refreshed),
                       json_string(refreshed->succeeded_ ? "ok" : "failed")));
+    }
+
+    if (command.key_ == "interaction.list") {
+      if (parsed->arguments_.size() > 2U)
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "interaction.list accepts only a status and page token"));
+      const auto status = parse_interaction_status(parsed->arguments_.empty() ? "pending" : parsed->arguments_.front());
+      if (!status)
+        return durable_error(console_error(console_error_code::invalid_argument, "interaction status is invalid"));
+      // One maximally sized frozen specification plus one bounded answer must
+      // always fit the durable console-entry envelope without truncation.
+      constexpr std::uint32_t command_page_size = 1U;
+      auto page = _list_interactions({.principal_          = principal.id_,
+                                      .console_session_id_ = request.console_session_id_,
+                                      .status_             = *status,
+                                      .page_size_          = command_page_size,
+                                      .page_token_ = parsed->arguments_.size() == 2U ? parsed->arguments_[1] : std::string{}});
+      if (!page)
+        return durable_error(std::move(page.error()));
+      std::string items{"["};
+      for (std::size_t index = 0; index < page->interactions_.size(); ++index) {
+        if (index != 0U)
+          items.push_back(',');
+        items += interaction_json(page->interactions_[index]);
+      }
+      items.push_back(']');
+      const auto pending_page_mode =
+          *status == console_interaction_status::pending ? (parsed->arguments_.size() == 2U ? "merge" : "replace") : "none";
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"interaction.list\",\"status\":\"ok\","
+                                          "\"interaction_status\":{},\"interactions\":{},\"next_page_token\":{},"
+                                          "\"pending_page_mode\":{}}}",
+                                          catalog.version_, json_string(interaction_status_name(*status)), items,
+                                          page->next_page_token_.empty() ? "null" : json_string(page->next_page_token_),
+                                          json_string(pending_page_mode)));
+    }
+
+    if (command.key_ == "interaction.answer") {
+      if (parsed->arguments_.size() < 2U || !is_uuid_v7(parsed->arguments_.front()))
+        return durable_error(console_error(console_error_code::invalid_argument,
+                                           "interaction.answer requires a canonical UUIDv7 and a non-empty answer"));
+      std::string answer = parsed->arguments_[1];
+      for (std::size_t index = 2U; index < parsed->arguments_.size(); ++index) {
+        answer.push_back(' ');
+        answer += parsed->arguments_[index];
+      }
+      auto result = _answer_interaction({.principal_          = principal.id_,
+                                         .request_id_         = nested_control_request_id(request.request_id_, command.key_),
+                                         .console_session_id_ = request.console_session_id_,
+                                         .interaction_id_     = parsed->arguments_.front(),
+                                         .answer_             = std::move(answer)});
+      if (!result)
+        return durable_error(std::move(result.error()));
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"interaction.answer\",\"status\":\"ok\","
+                                          "\"resolved_interaction_id\":{},\"interaction\":{},\"run_event_sequence\":{},"
+                                          "\"run_released\":{},\"replayed\":{},\"achieved_state\":{}}}",
+                                          catalog.version_, json_string(result->interaction_.id_),
+                                          interaction_json(result->interaction_), result->run_event_sequence_,
+                                          result->run_released_ ? "true" : "false", result->replayed_ ? "true" : "false",
+                                          result->achieved_state_ ? "true" : "false"));
     }
 
     if (command.key_ == "run.list") {

@@ -92,7 +92,10 @@ struct console_entry_record {
   bool                                             shows_command_catalog_{};
   std::optional<std::size_t>                       pending_interaction_count_;
   std::vector<std::string>                         pending_interaction_ids_;
+  bool                                             replaces_pending_interactions_{};
+  std::optional<std::string>                       resolved_interaction_id_;
   std::vector<std::pair<std::string, std::string>> structured_fields_;
+  std::vector<std::string>                         terminal_interaction_ids_;
 };
 
 /** @brief Durable outcome returned after daemon-side input classification. */

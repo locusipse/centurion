@@ -286,11 +286,14 @@ auto entry_record(const ::centurion::v1::ConsoleEntry& entry) -> std::expected<c
                               .status_      = string_content("status"),
                               .summary_     = string_content("summary"),
                               .run_id_      = string_content("run_id"),
-                              .follow_directive_          = std::nullopt,
-                              .shows_command_catalog_     = entry.content().fields().contains("catalog"),
-                              .pending_interaction_count_ = std::nullopt,
-                              .pending_interaction_ids_   = {},
-                              .structured_fields_         = {}};
+                              .follow_directive_              = std::nullopt,
+                              .shows_command_catalog_         = entry.content().fields().contains("catalog"),
+                              .pending_interaction_count_     = std::nullopt,
+                              .pending_interaction_ids_       = {},
+                              .replaces_pending_interactions_ = false,
+                              .resolved_interaction_id_       = string_content("resolved_interaction_id"),
+                              .structured_fields_             = {},
+                              .terminal_interaction_ids_      = {}};
   const auto           follow = entry.content().fields().find("follow");
   if (follow != entry.content().fields().end()) {
     if (follow->second.kind_case() != ::google::protobuf::Value::kStructValue)
@@ -320,28 +323,42 @@ auto entry_record(const ::centurion::v1::ConsoleEntry& entry) -> std::expected<c
                                                                .after_sequence_     = after_value,
                                                                .current_sequence_   = current_value};
   }
-  const auto interactions = entry.content().fields().find("interactions");
+  const auto interactions               = entry.content().fields().find("interactions");
+  record.replaces_pending_interactions_ = string_content("command_key") == std::optional<std::string>{"interaction.list"} &&
+                                          string_content("interaction_status") == std::optional<std::string>{"pending"} &&
+                                          string_content("pending_page_mode") == std::optional<std::string>{"replace"};
   if (interactions != entry.content().fields().end() &&
       interactions->second.kind_case() == ::google::protobuf::Value::kListValue) {
-    record.pending_interaction_count_ = static_cast<std::size_t>(interactions->second.list_value().values_size());
+    record.pending_interaction_count_ = 0U;
     for (const auto& interaction : interactions->second.list_value().values()) {
       if (interaction.kind_case() == ::google::protobuf::Value::kStringValue) {
         record.pending_interaction_ids_.push_back(interaction.string_value());
+        ++*record.pending_interaction_count_;
         continue;
       }
       if (interaction.kind_case() != ::google::protobuf::Value::kStructValue) {
         continue;
       }
-      const auto identifier = interaction.struct_value().fields().find("id");
+      const auto& fields = interaction.struct_value().fields();
+      const auto  status = fields.find("interaction_status");
+      if (status != fields.end() && status->second.kind_case() == ::google::protobuf::Value::kStringValue &&
+          status->second.string_value() != "pending") {
+        const auto identifier = fields.find("id");
+        if (identifier != fields.end() && identifier->second.kind_case() == ::google::protobuf::Value::kStringValue)
+          record.terminal_interaction_ids_.push_back(identifier->second.string_value());
+        continue;
+      }
+      const auto identifier = fields.find("id");
       if (identifier != interaction.struct_value().fields().end() &&
           identifier->second.kind_case() == ::google::protobuf::Value::kStringValue) {
         record.pending_interaction_ids_.push_back(identifier->second.string_value());
+        ++*record.pending_interaction_count_;
       }
     }
   }
   for (const auto& [key, value] : entry.content().fields()) {
     if (key != "catalog" && key != "catalog_version" && key != "command_key" && key != "status" && key != "text" &&
-        key != "message" && key != "summary" && key != "run_id" && key != "interactions") {
+        key != "message" && key != "summary" && key != "run_id" && key != "resolved_interaction_id") {
       flatten_content(key, value, record.structured_fields_);
     }
   }

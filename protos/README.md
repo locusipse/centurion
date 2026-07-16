@@ -109,7 +109,10 @@ result before invoking the typed boundary again. Health advertises
 executable. `RunEvent` field 28
 also exposes authoritative pending-retry `timer.cancelled` facts so every event
 produced by cancellation remains replayable through the typed stream.
-Interaction runtime and console command execution remain unimplemented.
+Interaction production, recovery, typed application-service execution, and
+loopback dispatch are implemented. Console command execution remains
+unimplemented, so `centurion.interactions` remains unavailable until that safe
+client surface lands.
 
 `centurion::protocol::schema_files()` exposes generated schemas in stable
 compatibility order. The original six positions remain `common`, `workflow`,

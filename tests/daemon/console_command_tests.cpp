@@ -7,7 +7,7 @@
 
 TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
   const auto& catalog = centurion::service::daemon_command_catalog();
-  CHECK(catalog.version_ == 7U);
+  CHECK(catalog.version_ == 8U);
   REQUIRE(catalog.commands_.size() == 17U);
   CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
   const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
@@ -49,6 +49,19 @@ TEST_CASE("run follow requires an explicit durable cursor", "[daemon][console][c
   CHECK(parsed->arguments_ == std::vector<std::string>{"01990000-0000-7000-8000-000000005201", "18446744073709551615"});
   CHECK_FALSE(centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201").has_value());
   CHECK_FALSE(centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201 0 extra").has_value());
+}
+
+TEST_CASE("interaction commands enforce status token and repeated answer grammar", "[daemon][console][command][interaction]") {
+  auto list = centurion::service::parse_daemon_command("/interaction list answered opaque-token");
+  REQUIRE(list.has_value());
+  CHECK(list->arguments_ == std::vector<std::string>{"answered", "opaque-token"});
+  CHECK_FALSE(centurion::service::parse_daemon_command("/interaction list pending token extra").has_value());
+
+  auto answer =
+      centurion::service::parse_daemon_command("/interaction answer 01990000-0000-7000-8000-000000005301 blue because safe");
+  REQUIRE(answer.has_value());
+  CHECK(answer->arguments_ == std::vector<std::string>{"01990000-0000-7000-8000-000000005301", "blue", "because", "safe"});
+  CHECK_FALSE(centurion::service::parse_daemon_command("/interaction answer id").has_value());
 }
 
 TEST_CASE("run control commands require exactly one canonical run identity", "[daemon][console][command][run-control]") {

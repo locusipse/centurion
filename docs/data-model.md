@@ -18,10 +18,10 @@ and indexes described below; immutable `agent_context_snapshots` plus ordered
 lineage ledger (0007); and the trusted model registry, discovery snapshots,
 qualification generations, and frozen attempt route provenance (0008); and
 durable run-control intent, cancellation fencing, and exact control outcomes
-(0009). All
+(0009); and normalized durable interactions plus their event lineage (0010). All
 other domains (signals, generalized model turns,
 prompts, messages, skills, context, tools, workspaces,
-integration sagas, interactions, RPC audit, configuration, budgets, logs,
+integration sagas, RPC audit, configuration, budgets, logs,
 schedules) are design only.
 
 ## Scope
@@ -1100,9 +1100,9 @@ attempt.
 | `terminal_event_sequence` | Owning run's answered/expired/cancelled sequence |
 | `requested_at`, `resolved_at`, `expires_at` | Creation, terminal, and optional deadline timing |
 
-The target schema is fixed by
-[ADR-0019](adr/0019-durable-workflow-interactions.md) and is not implemented
-yet. It enforces unique `(run_id, command_key)`, one pending interaction per
+The schema is fixed by
+[ADR-0019](adr/0019-durable-workflow-interactions.md) and implemented by
+migration 0010. It enforces unique `(run_id, command_key)`, one pending interaction per
 run, unique request/terminal event sequences within a run, immutable
 specification fields, and exact status-dependent response/timestamp presence.
 Indexes on `(run_id, status, requested_at, id)`,
@@ -1330,8 +1330,11 @@ expected run sequence, requires a pending interaction and eligible
 stores the response and answered status, appends `interaction.answered`,
 advances the run cursor, makes the run runnable, and completes the normalized
 ledger outcome. Duplicate submissions return the recorded response when
-identical and conflict when different. A fault before commit rolls back every
-part; notification and supervisor wake occur only after commit.
+identical and conflict when different. Delivery of a recorded failure first
+reauthorizes the original principal against the selected console's current run
+lineage; lost authorization returns the same non-leaking not-found projection
+without changing the ledger. A fault before commit rolls back every part;
+notification and supervisor wake occur only after commit.
 
 ### Idempotent RPC mutation
 

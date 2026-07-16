@@ -1,6 +1,7 @@
 #include "tcp_listener.hpp"
 
 #include "console_service.hpp"
+#include "interaction_service.hpp"
 #include "run_service.hpp"
 
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <condition_variable>
 #include <cstring>
@@ -58,6 +60,8 @@ constexpr std::uint8_t method_prepare_run_follow         = 13;
 constexpr std::uint8_t method_pause_run                  = 14;
 constexpr std::uint8_t method_resume_run                 = 15;
 constexpr std::uint8_t method_cancel_run                 = 16;
+constexpr std::uint8_t method_list_interactions          = 17;
+constexpr std::uint8_t method_answer_interaction         = 18;
 constexpr std::uint8_t frame_message                     = 1;
 constexpr std::uint8_t frame_end                         = 2;
 constexpr std::uint8_t frame_error                       = 3;
@@ -350,7 +354,7 @@ struct tcp_listener::impl {
     ++active_jobs_;
     const auto mutating = method == method_start_run || method == method_create_console || method == method_close_console ||
                           method == method_submit_console || method == method_refresh_models || method == method_pause_run ||
-                          method == method_resume_run || method == method_cancel_run;
+                          method == method_resume_run || method == method_cancel_run || method == method_answer_interaction;
     auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                    : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted =
@@ -384,13 +388,19 @@ struct tcp_listener::impl {
                                          : store::event_hook{[notifier](std::string_view run_id, std::uint64_t sequence) {
                                              notifier->publish(run_id, sequence);
                                            }});
-      run_service     service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
-                              [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
+      store::interaction_repository interaction_repository(
+          *database, notifier == nullptr ? store::event_hook{}
+                                         : store::event_hook{[notifier](std::string_view run_id, std::uint64_t sequence) {
+                                             notifier->publish(run_id, sequence);
+                                           }});
+      run_service service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
+                          [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
                             if (signal)
                               signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
-                              });
-      console_service consoles(*console_engine_);
-      const auto      principal = loopback_token_principal(configuration_.expected_token_);
+                          });
+      interaction_service interactions(interaction_repository, console_repository);
+      console_service     consoles(*console_engine_);
+      const auto          principal = loopback_token_principal(configuration_.expected_token_);
       if (method == method_start_run) {
         start_run_request request;
         if (!request.ParseFromString(request_bytes)) {
@@ -507,6 +517,26 @@ struct tcp_listener::impl {
           output.push_back(encode_message(*result));
           output.push_back(encode_frame(frame_end, {}));
         }
+      } else if (method == method_list_interactions) {
+        list_interactions_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = interactions.list(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_answer_interaction) {
+        answer_interaction_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = interactions.answer(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
       } else if (method == method_create_console) {
         ::centurion::v1::CreateConsoleSessionRequest request;
         if (!request.ParseFromString(request_bytes)) {
@@ -578,7 +608,8 @@ struct tcp_listener::impl {
         ::centurion::v1::CheckRequest request;
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
-        } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService") {
+        } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService" &&
+                   request.service() != "centurion.v1.InteractionService") {
           output.push_back(encode_error(error_code::not_found, "service does not exist"));
         } else {
           output.push_back(encode_message(consoles.health()));

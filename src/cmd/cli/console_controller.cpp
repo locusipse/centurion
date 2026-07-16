@@ -300,10 +300,13 @@ auto console_controller::apply_record(const console_entry_record& entry) -> std:
                                                               .after_sequence_     = entry.follow_directive_->after_sequence_,
                                                               .current_sequence_   = entry.follow_directive_->current_sequence_}}
               : std::nullopt,
-      .shows_command_catalog_     = entry.shows_command_catalog_,
-      .pending_interaction_count_ = entry.pending_interaction_count_,
-      .pending_interaction_ids_   = entry.pending_interaction_ids_,
-      .structured_fields_         = entry.structured_fields_};
+      .shows_command_catalog_         = entry.shows_command_catalog_,
+      .pending_interaction_count_     = entry.pending_interaction_count_,
+      .pending_interaction_ids_       = entry.pending_interaction_ids_,
+      .replaces_pending_interactions_ = entry.replaces_pending_interactions_,
+      .resolved_interaction_id_       = entry.resolved_interaction_id_,
+      .structured_fields_             = entry.structured_fields_,
+      .terminal_interaction_ids_      = entry.terminal_interaction_ids_};
   view.run_links_.reserve(entry.run_links_.size());
   for (const auto& link : entry.run_links_) {
     view.run_links_.push_back({.run_id_ = link.run_id_, .relationship_ = link.relationship_});
@@ -337,6 +340,34 @@ auto console_controller::commit_entry(console_entry_view entry) -> std::expected
   }
   if (entry.follow_directive_)
     _state.follow_directives_.push_back(*entry.follow_directive_);
+  if (entry.replaces_pending_interactions_) {
+    for (auto& present : _state.transcript_) {
+      present.pending_interaction_ids_.clear();
+      if (present.pending_interaction_count_)
+        present.pending_interaction_count_ = 0U;
+    }
+  }
+  if (entry.resolved_interaction_id_) {
+    for (auto& present : _state.transcript_) {
+      std::erase(present.pending_interaction_ids_, *entry.resolved_interaction_id_);
+      if (present.pending_interaction_count_)
+        present.pending_interaction_count_ = present.pending_interaction_ids_.size();
+    }
+  }
+  for (const auto& terminal_id : entry.terminal_interaction_ids_) {
+    for (auto& present : _state.transcript_) {
+      std::erase(present.pending_interaction_ids_, terminal_id);
+      if (present.pending_interaction_count_)
+        present.pending_interaction_count_ = present.pending_interaction_ids_.size();
+    }
+  }
+  if (entry.pending_interaction_count_) {
+    std::unordered_set<std::string> present_ids;
+    for (const auto& present : _state.transcript_)
+      present_ids.insert(present.pending_interaction_ids_.begin(), present.pending_interaction_ids_.end());
+    std::erase_if(entry.pending_interaction_ids_, [&present_ids](const auto& id) { return !present_ids.insert(id).second; });
+    entry.pending_interaction_count_ = entry.pending_interaction_ids_.size();
+  }
   if (entry.turn_status_) {
     if (*entry.turn_status_ == "CONSOLE_TURN_STATUS_ACCEPTED" || *entry.turn_status_ == "CONSOLE_TURN_STATUS_RUNNING" ||
         *entry.turn_status_ == "CONSOLE_TURN_STATUS_WAITING") {
@@ -640,21 +671,24 @@ auto console_controller::reduce_committed_entry(std::string_view session_id, std
     return std::unexpected(reducer_error("committed console entry belongs to a different session"));
   }
   return commit_entry(console_entry_view{
-      .id_                        = std::string(id),
-      .sequence_                  = sequence,
-      .kind_                      = std::string(kind),
-      .content_json_              = std::string(content_json),
-      .turn_status_               = std::nullopt,
-      .run_links_                 = {},
-      .text_                      = std::nullopt,
-      .status_                    = std::nullopt,
-      .summary_                   = std::nullopt,
-      .run_id_                    = std::nullopt,
-      .follow_directive_          = std::nullopt,
-      .shows_command_catalog_     = false,
-      .pending_interaction_count_ = std::nullopt,
-      .pending_interaction_ids_   = {},
-      .structured_fields_         = {},
+      .id_                            = std::string(id),
+      .sequence_                      = sequence,
+      .kind_                          = std::string(kind),
+      .content_json_                  = std::string(content_json),
+      .turn_status_                   = std::nullopt,
+      .run_links_                     = {},
+      .text_                          = std::nullopt,
+      .status_                        = std::nullopt,
+      .summary_                       = std::nullopt,
+      .run_id_                        = std::nullopt,
+      .follow_directive_              = std::nullopt,
+      .shows_command_catalog_         = false,
+      .pending_interaction_count_     = std::nullopt,
+      .pending_interaction_ids_       = {},
+      .replaces_pending_interactions_ = false,
+      .resolved_interaction_id_       = std::nullopt,
+      .structured_fields_             = {},
+      .terminal_interaction_ids_      = {},
   });
 }
 

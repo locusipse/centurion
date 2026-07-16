@@ -463,6 +463,14 @@ wait, answered returns the exact frozen JSON-string bytes, and terminal
 interaction states produce stable results. Any mismatch becomes workflow
 nondeterminism before new work is created.
 
+The implemented v2 adapter validates and canonicalizes this envelope inside
+the bounded Lua boundary, returns a typed interaction command through the same
+fresh-state teardown path as activities, and records consumed activity and
+interaction identities in unified source order. The workflow worker validates
+that order and each normalized interaction projection before admitting new
+work, and its supervisor reconciliation validates pending rows and expires due
+interactions before runnable admission.
+
 When a Lua host function reaches a new durable command, Lua evaluation returns
 control to the supervisor. A C++ activity coroutine performs the live work and
 commits its result. A later fresh Lua evaluation receives that recorded result.
@@ -1149,6 +1157,20 @@ response, appends `interaction.answered`, advances the run cursor, releases an
 eligible `waiting_user` run, and records the replayable ledger outcome. Expiry
 and ADR-0018 cancellation race that same conditional terminal boundary; startup
 reconstructs interaction state before runnable admission.
+
+The implemented `InteractionService` adapter defaults list queries to pending,
+caps pages at 100, binds `ix1` continuation tokens to the selected console,
+normalized status, and an exact non-terminal store boundary, and maps only the
+safe normalized projection to Protobuf. A boundary at the final authorized row
+is rejected rather than accepted as an empty page. Answer requests validate
+bounded string input, derive a canonical semantic ledger hash, and delegate
+authorization, frozen response validation, event append, and run release to the
+single store transaction. Replaying either a successful or failed ledger result
+reauthorizes principal plus selected-console lineage before returning the
+stored outcome. Loopback tags 17 and 18 dispatch list work on the blocking
+executor and answer work on the serialized writer executor; notifier
+publication is post-commit and repeat-safe for released, achieved, and replayed
+successes so a retry closes the commit-before-wake crash window.
 
 ### Compatibility
 

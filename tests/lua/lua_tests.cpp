@@ -9,7 +9,9 @@ import std;
 namespace {
 
 auto context_with_source(std::string source, std::string input_json = "{}",
-                         std::vector<centurion::store::activity> activities = {}) -> centurion::workflow::evaluation_context {
+                         std::vector<centurion::store::activity>    activities   = {},
+                         std::vector<centurion::store::interaction> interactions = {})
+    -> centurion::workflow::evaluation_context {
   return centurion::workflow::evaluation_context{
       .definition_ =
           centurion::store::workflow_definition{
@@ -56,8 +58,9 @@ auto context_with_source(std::string source, std::string input_json = "{}",
               .created_at_              = {},
               .updated_at_              = {},
           },
-      .history_    = {},
-      .activities_ = std::move(activities),
+      .history_      = {},
+      .activities_   = std::move(activities),
+      .interactions_ = std::move(interactions),
   };
 }
 
@@ -91,6 +94,30 @@ auto completed_activity(std::string result_json = R"json({"echoed":true})json") 
   };
 }
 
+auto recorded_interaction(centurion::store::interaction_status status = centurion::store::interaction_status::pending)
+    -> centurion::store::interaction {
+  const auto answered = status == centurion::store::interaction_status::answered;
+  return {.id_                       = "019e0000-0000-7000-8000-000000000030",
+          .run_id_                   = "019e0000-0000-7000-8000-000000000010",
+          .command_key_              = "approve",
+          .activity_id_              = std::nullopt,
+          .session_id_               = std::nullopt,
+          .interaction_version_      = 1,
+          .type_                     = centurion::store::interaction_type::approval,
+          .status_                   = status,
+          .prompt_                   = "Deploy now?",
+          .options_json_             = std::nullopt,
+          .spec_json_                = R"json({"prompt":"Deploy now?","type":"approval","version":1})json",
+          .spec_sha256_              = "f3dc2137bb351c5c937dcaf43e98cec2dce6875d984fbd965a434923e22315a0",
+          .response_json_            = answered ? std::optional<std::string>{R"json("approve")json"} : std::nullopt,
+          .response_sha256_          = answered ? std::optional<std::string>{std::string(64, 'b')} : std::nullopt,
+          .requested_event_sequence_ = 3,
+          .terminal_event_sequence_  = answered ? std::optional<std::uint64_t>{4} : std::nullopt,
+          .requested_at_             = {},
+          .resolved_at_ = answered ? std::optional<centurion::store::timestamp>{centurion::store::timestamp{}} : std::nullopt,
+          .expires_at_  = std::nullopt};
+}
+
 auto consume(centurion::workflow::evaluator evaluator, centurion::workflow::evaluation_context context,
              std::optional<centurion::workflow::evaluation_result>& result) -> centurion::async::task<void> {
   result = co_await evaluator(std::move(context));
@@ -98,14 +125,16 @@ auto consume(centurion::workflow::evaluator evaluator, centurion::workflow::eval
 
 auto evaluate(std::string source, centurion::lua::sandbox_limits limits = {},
               centurion::lua::host_api api = centurion::lua::host_api::completion_v0, std::string input_json = "{}",
-              std::vector<centurion::store::activity> activities = {}) -> centurion::workflow::evaluation_result {
+              std::vector<centurion::store::activity>    activities   = {},
+              std::vector<centurion::store::interaction> interactions = {}) -> centurion::workflow::evaluation_result {
   auto evaluator = centurion::lua::make_evaluator(api, limits);
   REQUIRE(evaluator.has_value());
   centurion::async::manual_executor                     executor;
   centurion::async::task_scope                          scope(executor);
   std::optional<centurion::workflow::evaluation_result> result;
-  REQUIRE(scope.spawn(
-      consume(*evaluator, context_with_source(std::move(source), std::move(input_json), std::move(activities)), result)));
+  REQUIRE(scope.spawn(consume(
+      *evaluator, context_with_source(std::move(source), std::move(input_json), std::move(activities), std::move(interactions)),
+      result)));
   CHECK(scope.join().failures_.empty());
   REQUIRE(result.has_value());
   return std::move(*result);
@@ -117,6 +146,67 @@ TEST_CASE("durable Lua exposes frozen run input", "[lua][host][input]") {
   REQUIRE(result.status_ == centurion::workflow::evaluation_status::completed);
   CHECK(result.result_json_ == R"json({"request":"build"})json");
   CHECK(centurion::lua::engine_version(centurion::lua::host_api::durable_v1) == "lua-5.5-v1");
+}
+
+TEST_CASE("interaction Lua emits a canonical frozen approval command", "[lua][host][interaction]") {
+  auto result = evaluate(
+      R"lua(local answer = workflow.interact("approve", [[{"version":1,"prompt":"Deploy now?","type":"approval"}]])
+return workflow.complete(answer))lua",
+      {}, centurion::lua::host_api::durable_v2);
+  REQUIRE(result.status_ == centurion::workflow::evaluation_status::request_interaction);
+  REQUIRE(result.interaction_.has_value());
+  CHECK(result.interaction_->command_key_ == "approve");
+  CHECK(result.interaction_->type_ == centurion::store::interaction_type::approval);
+  CHECK(result.interaction_->spec_json_ == R"json({"prompt":"Deploy now?","type":"approval","version":1})json");
+  CHECK(result.interaction_->spec_sha256_ == "f3dc2137bb351c5c937dcaf43e98cec2dce6875d984fbd965a434923e22315a0");
+  CHECK(result.command_order_.empty());
+  CHECK(centurion::lua::engine_version(centurion::lua::host_api::durable_v2) == "lua-5.5-v2");
+}
+
+TEST_CASE("interaction Lua reproduces pending wait and answered replay", "[lua][host][interaction][replay]") {
+  constexpr std::string_view source =
+      R"lua(local answer = workflow.interact("approve", [[{"prompt":"Deploy now?","type":"approval","version":1}]])
+return workflow.complete(answer))lua";
+  auto pending = evaluate(std::string(source), {}, centurion::lua::host_api::durable_v2, "{}", {}, {recorded_interaction()});
+  REQUIRE(pending.status_ == centurion::workflow::evaluation_status::waiting_interaction);
+  REQUIRE(pending.replayed_interactions_.size() == 1U);
+  REQUIRE(pending.command_order_.size() == 1U);
+  CHECK(pending.command_order_.front().kind_ == centurion::workflow::command_kind::interaction);
+
+  auto answered = evaluate(std::string(source), {}, centurion::lua::host_api::durable_v2, "{}", {},
+                           {recorded_interaction(centurion::store::interaction_status::answered)});
+  REQUIRE(answered.status_ == centurion::workflow::evaluation_status::completed);
+  CHECK(answered.result_json_ == R"json("approve")json");
+  CHECK(answered.replayed_interactions_.size() == 1U);
+}
+
+TEST_CASE("interaction Lua rejects malformed and type-incompatible envelopes", "[lua][host][interaction][validation]") {
+  for (const auto specification : {
+           R"json({"prompt":"","type":"question","version":1})json",
+           R"json({"options":["a"],"prompt":"Pick","type":"question","version":1})json",
+           R"json({"prompt":"Pick","type":"choice","version":1})json",
+           R"json({"options":["a","a"],"prompt":"Pick","type":"choice","version":1})json",
+           R"json({"extra":true,"prompt":"Ask","type":"question","version":1})json",
+       }) {
+    auto result = evaluate(std::format("return workflow.interact(\"key\", [[{}]])", specification), {},
+                           centurion::lua::host_api::durable_v2);
+    CHECK(result.status_ == centurion::workflow::evaluation_status::failed);
+    CHECK_FALSE(result.interaction_.has_value());
+  }
+}
+
+TEST_CASE("interaction Lua returns stable expiry and cancellation failures", "[lua][host][interaction][terminal]") {
+  constexpr std::string_view source =
+      R"lua(return workflow.complete(workflow.interact("approve", [[{"prompt":"Deploy now?","type":"approval","version":1}]])))lua";
+  for (const auto status : {centurion::store::interaction_status::expired, centurion::store::interaction_status::cancelled}) {
+    auto result =
+        evaluate(std::string(source), {}, centurion::lua::host_api::durable_v2, "{}", {}, {recorded_interaction(status)});
+    REQUIRE(result.status_ == centurion::workflow::evaluation_status::failed);
+    REQUIRE(result.error_json_.has_value());
+    CHECK(result.error_json_->contains(status == centurion::store::interaction_status::expired ? "interaction_expired"
+                                                                                               : "interaction_cancelled"));
+    CHECK(result.replayed_interactions_.size() == 1U);
+  }
 }
 
 TEST_CASE("completion-only Lua preserves its frozen host surface", "[lua][host][version]") {

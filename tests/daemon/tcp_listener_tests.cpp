@@ -13,6 +13,7 @@ import centurion.async;
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <cerrno>
 #include <chrono>
@@ -58,6 +59,8 @@ constexpr std::uint8_t method_submit_console     = 9;
 constexpr std::uint8_t method_watch_console      = 10;
 constexpr std::uint8_t method_command_catalog    = 11;
 constexpr std::uint8_t method_prepare_run_follow = 13;
+constexpr std::uint8_t method_list_interactions  = 17;
+constexpr std::uint8_t method_answer_interaction = 18;
 constexpr std::uint8_t frame_message             = 1;
 constexpr std::uint8_t frame_end                 = 2;
 constexpr std::uint8_t frame_error               = 3;
@@ -108,6 +111,17 @@ auto prepare_database(centurion::store::database& connection) -> void {
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
+}
+
+auto execute_sql(const std::filesystem::path& path, std::string_view sql) -> void {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message{};
+  const auto code = sqlite3_exec(raw, std::string(sql).c_str(), nullptr, nullptr, &message);
+  INFO((message == nullptr ? "" : message));
+  sqlite3_free(message);
+  REQUIRE(code == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
 }
 
 auto insert_definition(centurion::store::workflow_repository& repository) -> void {
@@ -554,10 +568,102 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   REQUIRE(catalog_frame.has_value());
   ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
   REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
-  CHECK(catalog.catalog().version() == 7U);
+  CHECK(catalog.catalog().version() == 8U);
   CHECK(catalog.catalog().commands_size() == 17);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
 
+  ::close(fd);
+}
+
+TEST_CASE("loopback listener dispatches typed interaction list and answer operations", "[service][tcp][listener][interaction]") {
+  fixture                    harness("interaction-service");
+  constexpr std::string_view run_id         = "01990000-0000-7000-8000-000000005210";
+  constexpr std::string_view console_id     = "01990000-0000-7000-8000-000000005220";
+  constexpr std::string_view interaction_id = "01990000-0000-7000-8000-000000005230";
+  create_run(*harness.writer, run_id);
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-000000005211");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-000000005212");
+  const auto principal = centurion::service::loopback_token_principal(valid_token);
+  execute_sql(harness.workspace.database_path(), std::format(R"sql(
+INSERT INTO console_sessions (id, owner_principal, status, created_at, updated_at)
+VALUES ('{}', '{}', 'open', 1, 1);
+INSERT INTO console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+VALUES ('01990000-0000-7000-8000-000000005221', '{}', 1, 'command_request', '{{}}', 1);
+INSERT INTO console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+VALUES ('{}', '{}', '01990000-0000-7000-8000-000000005221', 'workflow_command', 1);
+)sql",
+                                                             console_id, principal, console_id, console_id, run_id));
+  centurion::store::interaction_repository interactions(*harness.writer_database);
+  auto                                     admitted =
+      interactions.admit({.value_ = {.id_                  = std::string(interaction_id),
+                                     .run_id_              = std::string(run_id),
+                                     .command_key_         = "approve",
+                                     .activity_id_         = std::nullopt,
+                                     .session_id_          = std::nullopt,
+                                     .interaction_version_ = 1,
+                                     .type_                = centurion::store::interaction_type::approval,
+                                     .status_              = centurion::store::interaction_status::pending,
+                                     .prompt_              = "Proceed?",
+                                     .options_json_        = std::nullopt,
+                                     .spec_json_           = R"json({"prompt":"Proceed?","type":"approval","version":1})json",
+                                     .spec_sha256_         = "2bfad897a33d14f581146a66b1da6dd4a187255a5b95e2a19bd5a606b258b21d",
+                                     .response_json_       = std::nullopt,
+                                     .response_sha256_     = std::nullopt,
+                                     .requested_event_sequence_ = 4,
+                                     .terminal_event_sequence_  = std::nullopt,
+                                     .requested_at_             = fixed_time() + std::chrono::milliseconds(4),
+                                     .resolved_at_              = std::nullopt,
+                                     .expires_at_               = std::nullopt},
+                          .expected_event_sequence_     = 3,
+                          .expected_control_generation_ = 0,
+                          .event_id_                    = "01990000-0000-7000-8000-000000005231",
+                          .correlation_id_              = std::string(run_id)});
+  REQUIRE(admitted.has_value());
+
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+  ::centurion::v1::ListInteractionsRequest list;
+  list.set_console_session_id(console_id);
+  send_message(method_list_interactions, list);
+  auto listed_frame = read_frame(fd);
+  REQUIRE(listed_frame.has_value());
+  REQUIRE(listed_frame->kind_ == frame_message);
+  ::centurion::v1::ListInteractionsResponse listed;
+  REQUIRE(listed.ParseFromString(listed_frame->payload_));
+  REQUIRE(listed.interactions_size() == 1);
+  CHECK(listed.interactions(0).id() == interaction_id);
+  CHECK(listed.interactions(0).prompt() == "Proceed?");
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::AnswerInteractionRequest answer;
+  answer.set_request_id("01990000-0000-7000-8000-000000005240");
+  answer.set_console_session_id(console_id);
+  answer.set_interaction_id(interaction_id);
+  answer.set_answer("approve");
+  answer.set_expected_run_sequence(4);
+  send_message(method_answer_interaction, answer);
+  auto answered_frame = read_frame(fd);
+  REQUIRE(answered_frame.has_value());
+  REQUIRE(answered_frame->kind_ == frame_message);
+  ::centurion::v1::AnswerInteractionResponse answered;
+  REQUIRE(answered.ParseFromString(answered_frame->payload_));
+  CHECK(answered.result().interaction().response() == "approve");
+  CHECK(answered.result().run_released());
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::CheckRequest check;
+  check.set_service("centurion.v1.InteractionService");
+  send_message(method_check_health, check);
+  auto health = read_frame(fd);
+  REQUIRE(health.has_value());
+  CHECK(health->kind_ == frame_message);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
   ::close(fd);
 }
 

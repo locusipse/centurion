@@ -67,6 +67,7 @@ export class migrator;
 export class workflow_repository;
 export class activity_repository;
 export class run_control_repository;
+export class interaction_repository;
 export class console_repository;
 export class model_registry_repository;
 
@@ -80,6 +81,7 @@ export class database {
   friend class workflow_repository;
   friend class activity_repository;
   friend class run_control_repository;
+  friend class interaction_repository;
   friend class console_repository;
   friend class model_registry_repository;
 
@@ -364,6 +366,7 @@ export struct workflow_event {
   std::string                event_type_;         /**< Stable event discriminator. */
   std::optional<std::string> command_key_;        /**< Related deterministic command key. */
   std::optional<std::string> activity_id_;        /**< Related durable activity identifier. */
+  std::optional<std::string> interaction_id_;     /**< Related durable interaction identifier. */
   std::optional<std::string> causation_event_id_; /**< Direct causal event identifier. */
   std::string                correlation_id_;     /**< Cross-run correlation identifier. */
   std::string                payload_json_;       /**< Versioned event payload as JSON. */
@@ -439,6 +442,117 @@ export struct controlled_run {
   std::size_t  depth_; /**< Owned-tree depth from its root. */
 };
 
+/** @brief Frozen durable interaction kind. */
+export enum class interaction_type {
+  question, /**< Bounded non-empty free-form string answer. */
+  approval, /**< Exact `approve` or `reject` answer. */
+  choice,   /**< Exact member of the frozen option array. */
+};
+
+/** @brief Durable interaction lifecycle state. */
+export enum class interaction_status {
+  pending,   /**< Waiting for answer, expiry, or cancellation. */
+  answered,  /**< One immutable response was committed. */
+  expired,   /**< The absolute deadline won terminal ordering. */
+  cancelled, /**< Owning run cancellation won terminal ordering. */
+};
+
+/** @brief Complete normalized durable interaction used for deterministic replay. */
+export struct interaction {
+  std::string                  id_;                       /**< Canonical interaction identifier. */
+  std::string                  run_id_;                   /**< Owning workflow run. */
+  std::string                  command_key_;              /**< Stable command identity within the run. */
+  std::optional<std::string>   activity_id_;              /**< Optional requesting activity. */
+  std::optional<std::string>   session_id_;               /**< Optional requesting agent session. */
+  std::uint64_t                interaction_version_;      /**< Frozen specification version. */
+  interaction_type             type_;                     /**< Question, approval, or choice. */
+  interaction_status           status_;                   /**< Current terminal or pending state. */
+  std::string                  prompt_;                   /**< Bounded operator-facing prompt. */
+  std::optional<std::string>   options_json_;             /**< Frozen canonical choice array. */
+  std::string                  spec_json_;                /**< Frozen canonical specification. */
+  std::string                  spec_sha256_;              /**< Specification digest. */
+  std::optional<std::string>   response_json_;            /**< Immutable canonical answered string. */
+  std::optional<std::string>   response_sha256_;          /**< Answer digest. */
+  std::uint64_t                requested_event_sequence_; /**< Owning requested-event sequence. */
+  std::optional<std::uint64_t> terminal_event_sequence_;  /**< Owning terminal-event sequence. */
+  timestamp                    requested_at_;             /**< Creation time. */
+  std::optional<timestamp>     resolved_at_;              /**< Terminal decision time. */
+  std::optional<timestamp>     expires_at_;               /**< Frozen absolute expiry deadline. */
+};
+
+/** @brief Redacted interaction projection safe for an authorized operator page. */
+export struct interaction_summary {
+  std::string                  id_;                       /**< Interaction identifier. */
+  std::string                  run_id_;                   /**< Owning workflow run. */
+  std::uint64_t                interaction_version_;      /**< Frozen public contract version. */
+  interaction_type             type_;                     /**< Question, approval, or choice. */
+  interaction_status           status_;                   /**< Current lifecycle state. */
+  std::string                  prompt_;                   /**< Operator-facing prompt. */
+  std::optional<std::string>   options_json_;             /**< Choice array only when applicable. */
+  std::optional<std::string>   response_json_;            /**< Answer only for an answered authorized row. */
+  std::uint64_t                requested_event_sequence_; /**< Owning requested-event sequence. */
+  std::optional<std::uint64_t> terminal_event_sequence_;  /**< Owning terminal-event sequence. */
+  timestamp                    requested_at_;             /**< Request ordering time. */
+  std::optional<timestamp>     resolved_at_;              /**< Terminal decision time. */
+  std::optional<timestamp>     expires_at_;               /**< Frozen absolute deadline. */
+};
+
+/** @brief Stable interaction page boundary. */
+export struct interaction_cursor {
+  timestamp   requested_at_; /**< Last returned ordering timestamp. */
+  std::string id_;           /**< Last returned interaction identity. */
+};
+
+/** @brief Input for one deterministic interaction command admission. */
+export struct interaction_admission {
+  interaction   value_;                       /**< Frozen normalized pending interaction. */
+  std::uint64_t expected_event_sequence_;     /**< Evaluator-observed run cursor. */
+  std::uint64_t expected_control_generation_; /**< Evaluator-observed control generation. */
+  std::string   event_id_;                    /**< Requested-event UUIDv7. */
+  std::string   correlation_id_;              /**< Cross-run correlation identity. */
+};
+
+/** @brief Result of first interaction admission or deterministic replay. */
+export struct interaction_admission_result {
+  interaction value_;    /**< Original normalized interaction. */
+  bool        replayed_; /**< Whether an existing command row supplied the result. */
+};
+
+/** @brief Authorized stable-page query for interactions linked to one console. */
+export struct interaction_page_request {
+  std::string                       principal_;          /**< Authenticated console principal. */
+  std::string                       console_session_id_; /**< Selected console lineage authority. */
+  interaction_status                status_;             /**< Exact normalized status filter. */
+  std::optional<interaction_cursor> after_;              /**< Optional verified boundary. */
+  std::size_t                       limit_;              /**< Requested row count from one through 101. */
+};
+
+/** @brief Atomic authenticated answer and run-release request. */
+export struct interaction_answer_request {
+  std::string                  console_session_id_;    /**< Selected console proving target lineage. */
+  std::string                  interaction_id_;        /**< Target interaction. */
+  std::string                  response_json_;         /**< Canonical JSON string answer. */
+  std::string                  response_sha256_;       /**< Lowercase answer digest. */
+  std::optional<std::uint64_t> expected_run_sequence_; /**< Optional optimistic run cursor. */
+  std::string                  event_id_;              /**< Answered-event UUIDv7. */
+  std::string                  correlation_id_;        /**< Cross-boundary correlation identity. */
+  timestamp                    answered_at_;           /**< Durable resolution time. */
+  rpc_request_identity         rpc_request_;           /**< Principal-scoped idempotency identity. */
+};
+
+/** @brief Stable answer, achieved-state, or request-ledger replay outcome. */
+export struct interaction_answer_result {
+  interaction   value_;              /**< Immutable answered interaction. */
+  std::uint64_t run_event_sequence_; /**< Owning run cursor at decision time. */
+  bool          replayed_;           /**< Whether the request ledger supplied the outcome. */
+  bool          achieved_state_;     /**< Whether an identical answer was already committed. */
+  bool          released_;           /**< Whether this transaction made the run runnable. */
+};
+
+/** @brief Non-suspending event-identity source for expiry convergence. */
+export using interaction_event_factory =
+    std::function<std::expected<std::string, error>(const interaction& value, std::string_view event_type)>;
+
 /**
  * @brief Post-commit callback invoked after a successful event append.
  *
@@ -489,6 +603,70 @@ public:
    * @return Controlled runs ordered by root, depth, and identifier.
    */
   [[nodiscard]] auto controlled_runs() const -> std::expected<std::vector<controlled_run>, error>;
+
+  /** @brief Detach the post-commit event hook. */
+  auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief Atomic durable interaction admission, query, answer, expiry, and recovery operations. */
+export class interaction_repository {
+  database*          _database;
+  mutable std::mutex _hook_mutex;
+  event_hook         _hook;
+
+public:
+  /**
+   * @brief Attach interaction operations to an open database.
+   * @param target Database that must outlive this repository.
+   * @param hook Optional post-commit event notification hook.
+   */
+  explicit interaction_repository(database& target, event_hook hook = {}) noexcept;
+
+  /**
+   * @brief Admit or deterministically replay one frozen interaction command.
+   * @param request Normalized command, optimistic run state, and event identity.
+   * @return Original interaction and replay disposition, or a classified failure.
+   */
+  auto admit(const interaction_admission& request) -> std::expected<interaction_admission_result, error>;
+
+  /**
+   * @brief Read one complete interaction by durable identity for trusted replay.
+   * @param id Interaction identifier.
+   * @return Matching normalized row, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<interaction>, error>;
+
+  /**
+   * @brief Read a bounded safe page through selected-console run lineage.
+   * @param request Principal, selected console, exact status, boundary, and bound.
+   * @return Ordered redacted summaries, an authorized empty page, or a classified error.
+   */
+  [[nodiscard]] auto page(const interaction_page_request& request) const
+      -> std::expected<std::vector<interaction_summary>, error>;
+
+  /**
+   * @brief Commit or replay one answer with its event, run release, and ledger outcome.
+   * @param request Authenticated answer and optimistic run cursor.
+   * @return Stable original, achieved-state, or ledger-replayed answer result.
+   */
+  auto answer(const interaction_answer_request& request) -> std::expected<interaction_answer_result, error>;
+
+  /**
+   * @brief Expire a bounded due prefix through one transaction per interaction.
+   * @param now Injected UTC deadline boundary and resolution time.
+   * @param limit Maximum due rows to converge, from one through 100.
+   * @param event_factory Non-suspending UUIDv7 source for terminal events.
+   * @return Newly expired rows in deadline and identity order.
+   */
+  auto expire_due(timestamp now, std::size_t limit, interaction_event_factory event_factory)
+      -> std::expected<std::vector<interaction>, error>;
+
+  /**
+   * @brief Read and validate a bounded pending prefix for startup recovery.
+   * @param limit Maximum rows to inspect, from one through 100.
+   * @return Stable pending interactions or a projection/lineage failure.
+   */
+  [[nodiscard]] auto pending_for_recovery(std::size_t limit) const -> std::expected<std::vector<interaction>, error>;
 
   /** @brief Detach the post-commit event hook. */
   auto clear_event_hook() noexcept -> void;

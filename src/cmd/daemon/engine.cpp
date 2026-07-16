@@ -2,6 +2,7 @@ module;
 
 #include "console_engine.hpp"
 #include "ingress.hpp"
+#include "interaction_console_bridge.hpp"
 #include "run_control_console_bridge.hpp"
 
 #include <chat_prerequisites.hpp>
@@ -987,6 +988,7 @@ class engine::state {
   std::unique_ptr<notify::run_notifier>                                _notifier;
   std::unique_ptr<store::workflow_repository>                          _workflows;
   std::unique_ptr<store::run_control_repository>                       _run_controls;
+  std::unique_ptr<store::interaction_repository>                       _interactions;
   std::unique_ptr<store::activity_repository>                          _activities;
   std::unique_ptr<service::console_engine>                             _consoles;
   std::shared_ptr<service::chat_prerequisite_gate>                     _chat_prerequisites;
@@ -1138,10 +1140,14 @@ auto engine::initialize() -> std::expected<void, error> {
           if (stop_activities && runtime._activity_worker)
             runtime._activity_worker->request_stop_run(run_id);
         });
+    auto interaction_operations = service::make_console_interaction_operations(
+        configuration.database_path_, [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
+          notifier->publish(run_id, sequence);
+        });
     runtime._consoles = std::make_unique<service::console_engine>(
         configuration.database_path_, runtime._chat_prerequisites, std::move(refresh_models),
         [](std::string_view principal) { return !principal.empty(); }, service::console_engine::clock_source{},
-        std::move(control_run));
+        std::move(control_run), std::move(interaction_operations.list_), std::move(interaction_operations.answer_));
     auto make_hook = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
                                                                                               std::uint64_t    sequence) {
       notifier->publish(run_id, sequence);
@@ -1152,6 +1158,7 @@ auto engine::initialize() -> std::expected<void, error> {
     };
     runtime._workflows    = std::make_unique<store::workflow_repository>(*runtime._database, make_hook);
     runtime._run_controls = std::make_unique<store::run_control_repository>(*runtime._database, make_hook);
+    runtime._interactions = std::make_unique<store::interaction_repository>(*runtime._database, make_hook);
     if (auto ensured = store::ensure_builtin_workflow_definition(*runtime._workflows, utc_now()); !ensured) {
       return std::unexpected(error(std::format("ensure builtin workflow definition: {}", ensured.error().message())));
     }
@@ -1200,7 +1207,7 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!registered) {
       return std::unexpected(error(std::string(registered.error().message())));
     }
-    for (const auto api : {lua::host_api::completion_v0, lua::host_api::durable_v1}) {
+    for (const auto api : {lua::host_api::completion_v0, lua::host_api::durable_v1, lua::host_api::durable_v2}) {
       auto evaluator = lua::make_evaluator(api);
       if (!evaluator) {
         return std::unexpected(error(evaluator.error()));
@@ -1256,8 +1263,9 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(
           error(std::format("register prompt compilation prerequisite: {}", prompt_compilation_probe.error())));
     }
-    auto workflow_worker = workflow::workflow_worker::create(*runtime._workflows, *runtime._activities, *runtime._evaluators,
-                                                             utc_now, [&runtime] { return runtime._identifiers(); });
+    auto workflow_worker = workflow::workflow_worker::create(
+        *runtime._workflows, *runtime._activities, *runtime._evaluators, utc_now, [&runtime] { return runtime._identifiers(); },
+        runtime._interactions.get());
     if (!workflow_worker) {
       return std::unexpected(error(std::string(workflow_worker.error().message())));
     }
@@ -1482,8 +1490,20 @@ auto engine::initialize() -> std::expected<void, error> {
             .poll_interval_     = configuration.poll_interval_,
             .notifier_          = runtime._notifier.get(),
             .control_reconcile_ = [&runtime]() -> std::expected<void, std::string> {
-              return reconcile_run_controls(*runtime._run_controls, *runtime._workflow_worker, *runtime._activity_worker,
-                                            runtime._identifiers);
+              auto controlled = reconcile_run_controls(*runtime._run_controls, *runtime._workflow_worker,
+                                                       *runtime._activity_worker, runtime._identifiers);
+              if (!controlled)
+                return controlled;
+              auto recovered = runtime._interactions->pending_for_recovery(100);
+              if (!recovered)
+                return std::unexpected(std::string(recovered.error().message()));
+              auto expired =
+                  runtime._interactions->expire_due(utc_now(), 100, [&runtime](const store::interaction&, std::string_view) {
+                    return std::expected<std::string, store::error>{runtime._identifiers()};
+                  });
+              if (!expired)
+                return std::unexpected(std::string(expired.error().message()));
+              return {};
             },
         },
         *runtime._executor);
@@ -1587,6 +1607,9 @@ auto engine::shutdown() -> std::expected<void, error> {
   if (runtime._activities) {
     runtime._activities->clear_event_hook();
   }
+  if (runtime._interactions) {
+    runtime._interactions->clear_event_hook();
+  }
   if (runtime._notifier) {
     runtime._notifier->quiesce();
   }
@@ -1619,6 +1642,7 @@ auto engine::shutdown() -> std::expected<void, error> {
   runtime._registry.reset();
   runtime._evaluators.reset();
   runtime._activities.reset();
+  runtime._interactions.reset();
   runtime._run_controls.reset();
   runtime._workflows.reset();
   runtime._notifier.reset();

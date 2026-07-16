@@ -83,9 +83,15 @@ remain unrecorded in [adr/](adr/).
   history, expiry/cancellation convergence, and atomic answer/run-release
   boundary. The additive interaction wire messages, field numbers,
   generated-schema integration, and golden compatibility coverage have landed.
-  Its migration, repositories, production Lua producer, recovery/expiry loop,
-  runtime service and transport dispatch, console execution, and fault tests
-  remain unimplemented, so the broader workflow-language gap remains open.
+  Migration 0010 and the typed repositories implement normalized persistence,
+  admission replay, selected-console reads, answer/run-release, bounded expiry,
+  startup validation, and cancellation-tree convergence. The frozen
+  `lua-5.5-v2` producer and daemon reconciliation loop now implement canonical
+  command emission, live-state release, unified history checks, frozen-answer
+  replay, and due expiry. The typed application service and loopback transport
+  now provide authorized bounded pages and idempotent answer/run release over
+  that repository. Console execution and broader fault tests remain
+  unimplemented, so the broader workflow-language gap remains open.
 - **GAP-003** — design only. No integration outbox schema or Planar adapter.
 - **GAP-004** — decision closed by ADR-0002 (libuv loop thread, libcurl
   multi-socket HTTP, serialized SQLite writer, bounded blocking pool). The

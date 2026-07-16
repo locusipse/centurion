@@ -44,9 +44,11 @@ public:
 
 /** @brief Terminal disposition returned by one workflow evaluation. */
 export enum class evaluation_status {
-  completed,         /**< Complete the durable run with result JSON. */
-  failed,            /**< Fail the durable run with structured error JSON. */
-  schedule_activity, /**< Atomically persist one new activity command and wait. */
+  completed,           /**< Complete the durable run with result JSON. */
+  failed,              /**< Fail the durable run with structured error JSON. */
+  schedule_activity,   /**< Atomically persist one new activity command and wait. */
+  request_interaction, /**< Atomically persist one new interaction command and wait. */
+  waiting_interaction, /**< Reproduce one pending durable interaction wait. */
 };
 
 /** @brief New durable activity command emitted by deterministic workflow evaluation. */
@@ -63,13 +65,40 @@ export struct activity_command {
   std::optional<store::timestamp> timeout_at_;                 /**< Optional overall activity deadline. */
 };
 
+/** @brief New normalized durable interaction emitted by deterministic evaluation. */
+export struct interaction_command {
+  std::string                     command_key_;         /**< Stable replay identity within the run. */
+  std::uint64_t                   interaction_version_; /**< Frozen interaction envelope version. */
+  store::interaction_type         type_;                /**< Question, approval, or choice. */
+  std::string                     prompt_;              /**< Bounded UTF-8 operator prompt. */
+  std::optional<std::string>      options_json_;        /**< Canonical choice array when applicable. */
+  std::string                     spec_json_;           /**< Canonical immutable interaction envelope. */
+  std::string                     spec_sha256_;         /**< Lowercase canonical-envelope SHA-256. */
+  std::optional<store::timestamp> expires_at_;          /**< Optional absolute UTC deadline. */
+};
+
+/** @brief Durable command kind used to preserve unified replay order. */
+export enum class command_kind {
+  activity,    /**< Durable activity command. */
+  interaction, /**< Durable operator interaction command. */
+};
+
+/** @brief Replay-consumed durable command identity in source order. */
+export struct replayed_command {
+  command_kind kind_;        /**< Durable command category. */
+  std::string  command_key_; /**< Stable command key within the run. */
+};
+
 /** @brief Evaluator result consumed by the durable workflow worker. */
 export struct evaluation_result {
-  evaluation_status               status_;            /**< Terminal or command disposition. */
-  std::optional<std::string>      result_json_;       /**< Canonical completion result JSON. */
-  std::optional<std::string>      error_json_;        /**< Canonical structured failure JSON. */
-  std::vector<activity_command>   replayed_commands_; /**< Commands consumed from durable history in order. */
-  std::optional<activity_command> activity_;          /**< New activity command when requested. */
+  evaluation_status                  status_;                  /**< Terminal or command disposition. */
+  std::optional<std::string>         result_json_;             /**< Canonical completion result JSON. */
+  std::optional<std::string>         error_json_;              /**< Canonical structured failure JSON. */
+  std::vector<activity_command>      replayed_commands_;       /**< Commands consumed from durable history in order. */
+  std::optional<activity_command>    activity_;                /**< New activity command when requested. */
+  std::vector<interaction_command>   replayed_interactions_{}; /**< Interactions consumed from durable history. */
+  std::optional<interaction_command> interaction_{};           /**< New interaction command when requested. */
+  std::vector<replayed_command>      command_order_{};         /**< Consumed activities/interactions in source order. */
 };
 
 /** @brief Frozen durable input supplied to a workflow evaluator. */
@@ -78,6 +107,7 @@ export struct evaluation_context {
   store::workflow_run                run_;            /**< Claimed running projection. */
   std::vector<store::workflow_event> history_;        /**< History preceding this evaluation attempt. */
   std::vector<store::activity>       activities_;     /**< Scheduled activity projections in command-history order. */
+  std::vector<store::interaction>    interactions_{}; /**< Interaction projections in command-history order. */
   std::stop_token                    cancellation_{}; /**< Per-run cooperative stop requested by durable pause/cancellation. */
 };
 
@@ -133,13 +163,14 @@ export class workflow_worker {
 
   store::workflow_repository*    _repository;
   store::activity_repository*    _activities;
+  store::interaction_repository* _interactions;
   evaluator_registry*            _registry;
   clock_source                   _clock;
   identifier_source              _identifiers;
   std::shared_ptr<runtime_state> _runtime;
 
   workflow_worker(store::workflow_repository& repository, store::activity_repository& activities, evaluator_registry& registry,
-                  clock_source clock, identifier_source identifiers);
+                  clock_source clock, identifier_source identifiers, store::interaction_repository* interactions);
 
   auto execute(std::shared_ptr<execution_state> state) -> async::task<void>;
 
@@ -170,10 +201,12 @@ public:
    * @param registry Evaluators owned by the caller.
    * @param clock UTC timestamp source.
    * @param identifiers UUIDv7 event identifier source.
+   * @param interactions Optional durable interaction repository required by interaction-capable evaluators.
    * @return Configured worker or an invalid-configuration error.
    */
   [[nodiscard]] static auto create(store::workflow_repository& repository, store::activity_repository& activities,
-                                   evaluator_registry& registry, clock_source clock, identifier_source identifiers)
+                                   evaluator_registry& registry, clock_source clock, identifier_source identifiers,
+                                   store::interaction_repository* interactions = nullptr)
       -> std::expected<workflow_worker, error>;
 
   /**

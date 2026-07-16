@@ -64,21 +64,24 @@ export struct console_command_view {
 
 /** @brief One renderer-neutral committed transcript item. */
 export struct console_entry_view {
-  std::string                                      id_;                        /**< Durable entry identifier. */
-  std::uint64_t                                    sequence_{};                /**< Session-local committed sequence. */
-  std::string                                      kind_;                      /**< Stable Protobuf entry-kind name. */
-  std::string                                      content_json_;              /**< Canonical structured content. */
-  std::optional<std::string>                       turn_status_;               /**< Durable turn projection, when attached. */
-  std::vector<console_run_view>                    run_links_;                 /**< Workflow runs attached by this entry. */
-  std::optional<std::string>                       text_;                      /**< Normalized human text, when present. */
-  std::optional<std::string>                       status_;                    /**< Structured command status, when present. */
-  std::optional<std::string>                       summary_;                   /**< Structured result or notice summary. */
-  std::optional<std::string>                       run_id_;                    /**< Structured result run identity. */
-  std::optional<console_follow_directive_view>     follow_directive_;          /**< Authorized follow activation, when present. */
-  bool                                             shows_command_catalog_{};   /**< Result requests catalog help rendering. */
-  std::optional<std::size_t>                       pending_interaction_count_; /**< Structured pending count, when present. */
-  std::vector<std::string>                         pending_interaction_ids_;   /**< Durable pending interaction identifiers. */
-  std::vector<std::pair<std::string, std::string>> structured_fields_;         /**< Flattened structured result fields. */
+  std::string                                  id_;                        /**< Durable entry identifier. */
+  std::uint64_t                                sequence_{};                /**< Session-local committed sequence. */
+  std::string                                  kind_;                      /**< Stable Protobuf entry-kind name. */
+  std::string                                  content_json_;              /**< Canonical structured content. */
+  std::optional<std::string>                   turn_status_;               /**< Durable turn projection, when attached. */
+  std::vector<console_run_view>                run_links_;                 /**< Workflow runs attached by this entry. */
+  std::optional<std::string>                   text_;                      /**< Normalized human text, when present. */
+  std::optional<std::string>                   status_;                    /**< Structured command status, when present. */
+  std::optional<std::string>                   summary_;                   /**< Structured result or notice summary. */
+  std::optional<std::string>                   run_id_;                    /**< Structured result run identity. */
+  std::optional<console_follow_directive_view> follow_directive_;          /**< Authorized follow activation, when present. */
+  bool                                         shows_command_catalog_{};   /**< Result requests catalog help rendering. */
+  std::optional<std::size_t>                   pending_interaction_count_; /**< Structured pending count, when present. */
+  std::vector<std::string>                     pending_interaction_ids_;   /**< Durable pending interaction identifiers. */
+  bool                       replaces_pending_interactions_{}; /**< Whether this entry is an authoritative pending snapshot. */
+  std::optional<std::string> resolved_interaction_id_;         /**< Interaction removed by a durable answer. */
+  std::vector<std::pair<std::string, std::string>> structured_fields_; /**< Flattened structured result fields. */
+  std::vector<std::string> terminal_interaction_ids_; /**< Interactions removed by terminal durable projections. */
 };
 
 /** @brief Deterministic durable state shared by interactive renderers. */

@@ -95,6 +95,22 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.service."
   PROPERTIES LABELS "daemon;service;unit")
 
+add_executable(centurion_interaction_service_tests interaction_service_tests.cpp)
+
+target_compile_definitions(
+  centurion_interaction_service_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_interaction_service_tests
+  PRIVATE centurion::daemon_service centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_interaction_service_tests
+  TEST_PREFIX "centurion.daemon.interaction."
+  PROPERTIES LABELS "daemon;interaction;service;unit")
+
 add_executable(centurion_console_service_tests console_service_tests.cpp)
 
 target_compile_definitions(

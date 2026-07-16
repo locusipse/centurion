@@ -28,11 +28,11 @@ auto internal_failure() -> evaluation_result {
 
 auto validate_result(evaluation_result result) -> evaluation_result {
   if (result.status_ == evaluation_status::completed && result.result_json_ && !result.result_json_->empty() &&
-      !result.error_json_ && !result.activity_) {
+      !result.error_json_ && !result.activity_ && !result.interaction_) {
     return result;
   }
   if (result.status_ == evaluation_status::failed && result.error_json_ && !result.error_json_->empty() && !result.result_json_ &&
-      !result.activity_) {
+      !result.activity_ && !result.interaction_) {
     return result;
   }
   if (result.status_ == evaluation_status::schedule_activity && result.activity_ && !result.result_json_ && !result.error_json_ &&
@@ -42,6 +42,16 @@ auto validate_result(evaluation_result result) -> evaluation_result {
                           [](char value) { return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'); }) &&
       !result.activity_->reconciliation_policy_json_.empty() && !result.activity_->late_result_policy_json_.empty() &&
       !result.activity_->retry_policy_json_.empty()) {
+    return result;
+  }
+  if (result.status_ == evaluation_status::request_interaction && result.interaction_ && !result.result_json_ &&
+      !result.error_json_ && !result.activity_ && !result.interaction_->command_key_.empty() &&
+      result.interaction_->interaction_version_ == 1U && !result.interaction_->prompt_.empty() &&
+      !result.interaction_->spec_json_.empty() && result.interaction_->spec_sha256_.size() == 64U) {
+    return result;
+  }
+  if (result.status_ == evaluation_status::waiting_interaction && !result.interaction_ && !result.result_json_ &&
+      !result.error_json_ && !result.activity_) {
     return result;
   }
   return internal_failure();
@@ -80,7 +90,51 @@ auto load_activities(std::span<const store::workflow_event> history, store::acti
   return activities;
 }
 
-auto replay_matches(const evaluation_result& result, std::span<const store::activity> activities) -> bool {
+auto load_interactions(std::span<const store::workflow_event> history, store::interaction_repository& repository)
+    -> std::expected<std::vector<store::interaction>, store::error> {
+  std::vector<store::interaction> interactions;
+  for (const auto& event : history) {
+    if (event.event_type_ != "interaction.requested")
+      continue;
+    if (!event.interaction_id_)
+      return std::unexpected(store::error(store::error_code::invalid_data,
+                                          "interaction.requested history event has no durable interaction identity"));
+    auto recorded = repository.get(*event.interaction_id_);
+    if (!recorded)
+      return std::unexpected(std::move(recorded.error()));
+    if (!*recorded)
+      return std::unexpected(
+          store::error(store::error_code::not_found, "interaction.requested history references a missing interaction"));
+    interactions.push_back(std::move(**recorded));
+  }
+  return interactions;
+}
+
+auto interaction_matches(const interaction_command& command, const store::interaction& recorded) -> bool {
+  return command.command_key_ == recorded.command_key_ && command.interaction_version_ == recorded.interaction_version_ &&
+         command.type_ == recorded.type_ && command.prompt_ == recorded.prompt_ &&
+         command.options_json_ == recorded.options_json_ && command.spec_json_ == recorded.spec_json_ &&
+         command.spec_sha256_ == recorded.spec_sha256_ && command.expires_at_ == recorded.expires_at_;
+}
+
+auto expected_command_order(std::span<const store::workflow_event> history)
+    -> std::expected<std::vector<replayed_command>, store::error> {
+  std::vector<replayed_command> order;
+  for (const auto& event : history) {
+    const auto kind = event.event_type_ == "activity.scheduled"      ? std::optional{command_kind::activity}
+                      : event.event_type_ == "interaction.requested" ? std::optional{command_kind::interaction}
+                                                                     : std::nullopt;
+    if (!kind)
+      continue;
+    if (!event.command_key_)
+      return std::unexpected(store::error(store::error_code::invalid_data, "durable command history event has no command key"));
+    order.push_back({.kind_ = *kind, .command_key_ = *event.command_key_});
+  }
+  return order;
+}
+
+auto replay_matches(const evaluation_result& result, std::span<const store::activity> activities,
+                    std::span<const store::interaction> interactions, std::span<const store::workflow_event> history) -> bool {
   if (activities.size() != result.replayed_commands_.size()) {
     return false;
   }
@@ -88,6 +142,24 @@ auto replay_matches(const evaluation_result& result, std::span<const store::acti
     if (!command_matches(result.replayed_commands_[index], activities[index])) {
       return false;
     }
+  }
+  if (interactions.size() != result.replayed_interactions_.size())
+    return false;
+  for (std::size_t index = 0; index < interactions.size(); ++index)
+    if (!interaction_matches(result.replayed_interactions_[index], interactions[index]))
+      return false;
+  auto expected_order = expected_command_order(history);
+  if (!expected_order)
+    return false;
+  const auto has_interactions = std::ranges::any_of(
+      *expected_order, [](const replayed_command& command) { return command.kind_ == command_kind::interaction; });
+  if (has_interactions || !result.command_order_.empty()) {
+    if (expected_order->size() != result.command_order_.size())
+      return false;
+    for (std::size_t index = 0; index < expected_order->size(); ++index)
+      if ((*expected_order)[index].kind_ != result.command_order_[index].kind_ ||
+          (*expected_order)[index].command_key_ != result.command_order_[index].command_key_)
+        return false;
   }
   return true;
 }
@@ -114,6 +186,7 @@ struct workflow_worker::execution_state {
   store::workflow_run                 run_;
   std::vector<store::workflow_event>  history_;
   std::vector<store::activity>        activities_;
+  std::vector<store::interaction>     interactions_;
   evaluator_registration              registration_;
   std::shared_ptr<std::atomic_size_t> active_;
   std::stop_source                    control_stop_;
@@ -165,18 +238,20 @@ auto evaluator_registry::size() const -> std::size_t {
 }
 
 workflow_worker::workflow_worker(store::workflow_repository& repository, store::activity_repository& activities,
-                                 evaluator_registry& registry, clock_source clock, identifier_source identifiers)
-    : _repository(std::addressof(repository)), _activities(std::addressof(activities)), _registry(std::addressof(registry)),
-      _clock(std::move(clock)), _identifiers(std::move(identifiers)), _runtime(std::make_shared<runtime_state>()) {
+                                 evaluator_registry& registry, clock_source clock, identifier_source identifiers,
+                                 store::interaction_repository* interactions)
+    : _repository(std::addressof(repository)), _activities(std::addressof(activities)), _interactions(interactions),
+      _registry(std::addressof(registry)), _clock(std::move(clock)), _identifiers(std::move(identifiers)),
+      _runtime(std::make_shared<runtime_state>()) {
 }
 
 auto workflow_worker::create(store::workflow_repository& repository, store::activity_repository& activities,
-                             evaluator_registry& registry, clock_source clock, identifier_source identifiers)
-    -> std::expected<workflow_worker, error> {
+                             evaluator_registry& registry, clock_source clock, identifier_source identifiers,
+                             store::interaction_repository* interactions) -> std::expected<workflow_worker, error> {
   if (!clock || !identifiers) {
     return std::unexpected(error(error_code::invalid_configuration, "workflow worker requires a clock and ID source"));
   }
-  return workflow_worker(repository, activities, registry, std::move(clock), std::move(identifiers));
+  return workflow_worker(repository, activities, registry, std::move(clock), std::move(identifiers), interactions);
 }
 
 auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bool, error> {
@@ -203,6 +278,17 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
     auto activities = load_activities(*history, *_activities);
     if (!activities) {
       return std::unexpected(error(error_code::store, std::string(activities.error().message())));
+    }
+    std::vector<store::interaction> interactions;
+    if (_interactions) {
+      auto loaded = load_interactions(*history, *_interactions);
+      if (!loaded)
+        return std::unexpected(error(error_code::store, std::string(loaded.error().message())));
+      interactions = std::move(*loaded);
+    } else if (std::ranges::any_of(
+                   *history, [](const store::workflow_event& event) { return event.event_type_ == "interaction.requested"; })) {
+      return std::unexpected(
+          error(error_code::invalid_configuration, "interaction-capable workflow history requires an interaction repository"));
     }
     auto claimed = _repository->transition_run(store::run_transition{
         .run_id_             = candidate.id_,
@@ -231,6 +317,7 @@ auto workflow_worker::dispatch_one(async::task_scope& scope) -> std::expected<bo
         .run_          = std::move(*claimed),
         .history_      = std::move(*history),
         .activities_   = std::move(*activities),
+        .interactions_ = std::move(interactions),
         .registration_ = std::move(*registration),
         .active_       = _runtime->active_,
         .control_stop_ = {},
@@ -316,6 +403,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
         .run_          = state->run_,
         .history_      = state->history_,
         .activities_   = state->activities_,
+        .interactions_ = state->interactions_,
         .cancellation_ = state->control_stop_.get_token(),
     });
     result = validate_result(std::move(result));
@@ -338,7 +426,7 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
            run.cancellation_generation_ != state->run_.cancellation_generation_;
   };
 
-  if (!replay_matches(result, state->activities_)) {
+  if (!replay_matches(result, state->activities_, state->interactions_, state->history_)) {
     auto nondeterministic = _repository->transition_run(store::run_transition{
         .run_id_            = state->run_.id_,
         .expected_status_   = store::run_status::running,
@@ -393,6 +481,48 @@ auto workflow_worker::execute(std::shared_ptr<execution_state> state) -> async::
     }
     co_return;
   }
+
+  if (result.status_ == evaluation_status::request_interaction) {
+    if (!_interactions)
+      throw std::runtime_error("workflow interaction repository is not configured");
+    const auto  interaction_id = _identifiers();
+    const auto  requested_at   = _clock();
+    const auto& command        = *result.interaction_;
+    auto        admitted       = _interactions->admit(store::interaction_admission{
+        .value_                       = {.id_                       = interaction_id,
+                                         .run_id_                   = state->run_.id_,
+                                         .command_key_              = command.command_key_,
+                                         .activity_id_              = std::nullopt,
+                                         .session_id_               = std::nullopt,
+                                         .interaction_version_      = command.interaction_version_,
+                                         .type_                     = command.type_,
+                                         .status_                   = store::interaction_status::pending,
+                                         .prompt_                   = command.prompt_,
+                                         .options_json_             = command.options_json_,
+                                         .spec_json_                = command.spec_json_,
+                                         .spec_sha256_              = command.spec_sha256_,
+                                         .response_json_            = std::nullopt,
+                                         .response_sha256_          = std::nullopt,
+                                         .requested_event_sequence_ = state->run_.last_event_sequence_ + 1U,
+                                         .terminal_event_sequence_  = std::nullopt,
+                                         .requested_at_             = requested_at,
+                                         .resolved_at_              = std::nullopt,
+                                         .expires_at_               = command.expires_at_},
+        .expected_event_sequence_     = state->run_.last_event_sequence_,
+        .expected_control_generation_ = state->run_.control_generation_,
+        .event_id_                    = _identifiers(),
+        .correlation_id_              = state->run_.root_run_id_,
+    });
+    if (!admitted) {
+      if (expected_control_race(admitted.error()))
+        co_return;
+      throw store_failure("admit workflow interaction command", admitted.error());
+    }
+    co_return;
+  }
+
+  if (result.status_ == evaluation_status::waiting_interaction)
+    co_return;
 
   const auto completed    = result.status_ == evaluation_status::completed;
   auto       transitioned = _repository->transition_run(store::run_transition{

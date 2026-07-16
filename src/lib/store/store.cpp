@@ -876,8 +876,8 @@ auto read_event_row(sqlite3_stmt* row) -> std::expected<workflow_event, error> {
   auto id             = required_text(row, 0, "workflow_events.id");
   auto run_id         = required_text(row, 1, "workflow_events.run_id");
   auto event_type     = required_text(row, 3, "workflow_events.event_type");
-  auto correlation_id = required_text(row, 7, "workflow_events.correlation_id");
-  auto payload_json   = required_text(row, 8, "workflow_events.payload_json");
+  auto correlation_id = required_text(row, 8, "workflow_events.correlation_id");
+  auto payload_json   = required_text(row, 9, "workflow_events.payload_json");
   if (!id || !run_id || !event_type || !correlation_id || !payload_json) {
     return std::unexpected(error(error_code::sqlite, "workflow event row is malformed"));
   }
@@ -888,11 +888,165 @@ auto read_event_row(sqlite3_stmt* row) -> std::expected<workflow_event, error> {
       .event_type_         = std::move(*event_type),
       .command_key_        = optional_text(row, 4),
       .activity_id_        = optional_text(row, 5),
-      .causation_event_id_ = optional_text(row, 6),
+      .interaction_id_     = optional_text(row, 6),
+      .causation_event_id_ = optional_text(row, 7),
       .correlation_id_     = std::move(*correlation_id),
       .payload_json_       = std::move(*payload_json),
-      .created_at_         = from_milliseconds(sqlite3_column_int64(row, 9)),
+      .created_at_         = from_milliseconds(sqlite3_column_int64(row, 10)),
   };
+}
+
+constexpr std::string_view interaction_columns =
+    "id, run_id, command_key, activity_id, session_id, interaction_version, interaction_type, status, prompt, "
+    "options_json, spec_json, spec_sha256, response_json, response_sha256, requested_event_sequence, "
+    "terminal_event_sequence, requested_at, resolved_at, expires_at";
+
+auto interaction_type_name(interaction_type value) noexcept -> std::string_view {
+  switch (value) {
+  case interaction_type::question:
+    return "question";
+  case interaction_type::approval:
+    return "approval";
+  case interaction_type::choice:
+    return "choice";
+  }
+  std::unreachable();
+}
+
+auto parse_interaction_type(std::string_view value) -> std::expected<interaction_type, error> {
+  if (value == "question")
+    return interaction_type::question;
+  if (value == "approval")
+    return interaction_type::approval;
+  if (value == "choice")
+    return interaction_type::choice;
+  return std::unexpected(error(error_code::sqlite, "interaction type is invalid"));
+}
+
+auto interaction_status_name(interaction_status value) noexcept -> std::string_view {
+  switch (value) {
+  case interaction_status::pending:
+    return "pending";
+  case interaction_status::answered:
+    return "answered";
+  case interaction_status::expired:
+    return "expired";
+  case interaction_status::cancelled:
+    return "cancelled";
+  }
+  std::unreachable();
+}
+
+auto parse_interaction_status(std::string_view value) -> std::expected<interaction_status, error> {
+  if (value == "pending")
+    return interaction_status::pending;
+  if (value == "answered")
+    return interaction_status::answered;
+  if (value == "expired")
+    return interaction_status::expired;
+  if (value == "cancelled")
+    return interaction_status::cancelled;
+  return std::unexpected(error(error_code::sqlite, "interaction status is invalid"));
+}
+
+auto valid_utf8(std::string_view value) noexcept -> bool {
+  std::size_t index{};
+  while (index < value.size()) {
+    const auto    lead = static_cast<unsigned char>(value[index]);
+    std::size_t   width{};
+    std::uint32_t codepoint{};
+    if (lead <= 0x7fU) {
+      width     = 1U;
+      codepoint = lead;
+    } else if (lead >= 0xc2U && lead <= 0xdfU) {
+      width     = 2U;
+      codepoint = lead & 0x1fU;
+    } else if (lead >= 0xe0U && lead <= 0xefU) {
+      width     = 3U;
+      codepoint = lead & 0x0fU;
+    } else if (lead >= 0xf0U && lead <= 0xf4U) {
+      width     = 4U;
+      codepoint = lead & 0x07U;
+    } else {
+      return false;
+    }
+    if (index + width > value.size())
+      return false;
+    for (std::size_t offset = 1U; offset < width; ++offset) {
+      const auto continuation = static_cast<unsigned char>(value[index + offset]);
+      if ((continuation & 0xc0U) != 0x80U)
+        return false;
+      codepoint = (codepoint << 6U) | (continuation & 0x3fU);
+    }
+    if ((width == 2U && codepoint < 0x80U) || (width == 3U && codepoint < 0x800U) || (width == 4U && codepoint < 0x10000U) ||
+        codepoint > 0x10ffffU || (codepoint >= 0xd800U && codepoint <= 0xdfffU))
+      return false;
+    index += width;
+  }
+  return true;
+}
+
+auto read_interaction_row(sqlite3_stmt* row) -> std::expected<interaction, error> {
+  auto id          = required_text(row, 0, "interactions.id");
+  auto run_id      = required_text(row, 1, "interactions.run_id");
+  auto command_key = required_text(row, 2, "interactions.command_key");
+  auto type_text   = required_text(row, 6, "interactions.interaction_type");
+  auto status_text = required_text(row, 7, "interactions.status");
+  auto prompt      = required_text(row, 8, "interactions.prompt");
+  auto spec_json   = required_text(row, 10, "interactions.spec_json");
+  auto spec_hash   = required_text(row, 11, "interactions.spec_sha256");
+  if (!id || !run_id || !command_key || !type_text || !status_text || !prompt || !spec_json || !spec_hash)
+    return std::unexpected(error(error_code::sqlite, "interaction row is malformed"));
+  auto type   = parse_interaction_type(*type_text);
+  auto status = parse_interaction_status(*status_text);
+  if (!type || !status)
+    return std::unexpected(error(error_code::sqlite, "interaction row has invalid enum state"));
+  const auto terminal_sequence = sqlite3_column_type(row, 15) == SQLITE_NULL
+                                     ? std::optional<std::uint64_t>{}
+                                     : std::optional<std::uint64_t>{static_cast<std::uint64_t>(sqlite3_column_int64(row, 15))};
+  const auto resolved_at       = sqlite3_column_type(row, 17) == SQLITE_NULL
+                                     ? std::optional<timestamp>{}
+                                     : std::optional<timestamp>{from_milliseconds(sqlite3_column_int64(row, 17))};
+  const auto expires_at        = sqlite3_column_type(row, 18) == SQLITE_NULL
+                                     ? std::optional<timestamp>{}
+                                     : std::optional<timestamp>{from_milliseconds(sqlite3_column_int64(row, 18))};
+  return interaction{.id_                       = std::move(*id),
+                     .run_id_                   = std::move(*run_id),
+                     .command_key_              = std::move(*command_key),
+                     .activity_id_              = optional_text(row, 3),
+                     .session_id_               = optional_text(row, 4),
+                     .interaction_version_      = static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
+                     .type_                     = *type,
+                     .status_                   = *status,
+                     .prompt_                   = std::move(*prompt),
+                     .options_json_             = optional_text(row, 9),
+                     .spec_json_                = std::move(*spec_json),
+                     .spec_sha256_              = std::move(*spec_hash),
+                     .response_json_            = optional_text(row, 12),
+                     .response_sha256_          = optional_text(row, 13),
+                     .requested_event_sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 14)),
+                     .terminal_event_sequence_  = terminal_sequence,
+                     .requested_at_             = from_milliseconds(sqlite3_column_int64(row, 16)),
+                     .resolved_at_              = resolved_at,
+                     .expires_at_               = expires_at};
+}
+
+auto find_interaction(sqlite3* connection, std::string_view id) -> std::expected<std::optional<interaction>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format("SELECT {} FROM interactions WHERE id = ?1", interaction_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind interaction id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<interaction>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read interaction"));
+  auto value = read_interaction_row(query.get());
+  if (!value)
+    return std::unexpected(std::move(value.error()));
+  return std::optional<interaction>{std::move(*value)};
 }
 
 auto insert_event(sqlite3* connection, const workflow_event& event) -> std::expected<void, error> {
@@ -903,9 +1057,9 @@ auto insert_event(sqlite3* connection, const workflow_event& event) -> std::expe
   statement insert;
   if (auto prepared = insert.prepare(connection, R"sql(
 INSERT INTO workflow_events (
-    id, run_id, sequence, event_type, command_key, activity_id,
+    id, run_id, sequence, event_type, command_key, activity_id, interaction_id,
     causation_event_id, correlation_id, payload_json, created_at
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
 )sql");
       !prepared) {
     return prepared;
@@ -929,17 +1083,21 @@ INSERT INTO workflow_events (
   if (auto bound = bind_optional_text(connection, value, 6, event.activity_id_, "bind workflow event activity id"); !bound) {
     return bound;
   }
-  if (auto bound = bind_optional_text(connection, value, 7, event.causation_event_id_, "bind workflow event causation id");
+  if (auto bound = bind_optional_text(connection, value, 7, event.interaction_id_, "bind workflow event interaction id");
       !bound) {
     return bound;
   }
-  if (auto bound = bind_text(connection, value, 8, event.correlation_id_, "bind workflow event correlation id"); !bound) {
+  if (auto bound = bind_optional_text(connection, value, 8, event.causation_event_id_, "bind workflow event causation id");
+      !bound) {
     return bound;
   }
-  if (auto bound = bind_text(connection, value, 9, event.payload_json_, "bind workflow event payload"); !bound) {
+  if (auto bound = bind_text(connection, value, 9, event.correlation_id_, "bind workflow event correlation id"); !bound) {
     return bound;
   }
-  if (sqlite3_bind_int64(value, 10, to_milliseconds(event.created_at_)) != SQLITE_OK) {
+  if (auto bound = bind_text(connection, value, 10, event.payload_json_, "bind workflow event payload"); !bound) {
+    return bound;
+  }
+  if (sqlite3_bind_int64(value, 11, to_milliseconds(event.created_at_)) != SQLITE_OK) {
     return std::unexpected(sqlite_error(connection, "bind workflow event timestamp"));
   }
   if (sqlite3_step(value) != SQLITE_DONE) {
@@ -1993,6 +2151,7 @@ INSERT INTO workflow_runs (
       .event_type_         = "workflow.started",
       .command_key_        = std::nullopt,
       .activity_id_        = std::nullopt,
+      .interaction_id_     = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = request.correlation_id_,
       .payload_json_       = std::move(started_payload),
@@ -2192,6 +2351,7 @@ WHERE id = ?5 AND status = ?6 AND last_event_sequence = ?7
       .event_type_         = request.event_type_,
       .command_key_        = request.command_key_,
       .activity_id_        = request.activity_id_,
+      .interaction_id_     = std::nullopt,
       .causation_event_id_ = request.causation_event_id_,
       .correlation_id_     = request.correlation_id_,
       .payload_json_       = request.payload_json_,
@@ -2353,7 +2513,7 @@ auto workflow_repository::events(std::string_view run_id, std::uint64_t after_se
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, run_id, sequence, event_type, command_key, activity_id,
-       causation_event_id, correlation_id, payload_json, created_at
+       interaction_id, causation_event_id, correlation_id, payload_json, created_at
 FROM workflow_events
 WHERE run_id = ?1 AND sequence > ?2
 ORDER BY sequence
@@ -2668,6 +2828,7 @@ WHERE id = ?2 AND status = 'running' AND last_event_sequence = ?3
       .event_type_         = "activity.scheduled",
       .command_key_        = request.command_key_,
       .activity_id_        = request.id_,
+      .interaction_id_     = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = request.correlation_id_,
       .payload_json_       = request.event_payload_json_,
@@ -3197,6 +3358,7 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
       .event_type_         = "activity.completed",
       .command_key_        = (**current).command_key_,
       .activity_id_        = request.activity_id_,
+      .interaction_id_     = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = request.correlation_id_,
       .payload_json_       = request.event_payload_json_,
@@ -3491,6 +3653,7 @@ WHERE id = ?3 AND status = 'waiting_activity' AND last_event_sequence = ?4
       .event_type_         = std::string(event_type),
       .command_key_        = (**current).command_key_,
       .activity_id_        = request.activity_id_,
+      .interaction_id_     = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = request.correlation_id_,
       .payload_json_       = request.event_payload_json_,
@@ -3685,6 +3848,7 @@ WHERE id = ?2 AND status = 'waiting_activity' AND last_event_sequence = ?3
       .event_type_         = "activity.cancelled",
       .command_key_        = (**current).command_key_,
       .activity_id_        = request.activity_id_,
+      .interaction_id_     = std::nullopt,
       .causation_event_id_ = std::nullopt,
       .correlation_id_     = request.correlation_id_,
       .payload_json_       = request.event_payload_json_,
@@ -4169,11 +4333,13 @@ public:
 
 struct ledger_admission {
   std::optional<std::string> replay_ref;
+  std::optional<error>       replay_failure;
   std::int64_t               row_id{};
 };
 
 auto admit_ledger(sqlite3* connection, const rpc_request_identity& identity, timestamp created_at,
-                  bool preserve_failure_type = false) -> std::expected<ledger_admission, error> {
+                  bool preserve_failure_type = false, bool defer_replay_failure = false)
+    -> std::expected<ledger_admission, error> {
   if (identity.principal_.empty() || identity.api_version_.empty() || identity.service_.empty() || identity.method_.empty() ||
       !is_canonical_uuid_v7(identity.request_id_) || identity.request_sha256_.size() != 64U ||
       !std::ranges::all_of(identity.request_sha256_, is_lower_hex)) {
@@ -4219,6 +4385,10 @@ FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
                                  : *code == "invalid_argument"    ? error_code::invalid_data
                                  : *code == "failed_precondition" ? error_code::invalid_state
                                                                   : error_code::invalid_state;
+        if (defer_replay_failure)
+          return ledger_admission{.replay_ref     = std::nullopt,
+                                  .replay_failure = error(stored_code, std::move(*message)),
+                                  .row_id         = sqlite3_column_int64(query.get(), 0)};
         return std::unexpected(error(stored_code, std::move(*message)));
       }
       return std::unexpected(error(error_code::invalid_state, std::format("{}\n{}", *code, *message)));
@@ -4230,7 +4400,8 @@ FROM rpc_requests WHERE principal = ?1 AND request_id = ?2
     if (!response) {
       return std::unexpected(std::move(response.error()));
     }
-    return ledger_admission{.replay_ref = std::move(*response), .row_id = sqlite3_column_int64(query.get(), 0)};
+    return ledger_admission{
+        .replay_ref = std::move(*response), .replay_failure = std::nullopt, .row_id = sqlite3_column_int64(query.get(), 0)};
   }
   if (step != SQLITE_DONE) {
     return std::unexpected(sqlite_error(connection, "read durable RPC request"));
@@ -4262,7 +4433,8 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)
       sqlite3_step(insert.get()) != SQLITE_DONE) {
     return std::unexpected(constraint_error(connection, "admit durable RPC request"));
   }
-  return ledger_admission{.replay_ref = std::nullopt, .row_id = sqlite3_last_insert_rowid(connection)};
+  return ledger_admission{
+      .replay_ref = std::nullopt, .replay_failure = std::nullopt, .row_id = sqlite3_last_insert_rowid(connection)};
 }
 
 auto complete_ledger(sqlite3* connection, std::int64_t row_id, std::string_view response_type, std::string_view response_ref,
@@ -4541,6 +4713,7 @@ VALUES (?1, ?2, ?1, 0, 'pending', ?3, ?4, ?5, ?6, ?7, ?7)
                                       .event_type_         = "workflow.started",
                                       .command_key_        = std::nullopt,
                                       .activity_id_        = std::nullopt,
+                                      .interaction_id_     = std::nullopt,
                                       .causation_event_id_ = std::nullopt,
                                       .correlation_id_     = request.correlation_id_,
                                       .payload_json_       = request.started_payload_json_,
@@ -4765,6 +4938,10 @@ WHERE rpc_request_id = ?1
                             .quiesced_                = sqlite3_column_int(query.get(), 28) != 0};
 }
 
+auto append_interaction_event(sqlite3* connection, const interaction& value, std::string_view event_id,
+                              std::string_view event_type, std::string_view correlation_id, timestamp created_at,
+                              std::uint64_t sequence) -> std::expected<void, error>;
+
 } // namespace
 
 run_control_repository::run_control_repository(database& target, event_hook hook) noexcept
@@ -4887,6 +5064,7 @@ FROM workflow_events WHERE run_id = ?1 ORDER BY sequence DESC LIMIT 1
                                 .event_type_  = std::string(event_type),
                                 .command_key_ = std::nullopt,
                                 .activity_id_ = event_activity_id ? std::optional<std::string>{*event_activity_id} : std::nullopt,
+                                .interaction_id_     = std::nullopt,
                                 .causation_event_id_ = std::nullopt,
                                 .correlation_id_     = request.correlation_id_,
                                 .payload_json_       = std::move(values->payload_json_),
@@ -5139,6 +5317,65 @@ UPDATE durable_timers SET status = 'cancelled' WHERE id = ?1 AND status = 'pendi
         if (auto inserted = append(run, "timer.cancelled", activity_id, timer_id); !inserted)
           return std::unexpected(std::move(inserted.error()));
       }
+
+      statement pending_interactions;
+      if (auto prepared = pending_interactions.prepare(connection, R"sql(
+SELECT id FROM interactions
+WHERE run_id = ?1 AND status = 'pending'
+ORDER BY id
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, pending_interactions.get(), 1, run.id_, "bind cancellation interaction run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      std::vector<std::string> interaction_ids;
+      while (true) {
+        const auto step = sqlite3_step(pending_interactions.get());
+        if (step == SQLITE_DONE)
+          break;
+        if (step != SQLITE_ROW)
+          return std::unexpected(sqlite_error(connection, "read cancellable interactions"));
+        auto id = required_text(pending_interactions.get(), 0, "interactions.id");
+        if (!id)
+          return std::unexpected(std::move(id.error()));
+        interaction_ids.push_back(std::move(*id));
+      }
+      for (const auto& interaction_id : interaction_ids) {
+        auto value = find_interaction(connection, interaction_id);
+        if (!value || !*value)
+          return std::unexpected(value ? error(error_code::sqlite, "pending interaction disappeared during cancellation")
+                                       : std::move(value.error()));
+        const auto terminal_sequence = run.last_event_sequence_ + 1U;
+        statement  cancel_interaction;
+        if (auto prepared = cancel_interaction.prepare(connection, R"sql(
+UPDATE interactions
+SET status = 'cancelled', terminal_event_sequence = ?1, resolved_at = ?2
+WHERE id = ?3 AND status = 'pending'
+)sql");
+            !prepared)
+          return std::unexpected(std::move(prepared.error()));
+        auto sequence = sqlite_integer(terminal_sequence, "cancelled interaction sequence");
+        if (!sequence || sqlite3_bind_int64(cancel_interaction.get(), 1, *sequence) != SQLITE_OK ||
+            sqlite3_bind_int64(cancel_interaction.get(), 2, to_milliseconds(request.requested_at_)) != SQLITE_OK)
+          return std::unexpected(sqlite_error(connection, "bind cancelled interaction values"));
+        if (auto bound = bind_text(connection, cancel_interaction.get(), 3, interaction_id, "bind cancelled interaction"); !bound)
+          return std::unexpected(std::move(bound.error()));
+        if (sqlite3_step(cancel_interaction.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+          return std::unexpected(error(error_code::conflict, "interaction changed during run cancellation"));
+        (**value).status_                  = interaction_status::cancelled;
+        (**value).terminal_event_sequence_ = terminal_sequence;
+        (**value).resolved_at_             = request.requested_at_;
+        auto event_values = request.event_factory_(run.id_, "interaction.cancelled", interaction_id, run.control_generation_,
+                                                   run.cancellation_generation_);
+        if (!event_values)
+          return std::unexpected(std::move(event_values.error()));
+        if (auto inserted = append_interaction_event(connection, **value, event_values->id_, "interaction.cancelled",
+                                                     request.correlation_id_, request.requested_at_, terminal_sequence);
+            !inserted)
+          return std::unexpected(std::move(inserted.error()));
+        run.last_event_sequence_ = terminal_sequence;
+        high_watermarks[run.id_] = terminal_sequence;
+      }
       if (auto inserted = append(run, "workflow.cancelled", std::nullopt, std::nullopt); !inserted)
         return std::unexpected(std::move(inserted.error()));
     }
@@ -5251,6 +5488,7 @@ WHERE id = ?2 AND control_intent = 'pause' AND control_generation = ?3
                                 .event_type_         = "workflow.paused",
                                 .command_key_        = std::nullopt,
                                 .activity_id_        = std::nullopt,
+                                .interaction_id_     = std::nullopt,
                                 .causation_event_id_ = std::nullopt,
                                 .correlation_id_     = request.correlation_id_,
                                 .payload_json_       = std::move(values->payload_json_),
@@ -5333,6 +5571,802 @@ ORDER BY run.root_run_id, depths.depth, run.id
 }
 
 auto run_control_repository::clear_event_hook() noexcept -> void {
+  std::scoped_lock lock(_hook_mutex);
+  _hook = {};
+}
+
+namespace {
+
+auto validate_interaction_spec(sqlite3* connection, const interaction& value) -> std::expected<void, error> {
+  if (value.interaction_version_ != 1U || value.status_ != interaction_status::pending || value.command_key_.empty() ||
+      value.command_key_.size() > 256U || value.prompt_.empty() || value.prompt_.size() > 16U * 1024U ||
+      value.spec_json_.empty() || value.spec_json_.size() > 64U * 1024U || !valid_utf8(value.command_key_) ||
+      !valid_utf8(value.prompt_) || !valid_utf8(value.spec_json_) || value.spec_sha256_ != sha256(value.spec_json_) ||
+      value.response_json_ || value.response_sha256_ || value.terminal_event_sequence_ || value.resolved_at_) {
+    return std::unexpected(error(error_code::invalid_data, "interaction specification is invalid or exceeds its bounds"));
+  }
+  if ((value.type_ == interaction_type::choice) != value.options_json_.has_value())
+    return std::unexpected(error(error_code::invalid_data, "interaction options do not match its type"));
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT json_extract(?1, '$.version'), json_extract(?1, '$.type'),
+       json_extract(?1, '$.prompt'), json_type(?1, '$.options'),
+       json_extract(?1, '$.options'), json_type(?1, '$.expires_at'),
+       json_extract(?1, '$.expires_at'),
+       (SELECT count(*) FROM json_each(?1)),
+       (SELECT count(*) FROM json_each(?1)
+        WHERE key NOT IN ('version', 'type', 'prompt', 'options', 'expires_at')),
+       (SELECT count(*) FROM json_each(?1) WHERE key = 'options'),
+       (SELECT count(*) FROM json_each(?1) WHERE key = 'expires_at')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, value.spec_json_, "bind interaction specification"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::invalid_data, "interaction specification must be a JSON object"));
+  auto type   = required_text(query.get(), 1, "interaction specification type");
+  auto prompt = required_text(query.get(), 2, "interaction specification prompt");
+  if (!type || !prompt || sqlite3_column_int64(query.get(), 0) != 1 || *type != interaction_type_name(value.type_) ||
+      *prompt != value.prompt_ || sqlite3_column_int64(query.get(), 8) != 0)
+    return std::unexpected(error(error_code::invalid_data, "interaction specification fields are invalid"));
+  const auto options_count = sqlite3_column_int64(query.get(), 9);
+  if (value.options_json_) {
+    auto extracted = required_text(query.get(), 4, "interaction specification options");
+    if (!extracted || optional_text(query.get(), 3) != "array" || options_count != 1 || *extracted != *value.options_json_)
+      return std::unexpected(error(error_code::invalid_data, "interaction choice options are invalid"));
+    statement choices;
+    if (auto prepared = choices.prepare(connection, R"sql(
+SELECT count(*), count(DISTINCT value),
+       count(*) FILTER (WHERE type <> 'text' OR length(cast(value AS blob)) NOT BETWEEN 1 AND 1024)
+FROM json_each(?1)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, choices.get(), 1, *value.options_json_, "bind interaction choices"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(choices.get()) != SQLITE_ROW || sqlite3_column_int64(choices.get(), 0) < 1 ||
+        sqlite3_column_int64(choices.get(), 0) > 64 ||
+        sqlite3_column_int64(choices.get(), 0) != sqlite3_column_int64(choices.get(), 1) ||
+        sqlite3_column_int64(choices.get(), 2) != 0)
+      return std::unexpected(error(error_code::invalid_data, "interaction choices are invalid or exceed their bounds"));
+  } else if (options_count != 0) {
+    return std::unexpected(error(error_code::invalid_data, "interaction options must be absent"));
+  }
+  const auto expiry_count = sqlite3_column_int64(query.get(), 10);
+  if (value.expires_at_) {
+    if (expiry_count != 1 || optional_text(query.get(), 5) != "integer" ||
+        sqlite3_column_int64(query.get(), 6) != to_milliseconds(*value.expires_at_))
+      return std::unexpected(error(error_code::invalid_data, "interaction expiry is invalid"));
+  } else if (expiry_count != 0) {
+    return std::unexpected(error(error_code::invalid_data, "interaction expiry must be absent"));
+  }
+  const auto expected_fields = 3 + (value.options_json_ ? 1 : 0) + (value.expires_at_ ? 1 : 0);
+  if (sqlite3_column_int64(query.get(), 7) != expected_fields)
+    return std::unexpected(error(error_code::invalid_data, "interaction specification has unexpected fields"));
+  return {};
+}
+
+auto insert_interaction(sqlite3* connection, const interaction& value) -> std::expected<void, error> {
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO interactions (
+    id, run_id, command_key, activity_id, session_id, interaction_version,
+    interaction_type, status, prompt, options_json, spec_json, spec_sha256,
+    response_json, response_sha256, requested_event_sequence,
+    terminal_event_sequence, requested_at, resolved_at, expires_at
+) VALUES (
+    ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10, ?11,
+    NULL, NULL, ?12, NULL, ?13, NULL, ?14
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array text_values{
+      std::tuple{1, std::string_view(value.id_), std::string_view("bind interaction id")},
+      std::tuple{2, std::string_view(value.run_id_), std::string_view("bind interaction run")},
+      std::tuple{3, std::string_view(value.command_key_), std::string_view("bind interaction command")},
+      std::tuple{7, interaction_type_name(value.type_), std::string_view("bind interaction type")},
+      std::tuple{8, std::string_view(value.prompt_), std::string_view("bind interaction prompt")},
+      std::tuple{10, std::string_view(value.spec_json_), std::string_view("bind interaction specification")},
+      std::tuple{11, std::string_view(value.spec_sha256_), std::string_view("bind interaction specification hash")},
+  };
+  for (const auto& [index, text, context] : text_values)
+    if (auto bound = bind_text(connection, insert.get(), index, text, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  for (const auto& [index, text, context] : std::array{
+           std::tuple{4, value.activity_id_, std::string_view("bind interaction activity")},
+           std::tuple{5, value.session_id_, std::string_view("bind interaction session")},
+           std::tuple{9, value.options_json_, std::string_view("bind interaction options")},
+       })
+    if (auto bound = bind_optional_text(connection, insert.get(), index, text, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const auto version  = sqlite_integer(value.interaction_version_, "interaction version");
+  const auto sequence = sqlite_integer(value.requested_event_sequence_, "interaction requested sequence");
+  if (!version || !sequence)
+    return std::unexpected(error(error_code::invalid_data, "interaction integer exceeds SQLite range"));
+  if (sqlite3_bind_int64(insert.get(), 6, *version) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, *sequence) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 13, to_milliseconds(value.requested_at_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind interaction values"));
+  if (value.expires_at_) {
+    if (sqlite3_bind_int64(insert.get(), 14, to_milliseconds(*value.expires_at_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind interaction expiry"));
+  } else if (sqlite3_bind_null(insert.get(), 14) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind null interaction expiry"));
+  }
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert interaction"));
+  return {};
+}
+
+auto interaction_event_payload(const interaction& value, std::string_view event_type) -> std::string {
+  const auto response = value.response_sha256_ ? std::format("\"{}\"", *value.response_sha256_) : "null";
+  const auto expiry   = value.expires_at_ ? std::to_string(to_milliseconds(*value.expires_at_)) : "null";
+  return std::format(
+      R"json({{"event_type":"{}","expires_at":{},"interaction_id":"{}","interaction_type":"{}","response_sha256":{},"schema_version":1,"spec_sha256":"{}"}})json",
+      event_type, expiry, value.id_, interaction_type_name(value.type_), response, value.spec_sha256_);
+}
+
+auto append_interaction_event(sqlite3* connection, const interaction& value, std::string_view event_id,
+                              std::string_view event_type, std::string_view correlation_id, timestamp created_at,
+                              std::uint64_t sequence) -> std::expected<void, error> {
+  return insert_event(connection, {.id_                 = std::string(event_id),
+                                   .run_id_             = value.run_id_,
+                                   .sequence_           = sequence,
+                                   .event_type_         = std::string(event_type),
+                                   .command_key_        = value.command_key_,
+                                   .activity_id_        = value.activity_id_,
+                                   .interaction_id_     = value.id_,
+                                   .causation_event_id_ = std::nullopt,
+                                   .correlation_id_     = std::string(correlation_id),
+                                   .payload_json_       = interaction_event_payload(value, event_type),
+                                   .created_at_         = created_at});
+}
+
+auto same_interaction_command(const interaction& left, const interaction& right) noexcept -> bool {
+  return left.run_id_ == right.run_id_ && left.command_key_ == right.command_key_ && left.activity_id_ == right.activity_id_ &&
+         left.session_id_ == right.session_id_ && left.interaction_version_ == right.interaction_version_ &&
+         left.type_ == right.type_ && left.prompt_ == right.prompt_ && left.options_json_ == right.options_json_ &&
+         left.spec_json_ == right.spec_json_ && left.spec_sha256_ == right.spec_sha256_ &&
+         left.requested_event_sequence_ == right.requested_event_sequence_ && left.expires_at_ == right.expires_at_;
+}
+
+auto authorized_interaction(sqlite3* connection, std::string_view principal, std::string_view console_session_id,
+                            std::string_view interaction_id) -> std::expected<std::optional<interaction>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT {}
+FROM interactions
+WHERE interactions.id = ?1 AND EXISTS (
+  SELECT 1
+  FROM console_run_links
+  INNER JOIN console_sessions
+    ON console_sessions.id = console_run_links.console_session_id
+  WHERE console_run_links.run_id = interactions.run_id
+    AND console_sessions.id = ?2 AND console_sessions.owner_principal = ?3
+)
+)sql",
+                                                            interaction_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, text, context] : std::array{
+           std::tuple{1, interaction_id, std::string_view("bind authorized interaction")},
+           std::tuple{2, console_session_id, std::string_view("bind interaction console")},
+           std::tuple{3, principal, std::string_view("bind interaction principal")},
+       })
+    if (auto bound = bind_text(connection, query.get(), index, text, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::optional<interaction>{};
+  auto value = read_interaction_row(query.get());
+  if (!value)
+    return std::unexpected(std::move(value.error()));
+  return std::optional<interaction>{std::move(*value)};
+}
+
+auto validate_interaction_answer(sqlite3* connection, const interaction& value, std::string_view response_json,
+                                 std::string_view response_sha256) -> std::expected<void, error> {
+  if (response_json.empty() || response_json.size() > 16U * 1024U || !valid_utf8(response_json) ||
+      response_sha256 != sha256(response_json))
+    return std::unexpected(error(error_code::invalid_data, "interaction answer is invalid or exceeds its bounds"));
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT json_type(?1), json_extract(?1, '$')"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, response_json, "bind interaction answer"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW || optional_text(query.get(), 0) != "text")
+    return std::unexpected(error(error_code::invalid_data, "interaction answer must be a JSON string"));
+  auto decoded = required_text(query.get(), 1, "decoded interaction answer");
+  if (!decoded || decoded->empty() || decoded->size() > 16U * 1024U || !valid_utf8(*decoded))
+    return std::unexpected(error(error_code::invalid_data, "interaction answer text is invalid or exceeds its bounds"));
+  if (value.type_ == interaction_type::approval && *decoded != "approve" && *decoded != "reject")
+    return std::unexpected(error(error_code::invalid_data, "interaction approval answer is invalid"));
+  if (value.type_ == interaction_type::choice) {
+    statement choice;
+    if (auto prepared = choice.prepare(connection, "SELECT 1 FROM json_each(?1) WHERE type = 'text' AND value = ?2 LIMIT 1");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, choice.get(), 1, *value.options_json_, "bind answer choices"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, choice.get(), 2, *decoded, "bind decoded choice"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(choice.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::invalid_data, "interaction choice answer is invalid"));
+  }
+  return {};
+}
+
+} // namespace
+
+interaction_repository::interaction_repository(database& target, event_hook hook) noexcept
+    : _database(std::addressof(target)), _hook(std::move(hook)) {
+}
+
+auto interaction_repository::admit(const interaction_admission& request) -> std::expected<interaction_admission_result, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot admit interaction in a closed database"));
+  auto* connection = _database->_impl->connection;
+  if (auto valid = validate_interaction_spec(connection, request.value_); !valid)
+    return std::unexpected(std::move(valid.error()));
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin interaction admission"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement existing_query;
+  if (auto prepared = existing_query.prepare(
+          connection, std::format("SELECT {} FROM interactions WHERE run_id = ?1 AND command_key = ?2", interaction_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, existing_query.get(), 1, request.value_.run_id_, "bind replay interaction run"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, existing_query.get(), 2, request.value_.command_key_, "bind replay interaction command");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(existing_query.get()) == SQLITE_ROW) {
+    auto existing = read_interaction_row(existing_query.get());
+    if (!existing)
+      return std::unexpected(std::move(existing.error()));
+    if (!same_interaction_command(*existing, request.value_))
+      return std::unexpected(error(error_code::conflict, "interaction command replay differs from durable history"));
+    if (auto committed = transaction.commit("commit interaction replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return interaction_admission_result{.value_ = std::move(*existing), .replayed_ = true};
+  }
+  workflow_repository workflows(*_database);
+  auto                run = workflows.run(request.value_.run_id_);
+  if (!run)
+    return std::unexpected(std::move(run.error()));
+  if (!*run)
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  if ((**run).status_ != run_status::running || (**run).control_intent_ ||
+      (**run).last_event_sequence_ != request.expected_event_sequence_ ||
+      (**run).control_generation_ != request.expected_control_generation_ ||
+      request.value_.requested_event_sequence_ != request.expected_event_sequence_ + 1U)
+    return std::unexpected(error(error_code::conflict, "workflow run changed before interaction admission"));
+  if (auto inserted = insert_interaction(connection, request.value_); !inserted)
+    return std::unexpected(std::move(inserted.error()));
+  if (auto event = append_interaction_event(connection, request.value_, request.event_id_, "interaction.requested",
+                                            request.correlation_id_, request.value_.requested_at_,
+                                            request.value_.requested_event_sequence_);
+      !event)
+    return std::unexpected(std::move(event.error()));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workflow_runs
+SET status = 'waiting_user', replay_count = replay_count + 1, updated_at = ?1
+WHERE id = ?2 AND status = 'running' AND control_intent IS NULL
+  AND control_generation = ?3 AND last_event_sequence = ?4
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const auto generation = sqlite_integer(request.expected_control_generation_, "interaction control generation");
+  const auto sequence   = sqlite_integer(request.value_.requested_event_sequence_, "interaction event sequence");
+  if (!generation || !sequence ||
+      sqlite3_bind_int64(update.get(), 1, to_milliseconds(request.value_.requested_at_)) != SQLITE_OK ||
+      bind_text(connection, update.get(), 2, request.value_.run_id_, "bind interaction waiting run").has_value() == false ||
+      sqlite3_bind_int64(update.get(), 3, *generation) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 4, *sequence) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "workflow run changed during interaction admission"));
+  if (auto committed = transaction.commit("commit interaction admission"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  event_hook hook;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    hook = _hook;
+  }
+  if (hook)
+    hook(request.value_.run_id_, request.value_.requested_event_sequence_);
+  return interaction_admission_result{.value_ = request.value_, .replayed_ = false};
+}
+
+auto interaction_repository::get(std::string_view id) const -> std::expected<std::optional<interaction>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read interaction from a closed database"));
+  return find_interaction(_database->_impl->connection, id);
+}
+
+auto interaction_repository::page(const interaction_page_request& request) const
+    -> std::expected<std::vector<interaction_summary>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot page interactions from a closed database"));
+  if (request.principal_.empty() || request.console_session_id_.empty() || request.limit_ == 0U || request.limit_ > 101U)
+    return std::unexpected(error(error_code::invalid_data, "interaction page request is invalid or exceeds its bound"));
+  auto* connection = _database->_impl->connection;
+  if (request.after_) {
+    if (!is_canonical_uuid_v7(request.after_->id_))
+      return std::unexpected(error(error_code::invalid_data, "interaction page boundary is invalid"));
+    statement boundary;
+    if (auto prepared = boundary.prepare(connection, R"sql(
+SELECT 1
+FROM interactions
+INNER JOIN console_run_links ON console_run_links.run_id = interactions.run_id
+INNER JOIN console_sessions ON console_sessions.id = console_run_links.console_session_id
+WHERE interactions.id = ?1 AND interactions.requested_at = ?2
+  AND interactions.status = ?3 AND console_sessions.id = ?4
+  AND console_sessions.owner_principal = ?5
+  AND EXISTS (
+    SELECT 1
+    FROM interactions AS next_interaction
+    INNER JOIN console_run_links AS next_link
+      ON next_link.run_id = next_interaction.run_id
+    INNER JOIN console_sessions AS next_session
+      ON next_session.id = next_link.console_session_id
+    WHERE next_interaction.status = ?3
+      AND next_session.id = ?4 AND next_session.owner_principal = ?5
+      AND (
+        next_interaction.requested_at > interactions.requested_at
+        OR (
+          next_interaction.requested_at = interactions.requested_at
+          AND next_interaction.id > interactions.id
+        )
+      )
+  )
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, boundary.get(), 1, request.after_->id_, "bind interaction page boundary"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(boundary.get(), 2, to_milliseconds(request.after_->requested_at_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind interaction page boundary time"));
+    for (const auto& [index, text, context] : std::array{
+             std::tuple{3, interaction_status_name(request.status_), std::string_view("bind interaction page status")},
+             std::tuple{4, std::string_view(request.console_session_id_), std::string_view("bind interaction page console")},
+             std::tuple{5, std::string_view(request.principal_), std::string_view("bind interaction page principal")},
+         })
+      if (auto bound = bind_text(connection, boundary.get(), index, text, context); !bound)
+        return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(boundary.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::invalid_data, "interaction page boundary is unavailable"));
+  }
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT interactions.id, interactions.run_id, interactions.interaction_version, interactions.interaction_type,
+       interactions.status, interactions.prompt, interactions.options_json,
+       interactions.response_json, interactions.requested_event_sequence,
+       interactions.terminal_event_sequence, interactions.requested_at,
+       interactions.resolved_at, interactions.expires_at
+FROM interactions
+INNER JOIN console_run_links ON console_run_links.run_id = interactions.run_id
+INNER JOIN console_sessions ON console_sessions.id = console_run_links.console_session_id
+WHERE console_sessions.id = ?1 AND console_sessions.owner_principal = ?2
+  AND interactions.status = ?3
+  AND (?4 IS NULL OR interactions.requested_at > ?4
+       OR (interactions.requested_at = ?4 AND interactions.id > ?5))
+ORDER BY interactions.requested_at, interactions.id
+LIMIT ?6
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, text, context] : std::array{
+           std::tuple{1, std::string_view(request.console_session_id_), std::string_view("bind interaction page console")},
+           std::tuple{2, std::string_view(request.principal_), std::string_view("bind interaction page principal")},
+           std::tuple{3, interaction_status_name(request.status_), std::string_view("bind interaction page status")},
+       })
+    if (auto bound = bind_text(connection, query.get(), index, text, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (request.after_) {
+    if (sqlite3_bind_int64(query.get(), 4, to_milliseconds(request.after_->requested_at_)) != SQLITE_OK ||
+        bind_text(connection, query.get(), 5, request.after_->id_, "bind interaction page after id").has_value() == false)
+      return std::unexpected(sqlite_error(connection, "bind interaction page cursor"));
+  } else if (sqlite3_bind_null(query.get(), 4) != SQLITE_OK || sqlite3_bind_null(query.get(), 5) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind empty interaction page cursor"));
+  }
+  if (sqlite3_bind_int64(query.get(), 6, static_cast<std::int64_t>(request.limit_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind interaction page limit"));
+  std::vector<interaction_summary> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return result;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read interaction page"));
+    auto id          = required_text(query.get(), 0, "interactions.id");
+    auto run_id      = required_text(query.get(), 1, "interactions.run_id");
+    auto type_text   = required_text(query.get(), 3, "interactions.interaction_type");
+    auto status_text = required_text(query.get(), 4, "interactions.status");
+    auto prompt      = required_text(query.get(), 5, "interactions.prompt");
+    if (!id || !run_id || !type_text || !status_text || !prompt)
+      return std::unexpected(error(error_code::sqlite, "interaction summary row is malformed"));
+    auto type   = parse_interaction_type(*type_text);
+    auto status = parse_interaction_status(*status_text);
+    if (!type || !status)
+      return std::unexpected(error(error_code::sqlite, "interaction summary enum is invalid"));
+    result.push_back(
+        {.id_                       = std::move(*id),
+         .run_id_                   = std::move(*run_id),
+         .interaction_version_      = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 2)),
+         .type_                     = *type,
+         .status_                   = *status,
+         .prompt_                   = std::move(*prompt),
+         .options_json_             = optional_text(query.get(), 6),
+         .response_json_            = optional_text(query.get(), 7),
+         .requested_event_sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 8)),
+         .terminal_event_sequence_  = sqlite3_column_type(query.get(), 9) == SQLITE_NULL
+                                          ? std::optional<std::uint64_t>{}
+                                          : std::optional{static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 9))},
+         .requested_at_             = from_milliseconds(sqlite3_column_int64(query.get(), 10)),
+         .resolved_at_              = sqlite3_column_type(query.get(), 11) == SQLITE_NULL
+                                          ? std::optional<timestamp>{}
+                                          : std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 11))},
+         .expires_at_               = sqlite3_column_type(query.get(), 12) == SQLITE_NULL
+                                          ? std::optional<timestamp>{}
+                                          : std::optional{from_milliseconds(sqlite3_column_int64(query.get(), 12))}});
+  }
+}
+
+auto interaction_repository::answer(const interaction_answer_request& request)
+    -> std::expected<interaction_answer_result, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot answer interaction in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin interaction answer"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto ledger = admit_ledger(connection, request.rpc_request_, request.answered_at_, true, true);
+  if (!ledger)
+    return std::unexpected(std::move(ledger.error()));
+  auto target =
+      authorized_interaction(connection, request.rpc_request_.principal_, request.console_session_id_, request.interaction_id_);
+  if (!target)
+    return std::unexpected(std::move(target.error()));
+  const auto finish_failure = [&](error_code code, std::string message) -> std::expected<interaction_answer_result, error> {
+    const auto wire_code = code == error_code::not_found      ? "not_found"
+                           : code == error_code::conflict     ? "conflict"
+                           : code == error_code::invalid_data ? "invalid_argument"
+                                                              : "failed_precondition";
+    if (auto failed =
+            fail_ledger(connection, ledger->row_id, {.error_code_ = wire_code, .error_message_ = message}, request.answered_at_);
+        !failed)
+      return std::unexpected(std::move(failed.error()));
+    if (auto committed = transaction.commit("commit interaction answer failure"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return std::unexpected(error(code, std::move(message)));
+  };
+  if (!*target && ledger->replay_failure) {
+    if (auto committed = transaction.commit("commit unauthorized interaction answer failure replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return std::unexpected(error(error_code::not_found, "interaction does not exist"));
+  }
+  if (!*target)
+    return finish_failure(error_code::not_found, "interaction does not exist");
+  if (ledger->replay_failure) {
+    auto failure = std::move(*ledger->replay_failure);
+    if (auto committed = transaction.commit("commit interaction answer failure replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return std::unexpected(std::move(failure));
+  }
+  if (ledger->replay_ref) {
+    if (*ledger->replay_ref != (**target).id_)
+      return std::unexpected(error(error_code::conflict, "interaction answer replay references another target"));
+    statement kind;
+    if (auto prepared = kind.prepare(connection, "SELECT response_type FROM rpc_requests WHERE id = ?1"); !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (sqlite3_bind_int64(kind.get(), 1, ledger->row_id) != SQLITE_OK || sqlite3_step(kind.get()) != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read interaction answer replay type"));
+    auto response_type = required_text(kind.get(), 0, "rpc_requests.response_type");
+    if (!response_type || !(**target).terminal_event_sequence_)
+      return std::unexpected(error(error_code::sqlite, "interaction answer replay outcome is malformed"));
+    const bool achieved = *response_type == "centurion.store.InteractionAnswerAchieved";
+    if (!achieved && *response_type != "centurion.store.InteractionAnswer")
+      return std::unexpected(error(error_code::sqlite, "interaction answer replay type is invalid"));
+    if (auto committed = transaction.commit("commit interaction answer replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return interaction_answer_result{.value_              = std::move(**target),
+                                     .run_event_sequence_ = *(**target).terminal_event_sequence_,
+                                     .replayed_           = true,
+                                     .achieved_state_     = achieved,
+                                     .released_           = !achieved};
+  }
+  if ((**target).status_ == interaction_status::expired || (**target).status_ == interaction_status::cancelled)
+    return finish_failure(error_code::invalid_state, "interaction is terminal and cannot be answered");
+  if (auto valid = validate_interaction_answer(connection, **target, request.response_json_, request.response_sha256_); !valid)
+    return finish_failure(valid.error().code(), std::string(valid.error().message()));
+  if ((**target).status_ == interaction_status::answered) {
+    if ((**target).response_json_ != request.response_json_ || (**target).response_sha256_ != request.response_sha256_)
+      return finish_failure(error_code::conflict, "interaction already has a different answer");
+    if (!(**target).terminal_event_sequence_)
+      return std::unexpected(error(error_code::sqlite, "answered interaction lacks its event sequence"));
+    if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.InteractionAnswerAchieved", (**target).id_,
+                                         request.answered_at_);
+        !completed)
+      return std::unexpected(std::move(completed.error()));
+    if (auto committed = transaction.commit("commit achieved interaction answer"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return interaction_answer_result{.value_              = std::move(**target),
+                                     .run_event_sequence_ = *(**target).terminal_event_sequence_,
+                                     .replayed_           = false,
+                                     .achieved_state_     = true,
+                                     .released_           = false};
+  }
+  if ((**target).status_ != interaction_status::pending)
+    return finish_failure(error_code::invalid_state, "interaction is terminal and cannot be answered");
+  workflow_repository workflows(*_database);
+  auto                run = workflows.run((**target).run_id_);
+  if (!run || !*run)
+    return std::unexpected(run ? error(error_code::sqlite, "interaction owning run is missing") : std::move(run.error()));
+  if (request.expected_run_sequence_ && *request.expected_run_sequence_ != (**run).last_event_sequence_)
+    return finish_failure(error_code::conflict, "workflow run event sequence changed");
+  if ((**run).status_ != run_status::waiting_user || (**run).control_intent_)
+    return finish_failure(error_code::invalid_state, "interaction owning run is not eligible for answer release");
+  const auto terminal_sequence = (**run).last_event_sequence_ + 1U;
+  statement  update_interaction;
+  if (auto prepared = update_interaction.prepare(connection, R"sql(
+UPDATE interactions
+SET status = 'answered', response_json = ?1, response_sha256 = ?2,
+    terminal_event_sequence = ?3, resolved_at = ?4
+WHERE id = ?5 AND status = 'pending'
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update_interaction.get(), 1, request.response_json_, "bind interaction response");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, update_interaction.get(), 2, request.response_sha256_, "bind interaction response hash");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto sequence = sqlite_integer(terminal_sequence, "interaction answered sequence");
+  if (!sequence || sqlite3_bind_int64(update_interaction.get(), 3, *sequence) != SQLITE_OK ||
+      sqlite3_bind_int64(update_interaction.get(), 4, to_milliseconds(request.answered_at_)) != SQLITE_OK ||
+      bind_text(connection, update_interaction.get(), 5, (**target).id_, "bind answered interaction").has_value() == false ||
+      sqlite3_step(update_interaction.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "interaction changed during answer"));
+  (**target).status_                  = interaction_status::answered;
+  (**target).response_json_           = request.response_json_;
+  (**target).response_sha256_         = request.response_sha256_;
+  (**target).terminal_event_sequence_ = terminal_sequence;
+  (**target).resolved_at_             = request.answered_at_;
+  if (auto event = append_interaction_event(connection, **target, request.event_id_, "interaction.answered",
+                                            request.correlation_id_, request.answered_at_, terminal_sequence);
+      !event)
+    return std::unexpected(std::move(event.error()));
+  statement update_run;
+  if (auto prepared = update_run.prepare(connection, R"sql(
+UPDATE workflow_runs SET status = 'runnable', updated_at = ?1
+WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
+  AND last_event_sequence = ?3
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update_run.get(), 1, to_milliseconds(request.answered_at_)) != SQLITE_OK ||
+      bind_text(connection, update_run.get(), 2, (**target).run_id_, "bind interaction released run").has_value() == false ||
+      sqlite3_bind_int64(update_run.get(), 3, *sequence) != SQLITE_OK || sqlite3_step(update_run.get()) != SQLITE_DONE ||
+      sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "workflow run changed during interaction answer"));
+  if (auto completed =
+          complete_ledger(connection, ledger->row_id, "centurion.store.InteractionAnswer", (**target).id_, request.answered_at_);
+      !completed)
+    return std::unexpected(std::move(completed.error()));
+  if (auto committed = transaction.commit("commit interaction answer"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  event_hook hook;
+  {
+    std::scoped_lock lock(_hook_mutex);
+    hook = _hook;
+  }
+  if (hook)
+    hook((**target).run_id_, terminal_sequence);
+  return interaction_answer_result{.value_              = std::move(**target),
+                                   .run_event_sequence_ = terminal_sequence,
+                                   .replayed_           = false,
+                                   .achieved_state_     = false,
+                                   .released_           = true};
+}
+
+auto interaction_repository::expire_due(timestamp now, std::size_t limit, interaction_event_factory event_factory)
+    -> std::expected<std::vector<interaction>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot expire interactions in a closed database"));
+  if (limit == 0U || limit > 100U || !event_factory)
+    return std::unexpected(error(error_code::invalid_data, "interaction expiry request is invalid or exceeds its bound"));
+  auto*     connection = _database->_impl->connection;
+  statement due;
+  if (auto prepared = due.prepare(connection, R"sql(
+SELECT id FROM interactions
+WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?1
+ORDER BY expires_at, id
+LIMIT ?2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(due.get(), 1, to_milliseconds(now)) != SQLITE_OK ||
+      sqlite3_bind_int64(due.get(), 2, static_cast<std::int64_t>(limit)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind due interaction scan"));
+  std::vector<std::string> due_ids;
+  while (true) {
+    const auto step = sqlite3_step(due.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read due interactions"));
+    auto id = required_text(due.get(), 0, "interactions.id");
+    if (!id)
+      return std::unexpected(std::move(id.error()));
+    due_ids.push_back(std::move(*id));
+  }
+  std::vector<interaction> expired;
+  for (const auto& id : due_ids) {
+    writer_transaction transaction(connection);
+    if (auto begun = transaction.begin("begin interaction expiry"); !begun)
+      return std::unexpected(std::move(begun.error()));
+    auto value = find_interaction(connection, id);
+    if (!value)
+      return std::unexpected(std::move(value.error()));
+    if (!*value || (**value).status_ != interaction_status::pending || !(**value).expires_at_ || *(**value).expires_at_ > now) {
+      if (auto committed = transaction.commit("commit skipped interaction expiry"); !committed)
+        return std::unexpected(std::move(committed.error()));
+      continue;
+    }
+    workflow_repository workflows(*_database);
+    auto                run = workflows.run((**value).run_id_);
+    if (!run || !*run)
+      return std::unexpected(run ? error(error_code::sqlite, "interaction owning run is missing") : std::move(run.error()));
+    const auto paused_by_control = (**run).control_intent_ == run_control_intent::pause && !is_terminal((**run).status_);
+    if (!((**run).status_ == run_status::waiting_user && !(**run).control_intent_) && !paused_by_control)
+      return std::unexpected(error(error_code::invalid_state, "pending interaction owning run is not recoverable"));
+    const auto terminal_sequence = (**run).last_event_sequence_ + 1U;
+    statement  update;
+    if (auto prepared = update.prepare(connection, R"sql(
+UPDATE interactions
+SET status = 'expired', terminal_event_sequence = ?1, resolved_at = ?2
+WHERE id = ?3 AND status = 'pending' AND expires_at IS NOT NULL AND expires_at <= ?2
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    auto sequence = sqlite_integer(terminal_sequence, "expired interaction sequence");
+    if (!sequence || sqlite3_bind_int64(update.get(), 1, *sequence) != SQLITE_OK ||
+        sqlite3_bind_int64(update.get(), 2, to_milliseconds(now)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind expired interaction values"));
+    if (auto bound = bind_text(connection, update.get(), 3, id, "bind expired interaction"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+      return std::unexpected(error(error_code::conflict, "interaction changed during expiry"));
+    (**value).status_                  = interaction_status::expired;
+    (**value).terminal_event_sequence_ = terminal_sequence;
+    (**value).resolved_at_             = now;
+    auto event_id                      = event_factory(**value, "interaction.expired");
+    if (!event_id)
+      return std::unexpected(std::move(event_id.error()));
+    if (auto event = append_interaction_event(connection, **value, *event_id, "interaction.expired", (**value).run_id_, now,
+                                              terminal_sequence);
+        !event)
+      return std::unexpected(std::move(event.error()));
+    if (!paused_by_control) {
+      statement release;
+      if (auto prepared = release.prepare(connection, R"sql(
+UPDATE workflow_runs SET status = 'runnable', updated_at = ?1
+WHERE id = ?2 AND status = 'waiting_user' AND control_intent IS NULL
+  AND last_event_sequence = ?3
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (sqlite3_bind_int64(release.get(), 1, to_milliseconds(now)) != SQLITE_OK)
+        return std::unexpected(sqlite_error(connection, "bind expired interaction release time"));
+      if (auto bound = bind_text(connection, release.get(), 2, (**value).run_id_, "bind expired interaction run"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_bind_int64(release.get(), 3, *sequence) != SQLITE_OK || sqlite3_step(release.get()) != SQLITE_DONE ||
+          sqlite3_changes(connection) != 1)
+        return std::unexpected(error(error_code::conflict, "workflow run changed during interaction expiry"));
+    }
+    if (auto committed = transaction.commit("commit interaction expiry"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    event_hook hook;
+    {
+      std::scoped_lock lock(_hook_mutex);
+      hook = _hook;
+    }
+    if (hook)
+      hook((**value).run_id_, terminal_sequence);
+    expired.push_back(std::move(**value));
+  }
+  return expired;
+}
+
+auto interaction_repository::pending_for_recovery(std::size_t limit) const -> std::expected<std::vector<interaction>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot recover interactions from a closed database"));
+  if (limit == 0U || limit > 100U)
+    return std::unexpected(error(error_code::invalid_data, "interaction recovery limit must be between one and 100"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT {}
+FROM interactions
+WHERE status = 'pending'
+ORDER BY requested_at, id
+LIMIT ?1
+)sql",
+                                                            interaction_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(query.get(), 1, static_cast<std::int64_t>(limit)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind pending interaction recovery limit"));
+  std::vector<interaction> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read pending interaction recovery row"));
+    auto value = read_interaction_row(query.get());
+    if (!value)
+      return std::unexpected(std::move(value.error()));
+    result.push_back(std::move(*value));
+  }
+  for (const auto& value : result) {
+    statement lineage;
+    if (auto prepared = lineage.prepare(connection, R"sql(
+SELECT count(*)
+FROM workflow_events
+WHERE run_id = ?1 AND sequence = ?2 AND interaction_id = ?3
+  AND event_type = 'interaction.requested'
+  AND command_key = ?4
+  AND json_extract(payload_json, '$.interaction_id') = ?3
+  AND json_extract(payload_json, '$.interaction_type') = ?5
+  AND json_extract(payload_json, '$.spec_sha256') = ?6
+  AND json_extract(payload_json, '$.schema_version') = 1
+  AND json_type(payload_json, '$.response_sha256') = 'null'
+  AND json_extract(payload_json, '$.expires_at') IS ?7
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, lineage.get(), 1, value.run_id_, "bind recovered interaction run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    auto sequence = sqlite_integer(value.requested_event_sequence_, "recovered interaction sequence");
+    if (!sequence || sqlite3_bind_int64(lineage.get(), 2, *sequence) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind recovered interaction sequence"));
+    if (auto bound = bind_text(connection, lineage.get(), 3, value.id_, "bind recovered interaction id"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, lineage.get(), 4, value.command_key_, "bind recovered interaction command"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, lineage.get(), 5, interaction_type_name(value.type_), "bind recovered interaction type");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, lineage.get(), 6, value.spec_sha256_, "bind recovered interaction hash"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (value.expires_at_) {
+      if (sqlite3_bind_int64(lineage.get(), 7, to_milliseconds(*value.expires_at_)) != SQLITE_OK)
+        return std::unexpected(sqlite_error(connection, "bind recovered interaction expiry"));
+    } else if (sqlite3_bind_null(lineage.get(), 7) != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind recovered interaction null expiry"));
+    }
+    if (sqlite3_step(lineage.get()) != SQLITE_ROW || sqlite3_column_int64(lineage.get(), 0) != 1)
+      return std::unexpected(error(error_code::invalid_state, "pending interaction event lineage is inconsistent"));
+    workflow_repository workflows(*_database);
+    auto                run = workflows.run(value.run_id_);
+    if (!run || !*run)
+      return std::unexpected(run ? error(error_code::invalid_state, "pending interaction owning run is missing")
+                                 : std::move(run.error()));
+    const auto waiting = (**run).status_ == run_status::waiting_user && !(**run).control_intent_;
+    const auto paused  = (**run).control_intent_ == run_control_intent::pause && !is_terminal((**run).status_);
+    if (!waiting && !paused)
+      return std::unexpected(error(error_code::invalid_state, "pending interaction owning run projection is inconsistent"));
+  }
+  return result;
+}
+
+auto interaction_repository::clear_event_hook() noexcept -> void {
   std::scoped_lock lock(_hook_mutex);
   _hook = {};
 }

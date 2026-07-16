@@ -302,7 +302,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 7U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 8U);
   CHECK(health.capabilities().at("centurion.console.models_refresh") == 0U);
   CHECK(health.capabilities().at("centurion.console.workflow_list") == 1U);
   CHECK(health.capabilities().at("centurion.console.run_query") == 1U);
@@ -319,7 +319,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
   REQUIRE(catalog.has_value());
-  CHECK(catalog->catalog().version() == 7U);
+  CHECK(catalog->catalog().version() == 8U);
   REQUIRE(catalog->catalog().commands_size() == 17);
   CHECK(catalog->catalog().commands(0).key() == "help");
   const auto refresh =
@@ -751,7 +751,7 @@ TEST_CASE("console run control authorizes selected lineage and invokes the share
     auto result = adapter.submit(submit, alice);
     REQUIRE(result.has_value());
     const auto& fields = result->result().result_entry().content().fields();
-    CHECK(fields.at("catalog_version").number_value() == 7.0);
+    CHECK(fields.at("catalog_version").number_value() == 8.0);
     CHECK(fields.at("command_key").string_value() == std::format("run.{}", action));
     const auto& controlled = fields.at("control").struct_value().fields();
     CHECK(controlled.at("run_id").string_value() == run_id);
@@ -774,6 +774,104 @@ TEST_CASE("console run control authorizes selected lineage and invokes the share
   REQUIRE_FALSE(foreign.has_value());
   CHECK(foreign.error().code() == centurion::service::error_code::not_found);
   CHECK(calls.size() == 3U);
+}
+
+TEST_CASE("console interaction commands cross the shared typed boundary with strict stable rendering",
+          "[daemon][console][command][interaction]") {
+  workspace target("interaction-command");
+  prepare(target);
+  std::vector<centurion::service::console_interaction_list_call>   list_calls;
+  std::vector<centurion::service::console_interaction_answer_call> answer_calls;
+  const auto interaction_id = std::string{"01990000-0000-7000-8000-000000005301"};
+  auto       list           = [&list_calls, &interaction_id](const centurion::service::console_interaction_list_call& call)
+      -> std::expected<centurion::service::console_interaction_page, centurion::service::console_error> {
+    list_calls.push_back(call);
+    return centurion::service::console_interaction_page{
+        .interactions_    = {{.id_                       = interaction_id,
+                              .run_id_                   = "01990000-0000-7000-8000-000000005302",
+                              .interaction_version_      = 1U,
+                              .type_                     = "INTERACTION_TYPE_CHOICE",
+                              .status_                   = centurion::service::console_interaction_status::pending,
+                              .prompt_                   = "Choose safely",
+                              .options_                  = {"alpha", "beta"},
+                              .response_                 = std::nullopt,
+                              .requested_event_sequence_ = 4U,
+                              .terminal_event_sequence_  = std::nullopt,
+                              .requested_at_ms_          = 1'750'000'000'123,
+                              .resolved_at_ms_           = std::nullopt,
+                              .expires_at_ms_            = 1'750'000'010'123}},
+        .next_page_token_ = "interaction-token"};
+  };
+  auto answer = [&answer_calls](const centurion::service::console_interaction_answer_call& call)
+      -> std::expected<centurion::service::console_interaction_answer_value, centurion::service::console_error> {
+    answer_calls.push_back(call);
+    return centurion::service::console_interaction_answer_value{
+        .interaction_        = {.id_                       = call.interaction_id_,
+                                .run_id_                   = "01990000-0000-7000-8000-000000005302",
+                                .interaction_version_      = 1U,
+                                .type_                     = "INTERACTION_TYPE_CHOICE",
+                                .status_                   = centurion::service::console_interaction_status::answered,
+                                .prompt_                   = "Choose safely",
+                                .options_                  = {"alpha", "beta"},
+                                .response_                 = call.answer_,
+                                .requested_event_sequence_ = 4U,
+                                .terminal_event_sequence_  = 5U,
+                                .requested_at_ms_          = 1'750'000'000'123,
+                                .resolved_at_ms_           = 1'750'000'001'123,
+                                .expires_at_ms_            = 1'750'000'010'123},
+        .run_event_sequence_ = 5U,
+        .run_released_       = true,
+        .replayed_           = false,
+        .achieved_state_     = false};
+  };
+  centurion::service::console_engine operations(
+      target.database_path(), std::make_shared<centurion::service::chat_prerequisite_gate>(),
+      centurion::service::model_refresh_operation{}, centurion::service::model_refresh_authorizer{}, now, {}, list, answer);
+  centurion::service::console_service adapter(operations);
+  CHECK(adapter.health().capabilities().at("centurion.interactions") == 1U);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005303");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000005306");
+  submit.set_console_session_id(session->session().id());
+  submit.set_input("/interaction list unknown");
+  auto invalid = adapter.submit(submit, alice);
+  REQUIRE_FALSE(invalid.has_value());
+  CHECK(invalid.error().code() == centurion::service::error_code::invalid_argument);
+  CHECK(list_calls.empty());
+  submit.set_request_id("01990000-0000-7000-8000-000000005304");
+  submit.set_input("/interaction list pending page-token");
+  auto listed = adapter.submit(submit, alice);
+  REQUIRE(listed.has_value());
+  const auto& listed_fields = listed->result().result_entry().content().fields();
+  CHECK(listed_fields.at("interaction_status").string_value() == "pending");
+  CHECK(listed_fields.at("pending_page_mode").string_value() == "merge");
+  CHECK(listed_fields.at("next_page_token").string_value() == "interaction-token");
+  REQUIRE(listed_fields.at("interactions").list_value().values_size() == 1);
+  CHECK(listed_fields.at("interactions").list_value().values(0).struct_value().fields().at("prompt").string_value() ==
+        "Choose safely");
+  REQUIRE(list_calls.size() == 1U);
+  CHECK(list_calls.front().principal_ == alice);
+  CHECK(list_calls.front().page_size_ == 1U);
+  CHECK(list_calls.front().page_token_ == "page-token");
+
+  submit.set_request_id("01990000-0000-7000-8000-000000005305");
+  submit.set_input(std::format("/interaction answer {} beta because safe", interaction_id));
+  auto answered = adapter.submit(submit, alice);
+  REQUIRE(answered.has_value());
+  const auto& answered_fields = answered->result().result_entry().content().fields();
+  CHECK(answered_fields.at("resolved_interaction_id").string_value() == interaction_id);
+  CHECK(answered_fields.at("run_released").bool_value());
+  REQUIRE(answer_calls.size() == 1U);
+  CHECK(answer_calls.front().answer_ == "beta because safe");
+  CHECK(answer_calls.front().request_id_.size() == 36U);
+  auto replayed = adapter.submit(submit, alice);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->result().result_entry().id() == answered->result().result_entry().id());
+  CHECK(answer_calls.size() == 1U);
 }
 
 TEST_CASE("console run control preserves stable durable service failures across retries",

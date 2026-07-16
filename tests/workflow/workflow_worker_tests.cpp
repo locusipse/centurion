@@ -3,6 +3,7 @@
 #include <sqlite3.h>
 
 import centurion.async;
+import centurion.lua;
 import centurion.notify;
 import centurion.store;
 import centurion.workflow;
@@ -72,7 +73,8 @@ values ('019d0000-0000-7000-8000-000000000080', '{}',
                                 run_id));
 }
 
-auto seed_runnable(centurion::store::workflow_repository& repository, std::string engine_version = "fake-1") -> std::string {
+auto seed_runnable(centurion::store::workflow_repository& repository, std::string engine_version = "fake-1",
+                   std::string source = "fake.complete(input)") -> std::string {
   const auto definition_id = std::string("019d0000-0000-7000-8000-000000000001");
   const auto run_id        = std::string("019d0000-0000-7000-8000-000000000010");
   REQUIRE(repository
@@ -80,9 +82,9 @@ auto seed_runnable(centurion::store::workflow_repository& repository, std::strin
                   .id_                    = definition_id,
                   .name_                  = "fake-complete",
                   .version_               = 1,
-                  .source_                = "fake.complete(input)",
+                  .source_                = std::move(source),
                   .source_sha256_         = std::string(64, 'f'),
-                  .lua_version_           = "none",
+                  .lua_version_           = engine_version.starts_with("lua-") ? "5.5" : "none",
                   .engine_version_        = std::move(engine_version),
                   .capabilities_json_     = "{}",
                   .default_policy_json_   = "{}",
@@ -288,6 +290,182 @@ TEST_CASE("workflow worker claims and completes one compatible runnable run", "[
   auto redispatched = worker->dispatch_one(scope);
   REQUIRE(redispatched.has_value());
   CHECK_FALSE(*redispatched);
+}
+
+TEST_CASE("workflow interaction releases Lua state and returns its durable answer after restart",
+          "[workflow][worker][interaction][recovery]") {
+  workflow_workspace                       workspace;
+  auto                                     database = open_database(workspace.database_path());
+  centurion::store::workflow_repository    repository(database);
+  centurion::store::activity_repository    activities(database);
+  centurion::store::interaction_repository interactions(database);
+  const auto                               source =
+      R"lua(local answer = workflow.interact("approve", [[{"prompt":"Deploy now?","type":"approval","version":1}]])
+return workflow.complete(answer))lua";
+  const auto run_id = seed_runnable(repository, "lua-5.5-v2", source);
+  link_control_console(workspace.database_path(), run_id);
+  centurion::workflow::evaluator_registry registry;
+  auto                                    evaluator = centurion::lua::make_evaluator(centurion::lua::host_api::durable_v2);
+  REQUIRE(evaluator.has_value());
+  REQUIRE(registry.register_evaluator({.engine_version_ = "lua-5.5-v2", .handler_ = std::move(*evaluator)}).has_value());
+  identifier_sequence identifiers;
+  auto                created_worker = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(10); }, [&identifiers] { return identifiers(); },
+      &interactions);
+  REQUIRE(created_worker.has_value());
+  std::optional<centurion::workflow::workflow_worker> worker{std::move(*created_worker)};
+  centurion::async::manual_executor                   executor;
+  centurion::async::task_scope                        first_scope(executor);
+  REQUIRE(worker->dispatch_one(first_scope).value());
+  CHECK(first_scope.join().failures_.empty());
+  CHECK(worker->active() == 0U);
+  auto waiting = repository.run(run_id);
+  REQUIRE(waiting.has_value());
+  REQUIRE(waiting->has_value());
+  CHECK((**waiting).status_ == centurion::store::run_status::waiting_user);
+  auto pending = interactions.pending_for_recovery(10);
+  REQUIRE(pending.has_value());
+  REQUIRE(pending->size() == 1U);
+
+  auto answered = interactions.answer({
+      .console_session_id_    = "019d0000-0000-7000-8000-000000000080",
+      .interaction_id_        = pending->front().id_,
+      .response_json_         = R"json("approve")json",
+      .response_sha256_       = "6ef4cbc4f3f0a1af3187e96c208a6b7737cfa1cdfe40d84822a94d8d5eea0ac3",
+      .expected_run_sequence_ = 4,
+      .event_id_              = "019d0000-0000-7000-8000-000000000090",
+      .correlation_id_        = run_id,
+      .answered_at_           = workflow_time(11),
+      .rpc_request_           = {.principal_      = "principal:test",
+                                 .request_id_     = "019d0000-0000-7000-8000-000000000091",
+                                 .api_version_    = "centurion.v1",
+                                 .service_        = "centurion.v1.InteractionService",
+                                 .method_         = "AnswerInteraction",
+                                 .request_sha256_ = std::string(64, 'a')},
+  });
+  INFO((answered ? std::string_view{} : answered.error().message()));
+  REQUIRE(answered.has_value());
+
+  worker.reset();
+  auto restarted = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(12); }, [&identifiers] { return identifiers(); },
+      &interactions);
+  REQUIRE(restarted.has_value());
+  centurion::async::task_scope second_scope(executor);
+  REQUIRE(restarted->dispatch_one(second_scope).value());
+  CHECK(second_scope.join().failures_.empty());
+  auto completed = repository.run(run_id);
+  REQUIRE(completed.has_value());
+  REQUIRE(completed->has_value());
+  CHECK((**completed).status_ == centurion::store::run_status::completed);
+  CHECK((**completed).result_json_ == R"json("approve")json");
+  CHECK(restarted->active() == 0U);
+}
+
+TEST_CASE("changed interaction history terminally marks the workflow nondeterministic",
+          "[workflow][worker][interaction][nondeterminism]") {
+  workflow_workspace                       workspace;
+  auto                                     database = open_database(workspace.database_path());
+  centurion::store::workflow_repository    repository(database);
+  centurion::store::activity_repository    activities(database);
+  centurion::store::interaction_repository interactions(database);
+  const auto                               run_id = seed_runnable(repository);
+  link_control_console(workspace.database_path(), run_id);
+  REQUIRE(repository
+              .transition_run({.run_id_             = run_id,
+                               .expected_status_    = centurion::store::run_status::runnable,
+                               .expected_sequence_  = 2,
+                               .target_status_      = centurion::store::run_status::running,
+                               .result_json_        = std::nullopt,
+                               .error_json_         = std::nullopt,
+                               .event_id_           = "019d0000-0000-7000-8000-000000000070",
+                               .event_type_         = "workflow.running",
+                               .command_key_        = std::nullopt,
+                               .activity_id_        = std::nullopt,
+                               .causation_event_id_ = std::nullopt,
+                               .correlation_id_     = run_id,
+                               .payload_json_       = "{}",
+                               .created_at_         = workflow_time(3)})
+              .has_value());
+  REQUIRE(interactions
+              .admit({.value_ = {.id_                       = "019d0000-0000-7000-8000-000000000071",
+                                 .run_id_                   = run_id,
+                                 .command_key_              = "approve",
+                                 .activity_id_              = std::nullopt,
+                                 .session_id_               = std::nullopt,
+                                 .interaction_version_      = 1,
+                                 .type_                     = centurion::store::interaction_type::approval,
+                                 .status_                   = centurion::store::interaction_status::pending,
+                                 .prompt_                   = "Deploy now?",
+                                 .options_json_             = std::nullopt,
+                                 .spec_json_                = R"json({"prompt":"Deploy now?","type":"approval","version":1})json",
+                                 .spec_sha256_              = "f3dc2137bb351c5c937dcaf43e98cec2dce6875d984fbd965a434923e22315a0",
+                                 .response_json_            = std::nullopt,
+                                 .response_sha256_          = std::nullopt,
+                                 .requested_event_sequence_ = 4,
+                                 .terminal_event_sequence_  = std::nullopt,
+                                 .requested_at_             = workflow_time(4),
+                                 .resolved_at_              = std::nullopt,
+                                 .expires_at_               = std::nullopt},
+                      .expected_event_sequence_     = 3,
+                      .expected_control_generation_ = 0,
+                      .event_id_                    = "019d0000-0000-7000-8000-000000000072",
+                      .correlation_id_              = run_id})
+              .has_value());
+  REQUIRE(interactions
+              .answer({.console_session_id_    = "019d0000-0000-7000-8000-000000000080",
+                       .interaction_id_        = "019d0000-0000-7000-8000-000000000071",
+                       .response_json_         = R"json("approve")json",
+                       .response_sha256_       = "6ef4cbc4f3f0a1af3187e96c208a6b7737cfa1cdfe40d84822a94d8d5eea0ac3",
+                       .expected_run_sequence_ = 4,
+                       .event_id_              = "019d0000-0000-7000-8000-000000000073",
+                       .correlation_id_        = run_id,
+                       .answered_at_           = workflow_time(5),
+                       .rpc_request_           = {.principal_      = "principal:test",
+                                                  .request_id_     = "019d0000-0000-7000-8000-000000000074",
+                                                  .api_version_    = "centurion.v1",
+                                                  .service_        = "centurion.v1.InteractionService",
+                                                  .method_         = "AnswerInteraction",
+                                                  .request_sha256_ = std::string(64, 'b')}})
+              .has_value());
+  centurion::workflow::evaluator_registry registry;
+  REQUIRE(registry
+              .register_evaluator({
+                  .engine_version_ = "fake-1",
+                  .handler_        = [](centurion::workflow::evaluation_context)
+                      -> centurion::async::task<centurion::workflow::evaluation_result> {
+                    co_return centurion::workflow::evaluation_result{
+                        .status_                = centurion::workflow::evaluation_status::completed,
+                        .result_json_           = R"json("approve")json",
+                        .error_json_            = std::nullopt,
+                        .replayed_commands_     = {},
+                        .activity_              = std::nullopt,
+                        .replayed_interactions_ = {{.command_key_         = "approve",
+                                                    .interaction_version_ = 1,
+                                                    .type_                = centurion::store::interaction_type::approval,
+                                                    .prompt_              = "Changed prompt",
+                                                    .options_json_        = std::nullopt,
+                                                    .spec_json_ =
+                                                        R"json({"prompt":"Changed prompt","type":"approval","version":1})json",
+                                                    .spec_sha256_ = std::string(64, 'c'),
+                                                    .expires_at_  = std::nullopt}},
+                        .interaction_           = std::nullopt,
+                        .command_order_ = {{.kind_ = centurion::workflow::command_kind::interaction, .command_key_ = "approve"}}};
+                  },
+              })
+              .has_value());
+  identifier_sequence identifiers;
+  auto                worker = centurion::workflow::workflow_worker::create(
+      repository, activities, registry, [] { return workflow_time(6); }, [&identifiers] { return identifiers(); }, &interactions);
+  REQUIRE(worker.has_value());
+  centurion::async::manual_executor executor;
+  centurion::async::task_scope      scope(executor);
+  REQUIRE(worker->dispatch_one(scope).value());
+  CHECK(scope.join().failures_.empty());
+  auto final = repository.run(run_id);
+  REQUIRE(final.has_value());
+  REQUIRE(final->has_value());
+  CHECK((**final).status_ == centurion::store::run_status::nondeterministic);
 }
 
 TEST_CASE("post-evaluation run control fence is a clean drain", "[workflow][worker][control][race]") {

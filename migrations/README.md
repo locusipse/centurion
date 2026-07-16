@@ -118,3 +118,9 @@ the complete normalized first-delivery run-control projection keyed
 to the authenticated RPC request ledger. Its indexes support stable owned-tree
 propagation and startup recovery scans; its downgrade removes only these
 additive control fields and outcomes.
+
+`0010_interactions` adds the normalized version-1 question, approval, and choice
+ledger, exact terminal-state checks, deterministic command and event-sequence
+identity, one-pending-per-run enforcement, selected-console and expiry indexes,
+and the same-run `workflow_events.interaction_id` link. Its downgrade removes
+only the additive event link and interaction schema.

@@ -210,6 +210,64 @@ struct console_run_control_value {
 using console_run_control_operation =
     std::function<std::expected<console_run_control_value, console_error>(const console_run_control_call&)>;
 
+/** @brief Stable interaction status used by the Protobuf-free console boundary. */
+enum class console_interaction_status { pending, answered, expired, cancelled };
+
+/** @brief Authorized bounded interaction projection rendered by console clients. */
+struct console_interaction_value {
+  std::string                  id_;
+  std::string                  run_id_;
+  std::uint32_t                interaction_version_{};
+  std::string                  type_;
+  console_interaction_status   status_{};
+  std::string                  prompt_;
+  std::vector<std::string>     options_;
+  std::optional<std::string>   response_;
+  std::uint64_t                requested_event_sequence_{};
+  std::optional<std::uint64_t> terminal_event_sequence_;
+  std::int64_t                 requested_at_ms_{};
+  std::optional<std::int64_t>  resolved_at_ms_;
+  std::optional<std::int64_t>  expires_at_ms_;
+};
+
+/** @brief Canonical call supplied to the shared typed interaction-list boundary. */
+struct console_interaction_list_call {
+  std::string                principal_;
+  std::string                console_session_id_;
+  console_interaction_status status_{};
+  std::uint32_t              page_size_{};
+  std::string                page_token_;
+};
+
+/** @brief Authorized interaction page returned to console rendering. */
+struct console_interaction_page {
+  std::vector<console_interaction_value> interactions_;
+  std::string                            next_page_token_;
+};
+
+/** @brief Canonical call supplied to the shared typed interaction-answer boundary. */
+struct console_interaction_answer_call {
+  std::string principal_;
+  std::string request_id_;
+  std::string console_session_id_;
+  std::string interaction_id_;
+  std::string answer_;
+};
+
+/** @brief Stable durable answer projection returned to console rendering. */
+struct console_interaction_answer_value {
+  console_interaction_value interaction_;
+  std::uint64_t             run_event_sequence_{};
+  bool                      run_released_{};
+  bool                      replayed_{};
+  bool                      achieved_state_{};
+};
+
+using console_interaction_list_operation =
+    std::function<std::expected<console_interaction_page, console_error>(const console_interaction_list_call&)>;
+using console_interaction_answer_operation =
+    std::function<std::expected<console_interaction_answer_value, console_error>(const console_interaction_answer_call&)>;
+
 /** @brief Domain request for replaying and optionally following a console. */
 struct watch_console_request {
   std::string   console_session_id_;
@@ -307,7 +365,9 @@ public:
   /** @brief Construct console operations with the daemon's shared model-refresh boundary. */
   explicit console_engine(std::filesystem::path database_path, std::shared_ptr<chat_prerequisite_gate> chat_gate,
                           model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
-                          clock_source clock = {}, console_run_control_operation control_run = {});
+                          clock_source clock = {}, console_run_control_operation control_run = {},
+                          console_interaction_list_operation   list_interactions  = {},
+                          console_interaction_answer_operation answer_interaction = {});
   ~console_engine();
 
   auto create(const console_principal& principal, const create_console_request& request)
@@ -355,6 +415,8 @@ private:
   model_refresh_operation                 _refresh_models;
   model_refresh_authorizer                _authorize_model_admin;
   console_run_control_operation           _control_run;
+  console_interaction_list_operation      _list_interactions;
+  console_interaction_answer_operation    _answer_interaction;
   std::unique_ptr<notification_state>     _notifications;
   mutable std::atomic_size_t              _active_watchers{};
 };

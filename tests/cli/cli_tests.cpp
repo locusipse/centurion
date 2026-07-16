@@ -1645,27 +1645,68 @@ TEST_CASE("FTXUI keyboard adapter selects a durable interaction and emits its da
 }
 
 TEST_CASE("daemon console ingress exposes durable interaction identifiers to the TUI projection",
-          "[cli][console-controller][tui][interaction][integration]") {
+          "[cli][console-controller][tui][repl][interaction][pagination][integration]") {
   cli_fixture                        fixture;
   centurion::cli::console_controller setup(fixture.config_directory());
   REQUIRE(setup.create_session("interaction projection").has_value());
   const auto session_id = *setup.state().session_id_;
-  append_console_content(fixture.database_path(), session_id, 1, "command_result",
-                         R"({"status":"waiting","interactions":[{"id":"interaction-a"},"interaction-b",{"label":"ignored"}]})");
+  append_console_content(
+      fixture.database_path(), session_id, 1, "command_result",
+      R"({"command_key":"interaction.list","interaction_status":"pending","pending_page_mode":"replace","status":"ok","interactions":[{"id":"interaction-a","interaction_status":"pending","prompt":"Approve?"}]})");
 
   centurion::cli::console_controller controller(fixture.config_directory());
   REQUIRE(controller.connect().has_value());
   REQUIRE(controller.select_session(session_id).has_value());
   REQUIRE(controller.state().transcript_.size() == 1);
-  CHECK(controller.state().transcript_.front().pending_interaction_count_ == 3);
-  CHECK(controller.state().transcript_.front().pending_interaction_ids_ ==
-        std::vector<std::string>{"interaction-a", "interaction-b"});
+  CHECK(controller.state().transcript_.front().pending_interaction_count_ == 1);
+  CHECK(controller.state().transcript_.front().pending_interaction_ids_ == std::vector<std::string>{"interaction-a"});
+
+  append_console_content(
+      fixture.database_path(), session_id, 2, "command_result",
+      R"({"command_key":"interaction.list","interaction_status":"pending","pending_page_mode":"merge","status":"ok","interactions":[{"id":"interaction-b","interaction_status":"pending","prompt":"Continue?"}]})");
+  append_console_content(
+      fixture.database_path(), session_id, 3, "command_result",
+      R"({"command_key":"interaction.list","interaction_status":"pending","pending_page_mode":"merge","status":"ok","interactions":[{"id":"interaction-a","interaction_status":"pending","prompt":"Approve?"}]})");
+  append_console_content(
+      fixture.database_path(), session_id, 4, "command_result",
+      R"({"command_key":"interaction.list","interaction_status":"pending","pending_page_mode":"merge","status":"ok","interactions":[]})");
+  REQUIRE(controller.select_session(session_id).has_value());
+  REQUIRE(controller.state().transcript_.size() == 4);
+  std::vector<std::string> pending;
+  std::size_t              pending_count{};
+  for (const auto& entry : controller.state().transcript_) {
+    pending.insert(pending.end(), entry.pending_interaction_ids_.begin(), entry.pending_interaction_ids_.end());
+    pending_count += entry.pending_interaction_count_.value_or(0);
+  }
+  CHECK(pending == std::vector<std::string>{"interaction-a", "interaction-b"});
+  CHECK(pending_count == 2U);
 
   const auto state =
       centurion::cli::reduce_tui_state({}, centurion::cli::tui_console_snapshot_event{.state_ = controller.state()});
   const auto frame = centurion::cli::render_tui_frame(state);
   CHECK(frame.contains("interaction=interaction-a"));
   CHECK(frame.contains("interaction=interaction-b"));
+
+  std::ostringstream repl;
+  for (const auto& entry : controller.state().transcript_)
+    centurion::cli::render_repl_entry(repl, entry, controller.state().commands_);
+  CHECK(repl.str().contains("1 pending interaction(s)"));
+  CHECK(repl.str().contains("0 pending interaction(s)"));
+
+  append_console_content(
+      fixture.database_path(), session_id, 5, "command_result",
+      R"({"command_key":"interaction.list","interaction_status":"answered","pending_page_mode":"none","status":"ok","interactions":[{"id":"interaction-b","interaction_status":"answered","prompt":"Continue?"}]})");
+  append_console_content(fixture.database_path(), session_id, 6, "command_result",
+                         R"({"command_key":"interaction.answer","status":"ok","resolved_interaction_id":"interaction-a"})");
+  REQUIRE(controller.select_session(session_id).has_value());
+  for (const auto& entry : controller.state().transcript_)
+    CHECK(entry.pending_interaction_ids_.empty());
+
+  const auto terminal_state =
+      centurion::cli::reduce_tui_state({}, centurion::cli::tui_console_snapshot_event{.state_ = controller.state()});
+  const auto terminal_frame = centurion::cli::render_tui_frame(terminal_state);
+  CHECK_FALSE(terminal_frame.contains("interaction=interaction-a"));
+  CHECK_FALSE(terminal_frame.contains("interaction=interaction-b"));
 }
 
 TEST_CASE("TUI keyboard reducer navigates every pane and preserves Unicode editor boundaries", "[cli][tui][controls][unit]") {
@@ -2003,7 +2044,7 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   });
 
   REQUIRE(controller.connect().has_value());
-  CHECK(controller.state().command_catalog_version_ == 7U);
+  CHECK(controller.state().command_catalog_version_ == 8U);
   CHECK(controller.state().commands_.size() == 17U);
   CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list [page-token]",
                                                                   "/workflow run <definition-id> [input-json]",
@@ -2414,21 +2455,24 @@ TEST_CASE("REPL renderer clears wrapped input and restores it after multiline ev
   CHECK(output.str() == "centurion> 界\r\033[2C");
 
   const std::array entries{centurion::cli::console_entry_view{
-      .id_                        = "entry-1",
-      .sequence_                  = 1,
-      .kind_                      = "CONSOLE_ENTRY_KIND_ASSISTANT_OUTPUT",
-      .content_json_              = R"({"text":"first\nsecond"})",
-      .turn_status_               = std::nullopt,
-      .run_links_                 = {},
-      .text_                      = "first\nsecond",
-      .status_                    = std::nullopt,
-      .summary_                   = std::nullopt,
-      .run_id_                    = std::nullopt,
-      .follow_directive_          = std::nullopt,
-      .shows_command_catalog_     = false,
-      .pending_interaction_count_ = std::nullopt,
-      .pending_interaction_ids_   = {},
-      .structured_fields_         = {},
+      .id_                            = "entry-1",
+      .sequence_                      = 1,
+      .kind_                          = "CONSOLE_ENTRY_KIND_ASSISTANT_OUTPUT",
+      .content_json_                  = R"({"text":"first\nsecond"})",
+      .turn_status_                   = std::nullopt,
+      .run_links_                     = {},
+      .text_                          = "first\nsecond",
+      .status_                        = std::nullopt,
+      .summary_                       = std::nullopt,
+      .run_id_                        = std::nullopt,
+      .follow_directive_              = std::nullopt,
+      .shows_command_catalog_         = false,
+      .pending_interaction_count_     = std::nullopt,
+      .pending_interaction_ids_       = {},
+      .replaces_pending_interactions_ = false,
+      .resolved_interaction_id_       = std::nullopt,
+      .structured_fields_             = {},
+      .terminal_interaction_ids_      = {},
   }};
   renderer.render_entries(output, entries);
   CHECK(output.str().find("\r\033[1A\033[0J[1] assistant: first\n  second\ncenturion> 界\r\033[2C") != std::string::npos);
@@ -2450,21 +2494,24 @@ TEST_CASE("REPL renderer finishes below wrapped input when the cursor is mid-buf
   renderer.redraw(output, editor);
   renderer.finish_line(output);
   const std::array entries{centurion::cli::console_entry_view{
-      .id_                        = "entry-1",
-      .sequence_                  = 1,
-      .kind_                      = "CONSOLE_ENTRY_KIND_DAEMON_NOTICE",
-      .content_json_              = R"({"text":"transcript"})",
-      .turn_status_               = std::nullopt,
-      .run_links_                 = {},
-      .text_                      = "transcript",
-      .status_                    = std::nullopt,
-      .summary_                   = std::nullopt,
-      .run_id_                    = std::nullopt,
-      .follow_directive_          = std::nullopt,
-      .shows_command_catalog_     = false,
-      .pending_interaction_count_ = std::nullopt,
-      .pending_interaction_ids_   = {},
-      .structured_fields_         = {},
+      .id_                            = "entry-1",
+      .sequence_                      = 1,
+      .kind_                          = "CONSOLE_ENTRY_KIND_DAEMON_NOTICE",
+      .content_json_                  = R"({"text":"transcript"})",
+      .turn_status_                   = std::nullopt,
+      .run_links_                     = {},
+      .text_                          = "transcript",
+      .status_                        = std::nullopt,
+      .summary_                       = std::nullopt,
+      .run_id_                        = std::nullopt,
+      .follow_directive_              = std::nullopt,
+      .shows_command_catalog_         = false,
+      .pending_interaction_count_     = std::nullopt,
+      .pending_interaction_ids_       = {},
+      .replaces_pending_interactions_ = false,
+      .resolved_interaction_id_       = std::nullopt,
+      .structured_fields_             = {},
+      .terminal_interaction_ids_      = {},
   }};
   renderer.render_entries(output, entries);
 
@@ -2479,21 +2526,24 @@ TEST_CASE("REPL renderer serializes concurrent terminal writers", "[cli][repl][r
   std::ostream                           output(&buffer);
   renderer.redraw(output, editor);
   const std::array entries{centurion::cli::console_entry_view{
-      .id_                        = "entry-1",
-      .sequence_                  = 1,
-      .kind_                      = "CONSOLE_ENTRY_KIND_DAEMON_NOTICE",
-      .content_json_              = R"({"text":"transcript"})",
-      .turn_status_               = std::nullopt,
-      .run_links_                 = {},
-      .text_                      = "transcript",
-      .status_                    = std::nullopt,
-      .summary_                   = std::nullopt,
-      .run_id_                    = std::nullopt,
-      .follow_directive_          = std::nullopt,
-      .shows_command_catalog_     = false,
-      .pending_interaction_count_ = std::nullopt,
-      .pending_interaction_ids_   = {},
-      .structured_fields_         = {},
+      .id_                            = "entry-1",
+      .sequence_                      = 1,
+      .kind_                          = "CONSOLE_ENTRY_KIND_DAEMON_NOTICE",
+      .content_json_                  = R"({"text":"transcript"})",
+      .turn_status_                   = std::nullopt,
+      .run_links_                     = {},
+      .text_                          = "transcript",
+      .status_                        = std::nullopt,
+      .summary_                       = std::nullopt,
+      .run_id_                        = std::nullopt,
+      .follow_directive_              = std::nullopt,
+      .shows_command_catalog_         = false,
+      .pending_interaction_count_     = std::nullopt,
+      .pending_interaction_ids_       = {},
+      .replaces_pending_interactions_ = false,
+      .resolved_interaction_id_       = std::nullopt,
+      .structured_fields_             = {},
+      .terminal_interaction_ids_      = {},
   }};
 
   std::latch   start(2);
@@ -3064,21 +3114,24 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
   };
   std::ostringstream output;
   centurion::cli::render_repl_entry(output,
-                                    {.id_                        = "entry-help",
-                                     .sequence_                  = 1,
-                                     .kind_                      = "CONSOLE_ENTRY_KIND_COMMAND_RESULT",
-                                     .content_json_              = "{}",
-                                     .turn_status_               = std::nullopt,
-                                     .run_links_                 = {},
-                                     .text_                      = std::nullopt,
-                                     .status_                    = "ok",
-                                     .summary_                   = std::nullopt,
-                                     .run_id_                    = std::nullopt,
-                                     .follow_directive_          = std::nullopt,
-                                     .shows_command_catalog_     = true,
-                                     .pending_interaction_count_ = std::nullopt,
-                                     .pending_interaction_ids_   = {},
-                                     .structured_fields_         = {}},
+                                    {.id_                            = "entry-help",
+                                     .sequence_                      = 1,
+                                     .kind_                          = "CONSOLE_ENTRY_KIND_COMMAND_RESULT",
+                                     .content_json_                  = "{}",
+                                     .turn_status_                   = std::nullopt,
+                                     .run_links_                     = {},
+                                     .text_                          = std::nullopt,
+                                     .status_                        = "ok",
+                                     .summary_                       = std::nullopt,
+                                     .run_id_                        = std::nullopt,
+                                     .follow_directive_              = std::nullopt,
+                                     .shows_command_catalog_         = true,
+                                     .pending_interaction_count_     = std::nullopt,
+                                     .pending_interaction_ids_       = {},
+                                     .replaces_pending_interactions_ = false,
+                                     .resolved_interaction_id_       = std::nullopt,
+                                     .structured_fields_             = {},
+                                     .terminal_interaction_ids_      = {}},
                                     commands);
   centurion::cli::render_repl_entry(output, {.id_               = "entry-run",
                                              .sequence_         = 2,
@@ -3091,25 +3144,31 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                              .summary_          = std::nullopt,
                                              .run_id_           = "run-1",
                                              .follow_directive_ = std::nullopt,
-                                             .shows_command_catalog_     = false,
-                                             .pending_interaction_count_ = std::nullopt,
-                                             .pending_interaction_ids_   = {},
-                                             .structured_fields_         = {}});
-  centurion::cli::render_repl_entry(output, {.id_                        = "entry-pending",
-                                             .sequence_                  = 3,
-                                             .kind_                      = "CONSOLE_ENTRY_KIND_COMMAND_RESULT",
-                                             .content_json_              = "{}",
-                                             .turn_status_               = std::nullopt,
-                                             .run_links_                 = {},
-                                             .text_                      = std::nullopt,
-                                             .status_                    = "ok",
-                                             .summary_                   = std::nullopt,
-                                             .run_id_                    = std::nullopt,
-                                             .follow_directive_          = std::nullopt,
-                                             .shows_command_catalog_     = false,
-                                             .pending_interaction_count_ = 2,
-                                             .pending_interaction_ids_   = {},
-                                             .structured_fields_         = {}});
+                                             .shows_command_catalog_         = false,
+                                             .pending_interaction_count_     = std::nullopt,
+                                             .pending_interaction_ids_       = {},
+                                             .replaces_pending_interactions_ = false,
+                                             .resolved_interaction_id_       = std::nullopt,
+                                             .structured_fields_             = {},
+                                             .terminal_interaction_ids_      = {}});
+  centurion::cli::render_repl_entry(output, {.id_                            = "entry-pending",
+                                             .sequence_                      = 3,
+                                             .kind_                          = "CONSOLE_ENTRY_KIND_COMMAND_RESULT",
+                                             .content_json_                  = "{}",
+                                             .turn_status_                   = std::nullopt,
+                                             .run_links_                     = {},
+                                             .text_                          = std::nullopt,
+                                             .status_                        = "ok",
+                                             .summary_                       = std::nullopt,
+                                             .run_id_                        = std::nullopt,
+                                             .follow_directive_              = std::nullopt,
+                                             .shows_command_catalog_         = false,
+                                             .pending_interaction_count_     = 2,
+                                             .pending_interaction_ids_       = {},
+                                             .replaces_pending_interactions_ = false,
+                                             .resolved_interaction_id_       = std::nullopt,
+                                             .structured_fields_             = {},
+                                             .terminal_interaction_ids_      = {}});
   centurion::cli::render_repl_text(output, "notice: ", "unsafe\x1b[2J\rtext");
 
   CHECK(output.str().find("/help [command] — Show daemon help.") != std::string::npos);

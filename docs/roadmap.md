@@ -26,10 +26,10 @@ not-found result, enforce UUIDv7/title/page bounds, and advertise
 bounded `WatchConsole` replay-then-follow now use committed session sequences,
 subscribe-before-replay notification handoff, resumable slow-consumer errors,
 and cooperative disconnect cancellation. The daemon now owns command catalog
-version 7, bounded deterministic slash-command lexing, catalog-derived help and
+version 8, bounded deterministic slash-command lexing, catalog-derived help and
 completion metadata, and atomic transcript admission for read-only results and
 workflow-start commands. Health advertises
-`centurion.console.command_catalog = 7`, and the additive catalog RPC exposes
+`centurion.console.command_catalog = 8`, and the additive catalog RPC exposes
 stable keys plus explicit availability requirements. Bounded workflow summary
 pages are ordered by name/version/id, use immutable-boundary continuation
 tokens, omit source and internal authoring data, and execute `/workflow list`
@@ -40,7 +40,16 @@ principal plus selected-console lineage joins at the repository boundary;
 `/run list [page-token]` uses stable `run1` keyset cursors, `/run show <run-id>`
 returns metadata-only projections, and absent, unlinked, or foreign runs share a
 non-leaking not-found result. Health advertises
-`centurion.console.run_query = 1`. `/run follow <run-id> <after-sequence>` now
+`centurion.console.run_query = 1`. Catalog version 8 also makes
+`/interaction list [status] [page-token]` and
+`/interaction answer <interaction-id> <answer>` executable through the shared
+typed interaction service. List pages are status-bound and opaque; answers
+preserve multi-token text with single-space joining. Health advertises
+`centurion.interactions = 1` only while both commands are executable, and
+clients treat a first pending page as authoritative, merge continuation pages
+by interaction ID, and remove answered or otherwise terminal interactions from
+their durable projections.
+`/run follow <run-id> <after-sequence>` now
 commits an authorized explicit-cursor directive; REPL and TUI activate it via
 the typed `PrepareRunFollow` boundary and gap-free bounded `WatchRun` replay,
 reauthorizing selected-console lineage on every reconnect. `/run pause
@@ -146,12 +155,19 @@ release, and request-ledger outcome. Expiry and ADR-0018 cancellation converge
 through the same terminal interaction state machine. The additive
 `InteractionService` wire contract now freezes selected-console pagination,
 bounded prompt/option/response metadata, answer identity, expected cursor, and
-replay/achieved-state results. The reversible migration, store/recovery
-operations, Lua producer, service implementation, console execution, and fault
-coverage remain unimplemented. The additive wire messages and field numbers,
-generated-schema integration, and golden compatibility coverage have landed,
-but runtime transport dispatch has not. Interaction capability version remains
-zero and no milestone or gap is closed.
+replay/achieved-state results. Migration 0010 and the typed store repository now
+implement normalized interaction/event lineage, deterministic admission replay,
+selected-console reads, atomic answer/run release, bounded expiry, startup
+validation, and cancellation-tree convergence. The frozen `lua-5.5-v2`
+producer now validates and canonicalizes interaction commands, releases its
+fresh Lua state at the durable boundary, validates unified command history,
+replays frozen answers, and converges expiry during supervisor reconciliation.
+The typed interaction application service and loopback transport now implement
+principal plus selected-console authorization, bounded `ix1` keyset pages,
+safe projections, frozen answer validation, request-ledger replay, and
+post-commit workflow wake-up. Console execution and broader fault coverage
+remain unimplemented. Interaction capability version therefore remains zero
+until the safe client surface lands, and no milestone or gap is closed.
 
 Operator entry points are now stable for this slice:
 
@@ -166,7 +182,7 @@ session reconnects from its committed cursor. In the REPL, `:quit` detaches and
 come from the daemon catalog, not a CLI-owned parser. TUI Escape/Ctrl-Q detaches,
 Ctrl-C cancels the local client, Tab completes, Ctrl-F/Ctrl-B move pane focus,
 and Ctrl-P/Ctrl-R/Ctrl-K prepare catalog-gated pause/resume/cancel intents for a
-selected linked run. Those shortcuts execute only when catalog version 7
+selected linked run. Those shortcuts execute only when catalog version 8
 advertises the corresponding run-control commands.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog

@@ -15,6 +15,7 @@ export struct sandbox_limits {
 export enum class host_api {
   completion_v0, /**< Completion-only compatibility surface for `lua-5.5`. */
   durable_v1,    /**< Input and durable activity surface for `lua-5.5-v1`. */
+  durable_v2,    /**< V1 plus durable operator interactions for `lua-5.5-v2`. */
 };
 
 /**

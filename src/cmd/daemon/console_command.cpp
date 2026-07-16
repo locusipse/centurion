@@ -21,7 +21,7 @@ auto catalog_value() -> command_catalog {
     return command_argument{
         .name_ = std::move(name), .required_ = required, .repeated_ = repeated, .candidates_ = std::move(candidates)};
   };
-  command_catalog result{.version_  = 7U,
+  command_catalog result{.version_  = 8U,
                          .commands_ = {
                              {.key_                 = "help",
                               .path_                = {"help"},
@@ -41,12 +41,13 @@ auto catalog_value() -> command_catalog {
                               .arguments_           = {argument("interaction-id"), argument("answer", true, true)}},
                              {.key_                 = "interaction.list",
                               .path_                = {"interaction", "list"},
-                              .summary_             = "List pending interactions visible from this console.",
-                              .usage_               = "/interaction list",
+                              .summary_             = "List interactions visible from this console by durable status.",
+                              .usage_               = "/interaction list [status] [page-token]",
                               .mutating_            = false,
                               .available_           = false,
                               .required_capability_ = "centurion.interactions",
-                              .arguments_           = {}},
+                              .arguments_ = {argument("status", false, false, {"pending", "answered", "expired", "cancelled"}),
+                                             argument("page-token", false)}},
                              {.key_                 = "model.explain",
                               .path_                = {"model", "explain"},
                               .summary_             = "Explain daemon model-routing capability and selection.",

@@ -349,6 +349,8 @@ auto render_repl_entry(std::ostream& out, const console_entry_view& entry, std::
     } else if (entry.pending_interaction_count_) {
       out << '[' << entry.sequence_ << "] " << safe_text(status) << ": " << *entry.pending_interaction_count_
           << " pending interaction(s)\n";
+      for (const auto& [key, value] : entry.structured_fields_)
+        render_repl_text(out, std::format("  {}: ", safe_text(key)), value);
     } else if (!entry.structured_fields_.empty()) {
       out << '[' << entry.sequence_ << "] " << safe_text(status) << ":\n";
       for (const auto& [key, value] : entry.structured_fields_) {

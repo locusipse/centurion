@@ -340,16 +340,19 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   ::centurion::v1::CheckResponse response;
   response.set_status(::centurion::v1::HEALTH_STATUS_SERVING);
   response.set_version("centurion.v1");
-  const auto readiness     = _engine->chat_readiness();
-  const auto catalog       = _engine->effective_command_catalog();
-  const auto refresh       = std::ranges::find(catalog.commands_, std::string{"models.refresh"}, &command_descriptor::key_);
-  const auto workflow_list = std::ranges::find(catalog.commands_, std::string{"workflow.list"}, &command_descriptor::key_);
-  const auto run_list      = std::ranges::find(catalog.commands_, std::string{"run.list"}, &command_descriptor::key_);
-  const auto run_show      = std::ranges::find(catalog.commands_, std::string{"run.show"}, &command_descriptor::key_);
-  const auto run_follow    = std::ranges::find(catalog.commands_, std::string{"run.follow"}, &command_descriptor::key_);
-  const auto run_pause     = std::ranges::find(catalog.commands_, std::string{"run.pause"}, &command_descriptor::key_);
-  const auto run_resume    = std::ranges::find(catalog.commands_, std::string{"run.resume"}, &command_descriptor::key_);
-  const auto run_cancel    = std::ranges::find(catalog.commands_, std::string{"run.cancel"}, &command_descriptor::key_);
+  const auto readiness        = _engine->chat_readiness();
+  const auto catalog          = _engine->effective_command_catalog();
+  const auto refresh          = std::ranges::find(catalog.commands_, std::string{"models.refresh"}, &command_descriptor::key_);
+  const auto workflow_list    = std::ranges::find(catalog.commands_, std::string{"workflow.list"}, &command_descriptor::key_);
+  const auto run_list         = std::ranges::find(catalog.commands_, std::string{"run.list"}, &command_descriptor::key_);
+  const auto run_show         = std::ranges::find(catalog.commands_, std::string{"run.show"}, &command_descriptor::key_);
+  const auto run_follow       = std::ranges::find(catalog.commands_, std::string{"run.follow"}, &command_descriptor::key_);
+  const auto run_pause        = std::ranges::find(catalog.commands_, std::string{"run.pause"}, &command_descriptor::key_);
+  const auto run_resume       = std::ranges::find(catalog.commands_, std::string{"run.resume"}, &command_descriptor::key_);
+  const auto run_cancel       = std::ranges::find(catalog.commands_, std::string{"run.cancel"}, &command_descriptor::key_);
+  const auto interaction_list = std::ranges::find(catalog.commands_, std::string{"interaction.list"}, &command_descriptor::key_);
+  const auto interaction_answer =
+      std::ranges::find(catalog.commands_, std::string{"interaction.answer"}, &command_descriptor::key_);
   response.set_message(readiness.ready()
                            ? "serving; conversational submission path is executable"
                            : "serving; conversational prerequisites unavailable: " + readiness.unavailable_summary());
@@ -369,7 +372,11 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
               run_resume->available_ && run_cancel != catalog.commands_.end() && run_cancel->available_
           ? 1U
           : 0U;
-  (*response.mutable_capabilities())["centurion.interactions"] = 0U;
+  (*response.mutable_capabilities())["centurion.interactions"] =
+      interaction_list != catalog.commands_.end() && interaction_list->available_ &&
+              interaction_answer != catalog.commands_.end() && interaction_answer->available_
+          ? 1U
+          : 0U;
   (*response.mutable_capabilities())["centurion.console.chat"] = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {
     (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
