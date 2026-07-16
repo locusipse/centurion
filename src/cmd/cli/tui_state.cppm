@@ -5,6 +5,9 @@ import std;
 
 namespace centurion::cli {
 
+/** @brief Top-level operator workspace selected in the terminal client. */
+export enum class tui_tab { chat, runs };
+
 /** @brief Daemon-derived state consumed by the full-screen terminal renderer. */
 export struct tui_daemon_state {
   console_view_state                   console_;      /**< Latest authoritative console-controller projection. */
@@ -13,18 +16,19 @@ export struct tui_daemon_state {
 
 /** @brief Ephemeral state owned only by one full-screen terminal client. */
 export struct tui_presentation_state {
-  std::size_t                transcript_scroll_{};      /**< Local transcript scroll offset measured back from the tail. */
-  bool                       follow_transcript_{true};  /**< Whether new transcript content keeps the tail visible. */
-  std::size_t                selected_session_index_{}; /**< Keyboard-selected row in the latest authorized session list. */
-  std::optional<std::string> selected_run_id_;          /**< Locally selected linked run, when one remains available. */
-  std::optional<std::string> selected_interaction_id_;  /**< Locally selected durable interaction identifier, when known. */
-  std::optional<std::string> transient_error_;          /**< Latest renderer-visible controller diagnostic. */
-  std::string                input_;                    /**< Locally edited input that has not been submitted. */
-  std::size_t                input_cursor_{};           /**< Byte offset of the local editor cursor in `input_`. */
-  std::vector<std::string>   completions_;              /**< Current daemon-derived completion candidates. */
-  std::size_t                completion_index_{};       /**< Keyboard-selected completion candidate. */
-  std::size_t                viewport_columns_{120};    /**< Latest terminal width observed by the input reducer. */
-  std::size_t                viewport_rows_{40};        /**< Latest terminal height observed by the input reducer. */
+  tui_tab                    active_tab_{tui_tab::chat}; /**< Locally selected top-level workspace. */
+  std::size_t                transcript_scroll_{};       /**< Local transcript scroll offset measured back from the tail. */
+  bool                       follow_transcript_{true};   /**< Whether new transcript content keeps the tail visible. */
+  std::size_t                selected_session_index_{};  /**< Keyboard-selected row in the latest authorized session list. */
+  std::optional<std::string> selected_run_id_;           /**< Locally selected linked run, when one remains available. */
+  std::optional<std::string> selected_interaction_id_;   /**< Locally selected durable interaction identifier, when known. */
+  std::optional<std::string> transient_error_;           /**< Latest renderer-visible controller diagnostic. */
+  std::string                input_;                     /**< Locally edited input that has not been submitted. */
+  std::size_t                input_cursor_{};            /**< Byte offset of the local editor cursor in `input_`. */
+  std::vector<std::string>   completions_;               /**< Current daemon-derived completion candidates. */
+  std::size_t                completion_index_{};        /**< Keyboard-selected completion candidate. */
+  std::size_t                viewport_columns_{120};     /**< Latest terminal width observed by the input reducer. */
+  std::size_t                viewport_rows_{40};         /**< Latest terminal height observed by the input reducer. */
 };
 
 /** @brief Complete deterministic TUI model with daemon and presentation ownership kept distinct. */

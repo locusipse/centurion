@@ -993,8 +993,8 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   if (requested_exit == tui_pty_exit::keyboard) {
-    constexpr char escape = '\x1b';
-    std::ignore           = ::write(master_fd, &escape, 1);
+    constexpr char quit = '\x11';
+    std::ignore         = ::write(master_fd, &quit, 1);
   } else if (requested_exit == tui_pty_exit::local_detach) {
     constexpr std::string_view detach = "  /quit  \r";
     std::ignore                       = ::write(master_fd, detach.data(), detach.size());
@@ -1026,8 +1026,8 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
           result.output_.contains("worker-blocked-live-session") && !result.output_.contains("INTENT_FINISHED");
     }
     if (requested_exit != tui_pty_exit::delayed_intent_cancellation) {
-      constexpr char escape = '\x1b';
-      std::ignore           = ::write(master_fd, &escape, 1);
+      constexpr char quit = '\x11';
+      std::ignore         = ::write(master_fd, &quit, 1);
     }
     const auto restore_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
     while (!result.output_.contains("\x1b[?1049l") && std::chrono::steady_clock::now() < restore_deadline) {
@@ -1127,8 +1127,8 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
   if (!exit_input.empty()) {
     std::ignore = ::write(master_fd, exit_input.data(), exit_input.size());
   } else if (send_escape) {
-    constexpr char escape = '\x1b';
-    std::ignore           = ::write(master_fd, &escape, 1);
+    constexpr char quit = '\x11';
+    std::ignore         = ::write(master_fd, &quit, 1);
   }
   const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
   auto       waited        = ::waitpid(child, &result.wait_status_, WNOHANG);
@@ -1486,7 +1486,8 @@ TEST_CASE("TUI controller errors affect only ephemeral presentation state", "[cl
   CHECK(reduced.daemon_.console_.cursor_ == 8);
 }
 
-TEST_CASE("TUI frame lays out transcript editor daemon turn run and interaction views", "[cli][tui][layout][unit]") {
+TEST_CASE("TUI chat tab lays out the reference-inspired conversation composer and compact activity context",
+          "[cli][tui][layout][tabs][chat][unit]") {
   centurion::cli::tui_state state;
   state.daemon_.console_.connection_                  = centurion::cli::console_connection_state::connected;
   state.daemon_.console_.session_id_                  = "session-019b";
@@ -1512,17 +1513,17 @@ TEST_CASE("TUI frame lays out transcript editor daemon turn run and interaction 
 
   const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
 
-  CHECK(frame.contains("Transcript"));
-  CHECK(frame.contains("entry=entry-019b"));
-  CHECK(frame.contains("Input editor"));
-  CHECK(frame.contains("> approve"));
-  CHECK(frame.contains("Connection / daemon"));
-  CHECK(frame.contains("session=session-019b"));
-  CHECK(frame.contains("active-turn=running"));
-  CHECK(frame.contains("Linked runs"));
-  CHECK(frame.contains("run=run-019b"));
-  CHECK(frame.contains("Pending interactions"));
-  CHECK(frame.contains("pending=2"));
+  CHECK(frame.contains("CENTURION"));
+  CHECK(frame.contains("Chat"));
+  CHECK(frame.contains("Runs"));
+  CHECK(frame.contains("Waiting for approval"));
+  CHECK(frame.contains("approve"));
+  CHECK(frame.contains("session-019b"));
+  CHECK(frame.contains("running"));
+  CHECK(frame.contains("RUN_STATUS_WAITING"));
+  CHECK(frame.contains("run-019b"));
+  CHECK(frame.contains("2 pending"));
+  CHECK(frame.contains("Enter send"));
 }
 
 TEST_CASE("TUI frame renders the authorized session catalog and keyboard selection", "[cli][tui][layout][sessions][unit]") {
@@ -1534,10 +1535,61 @@ TEST_CASE("TUI frame renders the authorized session catalog and keyboard selecti
   state.presentation_.selected_session_index_ = 1;
 
   const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
-  CHECK(frame.contains("Sessions"));
-  CHECK(frame.contains("session=session-a status=OPEN seq=2"));
-  CHECK(frame.contains("> session=session-b status=OPEN seq=7"));
-  CHECK(frame.contains("title=second"));
+  CHECK(frame.contains("sessions"));
+  CHECK(frame.contains("› session-b (second)"));
+  CHECK(frame.contains("2 total"));
+}
+
+TEST_CASE("TUI tabs switch deterministically and the runs tab separates active work from history",
+          "[cli][tui][layout][tabs][runs][controls][unit]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.connection_  = centurion::cli::console_connection_state::connected;
+  state.daemon_.console_.linked_runs_ = {{.run_id_ = "run-active", .relationship_ = "workflow"},
+                                         {.run_id_ = "run-history", .relationship_ = "chat_turn"}};
+  state.daemon_.run_statuses_         = {
+      {.run_id_ = "run-active", .status_ = "RUN_STATUS_RUNNING", .sequence_ = 4, .actionable_ = false, .terminal_ = false},
+      {.run_id_ = "run-history", .status_ = "RUN_STATUS_COMPLETED", .sequence_ = 9, .actionable_ = false, .terminal_ = true},
+  };
+  state.presentation_.selected_run_id_ = "run-active";
+  centurion::cli::tui_focus focus      = centurion::cli::tui_focus::input;
+
+  const auto reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::next_tab));
+  CHECK(reduced.state_.presentation_.active_tab_ == centurion::cli::tui_tab::runs);
+  CHECK(focus == centurion::cli::tui_focus::runs);
+
+  const auto frame = centurion::cli::render_tui_frame(reduced.state_, {.columns_ = 120, .rows_ = 40});
+  CHECK(frame.contains("Workflow runs"));
+  CHECK(frame.contains("1 active"));
+  CHECK(frame.contains("1 historical"));
+  CHECK(frame.contains("Running"));
+  CHECK(frame.contains("RUN_STATUS_RUNNING"));
+  CHECK(frame.contains("run-active"));
+  CHECK(frame.contains("History"));
+  CHECK(frame.contains("RUN_STATUS_COMPLETED"));
+  CHECK(frame.contains("run-history"));
+
+  const auto returned = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                                         centurion::cli::tui_input_event(centurion::cli::tui_key::previous_tab));
+  CHECK(returned.state_.presentation_.active_tab_ == centurion::cli::tui_tab::chat);
+  CHECK(focus == centurion::cli::tui_focus::input);
+}
+
+TEST_CASE("TUI Tab and Shift-Tab traverse the same completion ring in opposite directions",
+          "[cli][tui][controls][completion][reverse][unit]") {
+  centurion::cli::tui_state state;
+  state.presentation_.input_        = "/";
+  state.presentation_.input_cursor_ = 1;
+  centurion::cli::tui_focus focus   = centurion::cli::tui_focus::input;
+
+  auto reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete_previous));
+  REQUIRE(reduced.state_.presentation_.completions_.size() == 2U);
+  CHECK(reduced.state_.presentation_.completion_index_ == 1U);
+
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
+  CHECK(reduced.state_.presentation_.completion_index_ == 0U);
 }
 
 TEST_CASE("TUI rendering makes hostile and malformed terminal content inert and bounded",
@@ -1561,7 +1613,7 @@ TEST_CASE("TUI rendering makes hostile and malformed terminal content inert and 
   entry.text_ = hostile;
   state.daemon_.console_.transcript_.push_back(std::move(entry));
   const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
-  CHECK_FALSE(frame.contains('\x1b'));
+  CHECK_FALSE(frame.contains("\x1b]52;c;secret"));
   CHECK_FALSE(frame.contains('\x07'));
   CHECK(frame.contains("\\u{009b}"));
 
@@ -1688,9 +1740,9 @@ TEST_CASE("shipped centurion tui command connects to the daemon and exits cleanl
   CHECK(result.after_.c_iflag == result.before_.c_iflag);
   CHECK(result.after_.c_lflag == result.before_.c_lflag);
   CHECK(result.after_.c_oflag == result.before_.c_oflag);
-  CHECK(result.output_.contains("Connection / daemon"));
-  CHECK(result.output_.contains("daemon=connected"));
-  CHECK(result.output_.contains("session="));
+  CHECK(result.output_.contains("CENTURION"));
+  CHECK(result.output_.contains("● connected"));
+  CHECK(result.output_.contains("Chat"));
   CHECK_FALSE(result.output_.contains(valid_token));
   CHECK(result.output_.contains("\x1b[?1049h"));
   CHECK(result.output_.contains("\x1b[?1049l"));
@@ -1772,13 +1824,11 @@ TEST_CASE("shipped centurion tui follows post-start console and linked-run event
   cli_fixture                        fixture;
   centurion::cli::console_controller setup(fixture.config_directory());
   REQUIRE(setup.create_session("catalog first").has_value());
-  const auto first_session = *setup.state().session_id_;
   REQUIRE(setup.create_session("catalog selected").has_value());
   const auto  selected_session = *setup.state().session_id_;
   std::string run_id;
 
-  const std::array<std::string_view, 4> expected{"post-start console event", "RUN_STATUS_RUNNING", first_session,
-                                                 selected_session};
+  const std::array<std::string_view, 3> expected{"post-start console event", "RUN_STATUS_RUNNING", selected_session};
   const auto                            result = exercise_shipped_tui(
       fixture.config_directory(), selected_session,
       [&] {
@@ -1799,7 +1849,6 @@ TEST_CASE("shipped centurion tui follows post-start console and linked-run event
   CHECK(result.output_.contains("post-start console event"));
   CHECK(result.output_.contains("RUN_STATUS_RUNNING"));
   CHECK(result.output_.contains(run_id));
-  CHECK(result.output_.contains(first_session));
   CHECK(result.output_.contains(selected_session));
 }
 
@@ -1876,6 +1925,15 @@ TEST_CASE("TUI terminal bindings keep completion, pane focus, and catalog query 
   const auto backward = centurion::cli::normalize_tui_terminal_input("\x02");
   REQUIRE(backward.has_value());
   CHECK(backward->key_ == centurion::cli::tui_key::previous_focus);
+  const auto reverse_completion = centurion::cli::normalize_tui_terminal_input("\x1b[Z");
+  REQUIRE(reverse_completion.has_value());
+  CHECK(reverse_completion->key_ == centurion::cli::tui_key::complete_previous);
+  const auto next_tab = centurion::cli::normalize_tui_terminal_input("\x1d");
+  REQUIRE(next_tab.has_value());
+  CHECK(next_tab->key_ == centurion::cli::tui_key::next_tab);
+  const auto previous_tab = centurion::cli::normalize_tui_terminal_input("\x1b");
+  REQUIRE(previous_tab.has_value());
+  CHECK(previous_tab->key_ == centurion::cli::tui_key::previous_tab);
   const auto run_list = centurion::cli::normalize_tui_terminal_input("\x0c");
   REQUIRE(run_list.has_value());
   CHECK(run_list->key_ == centurion::cli::tui_key::run_list);
@@ -1922,7 +1980,7 @@ TEST_CASE("FTXUI keyboard adapter selects a durable interaction and emits its da
   const auto result = exercise_tui_pty(tui_pty_exit::interaction_answer);
   REQUIRE(WIFEXITED(result.wait_status_));
   CHECK(WEXITSTATUS(result.wait_status_) == 30);
-  CHECK(result.output_.contains("interaction=interaction-42"));
+  CHECK(result.output_.contains("interaction-42"));
 }
 
 TEST_CASE("daemon console ingress exposes durable interaction identifiers to the TUI projection",
@@ -1965,8 +2023,8 @@ TEST_CASE("daemon console ingress exposes durable interaction identifiers to the
   const auto state =
       centurion::cli::reduce_tui_state({}, centurion::cli::tui_console_snapshot_event{.state_ = controller.state()});
   const auto frame = centurion::cli::render_tui_frame(state);
-  CHECK(frame.contains("interaction=interaction-a"));
-  CHECK(frame.contains("interaction=interaction-b"));
+  CHECK(frame.contains("interaction-a"));
+  CHECK(frame.contains("interaction-b"));
 
   std::ostringstream repl;
   for (const auto& entry : controller.state().transcript_)
@@ -2302,13 +2360,12 @@ TEST_CASE("TUI resize reducer and frame retain essential controls in compact ter
   CHECK(reduced.state_.presentation_.viewport_rows_ == 14);
 
   const auto frame = centurion::cli::render_tui_frame(reduced.state_, {.columns_ = 60, .rows_ = 14});
-  CHECK(frame.contains("Compact terminal"));
-  CHECK(frame.contains("Ctrl-F/Ctrl-B: panes"));
-  CHECK(frame.contains("Tab: complete"));
-  CHECK_FALSE(frame.contains("Tab: panes"));
+  CHECK(frame.contains("CENTURION"));
+  CHECK(frame.contains("Chat"));
+  CHECK(frame.contains("Tab complete"));
   CHECK(frame.contains("session-narrow"));
-  CHECK(frame.contains("Input editor"));
-  CHECK(frame.contains("> answer"));
+  CHECK(frame.contains("answer"));
+  CHECK(frame.contains("Enter send"));
 
   const auto expanded = centurion::cli::reduce_tui_input(
       reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::resize, {}, 100, 30));

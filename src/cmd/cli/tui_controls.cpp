@@ -261,6 +261,15 @@ auto tui_uses_compact_layout(const tui_state& state) noexcept -> bool {
 }
 
 auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_input_event> {
+  if (input == "\x1d") {
+    return tui_input_event(tui_key::next_tab);
+  }
+  if (input == "\x1b") {
+    return tui_input_event(tui_key::previous_tab);
+  }
+  if (input == "\x1b[Z") {
+    return tui_input_event(tui_key::complete_previous);
+  }
   if (input == "\x09") {
     return tui_input_event(tui_key::complete);
   }
@@ -365,6 +374,22 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     focus = focus_delta(focus, -1);
     clear_completions(view);
     break;
+  case tui_key::next_tab:
+  case tui_key::previous_tab:
+    view.active_tab_ = view.active_tab_ == tui_tab::chat ? tui_tab::runs : tui_tab::chat;
+    focus            = view.active_tab_ == tui_tab::chat ? tui_focus::input : tui_focus::runs;
+    clear_completions(view);
+    break;
+  case tui_key::chat_tab:
+    view.active_tab_ = tui_tab::chat;
+    focus            = tui_focus::input;
+    clear_completions(view);
+    break;
+  case tui_key::runs_tab:
+    view.active_tab_ = tui_tab::runs;
+    focus            = tui_focus::runs;
+    clear_completions(view);
+    break;
   case tui_key::complete:
     if (view.completions_.empty()) {
       view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
@@ -377,6 +402,20 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
       view.completion_index_ = 0;
     } else {
       view.completion_index_ = (view.completion_index_ + 1) % view.completions_.size();
+    }
+    break;
+  case tui_key::complete_previous:
+    if (view.completions_.empty()) {
+      view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
+      auto local        = local_control_completions(view.input_);
+      view.completions_.insert(view.completions_.end(), std::make_move_iterator(local.begin()),
+                               std::make_move_iterator(local.end()));
+      std::ranges::sort(view.completions_);
+      auto duplicates = std::ranges::unique(view.completions_);
+      view.completions_.erase(duplicates.begin(), duplicates.end());
+      view.completion_index_ = view.completions_.empty() ? 0 : view.completions_.size() - 1;
+    } else {
+      view.completion_index_ = view.completion_index_ == 0 ? view.completions_.size() - 1 : view.completion_index_ - 1;
     }
     break;
   case tui_key::enter:

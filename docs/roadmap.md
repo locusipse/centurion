@@ -71,9 +71,14 @@ REPL and TUI consume exact `/quit` and `/exit` input (plus compatibility
 whitespace is accepted, while arguments, prefixes, and quoted variants remain
 ordinary input. All aliases reuse the owned observer shutdown and terminal
 restoration paths without closing a console or cancelling linked work. The
-full-screen TUI is shipped with session, transcript, linked-run,
-pending-interaction, daemon-status, and input panes; compact terminals retain
-the transcript, connection/session/run summary, and input editor. Its controls
+full-screen TUI is shipped with a reference-inspired flat Chat canvas and a
+second Runs tab. Chat presents the durable transcript, live activity context,
+turn state, and bordered composer without a permanent diagnostic sidebar; Runs
+separates active linked workflows from terminal history for the selected
+console. Ctrl-]/Ctrl-[ cycle those local projections, with Escape sharing the
+Ctrl-[ byte and Ctrl-Q retaining dedicated exit behavior. Tab/Shift-Tab traverse
+catalog completion forward/backward; all preserve daemon ownership. Compact terminals retain the same tab header,
+connection/session/run context, transcript, and composer. Its controls
 include catalog completion, pane/session/run selection, Unicode grapheme-safe
 editing, transcript scrolling, and catalog-gated run query/control and
 interaction list/answer intents. REPL and TUI render the same complete daemon

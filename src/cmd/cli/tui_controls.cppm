@@ -23,7 +23,12 @@ export enum class tui_key {
   page_down,
   next_focus,
   previous_focus,
+  next_tab,
+  previous_tab,
+  chat_tab,
+  runs_tab,
   complete,
+  complete_previous,
   enter,
   escape,
   run_list,
@@ -86,9 +91,10 @@ export auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui
  * @return Semantic input, or no value when the sequence is not a Centurion binding.
  *
  * Tab and Ctrl-I are the same terminal byte (`0x09`), so that byte always
- * requests completion. Ctrl-F and Ctrl-B retain forward/backward pane focus.
- * Ctrl-L/O/G/U request run list/show/follow and interaction list through the
- * negotiated daemon catalog.
+ * requests forward completion and Shift-Tab requests reverse completion.
+ * Ctrl-]/Ctrl-[ cycle top-level tabs; Ctrl-[ is terminal-identical to Escape.
+ * Ctrl-F and Ctrl-B retain forward/backward pane focus.
+ * Ctrl-L/O/G/U request run list/show/follow and interaction list through the negotiated daemon catalog.
  */
 export auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_input_event>;
 

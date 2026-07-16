@@ -323,6 +323,12 @@ Protocol Buffers are the canonical contract; the implemented local adapter is
 authenticated loopback TCP, while gRPC, Unix-domain sockets, and remote TLS
 remain later transport slices.
 
+The implemented TUI starts in a focused Chat tab modeled as a conversation and
+composer rather than an operations dashboard. A sibling Runs tab divides the
+selected console's linked workflows into active and historical groups. Both are
+client-local projections of daemon state: switching tabs neither starts work nor
+changes durable workflow state.
+
 ## Success criteria
 
 - A workflow interrupted at every activity boundary resumes without duplicating

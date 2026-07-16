@@ -126,8 +126,8 @@ The implemented interactive clients share one CLI-private
 versions, creates or selects an authorized durable session, replays committed
 entries after a session-local cursor, follows new commits, and follows linked
 runs through `RunService`. The line REPL and FTXUI TUI are presentation
-adapters over that state. Their reducers may retain input, focus, scroll, and
-completion state, but they do not invent durable state or execute daemon
+adapters over that state. Their reducers may retain input, focus, scroll,
+completion state, and a local Chat/Runs tab selection, but they do not invent durable state or execute daemon
 commands. Submitted text always returns through `ConsoleService` with a
 principal-scoped UUIDv7 request ID, including retries after an ambiguous client
 transport outcome. When an asynchronous daemon entry commits between two
@@ -135,6 +135,17 @@ submissions, a later submit response may name a sequence beyond the command
 controller's local cursor; the controller replays the authoritative missing
 range before reducing that response, preserving one gap-free projection across
 the command and follower connections.
+
+The implemented full-screen presentation uses a flat conversation canvas rather
+than a pane-dense diagnostic dashboard. Chat keeps committed user, assistant,
+command, and notice entries visually distinct; retains selected-session,
+linked-run, pending-interaction, and connection evidence in compact context; and
+keeps one bordered composer at the bottom. The Runs tab is a second projection
+over the same selected console and linked-run followers, separating non-terminal
+runs from terminal history without querying SQLite or running workflow logic in
+the CLI. Ctrl-]/Ctrl-[ cycle those tabs; the latter is terminal-identical to
+Escape, so Ctrl-Q remains the dedicated keyboard exit. Tab/Shift-Tab traverse
+completion forward/backward.
 
 Terminal text is untrusted. Both clients render structured fields rather than
 terminal-ready daemon strings; controls, invalid UTF-8, bidi overrides, and

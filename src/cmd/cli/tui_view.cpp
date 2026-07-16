@@ -165,7 +165,19 @@ auto normalized_event(const ftxui::Event& event) -> std::optional<tui_input_even
     return tui_input_event(tui_key::page_down);
   }
   if (event == ftxui::Event::TabReverse) {
-    return tui_input_event(tui_key::previous_focus);
+    return tui_input_event(tui_key::complete_previous);
+  }
+  if (event == ftxui::Event::ArrowRightCtrl) {
+    return tui_input_event(tui_key::next_tab);
+  }
+  if (event == ftxui::Event::ArrowLeftCtrl) {
+    return tui_input_event(tui_key::previous_tab);
+  }
+  if (event == ftxui::Event::F1) {
+    return tui_input_event(tui_key::chat_tab);
+  }
+  if (event == ftxui::Event::F2) {
+    return tui_input_event(tui_key::runs_tab);
   }
   if (event == ftxui::Event::Return) {
     return tui_input_event(tui_key::enter);
@@ -185,160 +197,227 @@ auto normalized_event(const ftxui::Event& event) -> std::optional<tui_input_even
   return std::nullopt;
 }
 
-auto transcript_view(const tui_state& state, std::size_t maximum_entries) -> Element {
-  Elements rows;
-  if (state.daemon_.console_.transcript_.empty()) {
-    rows.push_back(ftxui::text("No committed entries"));
-  }
-  const auto transcript_size = state.daemon_.console_.transcript_.size();
-  const auto scroll          = std::min(state.presentation_.transcript_scroll_, transcript_size);
-  const auto end             = transcript_size - scroll;
-  const auto begin           = end > maximum_entries ? end - maximum_entries : 0;
-  if (begin != 0) {
-    rows.push_back(ftxui::text(std::format("... {} earlier entries", begin)));
-  }
-  for (const auto& entry : std::span(state.daemon_.console_.transcript_).subspan(begin, end - begin)) {
-    rows.push_back(
-        ftxui::text(std::format("#{} {} entry={}", entry.sequence_, display_text(entry.kind_), display_text(entry.id_))));
-    rows.push_back(ftxui::paragraph(render_tui_entry_text(entry, state.daemon_.console_.commands_)));
-    for (const auto& run : entry.run_links_) {
-      rows.push_back(
-          ftxui::text(std::format("  run={} relationship={}", display_text(run.run_id_), display_text(run.relationship_))));
-    }
-  }
-  if (end != transcript_size) {
-    rows.push_back(ftxui::text(std::format("... {} newer entries", transcript_size - end)));
-  }
-  return ftxui::window(ftxui::text(" Transcript "), ftxui::vbox(std::move(rows))) | ftxui::flex;
-}
-
 auto status_for(const tui_state& state, std::string_view run_id) -> const console_run_status_view* {
   const auto found = std::ranges::find(state.daemon_.run_statuses_, run_id, &console_run_status_view::run_id_);
   return found == state.daemon_.run_statuses_.end() ? nullptr : &*found;
 }
 
-auto linked_runs_view(const tui_state& state) -> Element {
+auto modern_tab(std::string_view label, bool active) -> Element {
+  auto chip = ftxui::text(std::format(" {} ", label));
+  if (active) {
+    return chip | ftxui::bold | ftxui::color(ftxui::Color::RGB(118, 173, 255)) | ftxui::bgcolor(ftxui::Color::RGB(35, 38, 44));
+  }
+  return chip | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+}
+
+auto modern_header(const tui_state& state) -> Element {
+  const auto connected = state.daemon_.console_.connection_ == console_connection_state::connected;
+  return ftxui::hbox(
+             {ftxui::text(" CENTURION ") | ftxui::bold | ftxui::color(ftxui::Color::RGB(75, 225, 190)), ftxui::text("  "),
+              modern_tab("Chat", state.presentation_.active_tab_ == tui_tab::chat), ftxui::text(" "),
+              modern_tab("Runs", state.presentation_.active_tab_ == tui_tab::runs), ftxui::filler(),
+              ftxui::text(std::format("{} {} ", connected ? "●" : "○", connection_name(state.daemon_.console_.connection_))) |
+                  ftxui::color(connected ? ftxui::Color::RGB(75, 225, 190) : ftxui::Color::RGB(220, 110, 110))}) |
+         ftxui::bgcolor(ftxui::Color::RGB(22, 24, 28));
+}
+
+auto modern_transcript_entry(const tui_state& state, const console_entry_view& entry) -> Element {
+  const auto content      = render_tui_entry_text(entry, state.daemon_.console_.commands_);
+  const auto is_user      = entry.kind_ == "CONSOLE_ENTRY_KIND_USER_INPUT";
+  const auto is_assistant = entry.kind_ == "CONSOLE_ENTRY_KIND_ASSISTANT_OUTPUT";
+  if (is_user) {
+    return ftxui::vbox({ftxui::text(std::format(" › you  #{}", entry.sequence_)) | ftxui::color(ftxui::Color::RGB(170, 174, 183)),
+                        ftxui::paragraph(std::format("   {}", content))}) |
+           ftxui::bgcolor(ftxui::Color::RGB(34, 36, 40));
+  }
+  if (is_assistant) {
+    return ftxui::vbox({ftxui::text(std::format(" ◆ centurion  #{}", entry.sequence_)) | ftxui::bold |
+                            ftxui::color(ftxui::Color::RGB(75, 225, 190)),
+                        ftxui::paragraph(content)});
+  }
+  const auto label = entry.kind_ == "CONSOLE_ENTRY_KIND_DAEMON_NOTICE" ? "notice" : "command";
+  return ftxui::vbox(
+      {ftxui::text(std::format(" · {}  #{}", label, entry.sequence_)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)),
+       ftxui::paragraph(content) | ftxui::color(ftxui::Color::RGB(185, 188, 195))});
+}
+
+auto modern_transcript(const tui_state& state, std::size_t maximum_entries) -> Element {
+  Elements    rows;
+  const auto& transcript = state.daemon_.console_.transcript_;
+  if (transcript.empty()) {
+    return ftxui::vbox({ftxui::filler(), ftxui::text("Start a conversation with Centurion") | ftxui::bold | ftxui::center,
+                        ftxui::text("Messages and commands are executed by the daemon.") |
+                            ftxui::color(ftxui::Color::RGB(126, 130, 139)) | ftxui::center,
+                        ftxui::filler()}) |
+           ftxui::flex;
+  }
+  const auto scroll = std::min(state.presentation_.transcript_scroll_, transcript.size());
+  const auto end    = transcript.size() - scroll;
+  const auto begin  = end > maximum_entries ? end - maximum_entries : 0;
+  if (begin != 0) {
+    rows.push_back(ftxui::text(std::format("  ↑ {} earlier entries", begin)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+  }
+  for (const auto& entry : std::span(transcript).subspan(begin, end - begin)) {
+    rows.push_back(modern_transcript_entry(state, entry));
+    rows.push_back(ftxui::text(""));
+  }
+  if (end != transcript.size()) {
+    rows.push_back(ftxui::text(std::format("  ↓ {} newer entries", transcript.size() - end)) |
+                   ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+  }
+  return ftxui::vbox(std::move(rows)) | ftxui::flex;
+}
+
+auto pending_count(const tui_state& state) -> std::size_t {
+  std::size_t result{};
+  for (const auto& entry : state.daemon_.console_.transcript_) {
+    result += entry.pending_interaction_count_.value_or(entry.pending_interaction_ids_.size());
+  }
+  return result;
+}
+
+auto modern_chat_context(const tui_state& state) -> Element {
+  const auto& console = state.daemon_.console_;
+  const auto  session =
+      console.title_ ? display_text(*console.title_) : (console.session_id_ ? display_text(*console.session_id_) : "new session");
+  return ftxui::hbox({ftxui::text(std::format(" {}", session)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)), ftxui::filler(),
+                      ftxui::text(std::format("cursor {}  ·  {} runs  ·  {} pending ", console.cursor_,
+                                              console.linked_runs_.size(), pending_count(state))) |
+                          ftxui::color(ftxui::Color::RGB(126, 130, 139))});
+}
+
+auto modern_turn_status(const tui_state& state) -> Element {
+  const auto& console = state.daemon_.console_;
+  if (console.last_error_ || state.presentation_.transient_error_) {
+    const auto& error = console.last_error_ ? *console.last_error_ : *state.presentation_.transient_error_;
+    return ftxui::text(std::format(" ! {}", display_text(error))) | ftxui::color(ftxui::Color::RGB(235, 112, 112));
+  }
+  if (console.active_turn_status_) {
+    return ftxui::text(std::format(" ✦ {}", display_text(*console.active_turn_status_))) |
+           ftxui::color(ftxui::Color::RGB(75, 225, 190));
+  }
+  return ftxui::text(" ready") | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+}
+
+auto modern_input(const tui_state& state) -> Element {
   Elements rows;
-  if (state.daemon_.console_.linked_runs_.empty()) {
-    rows.push_back(ftxui::text("No linked runs"));
+  for (std::size_t index = 0; index < state.presentation_.completions_.size(); ++index) {
+    const auto selected = index == state.presentation_.completion_index_;
+    rows.push_back(
+        ftxui::text(std::format(" {} {}", selected ? "›" : " ", display_text(state.presentation_.completions_[index]))) |
+        ftxui::color(selected ? ftxui::Color::RGB(118, 173, 255) : ftxui::Color::RGB(126, 130, 139)));
+  }
+  const auto empty  = state.presentation_.input_.empty();
+  const auto prompt = empty ? "Type a message or /command…" : display_text(state.presentation_.input_);
+  rows.push_back(
+      ftxui::hbox({ftxui::text(" › ") | ftxui::bold | ftxui::color(ftxui::Color::RGB(75, 225, 190)),
+                   ftxui::paragraph(prompt) | ftxui::color(empty ? ftxui::Color::RGB(100, 104, 112) : ftxui::Color::White),
+                   ftxui::filler(), ftxui::text(" Enter send ") | ftxui::color(ftxui::Color::RGB(126, 130, 139))}) |
+      ftxui::borderRounded | ftxui::color(ftxui::Color::RGB(76, 80, 88)));
+  return ftxui::vbox(std::move(rows));
+}
+
+auto modern_footer(std::string_view shortcuts) -> Element {
+  return ftxui::text(std::format(" {}", shortcuts)) | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+}
+
+auto modern_run_status(const console_run_status_view* status) -> Element {
+  if (status == nullptr) {
+    return ftxui::text("● DISCOVERING") | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+  }
+  const auto tone = status->terminal_     ? ftxui::Color::RGB(126, 130, 139)
+                    : status->actionable_ ? ftxui::Color::RGB(241, 194, 92)
+                                          : ftxui::Color::RGB(75, 225, 190);
+  return ftxui::text(std::format("● {}", display_text(status->status_))) | ftxui::color(tone);
+}
+
+auto modern_activity_context(const tui_state& state) -> Element {
+  Elements rows;
+  if (!state.daemon_.console_.sessions_.empty()) {
+    Elements    sessions{ftxui::text(" sessions  ") | ftxui::color(ftxui::Color::RGB(126, 130, 139))};
+    const auto  selected = std::min(state.presentation_.selected_session_index_, state.daemon_.console_.sessions_.size() - 1);
+    const auto& session  = state.daemon_.console_.sessions_[selected];
+    const auto  label    = session.title_ ? std::format("{} ({})", display_text(session.id_), display_text(*session.title_))
+                                          : display_text(session.id_);
+    sessions.push_back(ftxui::text(std::format("› {}  ·  {} total", label, state.daemon_.console_.sessions_.size())) |
+                       ftxui::color(ftxui::Color::RGB(118, 173, 255)));
+    rows.push_back(ftxui::hbox(std::move(sessions)));
   }
   for (const auto& run : state.daemon_.console_.linked_runs_) {
-    const auto selected = state.presentation_.selected_run_id_ == run.run_id_ ? "> " : "  ";
-    rows.push_back(ftxui::text(std::format("{}run={}", selected, display_text(run.run_id_))));
-    if (const auto* status = status_for(state, run.run_id_); status != nullptr) {
-      rows.push_back(ftxui::text(std::format("  {} seq={}{}{}", display_text(status->status_), status->sequence_,
-                                             status->actionable_ ? " actionable" : "", status->terminal_ ? " terminal" : "")));
-    } else {
-      rows.push_back(ftxui::text(std::format("  {} awaiting status", display_text(run.relationship_))));
-    }
+    rows.push_back(ftxui::hbox({ftxui::text(" run       ") | ftxui::color(ftxui::Color::RGB(126, 130, 139)),
+                                modern_run_status(status_for(state, run.run_id_)), ftxui::text("  "),
+                                ftxui::text(display_text(run.run_id_)) | ftxui::color(ftxui::Color::RGB(185, 188, 195))}));
   }
-  return ftxui::window(ftxui::text(" Linked runs "), ftxui::vbox(std::move(rows))) | ftxui::flex;
-}
-
-auto sessions_view(const tui_state& state) -> Element {
-  Elements    rows;
-  const auto& sessions = state.daemon_.console_.sessions_;
-  if (sessions.empty()) {
-    rows.push_back(ftxui::text("No authorized sessions"));
-  }
-  const auto selected_index = sessions.empty() ? 0 : std::min(state.presentation_.selected_session_index_, sessions.size() - 1);
-  for (std::size_t index = 0; index < sessions.size(); ++index) {
-    const auto& session = sessions[index];
-    rows.push_back(
-        ftxui::text(std::format("{}session={} status={} seq={}", index == selected_index ? "> " : "  ", display_text(session.id_),
-                                display_text(session.status_), session.last_entry_sequence_)));
-    if (session.title_) {
-      rows.push_back(ftxui::text(std::format("  title={}", display_text(*session.title_))));
-    }
-  }
-  return ftxui::window(ftxui::text(" Sessions "), ftxui::vbox(std::move(rows))) | ftxui::flex;
-}
-
-auto pending_interactions_view(const tui_state& state) -> Element {
-  Elements rows;
+  Elements interactions;
   for (const auto& entry : state.daemon_.console_.transcript_) {
-    if (entry.pending_interaction_count_.value_or(0) == 0) {
+    for (const auto& identifier : entry.pending_interaction_ids_) {
+      interactions.push_back(ftxui::text(std::format("{}{}", interactions.empty() ? "" : "  ·  ", display_text(identifier))) |
+                             ftxui::color(ftxui::Color::RGB(241, 194, 92)));
+    }
+  }
+  if (!interactions.empty()) {
+    interactions.insert(interactions.begin(), ftxui::text(" pending   ") | ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+    rows.push_back(ftxui::hbox(std::move(interactions)));
+  }
+  return rows.empty() ? ftxui::text("") : ftxui::vbox(std::move(rows));
+}
+
+auto modern_runs_section(const tui_state& state, bool terminal) -> Element {
+  Elements rows;
+  for (const auto& run : state.daemon_.console_.linked_runs_) {
+    const auto* status = status_for(state, run.run_id_);
+    if ((status != nullptr && status->terminal_) != terminal || (status == nullptr && terminal)) {
       continue;
     }
-    rows.push_back(ftxui::text(std::format("entry={} pending={}", display_text(entry.id_), *entry.pending_interaction_count_)));
-    for (const auto& identifier : entry.pending_interaction_ids_) {
-      const auto selected = state.presentation_.selected_interaction_id_ == identifier ? "> " : "  ";
-      rows.push_back(ftxui::text(std::format("{}interaction={}", selected, display_text(identifier))));
+    const auto selected   = state.presentation_.selected_run_id_ == run.run_id_;
+    auto       identifier = ftxui::text(display_text(run.run_id_));
+    if (selected) {
+      identifier = identifier | ftxui::bold;
     }
-    if (entry.run_id_) {
-      rows.push_back(ftxui::text(std::format("  run={}", display_text(*entry.run_id_))));
+    auto row = ftxui::hbox({ftxui::text(selected ? " › " : "   ") | ftxui::color(ftxui::Color::RGB(118, 173, 255)),
+                            modern_run_status(status), ftxui::text("  "), std::move(identifier), ftxui::filler(),
+                            ftxui::text(display_text(run.relationship_)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)),
+                            ftxui::text(status == nullptr ? " " : std::format("  seq {} ", status->sequence_)) |
+                                ftxui::color(ftxui::Color::RGB(126, 130, 139))});
+    if (selected) {
+      row = row | ftxui::bgcolor(ftxui::Color::RGB(34, 36, 40));
     }
-  }
-  for (const auto& status : state.daemon_.run_statuses_) {
-    if (status.actionable_) {
-      rows.push_back(ftxui::text(std::format("run={} actionable seq={}", display_text(status.run_id_), status.sequence_)));
-    }
+    rows.push_back(std::move(row));
   }
   if (rows.empty()) {
-    rows.push_back(ftxui::text("No pending interactions"));
+    rows.push_back(ftxui::text(terminal ? "  No historical runs in this session" : "  No active runs in this session") |
+                   ftxui::color(ftxui::Color::RGB(126, 130, 139)));
   }
-  return ftxui::window(ftxui::text(" Pending interactions "), ftxui::vbox(std::move(rows))) | ftxui::flex;
+  return ftxui::vbox(std::move(rows));
 }
 
-auto daemon_status_view(const tui_state& state) -> Element {
-  const auto& console = state.daemon_.console_;
-  Elements    rows;
-  rows.push_back(ftxui::text(std::format("daemon={}", connection_name(console.connection_))));
-  rows.push_back(
-      ftxui::text(std::format("session={} status={}", console.session_id_ ? display_text(*console.session_id_) : "none",
-                              console.session_status_.empty() ? "unknown" : display_text(console.session_status_))));
-  rows.push_back(ftxui::text(std::format("cursor={}/{}", console.cursor_, console.session_last_entry_sequence_)));
-  rows.push_back(ftxui::text(
-      std::format("active-turn={}", console.active_turn_status_ ? display_text(*console.active_turn_status_) : "none")));
-  if (console.last_error_) {
-    rows.push_back(ftxui::text(std::format("daemon-error={}", display_text(*console.last_error_))));
-  }
-  if (state.presentation_.transient_error_) {
-    rows.push_back(ftxui::text(std::format("client-error={}", display_text(*state.presentation_.transient_error_))));
-  }
-  return ftxui::window(ftxui::text(" Connection / daemon "), ftxui::vbox(std::move(rows)));
+auto modern_runs(const tui_state& state) -> Element {
+  const auto active =
+      static_cast<std::size_t>(std::ranges::count_if(state.daemon_.console_.linked_runs_, [&state](const auto& run) {
+        const auto* status = status_for(state, run.run_id_);
+        return status == nullptr || !status->terminal_;
+      }));
+  const auto history = state.daemon_.console_.linked_runs_.size() - active;
+  return ftxui::vbox({ftxui::hbox({ftxui::text(" Workflow runs") | ftxui::bold, ftxui::filler(),
+                                   ftxui::text(std::format("{} active  ·  {} historical ", active, history)) |
+                                       ftxui::color(ftxui::Color::RGB(126, 130, 139))}),
+                      ftxui::separator(), ftxui::text(" Running") | ftxui::bold | ftxui::color(ftxui::Color::RGB(75, 225, 190)),
+                      modern_runs_section(state, false), ftxui::text(""),
+                      ftxui::text(" History") | ftxui::bold | ftxui::color(ftxui::Color::RGB(118, 173, 255)),
+                      modern_runs_section(state, true) | ftxui::flex, ftxui::separator(),
+                      modern_footer("Ctrl-[ / Ctrl-] tabs  ·  ↑/↓ select  ·  Enter inspect  ·  Ctrl-P/R/K control")});
 }
 
-auto input_editor_view(const tui_state& state) -> Element {
-  const auto cursor = std::min(state.presentation_.input_cursor_, state.presentation_.input_.size());
-  Elements   rows{ftxui::paragraph(std::format("> {}", display_text(state.presentation_.input_))),
-                  ftxui::text(std::format("cursor={} bytes={}", cursor, state.presentation_.input_.size()))};
-  for (std::size_t index = 0; index < state.presentation_.completions_.size(); ++index) {
-    rows.push_back(ftxui::text(std::format("{}{}", index == state.presentation_.completion_index_ ? "> " : "  ",
-                                           display_text(state.presentation_.completions_[index]))));
-  }
-  return ftxui::window(ftxui::text(" Input editor "), ftxui::vbox(std::move(rows)));
+auto modern_chat(const tui_state& state, std::size_t rows) -> Element {
+  const auto transcript_entries = std::max<std::size_t>(1, rows > 10 ? (rows - 10) / 3 : 1);
+  return ftxui::vbox({modern_chat_context(state), ftxui::separator(), modern_transcript(state, transcript_entries) | ftxui::flex,
+                      modern_activity_context(state), modern_turn_status(state), modern_input(state),
+                      modern_footer("Ctrl-[ / Ctrl-] tabs  ·  Tab/Shift-Tab complete  ·  Ctrl-Q quit")});
 }
 
-auto compact_layout(const tui_state& state, std::size_t rows) -> Element {
-  const auto& console = state.daemon_.console_;
-  const auto  session = console.session_id_ ? display_text(*console.session_id_) : "none";
-  const auto  run     = state.presentation_.selected_run_id_
-                            ? display_text(*state.presentation_.selected_run_id_)
-                            : (console.linked_runs_.empty() ? "none" : display_text(console.linked_runs_.front().run_id_));
-  return ftxui::vbox(
-      {ftxui::text("Compact terminal — Ctrl-F/Ctrl-B: panes  Tab: complete  Enter: submit/select"),
-       ftxui::text("Ctrl-L/O/G: run list/show/follow  Ctrl-U: interactions"), ftxui::text("Local detach: /quit /exit :quit"),
-       ftxui::text(std::format("daemon={} session={} run={}", connection_name(console.connection_), session, run)),
-       transcript_view(state, std::max<std::size_t>(1, rows > 6 ? rows - 6 : 1)) | ftxui::flex,
-       ftxui::text(std::format(
-           "linked-runs={} pending-entries={}", console.linked_runs_.size(),
-           std::ranges::count_if(console.transcript_,
-                                 [](const auto& entry) { return entry.pending_interaction_count_.value_or(0) != 0; }))),
-       input_editor_view(state)});
-}
-
-auto layout(const tui_state& state, std::size_t columns, std::size_t rows) -> Element {
-  if (columns < 80 || rows < 18) {
-    return compact_layout(state, rows);
-  }
-  const auto transcript_entries = std::max<std::size_t>(1, rows > 8 ? (rows - 8) / 3 : 1);
-  auto       sidebar =
-      ftxui::vbox({daemon_status_view(state), sessions_view(state), linked_runs_view(state), pending_interactions_view(state)});
-  return ftxui::vbox({ftxui::text("Ctrl-L/O/G: run list/show/follow  Ctrl-P/R/K: pause/resume/cancel  Ctrl-U: interactions"),
-                      ftxui::text("Local detach: /quit /exit :quit"),
-                      ftxui::hbox({transcript_view(state, transcript_entries) | ftxui::flex, sidebar | ftxui::flex}),
-                      input_editor_view(state)});
+auto modern_layout(const tui_state& state, std::size_t, std::size_t rows) -> Element {
+  auto body = state.presentation_.active_tab_ == tui_tab::chat ? modern_chat(state, rows) : modern_runs(state);
+  return ftxui::vbox({modern_header(state), std::move(body) | ftxui::flex}) | ftxui::bgcolor(ftxui::Color::RGB(17, 18, 20));
 }
 
 } // namespace
@@ -386,7 +465,7 @@ auto render_tui_frame(const tui_state& state, const tui_viewport& viewport) -> s
   const auto rows    = std::clamp<std::size_t>(viewport.rows_, 1, static_cast<std::size_t>(std::numeric_limits<int>::max()));
   auto       screen =
       ftxui::Screen::Create(ftxui::Dimension::Fixed(static_cast<int>(columns)), ftxui::Dimension::Fixed(static_cast<int>(rows)));
-  ftxui::Render(screen, layout(state, columns, rows));
+  ftxui::Render(screen, modern_layout(state, columns, rows));
   return screen.ToString();
 }
 
@@ -474,7 +553,7 @@ auto run_tui_event_loop(tui_state state, const tui_loop_options& options) -> tui
       auto       resized = reduce_tui_input(
           state, focus, tui_input_event(tui_key::resize, {}, static_cast<std::size_t>(columns), static_cast<std::size_t>(rows)));
       state = std::move(resized.state_);
-      return layout(state, static_cast<std::size_t>(columns), static_cast<std::size_t>(rows));
+      return modern_layout(state, static_cast<std::size_t>(columns), static_cast<std::size_t>(rows));
     });
     auto component = ftxui::CatchEvent(renderer, [&](const ftxui::Event& event) {
       if (event == ftxui::Event::Custom) {
@@ -489,7 +568,7 @@ auto run_tui_event_loop(tui_state state, const tui_loop_options& options) -> tui
         publish_state();
         return true;
       }
-      if (event == ftxui::Event::Escape || event == ftxui::Event::CtrlQ) {
+      if (event == ftxui::Event::CtrlQ) {
         reason.store(tui_loop_exit_reason::normal);
         app.Exit();
         return true;

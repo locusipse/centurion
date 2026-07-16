@@ -1,18 +1,18 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "66770fd4feeb5c23",
+  "root": "0da8d9dc5587dfe5",
   "generated_at": "",
   "entries": {
     "README.md": {
-      "doc_hash": "98de3ba4cb6a1ffa",
+      "doc_hash": "4ee52567c135ddcb",
       "sources": {
         "dev/cliproxyapi/": "6f63c491a9479a6f",
         "scripts/check-release-matrix.sh": "8f40b891cfa33bd1",
         "scripts/compose.sh": "2f44edce86582e5d"
       },
       "sources_hash": "94c080025fbf7cad",
-      "entry_hash": "62d7cc62562d4e46"
+      "entry_hash": "d15b1c3d654e45b8"
     },
     "docs/adr/0003-containerized-dev-stack-topology.md": {
       "doc_hash": "adc3490b1949db7d",
@@ -102,18 +102,18 @@
       "entry_hash": "7862f5b0d3244823"
     },
     "docs/roadmap.md": {
-      "doc_hash": "209821d1f9f9d719",
+      "doc_hash": "55f3c89479e47b7d",
       "sources": {
-        "tests/": "5832903aae586231"
+        "tests/": "dc354c10f00a0566"
       },
-      "sources_hash": "03dc7132847f66a6",
-      "entry_hash": "e06df5667e7be5eb"
+      "sources_hash": "825703cf297e3e40",
+      "entry_hash": "fe1664dc7e36ceb6"
     },
     "docs/tech-spec.md": {
-      "doc_hash": "9289145f2f71d346",
+      "doc_hash": "2a9a7cf0675989a9",
       "sources": {
         "cmake/architecture.cmake": "679f0ee1f16b7d35",
-        "src/cmd/": "300ab57a55413eb1",
+        "src/cmd/": "d85b148a8565c938",
         "src/lib/CMakeLists.txt": "0db2e80c6a747dda",
         "src/lib/activity/": "3a1684d779861f77",
         "src/lib/async/": "157370f90ff31789",
@@ -126,8 +126,8 @@
         "src/lib/protocol/": "85281a72bbb1b2e7",
         "src/lib/workflow/": "8a78b3a144c2d60b"
       },
-      "sources_hash": "d29ab1dd926e3797",
-      "entry_hash": "277130348bb754af"
+      "sources_hash": "3666a4e4a2fc73dd",
+      "entry_hash": "156baac87e646657"
     },
     "docs/toolchain-parity.md": {
       "doc_hash": "52503d1b03926ac1",
@@ -196,7 +196,7 @@
     "CLAUDE.md": "db61adf5abfabd99",
     "cmake/CPM.cmake": "5e01f3854031f37e",
     "docs/gap-analysis.md": "d5dce22d80f4ba58",
-    "docs/product-spec.md": "2f013f0c823f8b03",
+    "docs/product-spec.md": "f67ae0fb881928dd",
     "docs/style_guide.md": "142074ee245dd28b",
     "vendor/": "308dcf19c07bfb73"
   }

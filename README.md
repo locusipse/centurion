@@ -195,9 +195,16 @@ In both clients, exact `/quit` and `/exit` input detaches without changing the
 daemon session or linked runs; the REPL retains `:quit` as a compatibility
 alias, while `:close` durably closes before detaching. Ctrl-C clears the current
 edit; arrow, Home/End, Backspace/Delete, and history navigation operate on
-Unicode grapheme clusters. The full-screen TUI shows the committed transcript, authorized
-sessions, linked runs, pending interaction identifiers, daemon/turn status, and
-input editor. Ctrl-F/Ctrl-B move focus, arrows select or scroll, Page Up/Down
+Unicode grapheme clusters. The full-screen TUI opens on a restrained chat canvas
+with a highlighted operator prompt, assistant/notice hierarchy, compact live
+activity context, and one bordered composer. A second Runs tab separates active
+linked workflow runs from terminal history for the selected durable console.
+Ctrl-] advances to Runs and Ctrl-[ returns to Chat; because terminals encode
+Ctrl-[ and Escape identically, Escape also cycles backward and Ctrl-Q remains
+the dedicated keyboard exit. Tab advances completion and Shift-Tab reverses it. Authorized
+sessions, linked runs, pending interaction identifiers, and daemon/turn status
+remain visible without restoring a diagnostic sidebar. Ctrl-F/Ctrl-B move focus,
+arrows select or scroll, Page Up/Down
 scroll the transcript, Tab completes, and Enter selects/submits. Ctrl-P,
 Ctrl-R, and Ctrl-K request pause, resume, and cancel for the selected linked run
 only when the daemon catalog advertises those capabilities. Ctrl-L lists linked
