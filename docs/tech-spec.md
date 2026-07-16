@@ -130,7 +130,11 @@ adapters over that state. Their reducers may retain input, focus, scroll, and
 completion state, but they do not invent durable state or execute daemon
 commands. Submitted text always returns through `ConsoleService` with a
 principal-scoped UUIDv7 request ID, including retries after an ambiguous client
-transport outcome.
+transport outcome. When an asynchronous daemon entry commits between two
+submissions, a later submit response may name a sequence beyond the command
+controller's local cursor; the controller replays the authoritative missing
+range before reducing that response, preserving one gap-free projection across
+the command and follower connections.
 
 Terminal text is untrusted. Both clients render structured fields rather than
 terminal-ready daemon strings; controls, invalid UTF-8, bidi overrides, and
@@ -548,6 +552,10 @@ version and generation, discovery snapshot ID, and canonical qualification
 hash in workflow/model-attempt lineage. Manual refresh uses the authenticated
 principal and durable request ID; identical retries reconstruct the same
 bounded snapshot/count/status result and conflicting semantic reuse fails.
+An OpenAI-compatible response may report either that exact requested model or
+the same identity with one strict `-YYYY-MM-DD` provider snapshot suffix. The
+suffix is response evidence only and never rewrites frozen route provenance;
+an unrelated reported identity fails closed.
 Readiness distinguishes transport failure, no exact registry match, invalid
 seed state, unsupported adapter, stale/failed refresh, and an executable
 qualified generation.

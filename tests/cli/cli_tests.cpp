@@ -2512,6 +2512,29 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   CHECK(controller.state().cursor_ == 2);
 }
 
+TEST_CASE("console submit replays an asynchronous committed entry before its later response",
+          "[cli][console-controller][submit][replay][ordering]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller controller(fixture.config_directory());
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.create_session("submit replay ordering").has_value());
+  REQUIRE(controller.submit("/help").has_value());
+  REQUIRE(controller.state().cursor_ == 2U);
+
+  const auto session_id = *controller.state().session_id_;
+  append_console_entry(fixture.database_path(), session_id, 3U, "daemon_notice", "asynchronous notice");
+
+  REQUIRE(controller.submit("/help").has_value());
+  REQUIRE(controller.state().transcript_.size() == 5U);
+  for (std::size_t index = 0; index < controller.state().transcript_.size(); ++index) {
+    CHECK(controller.state().transcript_[index].sequence_ == index + 1U);
+  }
+  CHECK(controller.state().transcript_[2].kind_ == "CONSOLE_ENTRY_KIND_DAEMON_NOTICE");
+  CHECK(controller.state().transcript_[2].text_ == "asynchronous notice");
+  CHECK(controller.state().cursor_ == 5U);
+  CHECK_FALSE(controller.state().last_error_.has_value());
+}
+
 TEST_CASE("console follow directive activates authorized replay from its explicit cursor",
           "[cli][console-controller][run-follow][cursor]") {
   cli_fixture                        fixture;

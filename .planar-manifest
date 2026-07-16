@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "1ace944ed9846359",
+  "root": "66770fd4feeb5c23",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -104,16 +104,16 @@
     "docs/roadmap.md": {
       "doc_hash": "209821d1f9f9d719",
       "sources": {
-        "tests/": "ff39ec8617281f54"
+        "tests/": "5832903aae586231"
       },
-      "sources_hash": "3b04b2973c813023",
-      "entry_hash": "3bf9be708ac7fe8f"
+      "sources_hash": "03dc7132847f66a6",
+      "entry_hash": "e06df5667e7be5eb"
     },
     "docs/tech-spec.md": {
-      "doc_hash": "e8455a2b552ff132",
+      "doc_hash": "9289145f2f71d346",
       "sources": {
         "cmake/architecture.cmake": "679f0ee1f16b7d35",
-        "src/cmd/": "aa151b3698a3d2c8",
+        "src/cmd/": "300ab57a55413eb1",
         "src/lib/CMakeLists.txt": "0db2e80c6a747dda",
         "src/lib/activity/": "3a1684d779861f77",
         "src/lib/async/": "157370f90ff31789",
@@ -126,8 +126,8 @@
         "src/lib/protocol/": "85281a72bbb1b2e7",
         "src/lib/workflow/": "8a78b3a144c2d60b"
       },
-      "sources_hash": "bb0c3bb0a82ffcb7",
-      "entry_hash": "41e60a7c991cf2eb"
+      "sources_hash": "d29ab1dd926e3797",
+      "entry_hash": "277130348bb754af"
     },
     "docs/toolchain-parity.md": {
       "doc_hash": "52503d1b03926ac1",

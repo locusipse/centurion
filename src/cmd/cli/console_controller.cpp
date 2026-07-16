@@ -434,10 +434,26 @@ auto console_controller::submit(std::string_view input) -> std::expected<void, i
       }
       continue;
     }
+    const auto replay_missing_before =
+        [&](const std::optional<console_entry_record>& returned) -> std::expected<void, ingress_error> {
+      if (!returned || returned->sequence_ <= _state.cursor_ + 1U) {
+        return {};
+      }
+      return watch_console_over_tcp(endpoint->get(), *_state.session_id_, _state.cursor_, true,
+                                    [this](const console_entry_record& entry) { return apply_record(entry); }, {});
+    };
+    if (auto replayed = replay_missing_before(submitted->input_entry_); !replayed) {
+      _state.last_error_ = replayed.error().message_;
+      return replayed;
+    }
     if (submitted->input_entry_) {
       if (auto applied = apply_record(*submitted->input_entry_); !applied) {
         return applied;
       }
+    }
+    if (auto replayed = replay_missing_before(submitted->result_entry_); !replayed) {
+      _state.last_error_ = replayed.error().message_;
+      return replayed;
     }
     if (submitted->result_entry_) {
       if (auto applied = apply_record(*submitted->result_entry_); !applied) {

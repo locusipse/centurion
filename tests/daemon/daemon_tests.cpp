@@ -2178,6 +2178,42 @@ TEST_CASE("provider failure continuously commits one notice and admits a later t
   REQUIRE(outcome->has_value());
 }
 
+TEST_CASE("chat rejects an unrelated reported model identity", "[daemon][console][chat][model][identity][security-gate]") {
+  daemon_workspace                                workspace;
+  fake_model_server                               provider("chat_model_identity_mismatch.json");
+  constexpr auto                                  port = std::uint16_t{47983};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+    });
+  });
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000e201");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000e202", session, "reject wrong model"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
+  CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY started_at DESC LIMIT 1") ==
+        "model_identity_mismatch");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "0");
+  CHECK(database_text(workspace.database_path(), "SELECT kind FROM console_entries ORDER BY sequence DESC LIMIT 1") ==
+        "daemon_notice");
+
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
 TEST_CASE("terminal run committed before lagging response projection converges once and releases turn admission",
           "[daemon][console][chat][terminal][race][recovery]") {
   daemon_workspace                                workspace;

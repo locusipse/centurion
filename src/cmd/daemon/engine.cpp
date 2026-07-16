@@ -338,6 +338,26 @@ auto model_request_body(std::string_view model_name, std::string_view context_js
                      messages, json_string(model_name));
 }
 
+auto reported_model_matches_route(std::string_view requested, std::string_view reported) noexcept -> bool {
+  if (reported.empty() || reported == requested) {
+    return true;
+  }
+  if (reported.size() != requested.size() + 11U || !reported.starts_with(requested) || reported[requested.size()] != '-') {
+    return false;
+  }
+  const auto snapshot = reported.substr(requested.size() + 1U);
+  for (std::size_t index = 0; index < snapshot.size(); ++index) {
+    if (index == 4U || index == 7U) {
+      if (snapshot[index] != '-') {
+        return false;
+      }
+    } else if (snapshot[index] < '0' || snapshot[index] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
 auto fetch_model(http::client& client, std::string url, std::optional<std::string> api_key, std::string request_id,
                  std::string body, std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
   std::vector<http::header> headers{{.name_ = "Content-Type", .value_ = "application/json"},
@@ -871,10 +891,20 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                                         "ambiguous_external_effect", utc_now()));
       co_return agent_failure("ambiguous_external_effect");
     }
-    if ((!decoded->model_.empty() && decoded->model_ != route.model_) ||
-        decoded->finish_reason_ != model::openai_chat::finish_reason::stop || !decoded->tool_calls_.empty()) {
-      auto finished = finish_failure(decoded->tool_calls_.empty() ? "non_terminal_finish" : "unsupported_tool_call",
-                                     store::model_effect_kind::request_failed, latency);
+    if (!reported_model_matches_route(route.model_, decoded->model_)) {
+      auto finished = finish_failure("model_identity_mismatch", store::model_effect_kind::request_failed, latency);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "unsupported_model_capability", utc_now()));
+      co_return agent_failure("unsupported_model_capability");
+    }
+    if (decoded->finish_reason_ != model::openai_chat::finish_reason::stop || !decoded->tool_calls_.empty()) {
+      const auto code = !decoded->tool_calls_.empty()                                          ? "unsupported_tool_call"
+                        : decoded->finish_reason_ == model::openai_chat::finish_reason::length ? "truncated_model_response"
+                        : decoded->finish_reason_ == model::openai_chat::finish_reason::safety_refusal ? "safety_refusal"
+                                                                                                       : "non_terminal_finish";
+      auto       finished = finish_failure(code, store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
