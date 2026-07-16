@@ -15,9 +15,9 @@ import std;
 namespace centurion::cli {
 namespace {
 
-// This is also the pre-REPL no-argument and unknown-verb byte contract. Keep
-// the dedicated REPL usage below separate so adding interactive entry points
-// does not change existing automation diagnostics.
+// This remains the redirected no-argument and unknown-verb byte contract.
+// Interactive terminals select the TUI before reaching this parser so existing
+// automation diagnostics and input-consumption behavior remain unchanged.
 constexpr std::string_view usage_line = "usage: centurion run <start|show|watch> [--config-dir <path>] [flags]";
 
 // The int-valued exit-code mapping lives in ingress.{hpp,cpp} as the
@@ -289,10 +289,18 @@ auto run(int argc, char** argv) -> int {
   for (std::size_t index = 1; index < argv_span.size(); ++index) {
     arguments.emplace_back(argv_span[index]);
   }
-  if (arguments.empty() && ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0) {
-    return run_terminal_repl({});
+  const auto interactive_terminal = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0;
+  if (interactive_terminal && (arguments.empty() || arguments.front().starts_with("--"))) {
+    std::vector<std::string_view> tui_arguments{"tui"};
+    tui_arguments.insert(tui_arguments.end(), arguments.begin(), arguments.end());
+    auto parsed = parse_arguments(tui_arguments);
+    if (!parsed) {
+      std::cerr << parsed.error() << '\n';
+      return exit_code_for(ingress_error_code::invalid_argument);
+    }
+    return dispatch(*parsed, std::cout, std::cerr);
   }
-  if (!arguments.empty() && arguments.front() == "repl" && ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0) {
+  if (!arguments.empty() && arguments.front() == "repl" && interactive_terminal) {
     auto parsed = parse_arguments(arguments);
     if (!parsed) {
       std::cerr << parsed.error() << '\n';

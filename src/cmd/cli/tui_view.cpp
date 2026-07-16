@@ -10,6 +10,7 @@ module centurion.cli.tui_view;
 
 import centurion.cli.console_controller;
 import centurion.cli.tui_controls;
+import centurion.cli.tui_theme;
 import std;
 
 namespace centurion::cli {
@@ -202,52 +203,58 @@ auto status_for(const tui_state& state, std::string_view run_id) -> const consol
   return found == state.daemon_.run_statuses_.end() ? nullptr : &*found;
 }
 
-auto modern_tab(std::string_view label, bool active) -> Element {
+auto color(tui_rgb value) -> ftxui::Color {
+  return ftxui::Color::RGB(value.red_, value.green_, value.blue_);
+}
+
+auto modern_tab(std::string_view label, bool active, const tui_theme& theme) -> Element {
   auto chip = ftxui::text(std::format(" {} ", label));
   if (active) {
-    return chip | ftxui::bold | ftxui::color(ftxui::Color::RGB(118, 173, 255)) | ftxui::bgcolor(ftxui::Color::RGB(35, 38, 44));
+    return chip | ftxui::bold | ftxui::color(color(theme.secondary_)) | ftxui::bgcolor(color(theme.elevated_));
   }
-  return chip | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+  return chip | ftxui::color(color(theme.muted_));
 }
 
 auto modern_header(const tui_state& state) -> Element {
-  const auto connected = state.daemon_.console_.connection_ == console_connection_state::connected;
+  const auto  connected = state.daemon_.console_.connection_ == console_connection_state::connected;
+  const auto& theme     = resolve_tui_theme(state.presentation_.theme_id_);
   return ftxui::hbox(
-             {ftxui::text(" CENTURION ") | ftxui::bold | ftxui::color(ftxui::Color::RGB(75, 225, 190)), ftxui::text("  "),
-              modern_tab("Chat", state.presentation_.active_tab_ == tui_tab::chat), ftxui::text(" "),
-              modern_tab("Runs", state.presentation_.active_tab_ == tui_tab::runs), ftxui::filler(),
+             {ftxui::text(" CENTURION ") | ftxui::bold | ftxui::color(color(theme.primary_)), ftxui::text("  "),
+              modern_tab("Chat", state.presentation_.active_tab_ == tui_tab::chat, theme), ftxui::text(" "),
+              modern_tab("Runs", state.presentation_.active_tab_ == tui_tab::runs, theme), ftxui::filler(),
               ftxui::text(std::format("{} {} ", connected ? "●" : "○", connection_name(state.daemon_.console_.connection_))) |
-                  ftxui::color(connected ? ftxui::Color::RGB(75, 225, 190) : ftxui::Color::RGB(220, 110, 110))}) |
-         ftxui::bgcolor(ftxui::Color::RGB(22, 24, 28));
+                  ftxui::color(color(connected ? theme.success_ : theme.error_))}) |
+         ftxui::bgcolor(color(theme.header_));
 }
 
 auto modern_transcript_entry(const tui_state& state, const console_entry_view& entry) -> Element {
-  const auto content      = render_tui_entry_text(entry, state.daemon_.console_.commands_);
-  const auto is_user      = entry.kind_ == "CONSOLE_ENTRY_KIND_USER_INPUT";
-  const auto is_assistant = entry.kind_ == "CONSOLE_ENTRY_KIND_ASSISTANT_OUTPUT";
+  const auto  content      = render_tui_entry_text(entry, state.daemon_.console_.commands_);
+  const auto& theme        = resolve_tui_theme(state.presentation_.theme_id_);
+  const auto  is_user      = entry.kind_ == "CONSOLE_ENTRY_KIND_USER_INPUT";
+  const auto  is_assistant = entry.kind_ == "CONSOLE_ENTRY_KIND_ASSISTANT_OUTPUT";
   if (is_user) {
-    return ftxui::vbox({ftxui::text(std::format(" › you  #{}", entry.sequence_)) | ftxui::color(ftxui::Color::RGB(170, 174, 183)),
-                        ftxui::paragraph(std::format("   {}", content))}) |
-           ftxui::bgcolor(ftxui::Color::RGB(34, 36, 40));
+    return ftxui::vbox({ftxui::text(std::format(" › you  #{}", entry.sequence_)) | ftxui::color(color(theme.muted_)),
+                        ftxui::paragraph(std::format("   {}", content)) | ftxui::color(color(theme.text_))}) |
+           ftxui::bgcolor(color(theme.surface_));
   }
   if (is_assistant) {
-    return ftxui::vbox({ftxui::text(std::format(" ◆ centurion  #{}", entry.sequence_)) | ftxui::bold |
-                            ftxui::color(ftxui::Color::RGB(75, 225, 190)),
-                        ftxui::paragraph(content)});
+    return ftxui::vbox(
+        {ftxui::text(std::format(" ◆ centurion  #{}", entry.sequence_)) | ftxui::bold | ftxui::color(color(theme.primary_)),
+         ftxui::paragraph(content) | ftxui::color(color(theme.text_))});
   }
   const auto label = entry.kind_ == "CONSOLE_ENTRY_KIND_DAEMON_NOTICE" ? "notice" : "command";
-  return ftxui::vbox(
-      {ftxui::text(std::format(" · {}  #{}", label, entry.sequence_)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)),
-       ftxui::paragraph(content) | ftxui::color(ftxui::Color::RGB(185, 188, 195))});
+  return ftxui::vbox({ftxui::text(std::format(" · {}  #{}", label, entry.sequence_)) | ftxui::color(color(theme.muted_)),
+                      ftxui::paragraph(content) | ftxui::color(color(theme.text_))});
 }
 
 auto modern_transcript(const tui_state& state, std::size_t maximum_entries) -> Element {
   Elements    rows;
+  const auto& theme      = resolve_tui_theme(state.presentation_.theme_id_);
   const auto& transcript = state.daemon_.console_.transcript_;
   if (transcript.empty()) {
     return ftxui::vbox({ftxui::filler(), ftxui::text("Start a conversation with Centurion") | ftxui::bold | ftxui::center,
-                        ftxui::text("Messages and commands are executed by the daemon.") |
-                            ftxui::color(ftxui::Color::RGB(126, 130, 139)) | ftxui::center,
+                        ftxui::text("Messages and commands are executed by the daemon.") | ftxui::color(color(theme.muted_)) |
+                            ftxui::center,
                         ftxui::filler()}) |
            ftxui::flex;
   }
@@ -255,15 +262,14 @@ auto modern_transcript(const tui_state& state, std::size_t maximum_entries) -> E
   const auto end    = transcript.size() - scroll;
   const auto begin  = end > maximum_entries ? end - maximum_entries : 0;
   if (begin != 0) {
-    rows.push_back(ftxui::text(std::format("  ↑ {} earlier entries", begin)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+    rows.push_back(ftxui::text(std::format("  ↑ {} earlier entries", begin)) | ftxui::color(color(theme.muted_)));
   }
   for (const auto& entry : std::span(transcript).subspan(begin, end - begin)) {
     rows.push_back(modern_transcript_entry(state, entry));
     rows.push_back(ftxui::text(""));
   }
   if (end != transcript.size()) {
-    rows.push_back(ftxui::text(std::format("  ↓ {} newer entries", transcript.size() - end)) |
-                   ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+    rows.push_back(ftxui::text(std::format("  ↓ {} newer entries", transcript.size() - end)) | ftxui::color(color(theme.muted_)));
   }
   return ftxui::vbox(std::move(rows)) | ftxui::flex;
 }
@@ -278,92 +284,93 @@ auto pending_count(const tui_state& state) -> std::size_t {
 
 auto modern_chat_context(const tui_state& state) -> Element {
   const auto& console = state.daemon_.console_;
+  const auto& theme   = resolve_tui_theme(state.presentation_.theme_id_);
   const auto  session =
       console.title_ ? display_text(*console.title_) : (console.session_id_ ? display_text(*console.session_id_) : "new session");
-  return ftxui::hbox({ftxui::text(std::format(" {}", session)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)), ftxui::filler(),
+  return ftxui::hbox({ftxui::text(std::format(" {}", session)) | ftxui::color(color(theme.muted_)), ftxui::filler(),
                       ftxui::text(std::format("cursor {}  ·  {} runs  ·  {} pending ", console.cursor_,
                                               console.linked_runs_.size(), pending_count(state))) |
-                          ftxui::color(ftxui::Color::RGB(126, 130, 139))});
+                          ftxui::color(color(theme.muted_))});
 }
 
 auto modern_turn_status(const tui_state& state) -> Element {
   const auto& console = state.daemon_.console_;
+  const auto& theme   = resolve_tui_theme(state.presentation_.theme_id_);
   if (console.last_error_ || state.presentation_.transient_error_) {
     const auto& error = console.last_error_ ? *console.last_error_ : *state.presentation_.transient_error_;
-    return ftxui::text(std::format(" ! {}", display_text(error))) | ftxui::color(ftxui::Color::RGB(235, 112, 112));
+    return ftxui::text(std::format(" ! {}", display_text(error))) | ftxui::color(color(theme.error_));
   }
   if (console.active_turn_status_) {
-    return ftxui::text(std::format(" ✦ {}", display_text(*console.active_turn_status_))) |
-           ftxui::color(ftxui::Color::RGB(75, 225, 190));
+    return ftxui::text(std::format(" ✦ {}", display_text(*console.active_turn_status_))) | ftxui::color(color(theme.primary_));
   }
-  return ftxui::text(" ready") | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+  return ftxui::text(" ready") | ftxui::color(color(theme.muted_));
 }
 
 auto modern_input(const tui_state& state) -> Element {
-  Elements rows;
+  Elements    rows;
+  const auto& theme = resolve_tui_theme(state.presentation_.theme_id_);
   for (std::size_t index = 0; index < state.presentation_.completions_.size(); ++index) {
     const auto selected = index == state.presentation_.completion_index_;
     rows.push_back(
         ftxui::text(std::format(" {} {}", selected ? "›" : " ", display_text(state.presentation_.completions_[index]))) |
-        ftxui::color(selected ? ftxui::Color::RGB(118, 173, 255) : ftxui::Color::RGB(126, 130, 139)));
+        ftxui::color(color(selected ? theme.secondary_ : theme.muted_)));
   }
   const auto empty  = state.presentation_.input_.empty();
   const auto prompt = empty ? "Type a message or /command…" : display_text(state.presentation_.input_);
-  rows.push_back(
-      ftxui::hbox({ftxui::text(" › ") | ftxui::bold | ftxui::color(ftxui::Color::RGB(75, 225, 190)),
-                   ftxui::paragraph(prompt) | ftxui::color(empty ? ftxui::Color::RGB(100, 104, 112) : ftxui::Color::White),
-                   ftxui::filler(), ftxui::text(" Enter send ") | ftxui::color(ftxui::Color::RGB(126, 130, 139))}) |
-      ftxui::borderRounded | ftxui::color(ftxui::Color::RGB(76, 80, 88)));
+  rows.push_back(ftxui::hbox({ftxui::text(" › ") | ftxui::bold | ftxui::color(color(theme.primary_)),
+                              ftxui::paragraph(prompt) | ftxui::color(color(empty ? theme.subtle_ : theme.text_)),
+                              ftxui::filler(), ftxui::text(" Enter send ") | ftxui::color(color(theme.muted_))}) |
+                 ftxui::borderRounded | ftxui::color(color(theme.border_)));
   return ftxui::vbox(std::move(rows));
 }
 
-auto modern_footer(std::string_view shortcuts) -> Element {
-  return ftxui::text(std::format(" {}", shortcuts)) | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+auto modern_footer(std::string_view shortcuts, const tui_theme& theme) -> Element {
+  return ftxui::text(std::format(" {}", shortcuts)) | ftxui::color(color(theme.muted_));
 }
 
-auto modern_run_status(const console_run_status_view* status) -> Element {
+auto modern_run_status(const console_run_status_view* status, const tui_theme& theme) -> Element {
   if (status == nullptr) {
-    return ftxui::text("● DISCOVERING") | ftxui::color(ftxui::Color::RGB(126, 130, 139));
+    return ftxui::text("● DISCOVERING") | ftxui::color(color(theme.muted_));
   }
-  const auto tone = status->terminal_     ? ftxui::Color::RGB(126, 130, 139)
-                    : status->actionable_ ? ftxui::Color::RGB(241, 194, 92)
-                                          : ftxui::Color::RGB(75, 225, 190);
-  return ftxui::text(std::format("● {}", display_text(status->status_))) | ftxui::color(tone);
+  const auto tone = status->terminal_ ? theme.muted_ : status->actionable_ ? theme.warning_ : theme.success_;
+  return ftxui::text(std::format("● {}", display_text(status->status_))) | ftxui::color(color(tone));
 }
 
 auto modern_activity_context(const tui_state& state) -> Element {
-  Elements rows;
+  Elements    rows;
+  const auto& theme = resolve_tui_theme(state.presentation_.theme_id_);
   if (!state.daemon_.console_.sessions_.empty()) {
-    Elements    sessions{ftxui::text(" sessions  ") | ftxui::color(ftxui::Color::RGB(126, 130, 139))};
+    Elements    sessions{ftxui::text(" sessions  ") | ftxui::color(color(theme.muted_))};
     const auto  selected = std::min(state.presentation_.selected_session_index_, state.daemon_.console_.sessions_.size() - 1);
     const auto& session  = state.daemon_.console_.sessions_[selected];
     const auto  label    = session.title_ ? std::format("{} ({})", display_text(session.id_), display_text(*session.title_))
                                           : display_text(session.id_);
     sessions.push_back(ftxui::text(std::format("› {}  ·  {} total", label, state.daemon_.console_.sessions_.size())) |
-                       ftxui::color(ftxui::Color::RGB(118, 173, 255)));
+                       ftxui::color(color(theme.secondary_)));
     rows.push_back(ftxui::hbox(std::move(sessions)));
   }
   for (const auto& run : state.daemon_.console_.linked_runs_) {
-    rows.push_back(ftxui::hbox({ftxui::text(" run       ") | ftxui::color(ftxui::Color::RGB(126, 130, 139)),
-                                modern_run_status(status_for(state, run.run_id_)), ftxui::text("  "),
-                                ftxui::text(display_text(run.run_id_)) | ftxui::color(ftxui::Color::RGB(185, 188, 195))}));
+    rows.push_back(ftxui::hbox({ftxui::text(" run       ") | ftxui::color(color(theme.muted_)),
+                                modern_run_status(status_for(state, run.run_id_), theme), ftxui::text("  "),
+                                ftxui::text(display_text(run.run_id_)) | ftxui::color(color(theme.text_))}));
   }
   Elements interactions;
   for (const auto& entry : state.daemon_.console_.transcript_) {
     for (const auto& identifier : entry.pending_interaction_ids_) {
       interactions.push_back(ftxui::text(std::format("{}{}", interactions.empty() ? "" : "  ·  ", display_text(identifier))) |
-                             ftxui::color(ftxui::Color::RGB(241, 194, 92)));
+                             ftxui::color(color(theme.warning_)));
     }
   }
   if (!interactions.empty()) {
-    interactions.insert(interactions.begin(), ftxui::text(" pending   ") | ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+    interactions.insert(interactions.begin(), ftxui::text(" pending   ") | ftxui::color(color(theme.muted_)));
     rows.push_back(ftxui::hbox(std::move(interactions)));
   }
   return rows.empty() ? ftxui::text("") : ftxui::vbox(std::move(rows));
 }
 
 auto modern_runs_section(const tui_state& state, bool terminal) -> Element {
-  Elements rows;
+  Elements    rows;
+  const auto& theme = resolve_tui_theme(state.presentation_.theme_id_);
   for (const auto& run : state.daemon_.console_.linked_runs_) {
     const auto* status = status_for(state, run.run_id_);
     if ((status != nullptr && status->terminal_) != terminal || (status == nullptr && terminal)) {
@@ -374,25 +381,26 @@ auto modern_runs_section(const tui_state& state, bool terminal) -> Element {
     if (selected) {
       identifier = identifier | ftxui::bold;
     }
-    auto row = ftxui::hbox({ftxui::text(selected ? " › " : "   ") | ftxui::color(ftxui::Color::RGB(118, 173, 255)),
-                            modern_run_status(status), ftxui::text("  "), std::move(identifier), ftxui::filler(),
-                            ftxui::text(display_text(run.relationship_)) | ftxui::color(ftxui::Color::RGB(126, 130, 139)),
-                            ftxui::text(status == nullptr ? " " : std::format("  seq {} ", status->sequence_)) |
-                                ftxui::color(ftxui::Color::RGB(126, 130, 139))});
+    auto row = ftxui::hbox(
+        {ftxui::text(selected ? " › " : "   ") | ftxui::color(color(theme.secondary_)), modern_run_status(status, theme),
+         ftxui::text("  "), std::move(identifier), ftxui::filler(),
+         ftxui::text(display_text(run.relationship_)) | ftxui::color(color(theme.muted_)),
+         ftxui::text(status == nullptr ? " " : std::format("  seq {} ", status->sequence_)) | ftxui::color(color(theme.muted_))});
     if (selected) {
-      row = row | ftxui::bgcolor(ftxui::Color::RGB(34, 36, 40));
+      row = row | ftxui::bgcolor(color(theme.surface_));
     }
     rows.push_back(std::move(row));
   }
   if (rows.empty()) {
     rows.push_back(ftxui::text(terminal ? "  No historical runs in this session" : "  No active runs in this session") |
-                   ftxui::color(ftxui::Color::RGB(126, 130, 139)));
+                   ftxui::color(color(theme.muted_)));
   }
   return ftxui::vbox(std::move(rows));
 }
 
 auto modern_runs(const tui_state& state) -> Element {
-  const auto active =
+  const auto& theme = resolve_tui_theme(state.presentation_.theme_id_);
+  const auto  active =
       static_cast<std::size_t>(std::ranges::count_if(state.daemon_.console_.linked_runs_, [&state](const auto& run) {
         const auto* status = status_for(state, run.run_id_);
         return status == nullptr || !status->terminal_;
@@ -400,24 +408,61 @@ auto modern_runs(const tui_state& state) -> Element {
   const auto history = state.daemon_.console_.linked_runs_.size() - active;
   return ftxui::vbox({ftxui::hbox({ftxui::text(" Workflow runs") | ftxui::bold, ftxui::filler(),
                                    ftxui::text(std::format("{} active  ·  {} historical ", active, history)) |
-                                       ftxui::color(ftxui::Color::RGB(126, 130, 139))}),
-                      ftxui::separator(), ftxui::text(" Running") | ftxui::bold | ftxui::color(ftxui::Color::RGB(75, 225, 190)),
+                                       ftxui::color(color(theme.muted_))}),
+                      ftxui::separator(), ftxui::text(" Running") | ftxui::bold | ftxui::color(color(theme.success_)),
                       modern_runs_section(state, false), ftxui::text(""),
-                      ftxui::text(" History") | ftxui::bold | ftxui::color(ftxui::Color::RGB(118, 173, 255)),
+                      ftxui::text(" History") | ftxui::bold | ftxui::color(color(theme.secondary_)),
                       modern_runs_section(state, true) | ftxui::flex, ftxui::separator(),
-                      modern_footer("Ctrl-[ / Ctrl-] tabs  ·  ↑/↓ select  ·  Enter inspect  ·  Ctrl-P/R/K control")});
+                      modern_footer("Ctrl-[ / Ctrl-] tabs  ·  Ctrl-T themes  ·  ↑/↓ select  ·  Enter inspect", theme)});
 }
 
 auto modern_chat(const tui_state& state, std::size_t rows) -> Element {
-  const auto transcript_entries = std::max<std::size_t>(1, rows > 10 ? (rows - 10) / 3 : 1);
-  return ftxui::vbox({modern_chat_context(state), ftxui::separator(), modern_transcript(state, transcript_entries) | ftxui::flex,
-                      modern_activity_context(state), modern_turn_status(state), modern_input(state),
-                      modern_footer("Ctrl-[ / Ctrl-] tabs  ·  Tab/Shift-Tab complete  ·  Ctrl-Q quit")});
+  const auto& theme              = resolve_tui_theme(state.presentation_.theme_id_);
+  const auto  transcript_entries = std::max<std::size_t>(1, rows > 10 ? (rows - 10) / 3 : 1);
+  return ftxui::vbox(
+      {modern_chat_context(state), ftxui::separator(), modern_transcript(state, transcript_entries) | ftxui::flex,
+       modern_activity_context(state), modern_turn_status(state), modern_input(state),
+       modern_footer("Ctrl-[ / Ctrl-] tabs  ·  Ctrl-T themes  ·  Tab complete  ·  Shift-Tab previous  ·  Ctrl-Q quit", theme)});
+}
+
+auto theme_picker(const tui_state& state) -> Element {
+  const auto&      theme   = resolve_tui_theme(state.presentation_.theme_id_);
+  const auto       catalog = tui_theme_catalog();
+  Elements         rows;
+  std::string_view previous_family;
+  for (std::size_t index = 0; index < catalog.size(); ++index) {
+    const auto& candidate = catalog[index];
+    if (candidate.family_ != previous_family) {
+      if (!rows.empty()) {
+        rows.push_back(ftxui::separator());
+      }
+      rows.push_back(ftxui::text(std::format(" {}", candidate.family_)) | ftxui::bold | ftxui::color(color(theme.primary_)));
+      previous_family = candidate.family_;
+    }
+    const auto selected = index == state.presentation_.theme_picker_index_;
+    auto       row = ftxui::hbox({ftxui::text(selected ? " › " : "   ") | ftxui::color(color(theme.secondary_)),
+                                  ftxui::text(std::string(candidate.name_)) | ftxui::color(color(theme.text_)), ftxui::filler(),
+                                  ftxui::text(candidate.light_ ? " light " : " dark ") | ftxui::color(color(theme.muted_))});
+    if (selected) {
+      row = row | ftxui::bold | ftxui::bgcolor(color(theme.elevated_));
+    }
+    rows.push_back(std::move(row));
+  }
+  rows.push_back(ftxui::separator());
+  rows.push_back(ftxui::text(" ↑/↓ or j/k preview  ·  Enter apply  ·  Esc cancel ") | ftxui::color(color(theme.muted_)));
+  return ftxui::vbox(std::move(rows)) | ftxui::size(ftxui::WIDTH, ftxui::EQUAL, 44) | ftxui::borderRounded |
+         ftxui::color(color(theme.border_)) | ftxui::bgcolor(color(theme.surface_));
 }
 
 auto modern_layout(const tui_state& state, std::size_t, std::size_t rows) -> Element {
-  auto body = state.presentation_.active_tab_ == tui_tab::chat ? modern_chat(state, rows) : modern_runs(state);
-  return ftxui::vbox({modern_header(state), std::move(body) | ftxui::flex}) | ftxui::bgcolor(ftxui::Color::RGB(17, 18, 20));
+  const auto& theme  = resolve_tui_theme(state.presentation_.theme_id_);
+  auto        body   = state.presentation_.active_tab_ == tui_tab::chat ? modern_chat(state, rows) : modern_runs(state);
+  auto        layout = ftxui::vbox({modern_header(state), std::move(body) | ftxui::flex}) | ftxui::color(color(theme.text_)) |
+                       ftxui::bgcolor(color(theme.background_));
+  if (state.presentation_.theme_picker_open_) {
+    layout = ftxui::dbox({std::move(layout), theme_picker(state) | ftxui::clear_under | ftxui::center});
+  }
+  return layout;
 }
 
 } // namespace

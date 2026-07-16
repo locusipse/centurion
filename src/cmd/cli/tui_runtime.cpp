@@ -8,7 +8,9 @@ import centurion.cli.console_controller;
 import centurion.cli.linked_run_observers;
 import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
+import centurion.cli.tui_theme;
 import centurion.cli.tui_view;
+import centurion.config;
 import std;
 
 namespace centurion::cli {
@@ -126,36 +128,50 @@ auto run_terminal_tui(const tui_runtime_options& options) -> std::expected<void,
   });
 
   tui_state initial;
-  initial = reduce_tui_state(initial, tui_console_snapshot_event{.state_ = commands.state()});
+  initial           = reduce_tui_state(initial, tui_console_snapshot_event{.state_ = commands.state()});
+  const auto layout = config::resolve_paths(options.config_directory_);
+  if (layout) {
+    initial.presentation_.theme_id_ = load_tui_theme_id(layout->home_);
+  }
   const auto reason =
-      run_tui_event_loop(std::move(initial), {.cancellation_     = lifetime.get_token(),
-                                              .connection_alive_ = [&follower_healthy] { return follower_healthy.load(); },
-                                              .intent_sink_ =
-                                                  [&](const tui_controller_intent& intent) {
-                                                    std::expected<void, ingress_error> outcome;
-                                                    if (intent.kind_ == tui_intent_kind::submit_input) {
-                                                      outcome = commands.submit(intent.value_);
-                                                    } else if (intent.kind_ == tui_intent_kind::select_session) {
-                                                      outcome = commands.select_session(intent.value_);
-                                                      if (outcome) {
-                                                        std::shared_ptr<std::stop_source> previous_watch;
-                                                        {
-                                                          const std::scoped_lock lock(selection_mutex);
-                                                          selected_session = intent.value_;
-                                                          previous_watch   = active_watch;
-                                                        }
-                                                        if (previous_watch) {
-                                                          previous_watch->request_stop();
-                                                        }
-                                                      }
-                                                    }
-                                                    if (!outcome) {
-                                                      publish_error(outcome.error());
-                                                    } else {
-                                                      publish_snapshot(commands);
-                                                    }
-                                                  },
-                                              .controller_event_source_ = [&events] { return events.pop(); }});
+      run_tui_event_loop(std::move(initial),
+                         {.cancellation_     = lifetime.get_token(),
+                          .connection_alive_ = [&follower_healthy] { return follower_healthy.load(); },
+                          .intent_sink_ =
+                              [&](const tui_controller_intent& intent) {
+                                std::expected<void, ingress_error> outcome;
+                                auto                               publish_command_snapshot = true;
+                                if (intent.kind_ == tui_intent_kind::submit_input) {
+                                  outcome = commands.submit(intent.value_);
+                                } else if (intent.kind_ == tui_intent_kind::select_session) {
+                                  outcome = commands.select_session(intent.value_);
+                                  if (outcome) {
+                                    std::shared_ptr<std::stop_source> previous_watch;
+                                    {
+                                      const std::scoped_lock lock(selection_mutex);
+                                      selected_session = intent.value_;
+                                      previous_watch   = active_watch;
+                                    }
+                                    if (previous_watch) {
+                                      previous_watch->request_stop();
+                                    }
+                                  }
+                                } else if (intent.kind_ == tui_intent_kind::persist_theme) {
+                                  publish_command_snapshot = false;
+                                  if (!layout) {
+                                    events.push(tui_controller_error_event{
+                                        .message_ = std::format("could not resolve TUI settings: {}", layout.error().message())});
+                                  } else if (auto saved = save_tui_theme_id(layout->home_, intent.value_); !saved) {
+                                    events.push(tui_controller_error_event{.message_ = saved.error()});
+                                  }
+                                }
+                                if (!outcome) {
+                                  publish_error(outcome.error());
+                                } else if (publish_command_snapshot) {
+                                  publish_snapshot(commands);
+                                }
+                              },
+                          .controller_event_source_ = [&events] { return events.pop(); }});
 
   lifetime.request_stop();
   std::shared_ptr<std::stop_source> final_watch;

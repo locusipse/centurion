@@ -29,6 +29,10 @@ export struct tui_presentation_state {
   std::size_t                completion_index_{};        /**< Keyboard-selected completion candidate. */
   std::size_t                viewport_columns_{120};     /**< Latest terminal width observed by the input reducer. */
   std::size_t                viewport_rows_{40};         /**< Latest terminal height observed by the input reducer. */
+  std::string                theme_id_{"darkened"};      /**< Active theme, including a picker preview. */
+  bool                       theme_picker_open_{};       /**< Whether the modal theme picker owns keyboard input. */
+  std::size_t                theme_picker_index_{};      /**< Highlighted theme catalog row. */
+  std::string                theme_picker_original_id_;  /**< Theme restored when an open picker is cancelled. */
 };
 
 /** @brief Complete deterministic TUI model with daemon and presentation ownership kept distinct. */

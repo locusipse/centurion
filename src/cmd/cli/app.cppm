@@ -91,7 +91,10 @@ export auto request_watch_stop() -> void;
 export auto run_arguments(std::span<const std::string_view> arguments, std::ostream& out, std::ostream& err) -> int;
 
 /**
- * @brief CLI entry point.
+ * @brief CLI entry point; a bare interactive-terminal invocation opens the TUI.
+ *
+ * Root-level `--config-dir` and `--session` flags are interpreted as TUI
+ * options. Redirected bare invocations retain the noninteractive usage error.
  * @param argc Argument count, as received by `main`.
  * @param argv Argument vector, as received by `main`.
  * @return Process exit code.

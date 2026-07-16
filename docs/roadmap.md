@@ -79,7 +79,12 @@ console. Ctrl-]/Ctrl-[ cycle those local projections, with Escape sharing the
 Ctrl-[ byte and Ctrl-Q retaining dedicated exit behavior. Tab/Shift-Tab traverse
 catalog completion forward/backward; all preserve daemon ownership. Compact terminals retain the same tab header,
 connection/session/run context, transcript, and composer. Its controls
-include catalog completion, pane/session/run selection, Unicode grapheme-safe
+also include a Ctrl-T floating picker over a 15-theme semantic palette catalog:
+Darkened and every Catppuccin, Kanagawa, Rosé Pine, and Tokyo Night variation.
+Picker movement previews locally, apply persists to `~/.centurion/tui.json`,
+cancel restores the prior palette, and invalid settings fall back safely.
+Theme state remains CLI presentation policy and never enters daemon state. The
+remaining controls include catalog completion, pane/session/run selection, Unicode grapheme-safe
 editing, transcript scrolling, and catalog-gated run query/control and
 interaction list/answer intents. REPL and TUI render the same complete daemon
 catalog (including required capabilities), structured query projections, opaque
@@ -196,11 +201,14 @@ GAP-002 workflow-language or GAP-013 control-plane contracts.
 Operator entry points are now stable for this slice:
 
 ```text
+centurion      [--config-dir <path>] [--session <uuidv7>]
 centurion repl [--config-dir <path>] [--session <uuidv7>]
-centurion tui  [--config-dir <path>] [--session <uuidv7>]
+centurion tui  [--config-dir <path>] [--session <uuidv7>]  (compatibility)
 ```
 
-Without `--session`, each command creates a new durable console. Supplying a
+On an interactive terminal, the bare command and its root-level flags select
+the TUI. Redirected bare invocation retains the established usage error and
+does not consume stdin. Without `--session`, each command creates a new durable console. Supplying a
 session reconnects from its committed cursor. Exact `/quit` and `/exit` detach
 both clients locally, compatibility `:quit` remains available, and `:close`
 closes the selected daemon session before detaching. Other slash commands come
@@ -528,8 +536,9 @@ exit, cancellation, connection loss, and handled signals. A shared parity
 fixture now drives the same logical input and committed-event streams through
 REPL and TUI adapters, uses request-ledger replay to prove byte-equivalent daemon
 mutations, and compares their reduced durable console projections.
-The shipped `centurion tui` command now starts that renderer against a selected
-or newly created durable console session. A CLI-private follower publishes live
+The shipped bare `centurion` command now starts that renderer against a selected
+or newly created durable console session; `centurion tui` remains compatible.
+A CLI-private follower publishes live
 controller snapshots into the running FTXUI loop, while input intents return to
 the daemon-backed controller; session switches restart only the local follower.
 Follower snapshots refresh and retain the authorized session catalog used by

@@ -41,7 +41,8 @@ export enum class tui_loop_exit_reason {
 export struct tui_loop_options {
   std::stop_token       cancellation_{};     /**< Client-lifetime cancellation observed without blocking terminal input. */
   std::function<bool()> connection_alive_{}; /**< Optional non-blocking connection probe; false leaves the TUI safely. */
-  std::function<void(const tui_controller_intent&)> intent_sink_{}; /**< Optional blocking consumer run by an owned worker. */
+  std::function<void(const tui_controller_intent&)>
+      intent_sink_{}; /**< Optional blocking daemon/local-effect consumer run by an owned worker. */
   std::function<std::optional<tui_controller_event>()>
                                         controller_event_source_{}; /**< Non-blocking live controller event source. */
   std::function<void(const tui_state&)> state_sink_{}; /**< Optional observer invoked after adapter-applied transitions. */

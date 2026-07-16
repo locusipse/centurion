@@ -31,6 +31,7 @@ import centurion.cli.local_controls;
 import centurion.cli.repl;
 import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
+import centurion.cli.tui_theme;
 import centurion.cli.tui_view;
 import centurion.notify;
 import centurion.store;
@@ -1063,8 +1064,18 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           const std::optional<std::string>& session_id           = std::nullopt,
                           const std::function<void()>&      post_start           = {},
                           std::span<const std::string_view> expected_after_start = {}, bool send_escape = true,
-                          std::string_view exit_input = {}) -> tui_pty_result {
-  tui_pty_result        result;
+                          std::string_view exit_input = {}, bool use_tui_subcommand = true) -> tui_pty_result {
+  tui_pty_result result;
+  const auto     default_home = config_directory.parent_path() / "default-home";
+  if (!use_tui_subcommand) {
+    std::error_code error;
+    std::filesystem::create_directories(default_home, error);
+    std::filesystem::create_directory_symlink(config_directory, default_home / ".centurion", error);
+    if (error) {
+      result.wait_status_ = -1;
+      return result;
+    }
+  }
   int                   master_fd{-1};
   int                   slave_fd{-1};
   std::array<char, 128> slave_name{};
@@ -1083,7 +1094,15 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
       ::_exit(90);
     }
     const auto config = config_directory.string();
-    if (session_id) {
+    if (!use_tui_subcommand) {
+      const auto home = default_home.string();
+      std::ignore     = ::setenv("HOME", home.c_str(), 1);
+    }
+    if (!use_tui_subcommand && session_id) {
+      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "--session", session_id->c_str(), nullptr);
+    } else if (!use_tui_subcommand) {
+      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, nullptr);
+    } else if (session_id) {
       ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "tui", "--config-dir", config.c_str(), "--session", session_id->c_str(),
               nullptr);
     } else {
@@ -1407,18 +1426,22 @@ TEST_CASE("console reconnect delay is deterministic and bounded", "[cli][console
 TEST_CASE("TUI reducer deterministically separates controller and presentation state", "[cli][tui][state][unit]") {
   centurion::cli::tui_state initial{
       .daemon_       = {},
-      .presentation_ = {.transcript_scroll_       = 7,
-                        .follow_transcript_       = false,
-                        .selected_session_index_  = 0,
-                        .selected_run_id_         = "run-1",
-                        .selected_interaction_id_ = std::nullopt,
-                        .transient_error_         = "earlier",
-                        .input_                   = {},
-                        .input_cursor_            = 0,
-                        .completions_             = {},
-                        .completion_index_        = 0,
-                        .viewport_columns_        = 120,
-                        .viewport_rows_           = 40},
+      .presentation_ = {.transcript_scroll_        = 7,
+                        .follow_transcript_        = false,
+                        .selected_session_index_   = 0,
+                        .selected_run_id_          = "run-1",
+                        .selected_interaction_id_  = std::nullopt,
+                        .transient_error_          = "earlier",
+                        .input_                    = {},
+                        .input_cursor_             = 0,
+                        .completions_              = {},
+                        .completion_index_         = 0,
+                        .viewport_columns_         = 120,
+                        .viewport_rows_            = 40,
+                        .theme_id_                 = "darkened",
+                        .theme_picker_open_        = false,
+                        .theme_picker_index_       = 0,
+                        .theme_picker_original_id_ = {}},
   };
   centurion::cli::console_view_state console;
   console.session_id_ = "session-1";
@@ -1748,6 +1771,22 @@ TEST_CASE("shipped centurion tui command connects to the daemon and exits cleanl
   CHECK(result.output_.contains("\x1b[?1049l"));
 }
 
+TEST_CASE("bare interactive centurion invocation defaults to the TUI", "[cli][tui][default][black-box][pty]") {
+  cli_fixture fixture;
+  const auto  result = exercise_shipped_tui(fixture.config_directory(), std::nullopt, {}, {}, true, {}, false);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+  CHECK(result.output_.contains("CENTURION"));
+  CHECK(result.output_.contains("● connected"));
+  CHECK(result.output_.contains("\x1b[?1049h"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
 TEST_CASE("shipped centurion repl selects raw PTY editing and slash detach restores the terminal without durable effects",
           "[cli][repl][black-box][pty][raw-mode][local-control]") {
   cli_fixture                        fixture;
@@ -1934,6 +1973,9 @@ TEST_CASE("TUI terminal bindings keep completion, pane focus, and catalog query 
   const auto previous_tab = centurion::cli::normalize_tui_terminal_input("\x1b");
   REQUIRE(previous_tab.has_value());
   CHECK(previous_tab->key_ == centurion::cli::tui_key::previous_tab);
+  const auto themes = centurion::cli::normalize_tui_terminal_input("\x14");
+  REQUIRE(themes.has_value());
+  CHECK(themes->key_ == centurion::cli::tui_key::theme_picker);
   const auto run_list = centurion::cli::normalize_tui_terminal_input("\x0c");
   REQUIRE(run_list.has_value());
   CHECK(run_list->key_ == centurion::cli::tui_key::run_list);
@@ -1946,6 +1988,68 @@ TEST_CASE("TUI terminal bindings keep completion, pane focus, and catalog query 
   const auto interaction_list = centurion::cli::normalize_tui_terminal_input("\x15");
   REQUIRE(interaction_list.has_value());
   CHECK(interaction_list->key_ == centurion::cli::tui_key::interaction_list);
+}
+
+TEST_CASE("TUI theme catalog ships every supported upstream variation", "[cli][tui][theme][unit]") {
+  const auto catalog = centurion::cli::tui_theme_catalog();
+  REQUIRE(catalog.size() == 15);
+  const std::vector<std::string_view> expected{
+      "darkened",       "catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
+      "kanagawa-wave",  "kanagawa-dragon",  "kanagawa-lotus",    "rose-pine-main",       "rose-pine-moon",
+      "rose-pine-dawn", "tokyonight-night", "tokyonight-storm",  "tokyonight-day",       "tokyonight-moon",
+  };
+  CHECK(std::ranges::equal(catalog | std::views::transform(&centurion::cli::tui_theme::id_), expected));
+  CHECK(std::ranges::count(catalog, true, &centurion::cli::tui_theme::light_) == 4);
+  CHECK(centurion::cli::resolve_tui_theme("unknown").id_ == "darkened");
+}
+
+TEST_CASE("TUI theme picker previews, cancels, and emits persistence only on apply", "[cli][tui][theme][controls][unit]") {
+  centurion::cli::tui_state state;
+  centurion::cli::tui_focus focus = centurion::cli::tui_focus::runs;
+  auto                      reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::theme_picker));
+  REQUIRE(reduced.state_.presentation_.theme_picker_open_);
+  CHECK(reduced.state_.presentation_.theme_id_ == "darkened");
+  CHECK(focus == centurion::cli::tui_focus::input);
+
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::down));
+  CHECK(reduced.state_.presentation_.theme_id_ == "catppuccin-latte");
+  const auto preview = centurion::cli::render_tui_frame(reduced.state_, {.columns_ = 100, .rows_ = 32});
+  CHECK(preview.contains("Catppuccin Latte"));
+  CHECK(preview.contains("Enter apply"));
+
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::previous_tab));
+  CHECK_FALSE(reduced.state_.presentation_.theme_picker_open_);
+  CHECK(reduced.state_.presentation_.theme_id_ == "darkened");
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::theme_picker));
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::character, "k"));
+  CHECK(reduced.state_.presentation_.theme_id_ == "tokyonight-moon");
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK_FALSE(reduced.state_.presentation_.theme_picker_open_);
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::persist_theme);
+  CHECK(reduced.intent_.value_ == "tokyonight-moon");
+}
+
+TEST_CASE("TUI theme settings round-trip and malformed values fall back safely", "[cli][tui][theme][persistence][unit]") {
+  const auto directory = std::filesystem::temp_directory_path() / std::format("centurion-theme-test-{}", ::getpid());
+  std::filesystem::remove_all(directory);
+  CHECK(centurion::cli::load_tui_theme_id(directory) == "darkened");
+  REQUIRE(centurion::cli::save_tui_theme_id(directory, "rose-pine-dawn").has_value());
+  CHECK(centurion::cli::load_tui_theme_id(directory) == "rose-pine-dawn");
+  CHECK_FALSE(centurion::cli::save_tui_theme_id(directory, "not-a-theme").has_value());
+  {
+    std::ofstream output(directory / "tui.json", std::ios::binary | std::ios::trunc);
+    output << R"({"theme": 7})";
+  }
+  CHECK(centurion::cli::load_tui_theme_id(directory) == "darkened");
+  std::filesystem::remove_all(directory);
 }
 
 TEST_CASE("local detach aliases accept only exact input after outer ASCII whitespace", "[cli][local-control][unit]") {

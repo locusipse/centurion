@@ -2,6 +2,7 @@ module centurion.cli.tui_controls;
 
 import centurion.cli.console_controller;
 import centurion.cli.local_controls;
+import centurion.cli.tui_theme;
 import std;
 
 namespace centurion::cli {
@@ -254,6 +255,54 @@ auto apply_completion(tui_presentation_state& state) -> void {
   clear_completions(state);
 }
 
+auto open_theme_picker(tui_presentation_state& state) -> void {
+  const auto themes               = tui_theme_catalog();
+  const auto found                = std::ranges::find(themes, state.theme_id_, &tui_theme::id_);
+  state.theme_picker_index_       = found == themes.end() ? 0 : static_cast<std::size_t>(std::distance(themes.begin(), found));
+  state.theme_picker_original_id_ = state.theme_id_;
+  state.theme_picker_open_        = true;
+}
+
+auto move_theme_picker(tui_presentation_state& state, int delta) -> void {
+  const auto themes = tui_theme_catalog();
+  if (themes.empty()) {
+    return;
+  }
+  if (delta < 0) {
+    state.theme_picker_index_ = state.theme_picker_index_ == 0 ? themes.size() - 1 : state.theme_picker_index_ - 1;
+  } else {
+    state.theme_picker_index_ = (state.theme_picker_index_ + 1) % themes.size();
+  }
+  state.theme_id_ = themes[state.theme_picker_index_].id_;
+}
+
+auto reduce_theme_picker(tui_input_result& result, tui_focus& focus, const tui_input_event& event) -> bool {
+  auto& view = result.state_.presentation_;
+  if (!view.theme_picker_open_) {
+    if (event.key_ == tui_key::theme_picker) {
+      open_theme_picker(view);
+      focus = tui_focus::input;
+      return true;
+    }
+    return false;
+  }
+  if (event.key_ == tui_key::up || (event.key_ == tui_key::character && event.text_ == "k")) {
+    move_theme_picker(view, -1);
+  } else if (event.key_ == tui_key::down || (event.key_ == tui_key::character && event.text_ == "j")) {
+    move_theme_picker(view, 1);
+  } else if (event.key_ == tui_key::enter) {
+    view.theme_picker_open_ = false;
+    view.theme_picker_original_id_.clear();
+    result.intent_ = {.kind_ = tui_intent_kind::persist_theme, .value_ = view.theme_id_};
+  } else if (event.key_ == tui_key::previous_tab || event.key_ == tui_key::escape || event.key_ == tui_key::theme_picker) {
+    view.theme_id_ = view.theme_picker_original_id_.empty() ? "darkened" : view.theme_picker_original_id_;
+    view.theme_picker_original_id_.clear();
+    view.theme_picker_open_ = false;
+  }
+  focus = tui_focus::input;
+  return true;
+}
+
 } // namespace
 
 auto tui_uses_compact_layout(const tui_state& state) noexcept -> bool {
@@ -272,6 +321,9 @@ auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_i
   }
   if (input == "\x09") {
     return tui_input_event(tui_key::complete);
+  }
+  if (input == "\x14") {
+    return tui_input_event(tui_key::theme_picker);
   }
   if (input == "\x06") {
     return tui_input_event(tui_key::next_focus);
@@ -297,6 +349,9 @@ auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_i
 auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_event& event) -> tui_input_result {
   auto  result = tui_input_result{.state_ = state, .intent_ = {}};
   auto& view   = result.state_.presentation_;
+  if (reduce_theme_picker(result, focus, event)) {
+    return result;
+  }
   switch (event.key_) {
   case tui_key::character: {
     const auto cursor = std::min(view.input_cursor_, view.input_.size());
@@ -418,6 +473,8 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
       view.completion_index_ = view.completion_index_ == 0 ? view.completions_.size() - 1 : view.completion_index_ - 1;
     }
     break;
+  case tui_key::theme_picker:
+    std::unreachable();
   case tui_key::enter:
     if (!view.completions_.empty()) {
       apply_completion(view);

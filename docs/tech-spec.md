@@ -147,6 +147,23 @@ the CLI. Ctrl-]/Ctrl-[ cycle those tabs; the latter is terminal-identical to
 Escape, so Ctrl-Q remains the dedicated keyboard exit. Tab/Shift-Tab traverse
 completion forward/backward.
 
+The process entry point selects this TUI for a bare interactive-terminal
+invocation and accepts its `--config-dir` and `--session` options at the root.
+The explicit `tui` subcommand remains compatible. A redirected bare invocation
+does not initialize terminal or daemon state: it retains the stable usage error
+used by scripts and does not consume redirected input.
+
+Theme values and selection are CLI-private. A semantic palette module maps the
+renderer roles (canvas, surfaces, text, borders, accents, and status tones) to
+15 built-in themes: Darkened; all four Catppuccin flavors; all three Kanagawa
+themes; all three Rosé Pine variants; and all four Tokyo Night styles. The
+module uses data derived from the upstream RGB palettes, not their executable
+Neovim Lua configuration. Ctrl-T opens a modal picker; navigation changes only
+the preview palette, Enter atomically writes `tui.json` beneath the resolved
+Centurion configuration directory, and cancel restores the opening palette.
+Absent, malformed, unreadable, or unknown settings select Darkened. This local
+presentation preference is never submitted as a controller command.
+
 Terminal text is untrusted. Both clients render structured fields rather than
 terminal-ready daemon strings; controls, invalid UTF-8, bidi overrides, and
 oversized text are escaped or bounded before display. The full-screen adapter

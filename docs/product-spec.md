@@ -309,7 +309,9 @@ centurion session show <session-id>
 ```
 
 The current walking skeleton exposes direct `run start`, `run show`, and
-`run watch` commands plus `repl` and `tui`. A REPL or TUI may create a durable
+`run watch` commands plus `repl` and `tui`. A bare invocation on an interactive
+terminal defaults to the TUI; `centurion tui` remains a compatibility spelling,
+while redirected bare invocations retain the noninteractive usage contract. A REPL or TUI may create a durable
 console or attach with `--session <uuidv7>`; ordinary text starts the builtin
 chat workflow when chat readiness is available, and slash-prefixed input is
 classified by daemon command catalog version 8. That catalog implements
@@ -328,6 +330,13 @@ composer rather than an operations dashboard. A sibling Runs tab divides the
 selected console's linked workflows into active and historical groups. Both are
 client-local projections of daemon state: switching tabs neither starts work nor
 changes durable workflow state.
+
+The TUI also owns a local, floating theme picker. It ships Darkened and the
+complete named variation sets from Catppuccin, Kanagawa, Rosé Pine, and Tokyo
+Night, including their light variants. Selection previews immediately; apply
+persists a CLI-only preference under the Centurion configuration directory,
+while cancel restores the prior theme. Theme selection never crosses the daemon
+wire contract and never changes console or workflow state.
 
 ## Success criteria
 

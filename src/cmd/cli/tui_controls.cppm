@@ -29,6 +29,7 @@ export enum class tui_key {
   runs_tab,
   complete,
   complete_previous,
+  theme_picker,
   enter,
   escape,
   run_list,
@@ -61,13 +62,13 @@ export struct tui_input_event {
   }
 };
 
-/** @brief Controller operation requested by the input reducer; execution remains outside the renderer. */
-export enum class tui_intent_kind { none, submit_input, select_session, local_detach };
+/** @brief External effect requested by the input reducer; execution remains outside the renderer. */
+export enum class tui_intent_kind { none, submit_input, select_session, persist_theme, local_detach };
 
-/** @brief One renderer-neutral intent for the shared daemon console controller. */
+/** @brief One renderer-neutral daemon operation or CLI-local preference write. */
 export struct tui_controller_intent {
-  tui_intent_kind kind_{tui_intent_kind::none}; /**< Controller operation, or `none` for presentation-only input. */
-  std::string     value_;                       /**< Opaque input or durable session identifier for the operation. */
+  tui_intent_kind kind_{tui_intent_kind::none}; /**< External effect, or `none` for presentation-only input. */
+  std::string     value_;                       /**< Input, durable identifier, or local preference value. */
 };
 
 /** @brief Complete result of one pure TUI input transition. */
@@ -94,7 +95,8 @@ export auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui
  * requests forward completion and Shift-Tab requests reverse completion.
  * Ctrl-]/Ctrl-[ cycle top-level tabs; Ctrl-[ is terminal-identical to Escape.
  * Ctrl-F and Ctrl-B retain forward/backward pane focus.
- * Ctrl-L/O/G/U request run list/show/follow and interaction list through the negotiated daemon catalog.
+ * Ctrl-T opens the local theme picker. Ctrl-L/O/G/U request run
+ * list/show/follow and interaction list through the negotiated daemon catalog.
  */
 export auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_input_event>;
 

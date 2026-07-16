@@ -140,6 +140,9 @@ both rebuild the same durable transcript and linked-run projection after a
 disconnect.
 
 ```sh
+centurion                       # default: open the full-screen TUI
+centurion --session 019f...     # reconnect in the TUI
+
 centurion repl
 # connected session 019f...
 # centurion> /help
@@ -147,7 +150,7 @@ centurion repl
 # centurion> /quit
 
 centurion repl --session 019f...  # reconnect to that durable session
-centurion tui --session 019f...   # open the same session full-screen
+centurion tui --session 019f...   # compatibility spelling for the TUI
 ```
 
 Without `--session`, either client creates a new durable console. Ordinary
@@ -201,7 +204,19 @@ activity context, and one bordered composer. A second Runs tab separates active
 linked workflow runs from terminal history for the selected durable console.
 Ctrl-] advances to Runs and Ctrl-[ returns to Chat; because terminals encode
 Ctrl-[ and Escape identically, Escape also cycles backward and Ctrl-Q remains
-the dedicated keyboard exit. Tab advances completion and Shift-Tab reverses it. Authorized
+the dedicated keyboard exit. Ctrl-T opens a floating theme picker; arrows or
+j/k preview a palette live, Enter applies and persists it in
+`~/.centurion/tui.json`, and Escape restores the prior palette. The shipped
+catalog contains Darkened plus every upstream variation: Catppuccin Latte,
+Frappé, Macchiato, and Mocha; Kanagawa Wave, Dragon, and Lotus; Rosé Pine main,
+Moon, and Dawn; and Tokyo Night Night, Storm, Day, and Moon. The palettes are
+mapped from the canonical RGB definitions in
+[catppuccin/nvim](https://github.com/catppuccin/nvim),
+[kanagawa.nvim](https://github.com/rebelot/kanagawa.nvim),
+[rose-pine/neovim](https://github.com/rose-pine/neovim), and
+[tokyonight.nvim](https://github.com/folke/tokyonight.nvim). Missing, malformed,
+or unknown saved theme settings safely fall back to Darkened. Tab advances
+completion and Shift-Tab reverses it. Authorized
 sessions, linked runs, pending interaction identifiers, and daemon/turn status
 remain visible without restoring a diagnostic sidebar. Ctrl-F/Ctrl-B move focus,
 arrows select or scroll, Page Up/Down
