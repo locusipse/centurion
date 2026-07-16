@@ -19,6 +19,23 @@ import centurion.store;
 namespace centurion::service {
 namespace {
 
+constexpr auto is_lower_hex(char value) noexcept -> bool {
+  return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+}
+
+constexpr auto is_uuid_v7(std::string_view value) noexcept -> bool {
+  if (value.size() != 36U || value[8] != '-' || value[13] != '-' || value[14] != '7' || value[18] != '-' ||
+      (value[19] != '8' && value[19] != '9' && value[19] != 'a' && value[19] != 'b') || value[23] != '-') {
+    return false;
+  }
+  for (std::size_t index = 0; index < value.size(); ++index) {
+    if (index != 8U && index != 13U && index != 18U && index != 23U && !is_lower_hex(value[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 constexpr auto sha256_constants = std::array{
     0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
     0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
@@ -538,11 +555,36 @@ auto error::detail() const -> error_detail {
 }
 
 run_service::run_service(store::workflow_repository& repository, clock_source clock, notify::run_notifier* notifier,
-                         std::chrono::milliseconds poll_interval)
-    : _repository(std::addressof(repository)), _clock(std::move(clock)), _notifier(notifier), _poll_interval(poll_interval) {
+                         std::chrono::milliseconds poll_interval, store::console_repository* console_repository)
+    : _repository(std::addressof(repository)), _console_repository(console_repository), _clock(std::move(clock)),
+      _notifier(notifier), _poll_interval(poll_interval) {
   if (!_clock) {
     _clock = [] { return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()); };
   }
+}
+
+auto run_service::prepare_run_follow(const prepare_run_follow_request& request, std::string_view principal) const
+    -> std::expected<prepare_run_follow_response, error> {
+  if (principal.empty())
+    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+  if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.run_id()))
+    return std::unexpected(error(error_code::invalid_argument, "console_session_id and run_id must be canonical UUIDv7 values"));
+  if (_console_repository == nullptr)
+    return std::unexpected(error(error_code::unavailable, "console-linked run follow is unavailable"));
+  auto run = _console_repository->linked_run(principal, request.console_session_id(), request.run_id());
+  if (!run)
+    return std::unexpected(service_error(std::move(run.error())));
+  if (!*run)
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  if (request.after_sequence() > (**run).last_event_sequence_)
+    return std::unexpected(error(error_code::invalid_argument, "after_sequence is beyond the durable run cursor"));
+  prepare_run_follow_response response;
+  auto*                       directive = response.mutable_result();
+  directive->set_console_session_id(request.console_session_id());
+  directive->set_run_id(request.run_id());
+  directive->set_after_sequence(request.after_sequence());
+  directive->set_current_sequence((**run).last_event_sequence_);
+  return response;
 }
 
 auto run_service::start_run(const start_run_request& request, std::string_view principal)
@@ -646,7 +688,8 @@ auto run_service::get_run(const get_run_request& request) const -> std::expected
   return response;
 }
 
-auto run_service::watch_run(const watch_run_request& request) const -> std::expected<std::vector<watch_run_response>, error> {
+auto run_service::watch_run(const watch_run_request& request, std::string_view principal) const
+    -> std::expected<std::vector<watch_run_response>, error> {
   if (request.run_id().empty()) {
     return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
   }
@@ -662,11 +705,19 @@ auto run_service::watch_run(const watch_run_request& request) const -> std::expe
           collected.push_back(r);
           return true;
         },
-        follow_stop.get_token());
+        follow_stop.get_token(), principal);
     if (!followed) {
       return std::unexpected(std::move(followed.error()));
     }
     return collected;
+  }
+  if (request.has_console_session_id()) {
+    prepare_run_follow_request authorization;
+    authorization.set_console_session_id(request.console_session_id());
+    authorization.set_run_id(request.run_id());
+    authorization.set_after_sequence(request.after_sequence());
+    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
+      return std::unexpected(std::move(authorized.error()));
   }
   auto run = _repository->run(request.run_id());
   if (!run) {
@@ -693,8 +744,8 @@ auto run_service::watch_run(const watch_run_request& request) const -> std::expe
   return responses;
 }
 
-auto run_service::follow_run(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
-    -> std::expected<void, error> {
+auto run_service::follow_run(const watch_run_request& request, const event_sink& sink, std::stop_token stop,
+                             std::string_view principal) const -> std::expected<void, error> {
   if (request.run_id().empty()) {
     return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
   }
@@ -703,6 +754,14 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
   }
   if (_notifier == nullptr && _poll_interval <= std::chrono::milliseconds::zero()) {
     return std::unexpected(error(error_code::invalid_argument, "poll interval must be positive"));
+  }
+  if (request.has_console_session_id()) {
+    prepare_run_follow_request authorization;
+    authorization.set_console_session_id(request.console_session_id());
+    authorization.set_run_id(request.run_id());
+    authorization.set_after_sequence(request.after_sequence());
+    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
+      return std::unexpected(std::move(authorized.error()));
   }
   // Validate the run exists BEFORE any sink call (not_found/invalid_argument
   // must be returned without invoking the sink — scenario 1506).

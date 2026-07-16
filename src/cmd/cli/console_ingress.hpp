@@ -41,6 +41,14 @@ struct console_run_status_record {
   std::uint64_t              sequence_{};
 };
 
+/** @brief Daemon-authorized instruction to follow one linked run from an explicit cursor. */
+struct console_follow_directive_record {
+  std::string   console_session_id_;
+  std::string   run_id_;
+  std::uint64_t after_sequence_{};
+  std::uint64_t current_sequence_{};
+};
+
 /** @brief Transport-neutral argument metadata from the daemon command catalog. */
 struct console_command_argument_record {
   std::string              name_;
@@ -80,6 +88,7 @@ struct console_entry_record {
   std::optional<std::string>                       status_;
   std::optional<std::string>                       summary_;
   std::optional<std::string>                       run_id_;
+  std::optional<console_follow_directive_record>   follow_directive_;
   bool                                             shows_command_catalog_{};
   std::optional<std::size_t>                       pending_interaction_count_;
   std::vector<std::string>                         pending_interaction_ids_;
@@ -116,6 +125,8 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
 auto get_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id)
     -> std::expected<console_run_record, ingress_error>;
 auto watch_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id, std::uint64_t after_sequence,
-                               const console_run_status_sink& sink, std::stop_token stop) -> std::expected<void, ingress_error>;
+                               const console_run_status_sink& sink, std::stop_token stop,
+                               std::optional<std::string_view> console_session_id = std::nullopt)
+    -> std::expected<void, ingress_error>;
 
 } // namespace centurion::cli

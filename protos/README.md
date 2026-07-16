@@ -72,14 +72,36 @@ Health capability keys negotiate executable backing layers independently:
 does not imply runtime support. Version `0` or absence is unavailable, and the
 command catalog remains unavailable until the corresponding migration,
 repository, application service, recovery/supervision path, adapter, and safe
-client rendering are all executable. The operational wire contract advances
-the catalog schema to version 3 without enabling these commands.
+client rendering are all executable. The operational wire contract initially
+advanced the catalog schema to version 3 without enabling these commands.
 
 These additive messages and field numbers, their generated C++ schema
-integration, and golden compatibility coverage are implemented. Runtime
-migrations, repositories, application services, transport dispatch, production
-Lua interaction execution, and console command execution are not. Capability
-versions therefore remain `0` and no client attempts these operations yet.
+integration, and golden compatibility coverage are implemented. Workflow
+definition summary paging and daemon-owned `/workflow list [page-token]` are
+also implemented under the same selected-console authorization used by
+`/workflow show`. Pages contain at most 100 summaries ordered by name, version,
+and identifier; `wf1` continuation tokens identify an immutable boundary, and
+malformed, missing-boundary, or exhausted tokens fail explicitly. List never
+selects or returns source, policy, capability, or authoring-session columns.
+The command catalog is version 6 and health advertises
+`centurion.console.workflow_list = 1`. Console-linked run query execution is
+also implemented: `/run list [page-token]` returns at most 100 safe durable
+projections ordered by link creation time and run identifier, and `/run show
+<run-id>` returns the same metadata-only projection. Opaque `run1` cursors are
+resolved only inside the authenticated principal's selected console lineage;
+missing runs, foreign-console runs, foreign-principal runs, and missing links do
+not reveal run content. Health therefore advertises
+`centurion.console.run_query = 1` only when the query and follow commands have
+executable repository backing. `/run follow <run-id> <after-sequence>` commits
+the daemon-authorized explicit cursor; `PrepareRunFollow` validates the same
+selected-console lineage and cursor before each bounded `WatchRun` attachment.
+Clients resume only from the last safely delivered sequence and retain the
+existing bounded reconnect policy.
+
+Runtime run-control and interaction migrations, repositories, application
+services, transport dispatch, production Lua interaction execution, and their
+console command execution are not implemented. Those capability versions
+remain `0`, so clients do not attempt those operations yet.
 
 `centurion::protocol::schema_files()` exposes generated schemas in stable
 compatibility order. The original six positions remain `common`, `workflow`,
@@ -110,8 +132,8 @@ exact `/models refresh` command. Both surfaces invoke the daemon's shared
 startup/manual refresh application service. The response reports one stable
 snapshot identity, discovered/qualified/unqualified counts, completion time,
 replay and admission readiness, plus only bounded redacted error category and
-detail. `centurion.console.models_refresh = 1` and command-catalog version 2
-negotiate support; clients only transport and render these outcomes.
+detail. `centurion.console.models_refresh = 1` and the current command-catalog
+version negotiate support; clients only transport and render these outcomes.
 
 Both shipped terminal adapters consume this contract through the same
 CLI-private controller. For example:

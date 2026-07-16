@@ -12,6 +12,7 @@ module;
 module centurion.cli.repl;
 
 import centurion.cli.console_controller;
+import centurion.cli.linked_run_observers;
 import std;
 
 namespace centurion::cli {
@@ -193,104 +194,6 @@ auto render_catalog(std::ostream& out, std::span<const console_command_view> com
     out << '\n';
   }
 }
-
-class linked_run_observer_scope {
-  static constexpr std::size_t maximum_observers = 16;
-
-  struct completion_notifier {
-    std::shared_ptr<std::atomic_bool> completed_;
-
-    ~completion_notifier() {
-      completed_->store(true, std::memory_order_release);
-    }
-  };
-
-  struct worker {
-    std::string                       run_id_;
-    std::shared_ptr<std::atomic_bool> completed_;
-    std::jthread                      thread_;
-  };
-
-  std::optional<std::filesystem::path>                        _config_directory;
-  std::string                                                 _session_id;
-  std::function<void(const console_run_status_view&)>         _status_sink;
-  std::function<void(std::string_view, const ingress_error&)> _error_sink;
-  std::mutex                                                  _mutex;
-  std::vector<worker>                                         _workers;
-
-  auto reap_completed() -> void {
-    std::erase_if(_workers, [](const worker& active) { return active.completed_->load(std::memory_order_acquire); });
-  }
-
-public:
-  linked_run_observer_scope(std::optional<std::filesystem::path> config_directory, std::string session_id,
-                            std::function<void(const console_run_status_view&)>         status_sink,
-                            std::function<void(std::string_view, const ingress_error&)> error_sink)
-      : _config_directory(std::move(config_directory)), _session_id(std::move(session_id)), _status_sink(std::move(status_sink)),
-        _error_sink(std::move(error_sink)) {
-  }
-
-  linked_run_observer_scope(const linked_run_observer_scope&)                    = delete;
-  auto operator=(const linked_run_observer_scope&) -> linked_run_observer_scope& = delete;
-
-  ~linked_run_observer_scope() {
-    stop();
-  }
-
-  auto observe(const console_entry_view& entry) -> void {
-    const std::scoped_lock lock(_mutex);
-    reap_completed();
-    for (const auto& linked : entry.run_links_) {
-      if (std::ranges::any_of(_workers, [&linked](const worker& active) { return active.run_id_ == linked.run_id_; })) {
-        continue;
-      }
-      if (_workers.size() >= maximum_observers) {
-        _error_sink(linked.run_id_,
-                    ingress_error{.code_    = ingress_error_code::internal,
-                                  .message_ = "active linked-run observer limit reached; use /run follow <run-id>"});
-        continue;
-      }
-      auto completed = std::make_shared<std::atomic_bool>(false);
-      _workers.push_back(worker{
-          .run_id_    = linked.run_id_,
-          .completed_ = completed,
-          .thread_    = std::jthread([this, run_id = linked.run_id_, completed](std::stop_token stop) {
-            const completion_notifier completion{completed};
-            console_controller        controller(_config_directory);
-            if (auto connected = controller.connect(); !connected) {
-              _error_sink(run_id, connected.error());
-              return;
-            }
-            if (auto selected = controller.select_session(_session_id); !selected) {
-              _error_sink(run_id, selected.error());
-              return;
-            }
-            auto followed = controller.follow_linked_run(run_id, {}, stop, _status_sink);
-            if (!followed && !stop.stop_requested()) {
-              _error_sink(run_id, followed.error());
-            }
-          }),
-      });
-    }
-  }
-
-  auto stop() -> void {
-    std::vector<std::jthread> workers;
-    {
-      const std::scoped_lock lock(_mutex);
-      for (auto& worker : _workers) {
-        worker.thread_.request_stop();
-        workers.push_back(std::move(worker.thread_));
-      }
-      _workers.clear();
-    }
-    for (auto& worker : workers) {
-      if (worker.joinable()) {
-        worker.join();
-      }
-    }
-  }
-};
 
 class terminal_mode {
   int     _fd;
@@ -727,7 +630,7 @@ auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, 
   std::optional<ingress_error>                         follow_error;
   std::optional<std::string>                           close_outcome;
   const auto                                           commands = follower.state().commands_;
-  std::unique_ptr<linked_run_observer_scope>           run_observers;
+  std::unique_ptr<linked_run_observers>                run_observers;
   const std::function<void(const console_entry_view&)> render_entry = [&](const console_entry_view& entry) {
     {
       const std::scoped_lock lock(output_mutex);
@@ -748,7 +651,7 @@ auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, 
       run_observers->observe(entry);
     }
   };
-  run_observers = std::make_unique<linked_run_observer_scope>(
+  run_observers = std::make_unique<linked_run_observers>(
       options.config_directory_, *controller.state().session_id_,
       [&](const console_run_status_view& status) {
         const std::scoped_lock lock(output_mutex);
@@ -862,7 +765,7 @@ auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostrea
   const auto                                           commands = follower.state().commands_;
   std::mutex                                           sequence_mutex;
   std::uint64_t                                        last_rendered{};
-  std::unique_ptr<linked_run_observer_scope>           run_observers;
+  std::unique_ptr<linked_run_observers>                run_observers;
   const std::function<void(const console_entry_view&)> render_entry = [&](const console_entry_view& entry) {
     {
       const std::scoped_lock lock(sequence_mutex);
@@ -876,7 +779,7 @@ auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostrea
       run_observers->observe(entry);
     }
   };
-  run_observers = std::make_unique<linked_run_observer_scope>(
+  run_observers = std::make_unique<linked_run_observers>(
       options.config_directory_, *controller.state().session_id_,
       [&](const console_run_status_view& status) {
         std::ostringstream text;

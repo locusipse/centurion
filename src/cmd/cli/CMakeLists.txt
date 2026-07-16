@@ -6,10 +6,12 @@ add_library(centurion::cli_app ALIAS centurion_cli_app)
 
 target_sources(
   centurion_cli_app
-  PRIVATE app.cpp console_controller.cpp console_ingress.cpp ingress.cpp repl.cpp
-          tcp_ingress.cpp tui_controls.cpp tui_runtime.cpp tui_state.cpp tui_view.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES app.cppm console_controller.cppm repl.cppm
-         tui_controls.cppm tui_runtime.cppm tui_state.cppm tui_view.cppm
+  PRIVATE app.cpp console_controller.cpp console_ingress.cpp ingress.cpp
+          linked_run_observers.cpp repl.cpp tcp_ingress.cpp tui_controls.cpp
+          tui_runtime.cpp tui_state.cpp tui_view.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES app.cppm console_controller.cppm
+         linked_run_observers.cppm repl.cppm tui_controls.cppm tui_runtime.cppm
+         tui_state.cppm tui_view.cppm
   PUBLIC FILE_SET HEADERS BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" FILES
          console_ingress.hpp ingress.hpp tcp_ingress.hpp)
 

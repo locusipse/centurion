@@ -32,13 +32,14 @@ import centurion.identity;
 namespace centurion::cli {
 namespace {
 
-constexpr std::size_t  frame_header_size = 5;
-constexpr std::uint8_t method_start_run  = 1;
-constexpr std::uint8_t method_get_run    = 2;
-constexpr std::uint8_t method_watch_run  = 3;
-constexpr std::uint8_t frame_message     = 1;
-constexpr std::uint8_t frame_end         = 2;
-constexpr std::uint8_t frame_error       = 3;
+constexpr std::size_t  frame_header_size         = 5;
+constexpr std::uint8_t method_start_run          = 1;
+constexpr std::uint8_t method_get_run            = 2;
+constexpr std::uint8_t method_watch_run          = 3;
+constexpr std::uint8_t method_prepare_run_follow = 13;
+constexpr std::uint8_t frame_message             = 1;
+constexpr std::uint8_t frame_end                 = 2;
+constexpr std::uint8_t frame_error               = 3;
 
 // Unary calls get a generous fixed timeout; live `WatchRun` calls use a short
 // timeout so the receive loop can observe the caller's stop token promptly
@@ -164,6 +165,27 @@ auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::expected<st
     return "unknown";
   }
   return "unknown";
+}
+
+auto event_run_status(const ::centurion::v1::RunEvent& event) -> std::optional<std::string> {
+  switch (event.payload_case()) {
+  case ::centurion::v1::RunEvent::kStarted:
+    return ::centurion::v1::RunStatus_Name(::centurion::v1::RUN_STATUS_PENDING);
+  case ::centurion::v1::RunEvent::kStatusChanged:
+    return ::centurion::v1::RunStatus_Name(event.status_changed().current_status());
+  case ::centurion::v1::RunEvent::kCompleted:
+    return ::centurion::v1::RunStatus_Name(::centurion::v1::RUN_STATUS_COMPLETED);
+  case ::centurion::v1::RunEvent::kFailed:
+    return ::centurion::v1::RunStatus_Name(::centurion::v1::RUN_STATUS_FAILED);
+  case ::centurion::v1::RunEvent::kCancelled:
+    return ::centurion::v1::RunStatus_Name(::centurion::v1::RUN_STATUS_CANCELLED);
+  case ::centurion::v1::RunEvent::kPaused:
+    return ::centurion::v1::RunStatus_Name(::centurion::v1::RUN_STATUS_PAUSED);
+  case ::centurion::v1::RunEvent::kResumed:
+    return ::centurion::v1::RunStatus_Name(::centurion::v1::RUN_STATUS_RUNNABLE);
+  default:
+    return std::nullopt;
+  }
 }
 
 auto encode_length(std::uint32_t value, std::array<unsigned char, frame_header_size>& header) -> void {
@@ -438,12 +460,47 @@ auto show_run_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input
   return outcome;
 }
 
+auto prepare_run_follow_over_tcp(const tcp_endpoint& endpoint, const prepare_run_follow_input& input)
+    -> std::expected<prepare_run_follow_outcome, ingress_error> {
+  ::centurion::v1::PrepareRunFollowRequest request;
+  request.set_console_session_id(input.console_session_id_);
+  request.set_run_id(input.run_id_);
+  request.set_after_sequence(input.after_sequence_);
+  std::string encoded;
+  if (!request.SerializeToString(&encoded))
+    return std::unexpected(internal_error("serialize PrepareRunFollow request failed"));
+  auto fd = connect_endpoint(endpoint, unary_timeout);
+  if (!fd)
+    return std::unexpected(std::move(fd.error()));
+  if (!send_request(*fd, method_prepare_run_follow, endpoint, encoded)) {
+    ::close(*fd);
+    return std::unexpected(internal_error("send PrepareRunFollow request failed"));
+  }
+  auto frame = read_frame(*fd, nullptr);
+  ::close(*fd);
+  if (!frame)
+    return std::unexpected(std::move(frame.error()));
+  if (!frame->has_value() || (*frame)->kind_ == frame_error)
+    return std::unexpected(frame->has_value() ? wire_error((*frame)->payload_) : internal_error("no response from daemon"));
+  if ((*frame)->kind_ != frame_message)
+    return std::unexpected(internal_error("daemon returned an unexpected frame kind for PrepareRunFollow"));
+  ::centurion::v1::PrepareRunFollowResponse response;
+  if (!response.ParseFromString((*frame)->payload_) || !response.has_result())
+    return std::unexpected(internal_error("daemon returned an unparsable PrepareRunFollow response"));
+  return prepare_run_follow_outcome{.console_session_id_ = response.result().console_session_id(),
+                                    .run_id_             = response.result().run_id(),
+                                    .after_sequence_     = response.result().after_sequence(),
+                                    .current_sequence_   = response.result().current_sequence()};
+}
+
 auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& input, const watch_run_line_sink& sink,
                         std::stop_token stop) -> std::expected<void, ingress_error> {
   ::centurion::v1::WatchRunRequest request;
   request.set_run_id(input.run_id_);
   request.set_after_sequence(input.after_sequence_);
   request.set_replay_only(false);
+  if (input.console_session_id_)
+    request.set_console_session_id(*input.console_session_id_);
   std::string encoded;
   if (!request.SerializeToString(&encoded)) {
     return std::unexpected(internal_error("serialize WatchRun request failed"));
@@ -501,9 +558,7 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
         .sequence_       = event.sequence(),
         .event_type_     = std::string(*event_type),
         .payload_json_   = serialize_json(event).value_or(std::string{}),
-        .current_status_ = event.has_status_changed()
-                               ? std::optional(::centurion::v1::RunStatus_Name(event.status_changed().current_status()))
-                               : std::nullopt,
+        .current_status_ = event_run_status(event),
     });
     if (!accepted) {
       ::close(*fd);

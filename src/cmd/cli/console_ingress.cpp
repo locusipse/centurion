@@ -5,6 +5,7 @@
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <format>
 #include <google/protobuf/util/json_util.h>
@@ -285,11 +286,41 @@ auto entry_record(const ::centurion::v1::ConsoleEntry& entry) -> std::expected<c
                               .status_      = string_content("status"),
                               .summary_     = string_content("summary"),
                               .run_id_      = string_content("run_id"),
+                              .follow_directive_          = std::nullopt,
                               .shows_command_catalog_     = entry.content().fields().contains("catalog"),
                               .pending_interaction_count_ = std::nullopt,
                               .pending_interaction_ids_   = {},
                               .structured_fields_         = {}};
-  const auto           interactions = entry.content().fields().find("interactions");
+  const auto           follow = entry.content().fields().find("follow");
+  if (follow != entry.content().fields().end()) {
+    if (follow->second.kind_case() != ::google::protobuf::Value::kStructValue)
+      return std::unexpected(internal_error("daemon returned a malformed run follow directive"));
+    const auto& fields     = follow->second.struct_value().fields();
+    const auto  text_field = [&fields](std::string_view key) -> std::optional<std::string> {
+      const auto found = fields.find(std::string(key));
+      return found != fields.end() && found->second.kind_case() == ::google::protobuf::Value::kStringValue
+                 ? std::optional{found->second.string_value()}
+                 : std::nullopt;
+    };
+    auto          console = text_field("console_session_id");
+    auto          run     = text_field("run_id");
+    auto          after   = text_field("after_sequence");
+    auto          current = text_field("current_sequence");
+    std::uint64_t after_value{};
+    std::uint64_t current_value{};
+    const auto    parse = [](const std::string& value, std::uint64_t& output) {
+      const auto [end, code] = std::from_chars(value.data(), value.data() + value.size(), output);
+      return code == std::errc{} && end == value.data() + value.size();
+    };
+    if (!console || !run || !after || !current || !parse(*after, after_value) || !parse(*current, current_value) ||
+        after_value > current_value)
+      return std::unexpected(internal_error("daemon returned a malformed run follow directive"));
+    record.follow_directive_ = console_follow_directive_record{.console_session_id_ = std::move(*console),
+                                                               .run_id_             = std::move(*run),
+                                                               .after_sequence_     = after_value,
+                                                               .current_sequence_   = current_value};
+  }
+  const auto interactions = entry.content().fields().find("interactions");
   if (interactions != entry.content().fields().end() &&
       interactions->second.kind_case() == ::google::protobuf::Value::kListValue) {
     record.pending_interaction_count_ = static_cast<std::size_t>(interactions->second.list_value().values_size());
@@ -346,16 +377,24 @@ auto get_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_
 }
 
 auto watch_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view run_id, std::uint64_t after_sequence,
-                               const console_run_status_sink& sink, std::stop_token stop) -> std::expected<void, ingress_error> {
+                               const console_run_status_sink& sink, std::stop_token stop,
+                               std::optional<std::string_view> console_session_id) -> std::expected<void, ingress_error> {
   return watch_run_over_tcp(
-      endpoint, watch_run_input{.run_id_ = std::string(run_id), .after_sequence_ = after_sequence},
-      [&endpoint, &sink, run_id](const watch_run_line& event) {
-        auto snapshot = get_linked_run_over_tcp(endpoint, run_id);
-        if (!snapshot) {
-          return std::expected<void, ingress_error>{std::unexpected(std::move(snapshot.error()))};
+      endpoint,
+      watch_run_input{.run_id_             = std::string(run_id),
+                      .after_sequence_     = after_sequence,
+                      .console_session_id_ = console_session_id ? std::optional<std::string>{*console_session_id} : std::nullopt},
+      [&endpoint, &sink, run_id, console_session_id](const watch_run_line& event) {
+        if (!console_session_id) {
+          auto snapshot = get_linked_run_over_tcp(endpoint, run_id);
+          if (!snapshot) {
+            return std::expected<void, ingress_error>{std::unexpected(std::move(snapshot.error()))};
+          }
+          return sink(console_run_status_record{
+              .run_id_ = std::string(run_id), .status_ = std::optional(snapshot->status_), .sequence_ = event.sequence_});
         }
         return sink(console_run_status_record{
-            .run_id_ = std::string(run_id), .status_ = std::optional(snapshot->status_), .sequence_ = event.sequence_});
+            .run_id_ = std::string(run_id), .status_ = event.current_status_, .sequence_ = event.sequence_});
       },
       stop);
 }

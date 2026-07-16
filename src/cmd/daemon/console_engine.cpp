@@ -511,6 +511,115 @@ auto parse_page_token(std::string_view token) -> std::expected<std::size_t, cons
   return offset;
 }
 
+auto parse_workflow_page_token(std::string_view token) -> std::expected<std::optional<std::string>, console_error> {
+  constexpr std::string_view prefix = "wf1.";
+  if (token.empty())
+    return std::optional<std::string>{};
+  if (!token.starts_with(prefix) || !is_uuid_v7(token.substr(prefix.size()))) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "workflow page token is invalid"));
+  }
+  return std::optional<std::string>{std::string(token.substr(prefix.size()))};
+}
+
+auto workflow_page_token(std::string_view definition_id) -> std::string {
+  return std::format("wf1.{}", definition_id);
+}
+
+auto parse_run_page_token(std::string_view token) -> std::expected<std::optional<std::string>, console_error> {
+  constexpr std::string_view prefix = "run1.";
+  if (token.empty())
+    return std::optional<std::string>{};
+  if (!token.starts_with(prefix) || !is_uuid_v7(token.substr(prefix.size()))) {
+    return std::unexpected(console_error(console_error_code::invalid_argument, "run page token is invalid"));
+  }
+  return std::optional<std::string>{std::string(token.substr(prefix.size()))};
+}
+
+auto run_page_token(std::string_view run_id) -> std::string {
+  return std::format("run1.{}", run_id);
+}
+
+auto parse_run_event_cursor(std::string_view value) -> std::expected<std::uint64_t, console_error> {
+  if (value.empty())
+    return std::unexpected(console_error(console_error_code::invalid_argument, "run follow requires an explicit event cursor"));
+  std::uint64_t cursor{};
+  const auto [end, code] = std::from_chars(value.data(), value.data() + value.size(), cursor);
+  if (code != std::errc{} || end != value.data() + value.size())
+    return std::unexpected(console_error(console_error_code::invalid_argument, "run follow event cursor is invalid"));
+  return cursor;
+}
+
+auto run_status_name(store::run_status status) -> std::string_view {
+  switch (status) {
+  case store::run_status::pending:
+    return "pending";
+  case store::run_status::runnable:
+    return "runnable";
+  case store::run_status::running:
+    return "running";
+  case store::run_status::waiting_activity:
+    return "waiting_activity";
+  case store::run_status::waiting_retry:
+    return "waiting_retry";
+  case store::run_status::waiting_user:
+    return "waiting_user";
+  case store::run_status::paused:
+    return "paused";
+  case store::run_status::suspended:
+    return "suspended";
+  case store::run_status::completed:
+    return "completed";
+  case store::run_status::failed:
+    return "failed";
+  case store::run_status::cancelled:
+    return "cancelled";
+  case store::run_status::nondeterministic:
+    return "nondeterministic";
+  }
+  std::unreachable();
+}
+
+auto timestamp_milliseconds(store::timestamp value) -> std::int64_t {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(value.time_since_epoch()).count();
+}
+
+auto optional_timestamp_json(const std::optional<store::timestamp>& value) -> std::string {
+  return value ? std::to_string(timestamp_milliseconds(*value)) : "null";
+}
+
+auto linked_run_json(const store::console_linked_run& run) -> std::string {
+  return std::format("{{\"id\":{},\"definition_id\":{},\"parent_run_id\":{},\"root_run_id\":{},\"run_status\":{},"
+                     "\"auto_resume\":{},\"last_event_sequence\":{},\"started_at_ms\":{},\"completed_at_ms\":{},"
+                     "\"created_at_ms\":{},\"updated_at_ms\":{}}}",
+                     json_string(run.id_), json_string(run.definition_id_),
+                     run.parent_run_id_ ? json_string(*run.parent_run_id_) : "null", json_string(run.root_run_id_),
+                     json_string(run_status_name(run.status_)), run.auto_resume_ ? "true" : "false", run.last_event_sequence_,
+                     optional_timestamp_json(run.started_at_), optional_timestamp_json(run.completed_at_),
+                     timestamp_milliseconds(run.created_at_), timestamp_milliseconds(run.updated_at_));
+}
+
+auto workflow_origin_name(store::workflow_origin origin) -> std::string_view {
+  switch (origin) {
+  case store::workflow_origin::builtin:
+    return "WORKFLOW_ORIGIN_BUILTIN";
+  case store::workflow_origin::file:
+    return "WORKFLOW_ORIGIN_FILE";
+  case store::workflow_origin::generated:
+    return "WORKFLOW_ORIGIN_GENERATED";
+  case store::workflow_origin::imported:
+    return "WORKFLOW_ORIGIN_IMPORTED";
+  }
+  std::unreachable();
+}
+
+auto workflow_summary_json(const store::workflow_definition_summary& definition) -> std::string {
+  return std::format("{{\"id\":{},\"name\":{},\"version\":{},\"source_sha256\":{},\"origin\":{},"
+                     "\"lua_version\":{},\"engine_version\":{}}}",
+                     json_string(definition.id_), json_string(definition.name_), definition.version_,
+                     json_string(definition.source_sha256_), json_string(workflow_origin_name(definition.origin_)),
+                     json_string(definition.lua_version_), json_string(definition.engine_version_));
+}
+
 auto console_notification_key(std::string_view session_id) -> std::string {
   return std::format("console:{}", session_id);
 }
@@ -555,6 +664,38 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
   if (refresh != result.commands_.end() && _refresh_models) {
     refresh->available_ = true;
     refresh->required_capability_.reset();
+  }
+  auto workflow_list = std::ranges::find(result.commands_, std::string{"workflow.list"}, &command_descriptor::key_);
+  if (workflow_list != result.commands_.end()) {
+    auto database = open_database(_database_path);
+    if (database) {
+      store::workflow_repository workflows(*database);
+      auto                       probe = workflows.definitions_page(std::nullopt, 1U);
+      if (probe) {
+        workflow_list->available_ = true;
+        workflow_list->required_capability_.reset();
+      }
+    }
+  }
+  auto run_list   = std::ranges::find(result.commands_, std::string{"run.list"}, &command_descriptor::key_);
+  auto run_show   = std::ranges::find(result.commands_, std::string{"run.show"}, &command_descriptor::key_);
+  auto run_follow = std::ranges::find(result.commands_, std::string{"run.follow"}, &command_descriptor::key_);
+  if (run_list != result.commands_.end() && run_show != result.commands_.end() && run_follow != result.commands_.end()) {
+    auto database = open_database(_database_path);
+    if (database) {
+      store::console_repository consoles(*database);
+      constexpr auto            probe_console = "00000000-0000-7000-8000-000000000000";
+      auto                      list_probe    = consoles.linked_runs_page("capability-probe", probe_console, std::nullopt, 1U);
+      auto                      show_probe    = consoles.linked_run("capability-probe", probe_console, probe_console);
+      if (list_probe && show_probe) {
+        run_list->available_ = true;
+        run_list->required_capability_.reset();
+        run_show->available_ = true;
+        run_show->required_capability_.reset();
+        run_follow->available_ = true;
+        run_follow->required_capability_.reset();
+      }
+    }
   }
   return result;
 }
@@ -932,6 +1073,106 @@ auto console_engine::submit(const console_principal& principal, const submit_con
           std::format("{{\"catalog_version\":{},\"command_key\":\"models.refresh\",\"refresh\":{},\"status\":{}}}",
                       daemon_command_catalog().version_, refresh_result_json(*refreshed),
                       json_string(refreshed->succeeded_ ? "ok" : "failed")));
+    }
+
+    if (command.key_ == "run.list") {
+      const auto token = parse_run_page_token(parsed->arguments_.empty() ? std::string_view{} : parsed->arguments_.front());
+      if (!token)
+        return durable_error(std::move(token.error()));
+      constexpr std::size_t command_page_size = console_engine::maximum_page_size;
+      auto                  runs =
+          consoles.linked_runs_page(principal.id_, request.console_session_id_,
+                                    *token ? std::optional<std::string_view>{**token} : std::nullopt, command_page_size + 1U);
+      if (!runs) {
+        if (runs.error().code() == store::error_code::invalid_data)
+          return durable_error(console_error(console_error_code::invalid_argument, "run page token is invalid"));
+        return std::unexpected(domain_error(std::move(runs.error())));
+      }
+      if (*token && runs->empty())
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "run page token is beyond the visible result set"));
+      const auto has_more = runs->size() > command_page_size;
+      if (has_more)
+        runs->pop_back();
+      std::string items{"["};
+      for (std::size_t index = 0; index < runs->size(); ++index) {
+        if (index != 0U)
+          items.push_back(',');
+        items += linked_run_json((*runs)[index]);
+      }
+      items.push_back(']');
+      const auto next_page_token = has_more ? json_string(run_page_token(runs->back().id_)) : "null";
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"run.list\",\"status\":\"ok\",\"runs\":{},"
+                                          "\"next_page_token\":{}}}",
+                                          catalog.version_, items, next_page_token));
+    }
+
+    if (command.key_ == "run.show") {
+      if (parsed->arguments_.empty() || !is_uuid_v7(parsed->arguments_.front())) {
+        return durable_error(console_error(console_error_code::invalid_argument, "run.show run-id must be a canonical UUIDv7"));
+      }
+      auto run = consoles.linked_run(principal.id_, request.console_session_id_, parsed->arguments_.front());
+      if (!run)
+        return std::unexpected(domain_error(std::move(run.error())));
+      if (!*run)
+        return durable_error(console_error(console_error_code::not_found, "workflow run does not exist"));
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"run.show\",\"status\":\"ok\",\"run\":{}}}",
+                                          catalog.version_, linked_run_json(**run)));
+    }
+
+    if (command.key_ == "run.follow") {
+      if (parsed->arguments_.size() != 2U || !is_uuid_v7(parsed->arguments_.front()))
+        return durable_error(console_error(console_error_code::invalid_argument,
+                                           "run.follow requires a canonical UUIDv7 run-id and explicit event cursor"));
+      auto cursor = parse_run_event_cursor(parsed->arguments_[1]);
+      if (!cursor)
+        return durable_error(std::move(cursor.error()));
+      auto run = consoles.linked_run(principal.id_, request.console_session_id_, parsed->arguments_.front());
+      if (!run)
+        return std::unexpected(domain_error(std::move(run.error())));
+      if (!*run)
+        return durable_error(console_error(console_error_code::not_found, "workflow run does not exist"));
+      if (*cursor > (**run).last_event_sequence_)
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "run follow event cursor is beyond the durable run cursor"));
+      return admit_transcript(
+          std::format("{{\"catalog_version\":{},\"command_key\":\"run.follow\",\"status\":\"ok\",\"follow\":{{"
+                      "\"console_session_id\":{},\"run_id\":{},\"after_sequence\":{},\"current_sequence\":{}}}}}",
+                      catalog.version_, json_string(request.console_session_id_), json_string((**run).id_),
+                      json_string(std::to_string(*cursor)), json_string(std::to_string((**run).last_event_sequence_))));
+    }
+
+    if (command.key_ == "workflow.list") {
+      const auto token = parse_workflow_page_token(parsed->arguments_.empty() ? std::string_view{} : parsed->arguments_.front());
+      if (!token)
+        return durable_error(std::move(token.error()));
+      constexpr std::size_t      command_page_size = console_engine::maximum_page_size;
+      store::workflow_repository workflows(*database);
+      auto                       definitions =
+          workflows.definitions_page(*token ? std::optional<std::string_view>{**token} : std::nullopt, command_page_size + 1U);
+      if (!definitions) {
+        if (definitions.error().code() == store::error_code::invalid_data)
+          return durable_error(console_error(console_error_code::invalid_argument, "workflow page token is invalid"));
+        return std::unexpected(domain_error(std::move(definitions.error())));
+      }
+      if (*token && definitions->empty())
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "workflow page token is beyond the visible result set"));
+      const auto has_more = definitions->size() > command_page_size;
+      if (has_more)
+        definitions->pop_back();
+      std::string items{"["};
+      for (std::size_t index = 0; index < definitions->size(); ++index) {
+        if (index != 0U)
+          items.push_back(',');
+        items += workflow_summary_json((*definitions)[index]);
+      }
+      items.push_back(']');
+      const auto next_page_token = has_more ? json_string(workflow_page_token(definitions->back().id_)) : "null";
+      return admit_transcript(
+          std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.list\",\"status\":\"ok\",\"workflows\":{},"
+                      "\"next_page_token\":{}}}",
+                      daemon_command_catalog().version_, items, next_page_token));
     }
 
     if (command.key_ == "workflow.show") {

@@ -5,6 +5,7 @@ module;
 module centurion.cli.tui_runtime;
 
 import centurion.cli.console_controller;
+import centurion.cli.linked_run_observers;
 import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
 import centurion.cli.tui_view;
@@ -90,43 +91,22 @@ auto run_terminal_tui(const tui_runtime_options& options) -> std::expected<void,
         follower_healthy.store(false);
       } else {
         follower_healthy.store(true);
-        std::unordered_set<std::string> followed_runs;
-        std::vector<std::jthread>       run_followers;
-        const auto                      start_run_followers = [&](const console_view_state& state) {
-          for (const auto& run : state.linked_runs_) {
-            if (!followed_runs.insert(run.run_id_).second) {
-              continue;
-            }
-            run_followers.emplace_back([&, run_id = run.run_id_, selected = session](std::stop_token) {
-              console_controller run_watcher(options.config_directory_);
-              auto               run_ready = run_watcher.connect();
-              if (run_ready) {
-                run_ready = run_watcher.select_session(selected);
-              }
-              if (!run_ready) {
-                publish_error(run_ready.error());
-                return;
-              }
-              const auto run_followed = run_watcher.follow_linked_run(
-                  run_id, {}, watch_stop->get_token(),
-                  [&events](const console_run_status_view& status) { events.push(tui_run_status_event{.status_ = status}); });
-              if (!run_followed && !watch_stop->stop_requested()) {
-                publish_error(run_followed.error());
-              }
-            });
-          }
-        };
+        linked_run_observers run_followers(
+            options.config_directory_, session,
+            [&events](const console_run_status_view& status) { events.push(tui_run_status_event{.status_ = status}); },
+            [&publish_error](std::string_view, const ingress_error& error) { publish_error(error); });
         publish_snapshot(watcher);
-        start_run_followers(watcher.state());
+        run_followers.observe(watcher.state());
         const auto followed        = watcher.follow({}, watch_stop->get_token(), [&](const console_entry_view&) {
           if (auto sessions = watcher.list_sessions(); !sessions) {
             publish_error(sessions.error());
           }
           publish_snapshot(watcher);
-          start_run_followers(watcher.state());
+          run_followers.observe(watcher.state());
         });
         const auto stopped_locally = watch_stop->stop_requested();
         watch_stop->request_stop();
+        run_followers.stop();
         if (!followed && !stopped_locally) {
           publish_error(followed.error());
           follower_healthy.store(false);

@@ -46,20 +46,21 @@ import centurion.async;
 
 namespace {
 
-constexpr std::uint8_t method_start_run       = 1;
-constexpr std::uint8_t method_get_run         = 2;
-constexpr std::uint8_t method_watch_run       = 3;
-constexpr std::uint8_t method_create_console  = 4;
-constexpr std::uint8_t method_get_console     = 5;
-constexpr std::uint8_t method_list_consoles   = 6;
-constexpr std::uint8_t method_close_console   = 7;
-constexpr std::uint8_t method_check_health    = 8;
-constexpr std::uint8_t method_submit_console  = 9;
-constexpr std::uint8_t method_watch_console   = 10;
-constexpr std::uint8_t method_command_catalog = 11;
-constexpr std::uint8_t frame_message          = 1;
-constexpr std::uint8_t frame_end              = 2;
-constexpr std::uint8_t frame_error            = 3;
+constexpr std::uint8_t method_start_run          = 1;
+constexpr std::uint8_t method_get_run            = 2;
+constexpr std::uint8_t method_watch_run          = 3;
+constexpr std::uint8_t method_create_console     = 4;
+constexpr std::uint8_t method_get_console        = 5;
+constexpr std::uint8_t method_list_consoles      = 6;
+constexpr std::uint8_t method_close_console      = 7;
+constexpr std::uint8_t method_check_health       = 8;
+constexpr std::uint8_t method_submit_console     = 9;
+constexpr std::uint8_t method_watch_console      = 10;
+constexpr std::uint8_t method_command_catalog    = 11;
+constexpr std::uint8_t method_prepare_run_follow = 13;
+constexpr std::uint8_t frame_message             = 1;
+constexpr std::uint8_t frame_end                 = 2;
+constexpr std::uint8_t frame_error               = 3;
 
 // Fixed 64-character hex bearer token every fixture listener is configured
 // with (`tcp_listener::config::expected_token_`, task 4992). Every request
@@ -489,6 +490,41 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   REQUIRE(submitted.result().has_result_entry());
   CHECK(submitted.result().input_entry().run_links_size() == 1);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
+  const auto run_id = submitted.result().input_entry().run_links(0).run_id();
+
+  ::centurion::v1::PrepareRunFollowRequest prepare_follow;
+  prepare_follow.set_console_session_id(created.session().id());
+  prepare_follow.set_run_id(run_id);
+  prepare_follow.set_after_sequence(0U);
+  send_message(method_prepare_run_follow, prepare_follow);
+  auto directive_frame = read_frame(fd);
+  REQUIRE(directive_frame.has_value());
+  REQUIRE(directive_frame->kind_ == frame_message);
+  ::centurion::v1::PrepareRunFollowResponse directive;
+  REQUIRE(directive.ParseFromString(directive_frame->payload_));
+  CHECK(directive.result().run_id() == run_id);
+  CHECK(directive.result().after_sequence() == 0U);
+  CHECK(directive.result().current_sequence() == 1U);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  prepare_follow.set_after_sequence(2U);
+  send_message(method_prepare_run_follow, prepare_follow);
+  auto future = read_frame(fd);
+  REQUIRE(future.has_value());
+  CHECK(future->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail future_error;
+  REQUIRE(future_error.ParseFromString(future->payload_));
+  CHECK(future_error.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+
+  prepare_follow.set_console_session_id("01990000-0000-7000-8000-000000009999");
+  prepare_follow.set_after_sequence(0U);
+  send_message(method_prepare_run_follow, prepare_follow);
+  auto hidden = read_frame(fd);
+  REQUIRE(hidden.has_value());
+  CHECK(hidden->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail hidden_error;
+  REQUIRE(hidden_error.ParseFromString(hidden->payload_));
+  CHECK(hidden_error.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
 
   ::centurion::v1::CloseConsoleSessionRequest close;
   close.set_request_id("01990000-0000-7000-8000-000000005171");
@@ -518,7 +554,7 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   REQUIRE(catalog_frame.has_value());
   ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
   REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
-  CHECK(catalog.catalog().version() == 3U);
+  CHECK(catalog.catalog().version() == 6U);
   CHECK(catalog.catalog().commands_size() == 17);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
 

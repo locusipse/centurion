@@ -1730,7 +1730,7 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
   REQUIRE(catalog_frame->kind_ == tcp_frame_message);
   ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
   REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
-  CHECK(catalog.catalog().version() == 3U);
+  CHECK(catalog.catalog().version() == 6U);
   const auto refresh =
       std::ranges::find(catalog.catalog().commands(), std::string{"models.refresh"}, &::centurion::v1::ConsoleCommand::key);
   REQUIRE(refresh != catalog.catalog().commands().end());

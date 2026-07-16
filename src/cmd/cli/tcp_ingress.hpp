@@ -64,6 +64,10 @@ auto start_run_over_tcp(const tcp_endpoint& endpoint, const start_run_input& inp
 auto show_run_over_tcp(const tcp_endpoint& endpoint, const show_run_input& input)
     -> std::expected<show_run_outcome, ingress_error>;
 
+/** @brief Authorize a selected-console run cursor before following. */
+auto prepare_run_follow_over_tcp(const tcp_endpoint& endpoint, const prepare_run_follow_input& input)
+    -> std::expected<prepare_run_follow_outcome, ingress_error>;
+
 /**
  * @brief Follow one run's committed events over the loopback TCP transport until terminal or stopped.
  *

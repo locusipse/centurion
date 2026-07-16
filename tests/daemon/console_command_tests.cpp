@@ -7,7 +7,7 @@
 
 TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
   const auto& catalog = centurion::service::daemon_command_catalog();
-  CHECK(catalog.version_ == 3U);
+  CHECK(catalog.version_ == 6U);
   REQUIRE(catalog.commands_.size() == 17U);
   CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
   const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
@@ -32,6 +32,23 @@ TEST_CASE("daemon command catalog has stable sorted keys and explicit availabili
   CHECK(refresh->mutating_);
   CHECK_FALSE(refresh->available_);
   CHECK(refresh->required_capability_ == "centurion.console.models_refresh");
+
+  const auto follow =
+      std::ranges::find(catalog.commands_, std::string{"run.follow"}, &centurion::service::command_descriptor::key_);
+  REQUIRE(follow != catalog.commands_.end());
+  CHECK(follow->usage_ == "/run follow <run-id> <after-sequence>");
+  REQUIRE(follow->arguments_.size() == 2U);
+  CHECK(follow->arguments_[0].required_);
+  CHECK(follow->arguments_[1].required_);
+}
+
+TEST_CASE("run follow requires an explicit durable cursor", "[daemon][console][command][run-follow]") {
+  auto parsed = centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201 18446744073709551615");
+  REQUIRE(parsed.has_value());
+  CHECK(parsed->descriptor_->key_ == "run.follow");
+  CHECK(parsed->arguments_ == std::vector<std::string>{"01990000-0000-7000-8000-000000005201", "18446744073709551615"});
+  CHECK_FALSE(centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201").has_value());
+  CHECK_FALSE(centurion::service::parse_daemon_command("/run follow 01990000-0000-7000-8000-000000005201 0 extra").has_value());
 }
 
 TEST_CASE("models refresh command is exact and takes no arguments", "[daemon][console][command][models]") {
@@ -40,6 +57,16 @@ TEST_CASE("models refresh command is exact and takes no arguments", "[daemon][co
   CHECK(parsed->descriptor_->key_ == "models.refresh");
   CHECK(parsed->arguments_.empty());
   CHECK_FALSE(centurion::service::parse_daemon_command("/models refresh now").has_value());
+}
+
+TEST_CASE("workflow list accepts at most one optional opaque continuation token", "[daemon][console][command][workflow]") {
+  auto first = centurion::service::parse_daemon_command("/workflow list");
+  REQUIRE(first.has_value());
+  CHECK(first->arguments_.empty());
+  auto continued = centurion::service::parse_daemon_command("/workflow list wf1.01990000-0000-7000-8000-000000000001");
+  REQUIRE(continued.has_value());
+  REQUIRE(continued->arguments_.size() == 1U);
+  CHECK_FALSE(centurion::service::parse_daemon_command("/workflow list one two").has_value());
 }
 
 TEST_CASE("daemon command lexer handles deterministic whitespace quoting and escaping", "[daemon][console][command][lexer]") {

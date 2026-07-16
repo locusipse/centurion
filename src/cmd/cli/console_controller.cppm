@@ -26,6 +26,14 @@ export struct console_run_status_view {
   bool          terminal_{};   /**< Whether the daemon status is terminal. */
 };
 
+/** @brief Daemon-authorized instruction to follow a linked run from an explicit durable cursor. */
+export struct console_follow_directive_view {
+  std::string   console_session_id_; /**< Selected console proving run visibility. */
+  std::string   run_id_;             /**< Authorized linked run. */
+  std::uint64_t after_sequence_{};   /**< Exclusive event cursor requested by the operator. */
+  std::uint64_t current_sequence_{}; /**< Durable head at authorization time. */
+};
+
 /** @brief Renderer-neutral durable console-session projection. */
 export struct console_session_view {
   std::string                id_;                    /**< Durable console identifier. */
@@ -66,6 +74,7 @@ export struct console_entry_view {
   std::optional<std::string>                       status_;                    /**< Structured command status, when present. */
   std::optional<std::string>                       summary_;                   /**< Structured result or notice summary. */
   std::optional<std::string>                       run_id_;                    /**< Structured result run identity. */
+  std::optional<console_follow_directive_view>     follow_directive_;          /**< Authorized follow activation, when present. */
   bool                                             shows_command_catalog_{};   /**< Result requests catalog help rendering. */
   std::optional<std::size_t>                       pending_interaction_count_; /**< Structured pending count, when present. */
   std::vector<std::string>                         pending_interaction_ids_;   /**< Durable pending interaction identifiers. */
@@ -74,19 +83,20 @@ export struct console_entry_view {
 
 /** @brief Deterministic durable state shared by interactive renderers. */
 export struct console_view_state {
-  console_connection_state          connection_{console_connection_state::disconnected}; /**< Local connection state. */
-  std::optional<std::string>        session_id_;                    /**< Selected durable console identifier. */
-  std::optional<std::string>        title_;                         /**< Selected session title, when present. */
-  std::string                       session_status_;                /**< Selected session lifecycle name. */
-  std::uint64_t                     cursor_{};                      /**< Last entry successfully reduced. */
-  std::uint64_t                     session_last_entry_sequence_{}; /**< Latest committed sequence reported or reduced. */
-  std::vector<console_entry_view>   transcript_;                    /**< Ordered de-duplicated durable transcript. */
-  std::vector<console_run_view>     linked_runs_;                   /**< De-duplicated linked-run projection. */
-  std::optional<std::string>        active_turn_status_;            /**< Non-terminal turn status, when active. */
-  std::optional<std::string>        last_error_;                    /**< Latest transport or reducer diagnostic. */
-  std::uint32_t                     command_catalog_version_{};     /**< Daemon command-catalog compatibility version. */
-  std::vector<console_command_view> commands_;                      /**< Authoritative daemon help/completion metadata. */
-  std::vector<console_session_view> sessions_;                      /**< Latest explicitly requested authorized session list. */
+  console_connection_state        connection_{console_connection_state::disconnected}; /**< Local connection state. */
+  std::optional<std::string>      session_id_;                           /**< Selected durable console identifier. */
+  std::optional<std::string>      title_;                                /**< Selected session title, when present. */
+  std::string                     session_status_;                       /**< Selected session lifecycle name. */
+  std::uint64_t                   cursor_{};                             /**< Last entry successfully reduced. */
+  std::uint64_t                   session_last_entry_sequence_{};        /**< Latest committed sequence reported or reduced. */
+  std::vector<console_entry_view> transcript_;                           /**< Ordered de-duplicated durable transcript. */
+  std::vector<console_run_view>   linked_runs_;                          /**< De-duplicated linked-run projection. */
+  std::vector<console_follow_directive_view> follow_directives_;         /**< Ordered durable follow activations. */
+  std::optional<std::string>                 active_turn_status_;        /**< Non-terminal turn status, when active. */
+  std::optional<std::string>                 last_error_;                /**< Latest transport or reducer diagnostic. */
+  std::uint32_t                              command_catalog_version_{}; /**< Daemon command-catalog compatibility version. */
+  std::vector<console_command_view>          commands_;                  /**< Authoritative daemon help/completion metadata. */
+  std::vector<console_session_view>          sessions_; /**< Latest explicitly requested authorized session list. */
 };
 
 /** @brief Bounded reconnect timing used after a lost console watch. */
@@ -219,6 +229,19 @@ public:
    */
   auto follow_linked_run(std::string_view run_id, const console_reconnect_policy& policy, std::stop_token stop,
                          const std::function<void(const console_run_status_view&)>& observer)
+      -> std::expected<void, ingress_error>;
+
+  /**
+   * @brief Validate and follow a linked run from an explicit exclusive event cursor.
+   * @param run_id Durable linked-run identifier.
+   * @param after_sequence Exclusive durable event cursor authorized by the daemon.
+   * @param policy Bounded reconnect timing.
+   * @param stop Cancellation token owned by the renderer scope.
+   * @param observer Called once for each distinct event-derived daemon status.
+   * @return Success on local stop or terminal status, otherwise a classified failure.
+   */
+  auto follow_linked_run(std::string_view run_id, std::uint64_t after_sequence, const console_reconnect_policy& policy,
+                         std::stop_token stop, const std::function<void(const console_run_status_view&)>& observer)
       -> std::expected<void, ingress_error>;
 
   /**

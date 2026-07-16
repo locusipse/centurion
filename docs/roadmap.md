@@ -26,13 +26,27 @@ not-found result, enforce UUIDv7/title/page bounds, and advertise
 bounded `WatchConsole` replay-then-follow now use committed session sequences,
 subscribe-before-replay notification handoff, resumable slow-consumer errors,
 and cooperative disconnect cancellation. The daemon now owns command catalog
-version 2, bounded deterministic slash-command lexing, catalog-derived help and
+version 6, bounded deterministic slash-command lexing, catalog-derived help and
 completion metadata, and atomic transcript admission for read-only results and
 workflow-start commands. Health advertises
-`centurion.console.command_catalog = 2`, and the additive catalog RPC exposes
-stable keys plus explicit availability requirements; run controls,
-interactions, model explanation, session-close commands, and workflow listing
-remain unavailable general capability slices. The CLI-private console
+`centurion.console.command_catalog = 6`, and the additive catalog RPC exposes
+stable keys plus explicit availability requirements. Bounded workflow summary
+pages are ordered by name/version/id, use immutable-boundary continuation
+tokens, omit source and internal authoring data, and execute `/workflow list`
+under the same selected-console authorization as `/workflow show`; health now
+advertises `centurion.console.workflow_list = 1`. Run controls, interactions,
+Console-linked run summary pages and individual projections now execute through
+principal plus selected-console lineage joins at the repository boundary;
+`/run list [page-token]` uses stable `run1` keyset cursors, `/run show <run-id>`
+returns metadata-only projections, and absent, unlinked, or foreign runs share a
+non-leaking not-found result. Health advertises
+`centurion.console.run_query = 1`. `/run follow <run-id> <after-sequence>` now
+commits an authorized explicit-cursor directive; REPL and TUI activate it via
+the typed `PrepareRunFollow` boundary and gap-free bounded `WatchRun` replay,
+reauthorizing selected-console lineage on every reconnect. Run controls,
+interactions, model
+explanation, and session-close commands remain unavailable general
+capability slices. The CLI-private console
 controller and line-oriented REPL are implemented with durable cursor replay,
 bounded reconnect, daemon-derived help and completion, structured safe
 rendering, linked-run following, interactive-terminal editing, and an explicit

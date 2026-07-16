@@ -716,6 +716,32 @@ auto read_definition_row(sqlite3_stmt* row) -> std::expected<workflow_definition
   };
 }
 
+auto read_definition_summary_row(sqlite3_stmt* row) -> std::expected<workflow_definition_summary, error> {
+  auto id             = required_text(row, 0, "workflow_definitions.id");
+  auto name           = required_text(row, 1, "workflow_definitions.name");
+  auto source_sha256  = required_text(row, 3, "workflow_definitions.source_sha256");
+  auto lua_version    = required_text(row, 4, "workflow_definitions.lua_version");
+  auto engine_version = required_text(row, 5, "workflow_definitions.engine_version");
+  auto origin         = required_text(row, 6, "workflow_definitions.origin");
+  if (!id || !name || !source_sha256 || !lua_version || !engine_version || !origin) {
+    return std::unexpected(error(error_code::sqlite, "workflow definition summary row is malformed"));
+  }
+  auto parsed_origin = parse_origin(*origin);
+  if (!parsed_origin) {
+    return std::unexpected(std::move(parsed_origin.error()));
+  }
+  return workflow_definition_summary{
+      .id_             = std::move(*id),
+      .name_           = std::move(*name),
+      .version_        = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
+      .source_sha256_  = std::move(*source_sha256),
+      .lua_version_    = std::move(*lua_version),
+      .engine_version_ = std::move(*engine_version),
+      .origin_         = *parsed_origin,
+      .created_at_     = from_milliseconds(sqlite3_column_int64(row, 7)),
+  };
+}
+
 auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
   auto id                   = required_text(row, 0, "workflow_runs.id");
   auto definition_id        = required_text(row, 1, "workflow_runs.definition_id");
@@ -758,6 +784,37 @@ auto read_run_row(sqlite3_stmt* row) -> std::expected<workflow_run, error> {
       .completed_at_          = optional_timestamp(19),
       .created_at_            = from_milliseconds(sqlite3_column_int64(row, 20)),
       .updated_at_            = from_milliseconds(sqlite3_column_int64(row, 21)),
+  };
+}
+
+auto read_console_linked_run_row(sqlite3_stmt* row) -> std::expected<console_linked_run, error> {
+  auto id            = required_text(row, 0, "workflow_runs.id");
+  auto definition_id = required_text(row, 1, "workflow_runs.definition_id");
+  auto root_run_id   = required_text(row, 3, "workflow_runs.root_run_id");
+  auto status        = required_text(row, 4, "workflow_runs.status");
+  if (!id || !definition_id || !root_run_id || !status) {
+    return std::unexpected(error(error_code::sqlite, "linked workflow run row is malformed"));
+  }
+  auto parsed_status = parse_status(*status);
+  if (!parsed_status) {
+    return std::unexpected(std::move(parsed_status.error()));
+  }
+  const auto optional_timestamp = [row](int column) -> std::optional<timestamp> {
+    return sqlite3_column_type(row, column) == SQLITE_NULL ? std::nullopt
+                                                           : std::optional{from_milliseconds(sqlite3_column_int64(row, column))};
+  };
+  return console_linked_run{
+      .id_                  = std::move(*id),
+      .definition_id_       = std::move(*definition_id),
+      .parent_run_id_       = optional_text(row, 2),
+      .root_run_id_         = std::move(*root_run_id),
+      .status_              = *parsed_status,
+      .auto_resume_         = sqlite3_column_int(row, 5) != 0,
+      .last_event_sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 6)),
+      .started_at_          = optional_timestamp(7),
+      .completed_at_        = optional_timestamp(8),
+      .created_at_          = from_milliseconds(sqlite3_column_int64(row, 9)),
+      .updated_at_          = from_milliseconds(sqlite3_column_int64(row, 10)),
   };
 }
 
@@ -1495,6 +1552,111 @@ WHERE id = ?1
     return std::unexpected(std::move(record.error()));
   }
   return std::optional<workflow_definition>{std::move(*record)};
+}
+
+auto workflow_repository::definitions_page(std::optional<std::string_view> after_id, std::size_t limit) const
+    -> std::expected<std::vector<workflow_definition_summary>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot list workflow definitions from a closed database"));
+  }
+  if (limit == 0U || limit > 101U) {
+    return std::unexpected(error(error_code::invalid_data, "workflow definition page limit is invalid"));
+  }
+  auto sql_limit = sqlite_integer(limit, "workflow definition page limit");
+  if (!sql_limit) {
+    return std::unexpected(std::move(sql_limit.error()));
+  }
+
+  auto*                      connection = _database->_impl->connection;
+  std::optional<std::string> cursor_name;
+  std::uint64_t              cursor_version{};
+  std::optional<std::string> cursor_id;
+  if (after_id) {
+    statement boundary;
+    if (auto prepared = boundary.prepare(connection, R"sql(
+SELECT name, version, id
+FROM workflow_definitions
+WHERE id = ?1
+)sql");
+        !prepared) {
+      return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto bound = bind_text(connection, boundary.get(), 1, *after_id, "bind workflow definition page cursor"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    const auto result = sqlite3_step(boundary.get());
+    if (result == SQLITE_DONE) {
+      return std::unexpected(error(error_code::invalid_data, "workflow definition page cursor is invalid"));
+    }
+    if (result != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "read workflow definition page cursor"));
+    }
+    auto name = required_text(boundary.get(), 0, "workflow_definitions.name");
+    auto id   = required_text(boundary.get(), 2, "workflow_definitions.id");
+    if (!name || !id) {
+      return std::unexpected(error(error_code::sqlite, "workflow definition page cursor row is malformed"));
+    }
+    cursor_name    = std::move(*name);
+    cursor_version = static_cast<std::uint64_t>(sqlite3_column_int64(boundary.get(), 1));
+    cursor_id      = std::move(*id);
+  }
+
+  statement  query;
+  const auto sql = after_id ? R"sql(
+SELECT id, name, version, source_sha256, lua_version, engine_version, origin, created_at
+FROM workflow_definitions
+WHERE name > ?1
+   OR (name = ?1 AND version > ?2)
+   OR (name = ?1 AND version = ?2 AND id > ?3)
+ORDER BY name ASC, version ASC, id ASC
+LIMIT ?4
+)sql"
+                            : R"sql(
+SELECT id, name, version, source_sha256, lua_version, engine_version, origin, created_at
+FROM workflow_definitions
+ORDER BY name ASC, version ASC, id ASC
+LIMIT ?1
+)sql";
+  if (auto prepared = query.prepare(connection, sql); !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (after_id) {
+    auto cursor_version_value = sqlite_integer(cursor_version, "workflow definition page cursor version");
+    if (!cursor_version_value) {
+      return std::unexpected(std::move(cursor_version_value.error()));
+    }
+    if (auto bound = bind_text(connection, query.get(), 1, *cursor_name, "bind workflow definition cursor name"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(query.get(), 2, *cursor_version_value) != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind workflow definition cursor version"));
+    }
+    if (auto bound = bind_text(connection, query.get(), 3, *cursor_id, "bind workflow definition cursor id"); !bound) {
+      return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(query.get(), 4, *sql_limit) != SQLITE_OK) {
+      return std::unexpected(sqlite_error(connection, "bind workflow definition page limit"));
+    }
+  } else if (sqlite3_bind_int64(query.get(), 1, *sql_limit) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind workflow definition page limit"));
+  }
+
+  std::vector<workflow_definition_summary> records;
+  records.reserve(limit);
+  while (true) {
+    const auto result = sqlite3_step(query.get());
+    if (result == SQLITE_DONE) {
+      return records;
+    }
+    if (result != SQLITE_ROW) {
+      return std::unexpected(sqlite_error(connection, "list workflow definitions"));
+    }
+    auto record = read_definition_summary_row(query.get());
+    if (!record) {
+      return std::unexpected(std::move(record.error()));
+    }
+    records.push_back(std::move(*record));
+  }
 }
 
 auto workflow_repository::create_run(const new_workflow_run& request, std::optional<rpc_request_identity> rpc_request,
@@ -4377,6 +4539,119 @@ ORDER BY links.created_at, links.run_id
                       .source_entry_id_    = std::move(*source),
                       .relationship_       = relationship,
                       .created_at_         = from_milliseconds(sqlite3_column_int64(query.get(), 4))});
+  }
+}
+
+auto console_repository::linked_run(std::string_view principal, std::string_view session_id, std::string_view run_id) const
+    -> std::expected<std::optional<console_linked_run>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot query a linked run from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT runs.id, runs.definition_id, runs.parent_run_id, runs.root_run_id, runs.status,
+       runs.auto_resume, runs.last_event_sequence, runs.started_at, runs.completed_at,
+       runs.created_at, runs.updated_at
+FROM console_sessions AS sessions
+JOIN console_run_links AS links ON links.console_session_id = sessions.id
+JOIN workflow_runs AS runs ON runs.id = links.run_id
+WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND links.run_id = ?3
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind linked run principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, session_id, "bind linked run console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 3, run_id, "bind linked run id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<console_linked_run>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query linked run"));
+  auto result = read_console_linked_run_row(query.get());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  return std::optional<console_linked_run>{std::move(*result)};
+}
+
+auto console_repository::linked_runs_page(std::string_view principal, std::string_view session_id,
+                                          std::optional<std::string_view> after_run_id, std::size_t limit) const
+    -> std::expected<std::vector<console_linked_run>, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot query linked runs from a closed database"));
+  }
+  if (limit == 0U || limit > 101U) {
+    return std::unexpected(error(error_code::invalid_data, "linked run page limit must be between one and 101"));
+  }
+  auto*                       connection = _database->_impl->connection;
+  std::optional<std::int64_t> boundary_created_at;
+  if (after_run_id) {
+    statement boundary;
+    if (auto prepared = boundary.prepare(connection, R"sql(
+SELECT links.created_at
+FROM console_sessions AS sessions
+JOIN console_run_links AS links ON links.console_session_id = sessions.id
+WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND links.run_id = ?3
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, boundary.get(), 1, principal, "bind linked run cursor principal"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, boundary.get(), 2, session_id, "bind linked run cursor console"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, boundary.get(), 3, *after_run_id, "bind linked run cursor"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    const auto step = sqlite3_step(boundary.get());
+    if (step == SQLITE_DONE)
+      return std::unexpected(error(error_code::invalid_data, "linked run page cursor is invalid"));
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "resolve linked run page cursor"));
+    boundary_created_at = sqlite3_column_int64(boundary.get(), 0);
+  }
+
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT runs.id, runs.definition_id, runs.parent_run_id, runs.root_run_id, runs.status,
+       runs.auto_resume, runs.last_event_sequence, runs.started_at, runs.completed_at,
+       runs.created_at, runs.updated_at
+FROM console_sessions AS sessions
+JOIN console_run_links AS links ON links.console_session_id = sessions.id
+JOIN workflow_runs AS runs ON runs.id = links.run_id
+WHERE sessions.owner_principal = ?1 AND sessions.id = ?2
+  AND (?3 IS NULL OR links.created_at > ?3 OR (links.created_at = ?3 AND links.run_id > ?4))
+ORDER BY links.created_at, links.run_id
+LIMIT ?5
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind linked run page principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, session_id, "bind linked run page console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (boundary_created_at) {
+    sqlite3_bind_int64(query.get(), 3, *boundary_created_at);
+    if (auto bound = bind_text(connection, query.get(), 4, *after_run_id, "bind linked run page boundary"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  } else {
+    sqlite3_bind_null(query.get(), 3);
+    sqlite3_bind_null(query.get(), 4);
+  }
+  sqlite3_bind_int64(query.get(), 5, static_cast<sqlite3_int64>(limit));
+  std::vector<console_linked_run> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return result;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "query linked run page"));
+    auto row = read_console_linked_run_row(query.get());
+    if (!row)
+      return std::unexpected(std::move(row.error()));
+    result.push_back(std::move(*row));
   }
 }
 

@@ -77,8 +77,24 @@ using watch_run_line_sink = std::function<std::expected<void, ingress_error>(con
 
 /** @brief Parameters for following a workflow run's committed events. */
 struct watch_run_input {
-  std::string   run_id_;           /**< Identifier of the run to follow. */
-  std::uint64_t after_sequence_{}; /**< Exclusive replay cursor. */
+  std::string                run_id_;             /**< Identifier of the run to follow. */
+  std::uint64_t              after_sequence_{};   /**< Exclusive replay cursor. */
+  std::optional<std::string> console_session_id_; /**< Selected console authorizing this follow, when applicable. */
+};
+
+/** @brief Parameters for daemon authorization of one console-linked run cursor. */
+struct prepare_run_follow_input {
+  std::string   console_session_id_; /**< Selected durable console. */
+  std::string   run_id_;             /**< Linked workflow run. */
+  std::uint64_t after_sequence_{};   /**< Exclusive durable event cursor. */
+};
+
+/** @brief Daemon-authorized cursor directive for the existing run stream. */
+struct prepare_run_follow_outcome {
+  std::string   console_session_id_; /**< Authorized durable console. */
+  std::string   run_id_;             /**< Authorized linked run. */
+  std::uint64_t after_sequence_{};   /**< Accepted exclusive cursor. */
+  std::uint64_t current_sequence_{}; /**< Durable head when authorization occurred. */
 };
 
 } // namespace centurion::cli

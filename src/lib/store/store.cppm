@@ -245,6 +245,18 @@ export struct workflow_definition {
   timestamp                  created_at_;            /**< Definition creation time. */
 };
 
+/** @brief Bounded workflow-definition metadata safe for discovery pages. */
+export struct workflow_definition_summary {
+  std::string     id_;             /**< Definition-version identifier. */
+  std::string     name_;           /**< Human-readable workflow name. */
+  std::uint64_t   version_;        /**< Monotonic version within the name. */
+  std::string     source_sha256_;  /**< Lowercase hexadecimal source digest. */
+  std::string     lua_version_;    /**< Compatible Lua runtime version. */
+  std::string     engine_version_; /**< Compatible Centurion replay version. */
+  workflow_origin origin_;         /**< Definition provenance. */
+  timestamp       created_at_;     /**< Definition creation time. */
+};
+
 /** @brief Authenticated operation identity admitted with a domain mutation. */
 export struct rpc_request_identity {
   std::string principal_;      /**< Stable opaque authenticated principal; never a credential secret. */
@@ -307,6 +319,21 @@ export struct workflow_run {
   std::optional<timestamp>   completed_at_;          /**< Terminal transition time. */
   timestamp                  created_at_;            /**< Run creation time. */
   timestamp                  updated_at_;            /**< Latest projection update time. */
+};
+
+/** @brief Safe operational projection of a workflow run linked to an authorized console. */
+export struct console_linked_run {
+  std::string                id_;                  /**< Run identifier. */
+  std::string                definition_id_;       /**< Frozen definition-version identifier. */
+  std::optional<std::string> parent_run_id_;       /**< Optional parent run. */
+  std::string                root_run_id_;         /**< Root run in this execution tree. */
+  run_status                 status_;              /**< Current durable lifecycle state. */
+  bool                       auto_resume_;         /**< Whether startup recovery may resume the run. */
+  std::uint64_t              last_event_sequence_; /**< Latest committed history sequence. */
+  std::optional<timestamp>   started_at_;          /**< First transition to running. */
+  std::optional<timestamp>   completed_at_;        /**< Terminal transition time. */
+  timestamp                  created_at_;          /**< Run creation time. */
+  timestamp                  updated_at_;          /**< Latest projection update time. */
 };
 
 /** @brief One immutable event in a workflow run's ordered history. */
@@ -385,6 +412,18 @@ public:
    * @return Matching record, empty when absent, or a classified store error.
    */
   [[nodiscard]] auto definition(std::string_view id) const -> std::expected<std::optional<workflow_definition>, error>;
+
+  /**
+   * @brief Read a bounded stable page of workflow-definition summaries.
+   * @param after_id Optional exclusive cursor identifying the prior page's final definition.
+   * @param limit Maximum rows, from one through 101.
+   * @return Summaries ordered by name, version, and identifier, or a classified error.
+   *
+   * The query deliberately excludes source, policy, capability, and authoring-session
+   * columns so discovery cannot allocate or expose definition bodies.
+   */
+  [[nodiscard]] auto definitions_page(std::optional<std::string_view> after_id, std::size_t limit) const
+      -> std::expected<std::vector<workflow_definition_summary>, error>;
 
   /**
    * @brief Atomically create a pending run and its `workflow.started` event.
@@ -1032,6 +1071,28 @@ public:
 
   /** @brief Read every durable run link sourced by an entry. @param entry_id Source entry identity. @return Ordered links. */
   [[nodiscard]] auto run_links_for_entry(std::string_view entry_id) const -> std::expected<std::vector<console_run_link>, error>;
+
+  /**
+   * @brief Read one safe run projection through principal-owned console lineage.
+   * @param principal Caller principal.
+   * @param session_id Selected console session.
+   * @param run_id Linked run identifier.
+   * @return Projection, or empty for every absent or unauthorized target.
+   */
+  [[nodiscard]] auto linked_run(std::string_view principal, std::string_view session_id, std::string_view run_id) const
+      -> std::expected<std::optional<console_linked_run>, error>;
+
+  /**
+   * @brief Read a bounded stable page of safe run projections linked to an authorized console.
+   * @param principal Caller principal.
+   * @param session_id Selected console session.
+   * @param after_run_id Optional linked-run cursor boundary.
+   * @param limit Maximum rows, from one through 101.
+   * @return Ordered projections, empty for an absent or unauthorized console, or an error for an invalid cursor.
+   */
+  [[nodiscard]] auto linked_runs_page(std::string_view principal, std::string_view session_id,
+                                      std::optional<std::string_view> after_run_id, std::size_t limit) const
+      -> std::expected<std::vector<console_linked_run>, error>;
 
   /** @brief Link an existing run to an authorized session. @param principal Caller principal. @param request Link input. @return Committed or matching link. */
   auto link_run(std::string_view principal, const console_run_link& request) -> std::expected<console_run_link, error>;

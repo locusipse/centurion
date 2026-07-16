@@ -282,20 +282,28 @@ auto console_controller::apply_record(const console_entry_record& entry) -> std:
   if (!_state.session_id_ || *_state.session_id_ != entry.console_session_id_) {
     return std::unexpected(reducer_error("committed console entry belongs to a different session"));
   }
-  console_entry_view view{.id_                        = entry.id_,
-                          .sequence_                  = entry.sequence_,
-                          .kind_                      = entry.kind_,
-                          .content_json_              = entry.content_json_,
-                          .turn_status_               = entry.turn_status_,
-                          .run_links_                 = {},
-                          .text_                      = entry.text_,
-                          .status_                    = entry.status_,
-                          .summary_                   = entry.summary_,
-                          .run_id_                    = entry.run_id_,
-                          .shows_command_catalog_     = entry.shows_command_catalog_,
-                          .pending_interaction_count_ = entry.pending_interaction_count_,
-                          .pending_interaction_ids_   = entry.pending_interaction_ids_,
-                          .structured_fields_         = entry.structured_fields_};
+  console_entry_view view{
+      .id_           = entry.id_,
+      .sequence_     = entry.sequence_,
+      .kind_         = entry.kind_,
+      .content_json_ = entry.content_json_,
+      .turn_status_  = entry.turn_status_,
+      .run_links_    = {},
+      .text_         = entry.text_,
+      .status_       = entry.status_,
+      .summary_      = entry.summary_,
+      .run_id_       = entry.run_id_,
+      .follow_directive_ =
+          entry.follow_directive_
+              ? std::optional<console_follow_directive_view>{{.console_session_id_ = entry.follow_directive_->console_session_id_,
+                                                              .run_id_             = entry.follow_directive_->run_id_,
+                                                              .after_sequence_     = entry.follow_directive_->after_sequence_,
+                                                              .current_sequence_   = entry.follow_directive_->current_sequence_}}
+              : std::nullopt,
+      .shows_command_catalog_     = entry.shows_command_catalog_,
+      .pending_interaction_count_ = entry.pending_interaction_count_,
+      .pending_interaction_ids_   = entry.pending_interaction_ids_,
+      .structured_fields_         = entry.structured_fields_};
   view.run_links_.reserve(entry.run_links_.size());
   for (const auto& link : entry.run_links_) {
     view.run_links_.push_back({.run_id_ = link.run_id_, .relationship_ = link.relationship_});
@@ -327,6 +335,8 @@ auto console_controller::commit_entry(console_entry_view entry) -> std::expected
       _state.linked_runs_.push_back(linked);
     }
   }
+  if (entry.follow_directive_)
+    _state.follow_directives_.push_back(*entry.follow_directive_);
   if (entry.turn_status_) {
     if (*entry.turn_status_ == "CONSOLE_TURN_STATUS_ACCEPTED" || *entry.turn_status_ == "CONSOLE_TURN_STATUS_RUNNING" ||
         *entry.turn_status_ == "CONSOLE_TURN_STATUS_WAITING") {
@@ -556,6 +566,73 @@ auto console_controller::follow_linked_run(std::string_view run_id, const consol
   return std::unexpected(std::move(*last_failure));
 }
 
+auto console_controller::follow_linked_run(std::string_view run_id, std::uint64_t after_sequence,
+                                           const console_reconnect_policy& policy, std::stop_token stop,
+                                           const std::function<void(const console_run_status_view&)>& observer)
+    -> std::expected<void, ingress_error> {
+  if (!_state.session_id_ ||
+      std::ranges::none_of(_state.linked_runs_, [run_id](const auto& linked) { return linked.run_id_ == run_id; }))
+    return std::unexpected(reducer_error("run is not linked to the selected console"));
+  auto endpoint = require_endpoint();
+  if (!endpoint)
+    return std::unexpected(std::move(endpoint.error()));
+  auto directive = prepare_run_follow_over_tcp(
+      endpoint->get(),
+      {.console_session_id_ = *_state.session_id_, .run_id_ = std::string(run_id), .after_sequence_ = after_sequence});
+  if (!directive)
+    return std::unexpected(std::move(directive.error()));
+  if (directive->console_session_id_ != *_state.session_id_ || directive->run_id_ != run_id ||
+      directive->after_sequence_ != after_sequence || directive->after_sequence_ > directive->current_sequence_)
+    return std::unexpected(reducer_error("daemon returned a conflicting run follow directive"));
+
+  std::uint64_t                cursor = directive->after_sequence_;
+  std::optional<std::string>   last_status;
+  std::optional<ingress_error> last_failure;
+  for (std::size_t attempt = 0; attempt <= policy.maximum_attempts_; ++attempt) {
+    if (stop.stop_requested())
+      return {};
+    if (attempt > 0) {
+      auto remaining = console_reconnect_delay(policy, attempt - 1);
+      while (remaining > std::chrono::milliseconds::zero() && !stop.stop_requested()) {
+        const auto slice = std::min(remaining, std::chrono::milliseconds(20));
+        std::this_thread::sleep_for(slice);
+        remaining -= slice;
+      }
+      if (stop.stop_requested())
+        return {};
+      _endpoint.reset();
+      endpoint = require_endpoint();
+      if (!endpoint) {
+        last_failure = std::move(endpoint.error());
+        continue;
+      }
+    }
+    auto watched = watch_linked_run_over_tcp(
+        endpoint->get(), run_id, cursor,
+        [&](const console_run_status_record& status) -> std::expected<void, ingress_error> {
+          if (cursor == std::numeric_limits<std::uint64_t>::max())
+            return std::unexpected(reducer_error("linked run event followed the maximum durable cursor"));
+          if (status.sequence_ != cursor + 1U)
+            return std::unexpected(
+                reducer_error(std::format("linked run event gap: expected {}, received {}", cursor + 1U, status.sequence_)));
+          cursor = status.sequence_;
+          if (!status.status_ || status.status_ == last_status)
+            return {};
+          last_status = status.status_;
+          if (observer)
+            observer(run_status_view(status.run_id_, *status.status_, status.sequence_));
+          return {};
+        },
+        stop, *_state.session_id_);
+    if (watched || stop.stop_requested() || (last_status && terminal_run_status(*last_status)))
+      return {};
+    last_failure = std::move(watched.error());
+    if (last_failure->code_ != ingress_error_code::internal)
+      return std::unexpected(std::move(*last_failure));
+  }
+  return std::unexpected(std::move(*last_failure));
+}
+
 auto console_controller::reduce_committed_entry(std::string_view session_id, std::uint64_t sequence, std::string_view id,
                                                 std::string_view kind, std::string_view content_json)
     -> std::expected<void, ingress_error> {
@@ -573,6 +650,7 @@ auto console_controller::reduce_committed_entry(std::string_view session_id, std
       .status_                    = std::nullopt,
       .summary_                   = std::nullopt,
       .run_id_                    = std::nullopt,
+      .follow_directive_          = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
       .pending_interaction_ids_   = {},

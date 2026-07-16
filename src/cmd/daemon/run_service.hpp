@@ -14,8 +14,9 @@
 #include <vector>
 
 namespace centurion::store {
+class console_repository;
 class workflow_repository;
-}
+} // namespace centurion::store
 
 namespace centurion::notify {
 class run_notifier;
@@ -43,6 +44,12 @@ using watch_run_request = ::centurion::v1::WatchRunRequest;
 
 /** @brief Protobuf response containing one committed run event. */
 using watch_run_response = ::centurion::v1::WatchRunResponse;
+
+/** @brief Protobuf request authorizing a console-linked follow cursor. */
+using prepare_run_follow_request = ::centurion::v1::PrepareRunFollowRequest;
+
+/** @brief Protobuf response containing an authorized follow directive. */
+using prepare_run_follow_response = ::centurion::v1::PrepareRunFollowResponse;
 
 /** @brief Stable transport-independent application-service error classification. */
 enum class error_code {
@@ -142,6 +149,7 @@ public:
 /** @brief Daemon application service for durable workflow-run operations. */
 class run_service {
   store::workflow_repository* _repository;
+  store::console_repository*  _console_repository;
   clock_source                _clock;
   notify::run_notifier*       _notifier;
   std::chrono::milliseconds   _poll_interval;
@@ -159,9 +167,20 @@ public:
    *                      attached; default 250 ms and required to be positive
    *                      when follow_run uses polling. Has no effect when a
    *                      notifier is supplied.
+   * @param console_repository Optional selected-console authorization repository.
    */
   explicit run_service(store::workflow_repository& repository, clock_source clock = {}, notify::run_notifier* notifier = nullptr,
-                       std::chrono::milliseconds poll_interval = std::chrono::milliseconds{250});
+                       std::chrono::milliseconds  poll_interval      = std::chrono::milliseconds{250},
+                       store::console_repository* console_repository = nullptr);
+
+  /**
+   * @brief Authorize and validate a durable follow cursor through selected-console lineage.
+   * @param request Console, run, and exclusive event cursor.
+   * @param principal Authenticated caller principal.
+   * @return Authorized bounded directive or a classified failure.
+   */
+  [[nodiscard]] auto prepare_run_follow(const prepare_run_follow_request& request, std::string_view principal) const
+      -> std::expected<prepare_run_follow_response, error>;
 
   /**
    * @brief Idempotently create or recover a pending workflow run.
@@ -191,9 +210,11 @@ public:
    *
    * @param request Versioned Protobuf request; includes run id, cursor, and
    *                replay_only flag.
+   * @param principal Authenticated caller principal used for selected-console authorization.
    * @return Ordered replay responses or a classified service failure.
    */
-  [[nodiscard]] auto watch_run(const watch_run_request& request) const -> std::expected<std::vector<watch_run_response>, error>;
+  [[nodiscard]] auto watch_run(const watch_run_request& request, std::string_view principal = embedded_principal) const
+      -> std::expected<std::vector<watch_run_response>, error>;
 
   /**
    * @brief Stream committed and live events to a sink until terminal state or cancellation.
@@ -218,11 +239,12 @@ public:
    *                must not re-enter the service or store, and must be
    *                non-blocking.
    * @param stop    Cancellation token; the follow loop exits cleanly on stop request.
+   * @param principal Authenticated caller principal used for selected-console authorization.
    * @return Success after terminal delivery or cancellation, or a classified
    *         service failure.
    */
-  [[nodiscard]] auto follow_run(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
-      -> std::expected<void, error>;
+  [[nodiscard]] auto follow_run(const watch_run_request& request, const event_sink& sink, std::stop_token stop,
+                                std::string_view principal = embedded_principal) const -> std::expected<void, error>;
 };
 
 } // namespace centurion::service

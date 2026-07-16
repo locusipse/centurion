@@ -21,6 +21,7 @@
 import centurion.async;
 import centurion.cli;
 import centurion.cli.console_controller;
+import centurion.cli.linked_run_observers;
 import centurion.cli.repl;
 import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
@@ -323,6 +324,8 @@ class linked_run_projection_server {
   mutable std::mutex                                _mutex;
   std::vector<std::uint64_t>                        _watch_cursors;
   std::optional<::centurion::v1::InteractionStatus> _interaction_terminal_status;
+  bool                                              _explicit_reconnect{};
+  std::vector<std::string>                          _watch_console_sessions;
   std::jthread                                      _thread;
 
   static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
@@ -394,14 +397,23 @@ class linked_run_projection_server {
     case 3: {
       ::centurion::v1::WatchRunRequest parsed;
       REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      std::size_t watch_index{};
       {
         const std::scoped_lock lock(_mutex);
         _watch_cursors.push_back(parsed.after_sequence());
+        _watch_console_sessions.push_back(parsed.console_session_id());
+        watch_index = _watch_cursors.size() - 1U;
       }
       ::centurion::v1::WatchRunResponse response;
       response.mutable_event()->set_run_id(run_id);
-      response.mutable_event()->set_sequence(1);
-      if (_interaction_terminal_status) {
+      response.mutable_event()->set_sequence(_explicit_reconnect ? parsed.after_sequence() + 1U : 1U);
+      if (_explicit_reconnect) {
+        constexpr std::array statuses{::centurion::v1::RUN_STATUS_PENDING,       ::centurion::v1::RUN_STATUS_RUNNABLE,
+                                      ::centurion::v1::RUN_STATUS_RUNNING,       ::centurion::v1::RUN_STATUS_WAITING_ACTIVITY,
+                                      ::centurion::v1::RUN_STATUS_WAITING_RETRY, ::centurion::v1::RUN_STATUS_WAITING_USER};
+        REQUIRE(watch_index < statuses.size());
+        response.mutable_event()->mutable_status_changed()->set_current_status(statuses[watch_index]);
+      } else if (_interaction_terminal_status) {
         auto* terminal = response.mutable_event()->mutable_interaction_terminal();
         terminal->set_interaction_id("019b0000-0000-7000-8000-0000000000f4");
         terminal->set_status(*_interaction_terminal_status);
@@ -409,7 +421,8 @@ class linked_run_projection_server {
         response.mutable_event()->mutable_completed();
       }
       send_frame(fd, 1, &response);
-      send_frame(fd, 2);
+      if (!_explicit_reconnect)
+        send_frame(fd, 2);
       break;
     }
     case 5: {
@@ -442,6 +455,17 @@ class linked_run_projection_server {
       send_frame(fd, 1, &response);
       break;
     }
+    case 13: {
+      ::centurion::v1::PrepareRunFollowRequest parsed;
+      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      ::centurion::v1::PrepareRunFollowResponse response;
+      response.mutable_result()->set_console_session_id(parsed.console_session_id());
+      response.mutable_result()->set_run_id(parsed.run_id());
+      response.mutable_result()->set_after_sequence(parsed.after_sequence());
+      response.mutable_result()->set_current_sequence(6);
+      send_frame(fd, 1, &response);
+      break;
+    }
     default:
       FAIL(std::format("unexpected linked-run fake method {}", header[0]));
     }
@@ -460,10 +484,11 @@ class linked_run_projection_server {
 
 public:
   explicit linked_run_projection_server(
-      std::optional<::centurion::v1::InteractionStatus> interaction_terminal_status = std::nullopt)
+      std::optional<::centurion::v1::InteractionStatus> interaction_terminal_status = std::nullopt,
+      bool                                              explicit_reconnect          = false)
       : _path(std::filesystem::temp_directory_path() /
               std::format("centurion-cli-run-projection-fake-{}", std::chrono::steady_clock::now().time_since_epoch().count())),
-        _interaction_terminal_status(interaction_terminal_status) {
+        _interaction_terminal_status(interaction_terminal_status), _explicit_reconnect(explicit_reconnect) {
     _listener = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(_listener >= 0);
     const int reuse = 1;
@@ -520,6 +545,11 @@ public:
   [[nodiscard]] auto watch_cursors() const -> std::vector<std::uint64_t> {
     const std::scoped_lock lock(_mutex);
     return _watch_cursors;
+  }
+
+  [[nodiscard]] auto watch_console_sessions() const -> std::vector<std::string> {
+    const std::scoped_lock lock(_mutex);
+    return _watch_console_sessions;
   }
 };
 
@@ -1200,7 +1230,7 @@ TEST_CASE("CLI watch bridge maps terminal interaction statuses exactly", "[cli][
     REQUIRE(endpoint.has_value());
     std::vector<centurion::cli::watch_run_line> events;
     auto                                        watched = centurion::cli::watch_run_over_tcp(
-        *endpoint, {.run_id_ = std::string(server.linked_run_id())},
+        *endpoint, {.run_id_ = std::string(server.linked_run_id()), .after_sequence_ = 0, .console_session_id_ = std::nullopt},
         [&events](const centurion::cli::watch_run_line& event) -> std::expected<void, centurion::cli::ingress_error> {
           events.push_back(event);
           return {};
@@ -1221,7 +1251,7 @@ TEST_CASE("CLI watch bridge rejects non-terminal statuses in terminal interactio
     REQUIRE(endpoint.has_value());
     std::size_t delivered{};
     auto        rejected = centurion::cli::watch_run_over_tcp(
-        *endpoint, {.run_id_ = std::string(server.linked_run_id())},
+        *endpoint, {.run_id_ = std::string(server.linked_run_id()), .after_sequence_ = 0, .console_session_id_ = std::nullopt},
         [&delivered](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> {
           ++delivered;
           return {};
@@ -1973,9 +2003,10 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   });
 
   REQUIRE(controller.connect().has_value());
-  CHECK(controller.state().command_catalog_version_ == 3U);
+  CHECK(controller.state().command_catalog_version_ == 6U);
   CHECK(controller.state().commands_.size() == 17U);
-  CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list", "/workflow run <definition-id> [input-json]",
+  CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list [page-token]",
+                                                                  "/workflow run <definition-id> [input-json]",
                                                                   "/workflow show <definition-id>"});
   REQUIRE(controller.create_session("controller test").has_value());
   REQUIRE(controller.state().session_id_.has_value());
@@ -2000,6 +2031,64 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   REQUIRE_FALSE(gap.has_value());
   CHECK(gap.error().message_.find("expected 3, received 4") != std::string::npos);
   CHECK(controller.state().cursor_ == 2);
+}
+
+TEST_CASE("console follow directive activates authorized replay from its explicit cursor",
+          "[cli][console-controller][run-follow][cursor]") {
+  cli_fixture                        fixture;
+  auto                               request_sequence = std::make_shared<std::uint64_t>(0x700U);
+  centurion::cli::console_controller controller(fixture.config_directory(), [request_sequence] {
+    return std::format("019b0000-0000-7000-8000-{:012x}", (*request_sequence)++);
+  });
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.create_session("follow directive").has_value());
+  REQUIRE(controller.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+  REQUIRE(controller.state().linked_runs_.size() == 1U);
+  const auto run_id = controller.state().linked_runs_.front().run_id_;
+  REQUIRE(controller.submit(std::format("/run follow {} 0", run_id)).has_value());
+  REQUIRE(controller.state().follow_directives_.size() == 1U);
+  const auto& directive = controller.state().follow_directives_.front();
+  CHECK(directive.run_id_ == run_id);
+  CHECK(directive.after_sequence_ == 0U);
+  CHECK(directive.current_sequence_ == 1U);
+
+  std::stop_source                                     stop;
+  std::vector<centurion::cli::console_run_status_view> observed;
+  auto followed = controller.follow_linked_run(directive.run_id_, directive.after_sequence_, {.maximum_attempts_ = 0U},
+                                               stop.get_token(), [&](const centurion::cli::console_run_status_view& status) {
+                                                 observed.push_back(status);
+                                                 stop.request_stop();
+                                               });
+  REQUIRE(followed.has_value());
+  REQUIRE(observed.size() == 1U);
+  CHECK(observed.front().sequence_ == 1U);
+  CHECK(observed.front().status_ == "RUN_STATUS_PENDING");
+}
+
+TEST_CASE("explicit console follow reconnects five times from consecutive authorized cursors",
+          "[cli][console-controller][run-follow][reconnect][fault]") {
+  linked_run_projection_server       server(std::nullopt, true);
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.select_session(server.console_session_id()).has_value());
+  REQUIRE(controller.state().linked_runs_.size() == 1U);
+
+  std::vector<centurion::cli::console_run_status_view> observed;
+  const auto                                           followed = controller.follow_linked_run(
+      server.linked_run_id(), 0,
+      {.maximum_attempts_ = 5, .initial_delay_ = std::chrono::milliseconds(1), .maximum_delay_ = std::chrono::milliseconds(1)},
+      {}, [&observed](const auto& status) { observed.push_back(status); });
+
+  REQUIRE_FALSE(followed.has_value());
+  CHECK(followed.error().code_ == centurion::cli::ingress_error_code::internal);
+  REQUIRE(observed.size() == 6U);
+  for (std::size_t index = 0; index < observed.size(); ++index)
+    CHECK(observed[index].sequence_ == index + 1U);
+  CHECK(server.watch_cursors() == std::vector<std::uint64_t>{0, 1, 2, 3, 4, 5});
+  const auto selected_consoles = server.watch_console_sessions();
+  REQUIRE(selected_consoles.size() == 6U);
+  CHECK(std::ranges::all_of(selected_consoles,
+                            [&server](const auto& selected) { return selected == server.console_session_id(); }));
 }
 
 TEST_CASE("console controller resets its durable cursor only when selecting another session",
@@ -2335,6 +2424,7 @@ TEST_CASE("REPL renderer clears wrapped input and restores it after multiline ev
       .status_                    = std::nullopt,
       .summary_                   = std::nullopt,
       .run_id_                    = std::nullopt,
+      .follow_directive_          = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
       .pending_interaction_ids_   = {},
@@ -2370,6 +2460,7 @@ TEST_CASE("REPL renderer finishes below wrapped input when the cursor is mid-buf
       .status_                    = std::nullopt,
       .summary_                   = std::nullopt,
       .run_id_                    = std::nullopt,
+      .follow_directive_          = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
       .pending_interaction_ids_   = {},
@@ -2398,6 +2489,7 @@ TEST_CASE("REPL renderer serializes concurrent terminal writers", "[cli][repl][r
       .status_                    = std::nullopt,
       .summary_                   = std::nullopt,
       .run_id_                    = std::nullopt,
+      .follow_directive_          = std::nullopt,
       .shows_command_catalog_     = false,
       .pending_interaction_count_ = std::nullopt,
       .pending_interaction_ids_   = {},
@@ -2747,6 +2839,132 @@ TEST_CASE("stream REPL reports the active linked-run observer cap without hiding
   CHECK(error_buffer.text().contains("use /run follow <run-id>"));
 }
 
+TEST_CASE("TUI observer ownership caps active linked runs and reaps completed workers",
+          "[cli][tui][linked-run][observer-limit][reaping]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("TUI observer ownership").has_value());
+  const auto session_id = *setup.state().session_id_;
+
+  std::mutex                                           mutex;
+  std::vector<centurion::cli::console_run_status_view> statuses;
+  std::vector<std::pair<std::string, std::string>>     errors;
+  centurion::cli::linked_run_observers                 observers(
+      fixture.config_directory(), session_id,
+      [&](const auto& status) {
+        const std::scoped_lock lock(mutex);
+        statuses.push_back(status);
+      },
+      [&](std::string_view run_id, const auto& error) {
+        const std::scoped_lock lock(mutex);
+        errors.emplace_back(run_id, error.message_);
+      },
+      {.maximum_attempts_ = 1, .initial_delay_ = std::chrono::milliseconds(1), .maximum_delay_ = std::chrono::milliseconds(1)});
+
+  for (std::size_t index = 0; index < 17U; ++index) {
+    CAPTURE(index);
+    REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+    const auto run_id = setup.state().linked_runs_.back().run_id_;
+    observers.observe(setup.state());
+    transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+               "workflow.status_changed");
+    transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+               "workflow.running");
+    transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::completed, 3,
+               "workflow.completed", R"({"ok":true})");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+      {
+        const std::scoped_lock lock(mutex);
+        if (std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; }))
+          break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const std::scoped_lock lock(mutex);
+    REQUIRE(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; }));
+  }
+  observers.stop();
+  const std::scoped_lock lock(mutex);
+  CHECK(errors.empty());
+  CHECK(std::ranges::any_of(statuses, [&](const auto& status) {
+    return status.run_id_ == setup.state().linked_runs_.back().run_id_ && status.terminal_;
+  }));
+}
+
+TEST_CASE("TUI observer ownership enforces one shared cap and deduplicates explicit replacement",
+          "[cli][tui][linked-run][observer-limit][dedupe]") {
+  SECTION("automatic observers share the sixteen-run cap") {
+    cli_fixture                        fixture;
+    centurion::cli::console_controller setup(fixture.config_directory());
+    REQUIRE(setup.create_session("TUI active observer cap").has_value());
+    for (std::size_t index = 0; index < 17U; ++index)
+      REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+    const auto rejected_run_id = setup.state().linked_runs_.back().run_id_;
+
+    std::mutex                                       mutex;
+    std::vector<std::pair<std::string, std::string>> errors;
+    centurion::cli::linked_run_observers             observers(
+        fixture.config_directory(), *setup.state().session_id_, [](const auto&) {},
+        [&](std::string_view run_id, const auto& error) {
+          const std::scoped_lock lock(mutex);
+          errors.emplace_back(run_id, error.message_);
+        });
+    observers.observe(setup.state());
+    observers.stop();
+    const std::scoped_lock lock(mutex);
+    CHECK(std::ranges::any_of(errors, [&](const auto& error) {
+      return error.first == rejected_run_id && error.second.contains("observer limit reached");
+    }));
+  }
+
+  SECTION("explicit cursor replaces automatic ownership without duplicate status") {
+    cli_fixture                        fixture;
+    centurion::cli::console_controller setup(fixture.config_directory());
+    REQUIRE(setup.create_session("TUI explicit replacement").has_value());
+    REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+    const auto run_id = setup.state().linked_runs_.front().run_id_;
+
+    std::mutex                                           mutex;
+    std::vector<centurion::cli::console_run_status_view> statuses;
+    centurion::cli::linked_run_observers                 observers(
+        fixture.config_directory(), *setup.state().session_id_,
+        [&](const auto& status) {
+          const std::scoped_lock lock(mutex);
+          statuses.push_back(status);
+        },
+        [](std::string_view, const auto&) {},
+        {.maximum_attempts_ = 1, .initial_delay_ = std::chrono::milliseconds(1), .maximum_delay_ = std::chrono::milliseconds(1)});
+    observers.observe(setup.state());
+    const auto pending_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < pending_deadline) {
+      {
+        const std::scoped_lock lock(mutex);
+        if (!statuses.empty())
+          break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    REQUIRE(setup.submit(std::format("/run follow {} 0", run_id)).has_value());
+    observers.observe(setup.state());
+    transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+               "workflow.status_changed");
+    const auto runnable_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < runnable_deadline) {
+      {
+        const std::scoped_lock lock(mutex);
+        if (std::ranges::any_of(statuses, [](const auto& status) { return status.sequence_ == 2U; }))
+          break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    observers.stop();
+    const std::scoped_lock lock(mutex);
+    CHECK(std::ranges::count_if(statuses, [](const auto& status) { return status.sequence_ == 1U; }) == 1);
+    CHECK(std::ranges::count_if(statuses, [](const auto& status) { return status.sequence_ == 2U; }) == 1);
+  }
+}
+
 TEST_CASE("terminal REPL restores active input while following delayed output across reconnect",
           "[cli][repl][terminal][follow][reconnect][tcp]") {
   cli_fixture                        fixture;
@@ -2856,21 +3074,23 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                      .status_                    = "ok",
                                      .summary_                   = std::nullopt,
                                      .run_id_                    = std::nullopt,
+                                     .follow_directive_          = std::nullopt,
                                      .shows_command_catalog_     = true,
                                      .pending_interaction_count_ = std::nullopt,
                                      .pending_interaction_ids_   = {},
                                      .structured_fields_         = {}},
                                     commands);
-  centurion::cli::render_repl_entry(output, {.id_           = "entry-run",
-                                             .sequence_     = 2,
-                                             .kind_         = "CONSOLE_ENTRY_KIND_COMMAND_RESULT",
-                                             .content_json_ = "{}",
-                                             .turn_status_  = "CONSOLE_TURN_STATUS_WAITING",
-                                             .run_links_    = {{.run_id_ = "run-1", .relationship_ = "WORKFLOW_COMMAND"}},
-                                             .text_         = std::nullopt,
-                                             .status_       = "ok",
-                                             .summary_      = std::nullopt,
-                                             .run_id_       = "run-1",
+  centurion::cli::render_repl_entry(output, {.id_               = "entry-run",
+                                             .sequence_         = 2,
+                                             .kind_             = "CONSOLE_ENTRY_KIND_COMMAND_RESULT",
+                                             .content_json_     = "{}",
+                                             .turn_status_      = "CONSOLE_TURN_STATUS_WAITING",
+                                             .run_links_        = {{.run_id_ = "run-1", .relationship_ = "WORKFLOW_COMMAND"}},
+                                             .text_             = std::nullopt,
+                                             .status_           = "ok",
+                                             .summary_          = std::nullopt,
+                                             .run_id_           = "run-1",
+                                             .follow_directive_ = std::nullopt,
                                              .shows_command_catalog_     = false,
                                              .pending_interaction_count_ = std::nullopt,
                                              .pending_interaction_ids_   = {},
@@ -2885,6 +3105,7 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                              .status_                    = "ok",
                                              .summary_                   = std::nullopt,
                                              .run_id_                    = std::nullopt,
+                                             .follow_directive_          = std::nullopt,
                                              .shows_command_catalog_     = false,
                                              .pending_interaction_count_ = 2,
                                              .pending_interaction_ids_   = {},

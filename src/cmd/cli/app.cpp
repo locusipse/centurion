@@ -251,8 +251,9 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
     auto outcome  = endpoint ? watch_run_over_tcp(*endpoint,
                                                   watch_run_input{
-                                                      .run_id_         = command.watch_.run_id_,
-                                                      .after_sequence_ = command.watch_.after_.value_or(0),
+                                                      .run_id_             = command.watch_.run_id_,
+                                                      .after_sequence_     = command.watch_.after_.value_or(0),
+                                                      .console_session_id_ = std::nullopt,
                                                   },
                                                   sink, follow_stop.get_token())
                              : std::expected<void, ingress_error>{std::unexpected(std::move(endpoint.error()))};

@@ -31,8 +31,8 @@ import centurion.async;
 import centurion.notify;
 import centurion.store;
 
-// A frame is a five-byte header followed by a payload. Request tags are
-// 1=StartRun, 2=GetRun, 3=WatchRun. Response tags are 1=message, 2=end,
+// A frame is a five-byte header followed by a payload. Stable request tags
+// select one additive service method; response tags are 1=message, 2=end, and
 // 3=error. Every request payload begins with the 64-byte bearer token. Socket
 // readiness and handle lifetime stay on the daemon's existing libuv loop;
 // synchronous service/store calls run only on its bounded blocking executor.
@@ -54,6 +54,7 @@ constexpr std::uint8_t method_submit_console             = 9;
 constexpr std::uint8_t method_watch_console              = 10;
 constexpr std::uint8_t method_command_catalog            = 11;
 constexpr std::uint8_t method_refresh_models             = 12;
+constexpr std::uint8_t method_prepare_run_follow         = 13;
 constexpr std::uint8_t frame_message                     = 1;
 constexpr std::uint8_t frame_end                         = 2;
 constexpr std::uint8_t frame_error                       = 3;
@@ -373,7 +374,8 @@ struct tcp_listener::impl {
         hook = [notifier](std::string_view run_id, std::uint64_t sequence) { notifier->publish(run_id, sequence); };
       }
       store::workflow_repository repository(*database, std::move(hook));
-      run_service                service(repository, {}, notifier, configuration_.poll_interval_);
+      store::console_repository  console_repository(*database);
+      run_service                service(repository, {}, notifier, configuration_.poll_interval_, &console_repository);
       console_service            consoles(*console_engine_);
       const auto                 principal = loopback_token_principal(configuration_.expected_token_);
       if (method == method_start_run) {
@@ -401,7 +403,7 @@ struct tcp_listener::impl {
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
         } else if (request.replay_only()) {
-          if (auto result = service.watch_run(request); !result) {
+          if (auto result = service.watch_run(request, principal); !result) {
             output.push_back(encode_error(result.error()));
           } else {
             auto cursor               = request.after_sequence();
@@ -438,7 +440,7 @@ struct tcp_listener::impl {
             accepted_cursor = response.event().sequence();
             return true;
           };
-          if (auto result = service.follow_run(request, sink, entry.stop_.get_token()); !result) {
+          if (auto result = service.follow_run(request, sink, entry.stop_.get_token(), principal); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
                                    ? encode_error(error_code::resource_exhausted,
@@ -451,6 +453,16 @@ struct tcp_listener::impl {
             output.push_back(encode_frame(frame_end, {}));
           }
           close_after = true;
+        }
+      } else if (method == method_prepare_run_follow) {
+        prepare_run_follow_request request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = service.prepare_run_follow(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
         }
       } else if (method == method_create_console) {
         ::centurion::v1::CreateConsoleSessionRequest request;

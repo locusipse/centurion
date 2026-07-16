@@ -12,6 +12,7 @@
 #include <sqlite3.h>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 import centurion.store;
 
@@ -300,10 +301,10 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 3U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 6U);
   CHECK(health.capabilities().at("centurion.console.models_refresh") == 0U);
-  CHECK(health.capabilities().at("centurion.console.workflow_list") == 0U);
-  CHECK(health.capabilities().at("centurion.console.run_query") == 0U);
+  CHECK(health.capabilities().at("centurion.console.workflow_list") == 1U);
+  CHECK(health.capabilities().at("centurion.console.run_query") == 1U);
   CHECK(health.capabilities().at("centurion.console.run_control") == 0U);
   CHECK(health.capabilities().at("centurion.interactions") == 0U);
   REQUIRE(health.capabilities().contains("centurion.console.chat"));
@@ -317,7 +318,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
   REQUIRE(catalog.has_value());
-  CHECK(catalog->catalog().version() == 3U);
+  CHECK(catalog->catalog().version() == 6U);
   REQUIRE(catalog->catalog().commands_size() == 17);
   CHECK(catalog->catalog().commands(0).key() == "help");
   const auto refresh =
@@ -325,6 +326,26 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(refresh != catalog->catalog().commands().end());
   CHECK_FALSE(refresh->available());
   CHECK(refresh->required_capability() == "centurion.console.models_refresh");
+  const auto workflow_list =
+      std::ranges::find(catalog->catalog().commands(), std::string{"workflow.list"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(workflow_list != catalog->catalog().commands().end());
+  CHECK(workflow_list->available());
+  CHECK(workflow_list->required_capability().empty());
+  const auto run_list =
+      std::ranges::find(catalog->catalog().commands(), std::string{"run.list"}, &::centurion::v1::ConsoleCommand::key);
+  const auto run_show =
+      std::ranges::find(catalog->catalog().commands(), std::string{"run.show"}, &::centurion::v1::ConsoleCommand::key);
+  const auto run_follow =
+      std::ranges::find(catalog->catalog().commands(), std::string{"run.follow"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(run_list != catalog->catalog().commands().end());
+  REQUIRE(run_show != catalog->catalog().commands().end());
+  REQUIRE(run_follow != catalog->catalog().commands().end());
+  CHECK(run_list->available());
+  CHECK(run_show->available());
+  CHECK(run_follow->available());
+  CHECK(run_list->required_capability().empty());
+  CHECK(run_show->required_capability().empty());
+  CHECK(run_follow->required_capability().empty());
 
   ::centurion::v1::RefreshModelsRequest unavailable;
   unavailable.set_request_id("01990000-0000-7000-8000-000000005162");
@@ -340,6 +361,36 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(unavailable_command.has_value());
   REQUIRE(unavailable_command->result().has_result_entry());
   CHECK(unavailable_command->result().result_entry().content().DebugString().contains("unavailable"));
+}
+
+TEST_CASE("workflow list capability remains unavailable without its migrated repository",
+          "[daemon][console][workflow-list][capability]") {
+  workspace                           target("workflow-list-unmigrated");
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+  const auto                          health = adapter.health();
+  CHECK(health.capabilities().at("centurion.console.workflow_list") == 0U);
+  ::centurion::v1::GetConsoleCommandCatalogRequest request;
+  auto                                             catalog = adapter.command_catalog(request);
+  REQUIRE(catalog.has_value());
+  const auto command =
+      std::ranges::find(catalog->catalog().commands(), std::string{"workflow.list"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(command != catalog->catalog().commands().end());
+  CHECK_FALSE(command->available());
+  CHECK(command->required_capability() == "centurion.console.workflow_list");
+  CHECK(health.capabilities().at("centurion.console.run_query") == 0U);
+  const auto run_list =
+      std::ranges::find(catalog->catalog().commands(), std::string{"run.list"}, &::centurion::v1::ConsoleCommand::key);
+  const auto run_show =
+      std::ranges::find(catalog->catalog().commands(), std::string{"run.show"}, &::centurion::v1::ConsoleCommand::key);
+  const auto run_follow =
+      std::ranges::find(catalog->catalog().commands(), std::string{"run.follow"}, &::centurion::v1::ConsoleCommand::key);
+  REQUIRE(run_list != catalog->catalog().commands().end());
+  REQUIRE(run_show != catalog->catalog().commands().end());
+  REQUIRE(run_follow != catalog->catalog().commands().end());
+  CHECK_FALSE(run_list->available());
+  CHECK_FALSE(run_show->available());
+  CHECK_FALSE(run_follow->available());
 }
 
 TEST_CASE("typed and catalog model refresh surfaces preserve replay conflict redaction and authorization",
@@ -678,6 +729,258 @@ TEST_CASE("session list command persists one bounded page with a stable continua
         static_cast<int>(centurion::service::console_engine::maximum_page_size));
   REQUIRE(content.fields().contains("next_page_token"));
   CHECK(content.fields().at("next_page_token").string_value() == "100");
+}
+
+TEST_CASE("workflow list returns bounded ordered summary pages under workflow show authorization",
+          "[daemon][console][command][workflow-list][pagination][authorization]") {
+  workspace target("workflow-list-command");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000051a0");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::workflow_repository workflows(*database);
+  for (std::uint64_t index = 0; index < 101U; ++index) {
+    REQUIRE(workflows
+                .insert_definition({.id_                    = std::format("01990000-0000-7000-8000-{:012x}", 0x900U + index),
+                                    .name_                  = std::format("zz.workflow.{:03}", index),
+                                    .version_               = 1U,
+                                    .source_                = "return workflow.complete({})",
+                                    .source_sha256_         = std::string(64U, 'a'),
+                                    .lua_version_           = "5.5",
+                                    .engine_version_        = "lua-test",
+                                    .capabilities_json_     = "{}",
+                                    .default_policy_json_   = "{}",
+                                    .origin_                = centurion::store::workflow_origin::file,
+                                    .created_by_session_id_ = std::nullopt,
+                                    .created_at_            = now()})
+                .has_value());
+  }
+
+  ::centurion::v1::SubmitConsoleInputRequest first;
+  first.set_request_id("01990000-0000-7000-8000-0000000051a1");
+  first.set_console_session_id(session->session().id());
+  first.set_input("/workflow list");
+  auto first_page = adapter.submit(first, alice);
+  REQUIRE(first_page.has_value());
+  REQUIRE(first_page->result().has_result_entry());
+  const auto& first_content = first_page->result().result_entry().content();
+  REQUIRE(first_content.fields().contains("workflows"));
+  const auto& first_items = first_content.fields().at("workflows").list_value().values();
+  REQUIRE(first_items.size() == static_cast<int>(centurion::service::console_engine::maximum_page_size));
+  REQUIRE(first_items.Get(0).struct_value().fields().contains("engine_version"));
+  REQUIRE(first_items.Get(0).struct_value().fields().contains("origin"));
+  CHECK_FALSE(first_items.Get(0).struct_value().fields().contains("source"));
+  REQUIRE(first_content.fields().contains("next_page_token"));
+  const auto token = first_content.fields().at("next_page_token").string_value();
+  CHECK(token.starts_with("wf1."));
+
+  ::centurion::v1::SubmitConsoleInputRequest second;
+  second.set_request_id("01990000-0000-7000-8000-0000000051a2");
+  second.set_console_session_id(session->session().id());
+  second.set_input(std::format("/workflow list {}", token));
+  auto second_page = adapter.submit(second, alice);
+  REQUIRE(second_page.has_value());
+  const auto& second_content = second_page->result().result_entry().content();
+  REQUIRE(second_content.fields().at("workflows").list_value().values_size() == 3);
+  CHECK(second_content.fields().at("next_page_token").kind_case() == google::protobuf::Value::kNullValue);
+  const auto& second_items = second_content.fields().at("workflows").list_value().values();
+  const auto  last_id      = second_items.Get(second_items.size() - 1).struct_value().fields().at("id").string_value();
+
+  ::centurion::v1::SubmitConsoleInputRequest show;
+  show.set_request_id("01990000-0000-7000-8000-0000000051a3");
+  show.set_console_session_id(session->session().id());
+  show.set_input(std::format("/workflow show {}", last_id));
+  REQUIRE(adapter.submit(show, alice).has_value());
+  show.set_request_id("01990000-0000-7000-8000-0000000051a4");
+  auto foreign_show = adapter.submit(show, bob);
+  REQUIRE_FALSE(foreign_show.has_value());
+  CHECK(foreign_show.error().code() == centurion::service::error_code::not_found);
+
+  ::centurion::v1::SubmitConsoleInputRequest foreign_list;
+  foreign_list.set_request_id("01990000-0000-7000-8000-0000000051a5");
+  foreign_list.set_console_session_id(session->session().id());
+  foreign_list.set_input("/workflow list");
+  auto denied = adapter.submit(foreign_list, bob);
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+
+  ::centurion::v1::SubmitConsoleInputRequest beyond;
+  beyond.set_request_id("01990000-0000-7000-8000-0000000051a6");
+  beyond.set_console_session_id(session->session().id());
+  beyond.set_input(std::format("/workflow list wf1.{}", last_id));
+  auto exhausted = adapter.submit(beyond, alice);
+  REQUIRE_FALSE(exhausted.has_value());
+  CHECK(exhausted.error().code() == centurion::service::error_code::invalid_argument);
+
+  beyond.set_request_id("01990000-0000-7000-8000-0000000051a7");
+  beyond.set_input("/workflow list malformed");
+  auto malformed = adapter.submit(beyond, alice);
+  REQUIRE_FALSE(malformed.has_value());
+  CHECK(malformed.error().code() == centurion::service::error_code::invalid_argument);
+}
+
+TEST_CASE("workflow list returns an empty successful page for an authorized console",
+          "[daemon][console][command][workflow-list][empty]") {
+  workspace target("workflow-list-empty");
+  auto      database = centurion::store::database::open({.path_ = target.database_path()});
+  REQUIRE(database.has_value());
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  REQUIRE(migrations->run(*database).has_value());
+
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000051b0");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+  ::centurion::v1::SubmitConsoleInputRequest list;
+  list.set_request_id("01990000-0000-7000-8000-0000000051b1");
+  list.set_console_session_id(session->session().id());
+  list.set_input("/workflow list");
+  auto result = adapter.submit(list, alice);
+  REQUIRE(result.has_value());
+  const auto& content = result->result().result_entry().content();
+  CHECK(content.fields().at("workflows").list_value().values().empty());
+  CHECK(content.fields().at("next_page_token").kind_case() == google::protobuf::Value::kNullValue);
+}
+
+TEST_CASE("run list and show expose bounded safe projections only through selected-console lineage",
+          "[daemon][console][command][run-query][pagination][authorization]") {
+  workspace target("run-query-commands");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000051c0");
+  auto selected = adapter.create(create, alice);
+  REQUIRE(selected.has_value());
+  create.set_request_id("01990000-0000-7000-8000-0000000051c1");
+  auto other = adapter.create(create, alice);
+  REQUIRE(other.has_value());
+
+  ::centurion::v1::SubmitConsoleInputRequest empty;
+  empty.set_request_id("01990000-0000-7000-8000-0000000051c2");
+  empty.set_console_session_id(selected->session().id());
+  empty.set_input("/run list");
+  auto empty_page = adapter.submit(empty, alice);
+  REQUIRE(empty_page.has_value());
+  CHECK(empty_page->result().result_entry().content().fields().at("runs").list_value().values().empty());
+  CHECK(empty_page->result().result_entry().content().fields().at("next_page_token").kind_case() ==
+        google::protobuf::Value::kNullValue);
+
+  std::string first_run_id;
+  for (std::uint64_t index = 0; index < 101U; ++index) {
+    ::centurion::v1::SubmitConsoleInputRequest start;
+    start.set_request_id(std::format("01990000-0000-7000-8000-{:012x}", 0x1'000U + index));
+    start.set_console_session_id(selected->session().id());
+    start.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+    auto started = adapter.submit(start, alice);
+    REQUIRE(started.has_value());
+    REQUIRE(started->result().input_entry().run_links_size() == 1);
+    if (index == 0U)
+      first_run_id = started->result().input_entry().run_links(0).run_id();
+  }
+
+  ::centurion::v1::SubmitConsoleInputRequest list;
+  list.set_request_id("01990000-0000-7000-8000-0000000051c3");
+  list.set_console_session_id(selected->session().id());
+  list.set_input("/run list");
+  auto first_page = adapter.submit(list, alice);
+  REQUIRE(first_page.has_value());
+  const auto& first_content = first_page->result().result_entry().content();
+  REQUIRE(first_content.fields().at("runs").list_value().values_size() ==
+          static_cast<int>(centurion::service::console_engine::maximum_page_size));
+  const auto& projection = first_content.fields().at("runs").list_value().values(0).struct_value().fields();
+  CHECK(projection.contains("run_status"));
+  CHECK(projection.contains("last_event_sequence"));
+  CHECK_FALSE(projection.contains("input_json"));
+  CHECK_FALSE(projection.contains("result_json"));
+  CHECK_FALSE(projection.contains("error_json"));
+  CHECK_FALSE(projection.contains("policy_snapshot_json"));
+  const auto token = first_content.fields().at("next_page_token").string_value();
+  CHECK(token.starts_with("run1."));
+
+  list.set_request_id("01990000-0000-7000-8000-0000000051c4");
+  list.set_input(std::format("/run list {}", token));
+  auto second_page = adapter.submit(list, alice);
+  REQUIRE(second_page.has_value());
+  CHECK(second_page->result().result_entry().content().fields().at("runs").list_value().values_size() == 1);
+  CHECK(second_page->result().result_entry().content().fields().at("next_page_token").kind_case() ==
+        google::protobuf::Value::kNullValue);
+
+  ::centurion::v1::SubmitConsoleInputRequest show;
+  show.set_request_id("01990000-0000-7000-8000-0000000051c5");
+  show.set_console_session_id(selected->session().id());
+  show.set_input(std::format("/run show {}", first_run_id));
+  auto shown = adapter.submit(show, alice);
+  REQUIRE(shown.has_value());
+  CHECK(shown->result().result_entry().content().fields().at("run").struct_value().fields().at("id").string_value() ==
+        first_run_id);
+
+  ::centurion::v1::SubmitConsoleInputRequest follow;
+  follow.set_console_session_id(selected->session().id());
+  follow.set_request_id("01990000-0000-7000-8000-0000000051cb");
+  follow.set_input(std::format("/run follow {} 0", first_run_id));
+  auto authorized_follow = adapter.submit(follow, alice);
+  REQUIRE(authorized_follow.has_value());
+  const auto& follow_fields = authorized_follow->result().result_entry().content().fields().at("follow").struct_value().fields();
+  CHECK(follow_fields.at("run_id").string_value() == first_run_id);
+  CHECK(follow_fields.at("after_sequence").string_value() == "0");
+  CHECK(follow_fields.at("current_sequence").string_value() == "1");
+
+  for (const auto& [suffix, input] : std::array{
+           std::pair{std::string_view{"51cc"}, std::format("/run follow {}", first_run_id)},
+           std::pair{std::string_view{"51cd"}, std::format("/run follow {} -1", first_run_id)},
+           std::pair{std::string_view{"51ce"}, std::format("/run follow {} 18446744073709551616", first_run_id)},
+           std::pair{std::string_view{"51cf"}, std::format("/run follow {} 2", first_run_id)},
+       }) {
+    follow.set_request_id(std::format("01990000-0000-7000-8000-00000000{}", suffix));
+    follow.set_input(input);
+    auto rejected = adapter.submit(follow, alice);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::service::error_code::invalid_argument);
+  }
+
+  ::centurion::v1::SubmitConsoleInputRequest start_other;
+  start_other.set_request_id("01990000-0000-7000-8000-0000000051c6");
+  start_other.set_console_session_id(other->session().id());
+  start_other.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+  auto other_started = adapter.submit(start_other, alice);
+  REQUIRE(other_started.has_value());
+  const auto other_run_id = other_started->result().input_entry().run_links(0).run_id();
+
+  show.set_request_id("01990000-0000-7000-8000-0000000051c7");
+  show.set_input(std::format("/run show {}", other_run_id));
+  auto hidden = adapter.submit(show, alice);
+  REQUIRE_FALSE(hidden.has_value());
+  CHECK(hidden.error().code() == centurion::service::error_code::not_found);
+  const auto hidden_message = std::string(hidden.error().message());
+  show.set_request_id("01990000-0000-7000-8000-0000000051c8");
+  show.set_input("/run show 01990000-0000-7000-8000-000000009999");
+  auto missing = adapter.submit(show, alice);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == centurion::service::error_code::not_found);
+  CHECK(missing.error().message() == hidden_message);
+
+  list.set_request_id("01990000-0000-7000-8000-0000000051c9");
+  list.set_input("/run list malformed");
+  auto malformed = adapter.submit(list, alice);
+  REQUIRE_FALSE(malformed.has_value());
+  CHECK(malformed.error().code() == centurion::service::error_code::invalid_argument);
+  list.set_request_id("01990000-0000-7000-8000-0000000051ca");
+  list.set_input(std::format("/run list run1.{}", other_run_id));
+  auto foreign_cursor = adapter.submit(list, alice);
+  REQUIRE_FALSE(foreign_cursor.has_value());
+  CHECK(foreign_cursor.error().code() == centurion::service::error_code::invalid_argument);
 }
 
 TEST_CASE("deterministic console failures replay after state changes and remain principal scoped",

@@ -215,6 +215,50 @@ TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][
   CHECK(invalid.error().code() == error_code::invalid_data);
 }
 
+TEST_CASE("workflow definition summary pages are bounded ordered and cursor stable",
+          "[store][workflow][query][pagination][bounds]") {
+  repository_workspace workspace("workflow-definition-page");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+
+  auto empty = repository.definitions_page(std::nullopt, 2U);
+  REQUIRE(empty.has_value());
+  CHECK(empty->empty());
+
+  auto zeta       = sample_definition("01980000-0000-7000-8000-000000000003", 1U);
+  zeta.name_      = "zeta";
+  auto alpha_two  = sample_definition("01980000-0000-7000-8000-000000000002", 2U);
+  alpha_two.name_ = "alpha";
+  auto alpha_one  = sample_definition("01980000-0000-7000-8000-000000000001", 1U);
+  alpha_one.name_ = "alpha";
+  REQUIRE(repository.insert_definition(zeta).has_value());
+  REQUIRE(repository.insert_definition(alpha_two).has_value());
+  REQUIRE(repository.insert_definition(alpha_one).has_value());
+
+  auto first = repository.definitions_page(std::nullopt, 2U);
+  REQUIRE(first.has_value());
+  REQUIRE(first->size() == 2U);
+  CHECK((*first)[0].id_ == alpha_one.id_);
+  CHECK((*first)[1].id_ == alpha_two.id_);
+  CHECK((*first)[0].source_sha256_ == alpha_one.source_sha256_);
+  CHECK((*first)[0].origin_ == alpha_one.origin_);
+
+  auto second = repository.definitions_page((*first)[1].id_, 2U);
+  REQUIRE(second.has_value());
+  REQUIRE(second->size() == 1U);
+  CHECK(second->front().id_ == zeta.id_);
+  auto exhausted = repository.definitions_page(second->front().id_, 2U);
+  REQUIRE(exhausted.has_value());
+  CHECK(exhausted->empty());
+
+  auto missing = repository.definitions_page("01980000-0000-7000-8000-000000000099", 2U);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == centurion::store::error_code::invalid_data);
+  CHECK(repository.definitions_page(std::nullopt, 0U).error().code() == centurion::store::error_code::invalid_data);
+  CHECK(repository.definitions_page(std::nullopt, 102U).error().code() == centurion::store::error_code::invalid_data);
+}
+
 TEST_CASE("builtin interactive chat workflow registration is exact and restart-safe", "[store][workflow][chat][builtin]") {
   repository_workspace workspace("interactive-chat-definition");
   const auto           database_path = workspace.path() / "centurion.db";

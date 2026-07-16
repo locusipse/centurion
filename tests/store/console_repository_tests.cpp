@@ -489,6 +489,79 @@ TEST_CASE("console lifecycle is principal scoped, gap free, and restart safe", "
   }
 }
 
+TEST_CASE("console-linked run queries are bounded ordered and lineage authorized", "[store][console][run-query]") {
+  workspace                             test;
+  auto                                  database = open_and_migrate(test.database_path());
+  centurion::store::workflow_repository workflows(database);
+  centurion::store::console_repository  repository(database);
+  REQUIRE(workflows.insert_definition(definition()).has_value());
+  create_session(repository);
+
+  const auto first_run  = std::string{"01990000-0000-7000-8000-000000000050"};
+  const auto second_run = std::string{"01990000-0000-7000-8000-000000000055"};
+  REQUIRE(repository
+              .admit_turn(admission("01990000-0000-7000-8000-000000000030", "01990000-0000-7000-8000-000000000040", first_run,
+                                    "01990000-0000-7000-8000-000000000051", "01990000-0000-7000-8000-000000000052", 10),
+                          identity("01990000-0000-7000-8000-000000000090"))
+              .has_value());
+  REQUIRE(repository
+              .admit_workflow(
+                  {.principal_     = "principal:alice",
+                   .request_entry_ = {.id_                 = "01990000-0000-7000-8000-000000000031",
+                                      .console_session_id_ = "01990000-0000-7000-8000-000000000010",
+                                      .kind_               = centurion::store::console_entry_kind::command_request,
+                                      .commit_key_         = std::nullopt,
+                                      .content_json_       = R"json({"text":"/workflow run"})json",
+                                      .created_at_         = at(11)},
+                   .result_entry_  = {.id_                 = "01990000-0000-7000-8000-000000000032",
+                                      .console_session_id_ = "01990000-0000-7000-8000-000000000010",
+                                      .kind_               = centurion::store::console_entry_kind::command_result,
+                                      .commit_key_         = std::nullopt,
+                                      .content_json_       = R"json({"status":"ok"})json",
+                                      .created_at_         = at(11)},
+                   .run_ = run(second_run, "01990000-0000-7000-8000-000000000056", "01990000-0000-7000-8000-000000000057", 11)},
+                  identity("01990000-0000-7000-8000-000000000091", 'b'))
+              .has_value());
+
+  auto first_page = repository.linked_runs_page("principal:alice", "01990000-0000-7000-8000-000000000010", std::nullopt, 1U);
+  REQUIRE(first_page.has_value());
+  REQUIRE(first_page->size() == 1U);
+  CHECK(first_page->front().id_ == first_run);
+  CHECK(first_page->front().definition_id_ == definition().id_);
+  CHECK(first_page->front().status_ == centurion::store::run_status::pending);
+
+  auto second_page =
+      repository.linked_runs_page("principal:alice", "01990000-0000-7000-8000-000000000010", first_page->front().id_, 2U);
+  REQUIRE(second_page.has_value());
+  REQUIRE(second_page->size() == 1U);
+  CHECK(second_page->front().id_ == second_run);
+  auto exhausted = repository.linked_runs_page("principal:alice", "01990000-0000-7000-8000-000000000010", second_run, 1U);
+  REQUIRE(exhausted.has_value());
+  CHECK(exhausted->empty());
+
+  auto shown = repository.linked_run("principal:alice", "01990000-0000-7000-8000-000000000010", first_run);
+  REQUIRE(shown.has_value());
+  REQUIRE(shown->has_value());
+  for (const auto& [principal, console, run_id] : std::array{
+           std::tuple{std::string_view{"principal:bob"}, std::string_view{"01990000-0000-7000-8000-000000000010"},
+                      std::string_view{first_run}},
+           std::tuple{std::string_view{"principal:alice"}, std::string_view{"01990000-0000-7000-8000-000000000099"},
+                      std::string_view{first_run}},
+           std::tuple{std::string_view{"principal:alice"}, std::string_view{"01990000-0000-7000-8000-000000000010"},
+                      std::string_view{"01990000-0000-7000-8000-000000000099"}},
+       }) {
+    auto hidden = repository.linked_run(principal, console, run_id);
+    REQUIRE(hidden.has_value());
+    CHECK_FALSE(hidden->has_value());
+  }
+
+  auto foreign_cursor = repository.linked_runs_page("principal:bob", "01990000-0000-7000-8000-000000000010", first_run, 1U);
+  REQUIRE_FALSE(foreign_cursor.has_value());
+  CHECK(foreign_cursor.error().code() == centurion::store::error_code::invalid_data);
+  CHECK_FALSE(repository.linked_runs_page("principal:alice", "01990000-0000-7000-8000-000000000010", std::nullopt, 0U));
+  CHECK_FALSE(repository.linked_runs_page("principal:alice", "01990000-0000-7000-8000-000000000010", std::nullopt, 102U));
+}
+
 TEST_CASE("console entry persistence rejects oversized structured content before append", "[store][console][limits]") {
   workspace                            test;
   auto                                 database = open_and_migrate(test.database_path());
