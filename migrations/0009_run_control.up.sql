@@ -69,12 +69,24 @@ where status = 'cancelled';
 alter table activities add column cancellation_generation integer not null default 0
 check (cancellation_generation >= 0);
 
+-- Migration 0002 freezes every completed activity before update. Temporarily
+-- remove that trigger so legacy terminal rows can receive their additive
+-- cancellation fence, then restore the exact invariant in this transaction.
+drop trigger completed_activities_are_immutable;
+
 update activities
 set cancellation_generation = coalesce((
   select workflow_runs.cancellation_generation
   from workflow_runs
   where workflow_runs.id = activities.run_id
 ), 0);
+
+create trigger completed_activities_are_immutable
+before update on activities
+when old.status = 'completed'
+begin
+  select raise(abort, 'completed activities are immutable');
+end;
 
 -- Exact first-delivery semantics survive later projection changes while the
 -- principal-scoped rpc_requests row remains the idempotency authority.

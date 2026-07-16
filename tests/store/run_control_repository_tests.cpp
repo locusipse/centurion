@@ -254,18 +254,23 @@ insert into workflow_runs (
   ('019a0000-0000-7000-8000-000000000010', '019a0000-0000-7000-8000-000000000001',
    '019a0000-0000-7000-8000-000000000010', 'paused', '{}', '{}', '{}', 1, 10, 11, null),
   ('019a0000-0000-7000-8000-000000000020', '019a0000-0000-7000-8000-000000000001',
-   '019a0000-0000-7000-8000-000000000020', 'cancelled', '{}', '{}', '{}', 1, 20, 21, 22);
+   '019a0000-0000-7000-8000-000000000020', 'cancelled', '{}', '{}', '{}', 1, 20, 21, 22),
+  ('019a0000-0000-7000-8000-000000000050', '019a0000-0000-7000-8000-000000000001',
+   '019a0000-0000-7000-8000-000000000050', 'completed', '{}', '{}', '{}', 1, 50, 51, 52);
 insert into activities (
   id, run_id, command_key, activity_type, effect_class,
   reconciliation_policy_json, late_result_policy_json, status, input_json,
-  input_sha256, retry_policy_json, created_at
+  input_sha256, result_json, retry_policy_json, created_at, completed_at
 ) values
   ('019a0000-0000-7000-8000-000000000030', '019a0000-0000-7000-8000-000000000010',
    'paused-activity', 'legacy.activity', 'pure', '{}', '{}', 'pending', '{}',
-   'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '{}', 30),
+   'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', null, '{}', 30, null),
   ('019a0000-0000-7000-8000-000000000040', '019a0000-0000-7000-8000-000000000020',
    'cancelled-activity', 'legacy.activity', 'pure', '{}', '{}', 'cancelled', '{}',
-   'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', '{}', 40);
+   'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', null, '{}', 40, null),
+  ('019a0000-0000-7000-8000-000000000060', '019a0000-0000-7000-8000-000000000050',
+   'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
+   'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
   REQUIRE(migrator.run(database).value() == 2U);
   CHECK(scalar(workspace.database_path(),
@@ -279,6 +284,10 @@ insert into activities (
                                           "'019a0000-0000-7000-8000-000000000030'") == 0);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "
                                           "'019a0000-0000-7000-8000-000000000040'") == 1);
+  CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "
+                                          "'019a0000-0000-7000-8000-000000000060'") == 0);
+  execute_fails(workspace.database_path(), "update activities set cancellation_generation = 1 where id = "
+                                           "'019a0000-0000-7000-8000-000000000060'");
   execute_fails(workspace.database_path(), "update workflow_runs set control_intent = null where id = "
                                            "'019a0000-0000-7000-8000-000000000010'");
   execute_fails(workspace.database_path(), "update workflow_runs set control_origin_run_id = null where id = "

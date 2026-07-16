@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "1f2db9862e4ee053",
+  "root": "1ace944ed9846359",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -104,10 +104,10 @@
     "docs/roadmap.md": {
       "doc_hash": "209821d1f9f9d719",
       "sources": {
-        "tests/": "2317036236a4c7f8"
+        "tests/": "ff39ec8617281f54"
       },
-      "sources_hash": "b8cec2df8bd8bc4a",
-      "entry_hash": "948753a13239cbca"
+      "sources_hash": "3b04b2973c813023",
+      "entry_hash": "3bf9be708ac7fe8f"
     },
     "docs/tech-spec.md": {
       "doc_hash": "e8455a2b552ff132",
@@ -174,12 +174,12 @@
         "migrations/0008_model_registry_discovery.down.sql": "9bf19706c75f7709",
         "migrations/0008_model_registry_discovery.up.sql": "c87a6791ecb945f0",
         "migrations/0009_run_control.down.sql": "6fa7d9c5e0a5ff17",
-        "migrations/0009_run_control.up.sql": "2be35f2ff135ae01",
+        "migrations/0009_run_control.up.sql": "0e140c700e2c0a23",
         "migrations/0010_interactions.down.sql": "62207067b74558b2",
         "migrations/0010_interactions.up.sql": "9754fd067630412c"
       },
-      "sources_hash": "f42d1517e4e6af03",
-      "entry_hash": "524a5036046dbf78"
+      "sources_hash": "a6c642ff5082a3d3",
+      "entry_hash": "1f79a71a172282fa"
     },
     "protos/README.md": {
       "doc_hash": "3584bf21fc153b1f",
