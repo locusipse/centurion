@@ -25,6 +25,7 @@ import centurion.async;
 #include <limits>
 #include <netinet/in.h>
 #include <optional>
+#include <signal.h>
 #include <sqlite3.h>
 #include <stdexcept>
 #include <string>
@@ -46,6 +47,25 @@ import centurion.async;
 // round-trip rather than a test that merely echoes the implementation.
 
 namespace {
+
+#if defined(__linux__)
+class scoped_sigpipe_ignore {
+  using handler_type = void (*)(int);
+  handler_type _previous;
+
+public:
+  scoped_sigpipe_ignore() : _previous(::signal(SIGPIPE, SIG_IGN)) {
+  }
+  ~scoped_sigpipe_ignore() {
+    if (_previous != SIG_ERR) {
+      ::signal(SIGPIPE, _previous);
+    }
+  }
+
+  scoped_sigpipe_ignore(const scoped_sigpipe_ignore&)                    = delete;
+  auto operator=(const scoped_sigpipe_ignore&) -> scoped_sigpipe_ignore& = delete;
+};
+#endif
 
 constexpr std::uint8_t method_start_run          = 1;
 constexpr std::uint8_t method_get_run            = 2;
@@ -245,7 +265,12 @@ auto send_all(int fd, const void* buffer, std::size_t length) -> bool {
   const auto* cursor    = static_cast<const unsigned char*>(buffer);
   std::size_t remaining = length;
   while (remaining > 0) {
-    const auto written = ::send(fd, cursor, remaining, 0);
+#if defined(MSG_NOSIGNAL)
+    constexpr int send_flags = MSG_NOSIGNAL;
+#else
+    constexpr int send_flags = 0;
+#endif
+    const auto written = ::send(fd, cursor, remaining, send_flags);
     if (written <= 0) {
       return false;
     }
@@ -1061,6 +1086,11 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
 }
 
 TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener][security-gate]") {
+#if defined(__linux__)
+  // libuv's Unix test runner ignores SIGPIPE process-wide. Mirror that test
+  // harness policy while deliberately racing writes against a peer close.
+  scoped_sigpipe_ignore ignore_sigpipe;
+#endif
   fixture harness("oversized");
   // The default 8 MiB cap is impractical to overflow in a unit test, so bind a
   // second listener with a tiny cap and declare a payload larger than it.

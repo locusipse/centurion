@@ -859,6 +859,10 @@ console_capability=$(docker image inspect --format '{{ index .Config.Labels "io.
   fail "could not inspect console capability metadata on installed daemon image $recorded_id"
 [ "$console_capability" = 1 ] ||
   fail "installed daemon image $recorded_id does not advertise console capability version 1"
+catalog_capability=$(docker image inspect --format '{{ index .Config.Labels "io.centurion.capability.console.command-catalog" }}' "$recorded_id" 2>/dev/null) ||
+  fail "could not inspect command-catalog capability metadata on installed daemon image $recorded_id"
+[ "$catalog_capability" = 8 ] ||
+  fail "installed daemon image $recorded_id does not advertise command catalog version 8"
 
 ln -s "releases/$revision" "$current_tmp"
 current_tmp_owned=1

@@ -183,11 +183,19 @@ toolchain work should extend `docker/centuriond.Dockerfile`'s `toolchain`
 stage rather than fork it.
 
 The path-scoped `container-amd64.yml` workflow builds the Dockerfile's
-`runtime` target for `linux/amd64`. This exercises the amd64 CMake/Ninja
-download branches and SHA-256 pins, the offline daemon configure/build, and the
-runtime assembly before that architecture is relied on by a consumer. Its
-BuildKit cache is shared under an amd64-specific scope to keep repeat CI cost
-bounded without mixing architecture-specific layers.
+`runtime` and non-shipping `release-gate` targets for `linux/amd64`. This
+exercises the amd64 CMake/Ninja download branches and SHA-256 pins, the offline
+daemon/CLI/test configure and build, CTest, isolated installed CLI and
+migration smoke, and runtime assembly before that architecture is relied on by
+a consumer. Native CMake install places the reversible SQL set at
+`${CMAKE_INSTALL_DATADIR}/centurion/migrations`; the isolated prefix therefore
+uses `/opt/centurion-smoke/share/centurion/migrations`. The release gate rejects
+any set other than the exact 10 up/down pairs, runs the installed daemon only
+against that directory, and requires `_sqlx_migrations` to contain ordered
+versions 1 through 10 with `success = 1` and no failure rows.
+`scripts/check-linux-container-release.sh` verifies the workflow keeps those
+gates wired. Its BuildKit cache is shared under an amd64-specific scope to keep
+repeat CI cost bounded without mixing architecture-specific layers.
 
 ## Host CLI delivery boundary
 

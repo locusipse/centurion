@@ -1,5 +1,6 @@
 export module centurion.cli.tui_view;
 
+import centurion.cli.console_controller;
 import centurion.cli.tui_state;
 import centurion.cli.tui_controls;
 import std;
@@ -20,11 +21,20 @@ export struct tui_viewport {
  */
 export auto render_tui_frame(const tui_state& state, const tui_viewport& viewport = {}) -> std::string;
 
+/**
+ * @brief Render one durable entry with the same structured projection semantics as the REPL.
+ * @param entry Durable console entry to project.
+ * @param commands Negotiated catalog used when the entry requests daemon help.
+ * @return Terminal-safe text suitable for a transcript paragraph.
+ */
+export auto render_tui_entry_text(const console_entry_view& entry, std::span<const console_command_view> commands) -> std::string;
+
 /** @brief Why the full-screen terminal event loop stopped. */
 export enum class tui_loop_exit_reason {
   normal,          /**< The operator used a local exit key. */
   cancellation,    /**< The owning client requested cancellation. */
   connection_lost, /**< The daemon connection monitor reported a terminal loss. */
+  local_detach,    /**< The operator submitted an exact client-local detach alias. */
 };
 
 /** @brief Application-owned hooks used by the FTXUI event-loop adapter. */

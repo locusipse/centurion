@@ -12,7 +12,9 @@ on:
       - migrations/**
       - protos/**
       - scripts/check-runtime-missing-libcxx.sh
+      - scripts/check-linux-container-release.sh
       - src/**
+      - tests/**
       - vendor/**
   push:
     branches: [main]
@@ -26,7 +28,9 @@ on:
       - migrations/**
       - protos/**
       - scripts/check-runtime-missing-libcxx.sh
+      - scripts/check-linux-container-release.sh
       - src/**
+      - tests/**
       - vendor/**
 
 permissions:
@@ -53,6 +57,17 @@ jobs:
           file: docker/centuriond.Dockerfile
           platforms: linux/amd64
           target: runtime
+          push: false
+          cache-from: type=gha,scope=centuriond-amd64
+          cache-to: type=gha,mode=max,scope=centuriond-amd64
+
+      - name: Run amd64 Linux build, test, and exact installed-migration gate
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/centuriond.Dockerfile
+          platforms: linux/amd64
+          target: release-gate
           push: false
           cache-from: type=gha,scope=centuriond-amd64
           cache-to: type=gha,mode=max,scope=centuriond-amd64

@@ -7,7 +7,19 @@ foreach(case_name IN ITEMS shared-to-command cli-to-daemon cli-to-store
       "-DCASE=${case_name}"
       "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/fixture"
       "-DBINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}/${case_name}"
+      "-DGENERATOR=${CMAKE_GENERATOR}"
       "-P" "${CMAKE_CURRENT_SOURCE_DIR}/expect_configure_failure.cmake")
   set_tests_properties("centurion.architecture.${case_name}"
                        PROPERTIES LABELS "architecture;cmake")
 endforeach()
+
+add_test(
+  NAME centurion.install.reversible-migrations
+  COMMAND
+    "${CMAKE_COMMAND}"
+    "-DBUILD_DIR=${PROJECT_BINARY_DIR}"
+    "-DINSTALL_DATADIR=${CMAKE_INSTALL_DATADIR}"
+    "-DSTAGING_DIR=${CMAKE_CURRENT_BINARY_DIR}/installed-prefix"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/verify_installed_migrations.cmake")
+set_tests_properties(centurion.install.reversible-migrations
+                     PROPERTIES LABELS "architecture;cmake;install;migration")

@@ -306,6 +306,56 @@ insert into activities (
                                           "'019a0000-0000-7000-8000-000000000040'") == 1);
 }
 
+TEST_CASE("run control event fault rolls back ledger intent projection and recovers after restart",
+          "[store][control][transaction][fault][recovery]") {
+  control_workspace workspace("fault-recovery");
+  auto              database = open_database(workspace.database_path());
+  REQUIRE(migrations().run(database).has_value());
+  centurion::store::workflow_repository workflows(database);
+  REQUIRE(workflows.insert_definition(definition()).has_value());
+  REQUIRE(
+      workflows.create_run(new_run("019a0000-0000-7000-8000-000000000010", "019a0000-0000-7000-8000-000000000011")).has_value());
+  link_console(workspace.database_path(), "019a0000-0000-7000-8000-000000000010");
+  execute(workspace.database_path(), R"sql(
+create trigger fault_pause_event before insert on workflow_events
+when new.event_type = 'workflow.pause_requested'
+begin
+  select raise(abort, 'fault pause event');
+end
+)sql");
+  const auto pause_request =
+      request(centurion::store::run_control_operation::pause, 1, "019a0000-0000-7000-8000-0000000000e0", '9', 40);
+  centurion::store::run_control_repository controls(database);
+  auto                                     failed = controls.control(pause_request);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == centurion::store::error_code::conflict);
+  auto unchanged = workflows.run("019a0000-0000-7000-8000-000000000010");
+  REQUIRE(unchanged.has_value());
+  REQUIRE(unchanged->has_value());
+  CHECK((**unchanged).control_intent_ == std::nullopt);
+  CHECK((**unchanged).control_generation_ == 0U);
+  CHECK((**unchanged).last_event_sequence_ == 1U);
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from rpc_requests where request_id = '019a0000-0000-7000-8000-0000000000e0'") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from run_control_outcomes") == 0);
+  execute(workspace.database_path(), "drop trigger fault_pause_event");
+  REQUIRE(database.close().has_value());
+
+  auto                                     reopened = open_database(workspace.database_path());
+  centurion::store::run_control_repository restarted(reopened);
+  auto                                     recovered = restarted.control(pause_request);
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->intent_ == centurion::store::run_control_intent::pause);
+  CHECK_FALSE(recovered->replayed_);
+  auto replayed = restarted.control(pause_request);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->replayed_);
+  CHECK(replayed->run_.last_event_sequence_ == 2U);
+  CHECK(scalar(workspace.database_path(), "select count(*) from run_control_outcomes") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from workflow_events where event_type = 'workflow.pause_requested'") ==
+        1);
+}
+
 TEST_CASE("run control propagates, quiesces, resumes, replays, and cancels in durable order", "[store][control][transaction]") {
   using enum centurion::store::run_control_operation;
   control_workspace workspace("lifecycle");

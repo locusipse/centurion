@@ -83,15 +83,17 @@ CLIProxyAPI catalogs remain inventory evidence only.
 Run-control intent, safe quiescence, owned-tree propagation, and cancellation
 fencing are fixed by
 [ADR-0018](0018-durable-run-control-and-safe-quiescence.md). The accepted
-contract is design-only until its migration, store, supervisor, service, and
-console slices land and advertise the matching capability.
+contract is implemented across migration, store, supervisor, service,
+transport, and catalog-v7 console slices, which advertise the matching query
+and control capabilities. The broader GAP-001/GAP-002 contracts remain open.
 
 Durable questions, approvals, and choices are fixed by
 [ADR-0019](0019-durable-workflow-interactions.md): normalized interaction rows
 and ordered workflow events replace live Lua suspension, while an authorized
 answer and eligible run release share one idempotent writer transaction. The
-contract remains design-only until its schema, producer, service, recovery, and
-console slices are implemented.
+schema, producer/replay, repositories, recovery, service/transport, and
+catalog-v8 console slices are implemented and advertise
+`centurion.interactions`; the broader GAP-002/GAP-013 contracts remain open.
 
 ## Retroactive backlog
 

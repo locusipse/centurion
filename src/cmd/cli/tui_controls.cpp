@@ -1,6 +1,7 @@
 module centurion.cli.tui_controls;
 
 import centurion.cli.console_controller;
+import centurion.cli.local_controls;
 import std;
 
 namespace centurion::cli {
@@ -212,6 +213,24 @@ auto run_intent(tui_state& state, std::string_view key) -> tui_controller_intent
   return {.kind_ = tui_intent_kind::submit_input, .value_ = std::format("{} {}", *prefix, *run)};
 }
 
+auto catalog_intent(tui_state& state, std::string_view key) -> tui_controller_intent {
+  const auto prefix = catalog_prefix(state.daemon_.console_, key);
+  if (!prefix) {
+    state.presentation_.transient_error_ = prefix.error();
+    return {};
+  }
+  state.presentation_.transient_error_.reset();
+  return {.kind_ = tui_intent_kind::submit_input, .value_ = *prefix};
+}
+
+auto run_follow_intent(tui_state& state) -> tui_controller_intent {
+  auto intent = run_intent(state, "run.follow");
+  if (intent.kind_ != tui_intent_kind::none) {
+    intent.value_ += " 0";
+  }
+  return intent;
+}
+
 auto apply_completion(tui_presentation_state& state) -> void {
   if (state.completions_.empty()) {
     return;
@@ -250,6 +269,18 @@ auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_i
   }
   if (input == "\x02") {
     return tui_input_event(tui_key::previous_focus);
+  }
+  if (input == "\x0c") {
+    return tui_input_event(tui_key::run_list);
+  }
+  if (input == "\x0f") {
+    return tui_input_event(tui_key::run_show);
+  }
+  if (input == "\x07") {
+    return tui_input_event(tui_key::run_follow);
+  }
+  if (input == "\x15") {
+    return tui_input_event(tui_key::interaction_list);
   }
   return std::nullopt;
 }
@@ -336,7 +367,13 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     break;
   case tui_key::complete:
     if (view.completions_.empty()) {
-      view.completions_      = console_completions(result.state_.daemon_.console_.commands_, view.input_);
+      view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
+      auto local        = local_control_completions(view.input_);
+      view.completions_.insert(view.completions_.end(), std::make_move_iterator(local.begin()),
+                               std::make_move_iterator(local.end()));
+      std::ranges::sort(view.completions_);
+      auto duplicates = std::ranges::unique(view.completions_);
+      view.completions_.erase(duplicates.begin(), duplicates.end());
       view.completion_index_ = 0;
     } else {
       view.completion_index_ = (view.completion_index_ + 1) % view.completions_.size();
@@ -368,8 +405,12 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
         view.transient_error_.reset();
         focus = tui_focus::input;
       }
+    } else if (focus == tui_focus::runs) {
+      result.intent_ = run_intent(result.state_, "run.show");
     } else if (focus == tui_focus::input && !view.input_.empty()) {
-      result.intent_ = {.kind_ = tui_intent_kind::submit_input, .value_ = view.input_};
+      result.intent_ = {.kind_ =
+                            is_local_detach_input(view.input_) ? tui_intent_kind::local_detach : tui_intent_kind::submit_input,
+                        .value_ = view.input_};
       view.input_.clear();
       view.input_cursor_ = 0;
     }
@@ -379,6 +420,15 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     view.transient_error_.reset();
     focus = tui_focus::input;
     break;
+  case tui_key::run_list:
+    result.intent_ = catalog_intent(result.state_, "run.list");
+    break;
+  case tui_key::run_show:
+    result.intent_ = run_intent(result.state_, "run.show");
+    break;
+  case tui_key::run_follow:
+    result.intent_ = run_follow_intent(result.state_);
+    break;
   case tui_key::run_pause:
     result.intent_ = run_intent(result.state_, "run.pause");
     break;
@@ -387,6 +437,9 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     break;
   case tui_key::run_cancel:
     result.intent_ = run_intent(result.state_, "run.cancel");
+    break;
+  case tui_key::interaction_list:
+    result.intent_ = catalog_intent(result.state_, "interaction.list");
     break;
   case tui_key::answer_interaction: {
     const auto prefix = catalog_prefix(result.state_.daemon_.console_, "interaction.answer");

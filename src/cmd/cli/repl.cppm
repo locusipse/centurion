@@ -118,7 +118,8 @@ public:
  * @param in Input stream; EOF stops only this client.
  * @param out Prompt and transcript output.
  * @param err Diagnostics.
- * @return Zero on EOF, local detach, or authoritative session close; otherwise the classified controller error code.
+ * @return Zero on EOF, exact `/quit`, `/exit`, or `:quit` detach, or authoritative session close;
+ * otherwise the classified controller error code.
  */
 export auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, std::ostream& err) -> int;
 
@@ -156,7 +157,8 @@ export auto run_terminal_repl(const repl_options& options) -> int;
  * @param out Prompt and transcript output.
  * @param err Diagnostics.
  * @param columns Positive terminal width in display cells.
- * @return Zero on EOF, local detach, or authoritative session close; otherwise a classified error code.
+ * @return Zero on EOF, exact `/quit`, `/exit`, or `:quit` detach, or authoritative session close;
+ * otherwise a classified error code.
  */
 export auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostream& out, std::ostream& err,
                                  std::size_t columns = 80) -> int;

@@ -1,0 +1,70 @@
+if(NOT DEFINED BUILD_DIR OR NOT DEFINED INSTALL_DATADIR OR NOT DEFINED STAGING_DIR)
+  message(FATAL_ERROR "BUILD_DIR, INSTALL_DATADIR, and STAGING_DIR are required")
+endif()
+
+file(REMOVE_RECURSE "${STAGING_DIR}")
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --prefix "${STAGING_DIR}"
+  RESULT_VARIABLE install_result
+  OUTPUT_VARIABLE install_output
+  ERROR_VARIABLE install_error)
+if(NOT install_result EQUAL 0)
+  message(FATAL_ERROR
+          "Isolated native install failed.\n${install_output}${install_error}")
+endif()
+
+set(expected_migrations
+    0001_workflow_core.down.sql
+    0001_workflow_core.up.sql
+    0002_activities.down.sql
+    0002_activities.up.sql
+    0003_durable_timers.down.sql
+    0003_durable_timers.up.sql
+    0004_rpc_requests.down.sql
+    0004_rpc_requests.up.sql
+    0005_console_sessions.down.sql
+    0005_console_sessions.up.sql
+    0006_agent_context_snapshots.down.sql
+    0006_agent_context_snapshots.up.sql
+    0007_chat_agent_lineage.down.sql
+    0007_chat_agent_lineage.up.sql
+    0008_model_registry_discovery.down.sql
+    0008_model_registry_discovery.up.sql
+    0009_run_control.down.sql
+    0009_run_control.up.sql
+    0010_interactions.down.sql
+    0010_interactions.up.sql)
+
+function(has_exact_migration_set migration_dir result)
+  file(GLOB installed_migrations RELATIVE "${migration_dir}"
+       "${migration_dir}/*.down.sql" "${migration_dir}/*.up.sql")
+  list(SORT installed_migrations)
+  if(installed_migrations STREQUAL expected_migrations)
+    set("${result}" TRUE PARENT_SCOPE)
+  else()
+    set("${result}" FALSE PARENT_SCOPE)
+  endif()
+endfunction()
+
+set(migration_dir "${STAGING_DIR}/${INSTALL_DATADIR}/centurion/migrations")
+has_exact_migration_set("${migration_dir}" installed_set_is_exact)
+if(NOT installed_set_is_exact)
+  file(GLOB installed_migrations RELATIVE "${migration_dir}"
+       "${migration_dir}/*.down.sql" "${migration_dir}/*.up.sql")
+  list(SORT installed_migrations)
+  message(FATAL_ERROR
+          "Installed reversible migration set is incomplete or contains unexpected files.\n"
+          "Expected: ${expected_migrations}\nActual: ${installed_migrations}")
+endif()
+
+set(damaged_dir "${STAGING_DIR}/damaged-migrations")
+file(COPY "${migration_dir}/" DESTINATION "${damaged_dir}")
+file(REMOVE "${damaged_dir}/0010_interactions.down.sql")
+has_exact_migration_set("${damaged_dir}" damaged_set_is_exact)
+if(damaged_set_is_exact)
+  message(FATAL_ERROR "Deleting one installed migration was not detected")
+endif()
+file(REMOVE_RECURSE "${damaged_dir}")
+
+message(STATUS
+        "Verified 10 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

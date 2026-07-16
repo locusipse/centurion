@@ -144,7 +144,7 @@ centurion repl
 # connected session 019f...
 # centurion> /help
 # centurion> /workflow run 00000000-0000-7000-8000-0000000000f1 {"goal":"demo"}
-# centurion> :quit
+# centurion> /quit
 
 centurion repl --session 019f...  # reconnect to that durable session
 centurion tui --session 019f...   # open the same session full-screen
@@ -153,22 +153,59 @@ centurion tui --session 019f...   # open the same session full-screen
 Without `--session`, either client creates a new durable console. Ordinary
 non-blank text starts the builtin `interactive.chat.turn` workflow only when
 health reports a qualified streaming-chat route; an unavailable model provider
-does not disable console inspection or supported slash commands. `/help`,
-`/session list`, `/session show`, `/workflow show <definition-id>`, and
-`/workflow run <definition-id> [input-json]` are currently available. The
-catalog also advertises future commands with `[unavailable]` and their required
-capability instead of letting the client guess support. Press Tab in either
-client to use daemon-derived completion.
+does not disable console inspection or supported slash commands. `/session list`,
+`/session show`, `/workflow list`, `/workflow show`, `/workflow run`, `/run list`,
+`/run show`, `/run follow`, `/run pause`, `/run resume`, `/run cancel`,
+`/interaction list`, and `/interaction answer` become available only
+from the daemon capabilities that back them. The catalog also advertises
+unavailable commands with the exact required capability instead of letting
+either client guess support. Press Tab in either client to use daemon-derived
+completion; `/help` and the TUI transcript render that same full catalog,
+including degraded capability diagnostics.
 
-In the REPL, `:quit` detaches without changing the daemon session and `:close`
-durably closes it before detaching. Ctrl-C clears the current edit; arrow,
-Home/End, Backspace/Delete, and history navigation operate on Unicode grapheme
-clusters. The full-screen TUI shows the committed transcript, authorized
+The current daemon catalog is version 8. Availability is negotiated per
+command; a command shown as unavailable remains visible in help and completion
+with the capability needed to enable it.
+
+| Command | Capability / behavior |
+|---|---|
+| `/help [command]` | Always available; renders the negotiated catalog. |
+| `/session list`, `/session show` | Always available for the authenticated principal. |
+| `/workflow show <definition-id>`, `/workflow run <definition-id> [input-json]` | Always available; `run` starts and links the frozen definition. |
+| `/workflow list [page-token]` | `centurion.console.workflow_list`; returns bounded definition summaries. |
+| `/models refresh` | `centurion.console.models_refresh`; reruns authenticated discovery and exact trusted-route qualification. |
+| `/run list [page-token]`, `/run show <run-id>` | `centurion.console.run_query`; only selected-console-linked runs are visible. |
+| `/run follow <run-id> <after-sequence>` | `centurion.console.run_query`; the cursor is required and exclusive. |
+| `/run pause <run-id>`, `/run resume <run-id>`, `/run cancel <run-id>` | `centurion.console.run_control`; selected-console authorization and durable control semantics apply. |
+| `/interaction list [status] [page-token]` | `centurion.interactions`; status is `pending`, `answered`, `expired`, or `cancelled`. |
+| `/interaction answer <interaction-id> <answer>` | `centurion.interactions`; the complete remaining text is one answer. |
+| `/model explain`, `/session close` | Reserved catalog entries; currently unavailable. Use `:close` for the implemented local close path. |
+
+`/models refresh` is the operator recovery command after provider login,
+provider restart, or a failed discovery generation. Success replaces readiness
+atomically; failure records a redacted failed snapshot and disables new chat
+admission until a later successful refresh. It does not erase the last
+successful generation retained for audit. Ordinary text is admitted as chat
+only after health reports an executable qualified route. The current profile
+selects exact `openai/gpt-5.4-mini`, sends `tools: []`, and rejects any returned
+tool request. Chat degradation never disables session, workflow, run, or
+interaction inspection commands whose own capabilities remain available.
+
+In both clients, exact `/quit` and `/exit` input detaches without changing the
+daemon session or linked runs; the REPL retains `:quit` as a compatibility
+alias, while `:close` durably closes before detaching. Ctrl-C clears the current
+edit; arrow, Home/End, Backspace/Delete, and history navigation operate on
+Unicode grapheme clusters. The full-screen TUI shows the committed transcript, authorized
 sessions, linked runs, pending interaction identifiers, daemon/turn status, and
 input editor. Ctrl-F/Ctrl-B move focus, arrows select or scroll, Page Up/Down
 scroll the transcript, Tab completes, and Enter selects/submits. Ctrl-P,
 Ctrl-R, and Ctrl-K request pause, resume, and cancel for the selected linked run
-only when the daemon catalog advertises those capabilities. Escape/Ctrl-Q
+only when the daemon catalog advertises those capabilities. Ctrl-L lists linked
+runs, Ctrl-O shows the selected run, Ctrl-G follows it from sequence zero, and
+Ctrl-U lists interactions. Enter on the run pane shows the selection; Enter on
+the interaction pane prepares an answer for the selected pending interaction.
+Every shortcut resolves its path and availability from the negotiated catalog
+and fails locally with the required capability when degraded. Escape/Ctrl-Q
 detach; Ctrl-C cancels the local TUI. All exits restore terminal and
 alternate-screen modes.
 
@@ -249,6 +286,21 @@ centurion-stack auth claude
 centurion-stack auth antigravity
 ```
 
+After completing the browser login, refresh the daemon-owned inventory from a
+REPL or TUI before submitting chat:
+
+```text
+centurion> /models refresh
+centurion> /help models.refresh
+centurion> hello from the qualified route
+```
+
+The refresh result reports discovered, qualified, and unqualified counts plus
+admission readiness without exposing credentials or raw provider errors. A
+successful login alone does not grant model capability: CLIProxyAPI supplies
+inventory, while Centurion's compiled registry and active SQLite generation
+decide which exact routes may execute.
+
 Each command prints the provider's browser URL. Login state persists as
 owner-only files under `~/.centurion/cli-proxy-api/auth`, with proxy logs under
 `~/.centurion/cli-proxy-api/logs` and operator configuration at
@@ -273,6 +325,16 @@ concurrently. Override the API port explicitly when required:
 ```sh
 CLIPROXYAPI_PORT=28317 centurion-stack up
 ```
+
+There is one canonical installed Centurion Compose project per container
+engine. `CENTURION_PORT=<port>` moves its host daemon endpoint for the current
+invocation (and overrides `~/.centurion/config`); `CLIPROXYAPI_PORT=<port>`
+moves the proxy API. Set both when their defaults collide with another local
+stack. These overrides do not create a second installed Centurion project or a
+second credential writer. Independent non-Centurion CLIProxyAPI stacks may run
+concurrently on their own API ports because the long-lived Centurion proxy
+publishes no OAuth callback port. Authentication for the same provider still
+serializes on that provider's fixed callback port.
 
 The launcher rejects a collision with the resolved daemon port before an
 operational Compose command. During `centurion-stack auth`, it pauses the
@@ -310,6 +372,20 @@ lock. If startup reports an image/tag mismatch, do not retag over the recorded
 release. Restore the release's recorded image or install a new committed
 revision. The launcher fails before replacing a prior runnable stack when its
 isolated candidate cannot be created, inspected, or cleaned up.
+
+### Troubleshooting and recovery
+
+| Symptom | Inspection and recovery |
+|---|---|
+| `centurion` cannot connect | Run `centurion-stack status`, then `centurion-stack logs centuriond`. Confirm `CENTURION_PORT` or the `port` in `~/.centurion/config` matches the published loopback port; rerun `centurion-stack up` after a config change. |
+| Chat says prerequisites or routing are unavailable | Confirm the proxy is running, finish `centurion-stack auth <provider>`, then run `/models refresh`. `/help` shows whether refresh and other commands are available. Provider failure does not prevent durable inspection. |
+| Refresh discovers models but qualifies none | The discovered identity must exactly match Centurion's trusted registry. The initial supported route is `openai/gpt-5.4-mini`; unknown inventory remains unqualified evidence and cannot be forced executable from proxy metadata. |
+| Startup reports a release digest, image-ID, or tag mismatch | Do not retag over the recorded release. Restore its recorded local image or install a new clean committed revision, then run `centurion-stack up`. |
+| Provider authentication was interrupted | Re-run the same `centurion-stack auth <provider>` command. If ownership could not be proven, inspect the retained one-shot container and auth lock before removing anything; the launcher deliberately refuses uncertain cleanup. |
+| A REPL/TUI disconnects | Reattach with `centurion repl --session <id>` or `centurion tui --session <id>`. Following resumes from committed cursors; disconnect does not close the console or cancel work. |
+| A run remains paused or waiting | Inspect it with `/run show`, resume a controlled run with `/run resume`, or answer its pending item using `/interaction list pending` and `/interaction answer`. |
+| Installation was interrupted | Re-run `scripts/install.sh` from the same clean checkout. Publication is serialized, stale staging state is recovered, and the previous release remains selected until validation succeeds. |
+| State must be removed | Back it up first, stop the stack, and use the exact `purge-state` confirmation below. Ordinary down, reinstall, upgrade, and asset removal preserve credentials and the database volume. |
 
 ### Removal boundaries
 
@@ -547,6 +623,34 @@ to or purge the invoking user's real `~/.centurion` state:
 ```sh
 scripts/check-installed-stack.sh
 ```
+
+For a release candidate, run the credential-free release matrix:
+
+```sh
+scripts/check-release-matrix.sh
+```
+
+It runs debug, unsuppressed ASan/UBSan, release, Doxygen, installed-stack, and
+pinned Linux container build/test/install gates. The installed interactive
+scenario uses a CLIProxyAPI-compatible fake with the real Compose topology,
+authenticated discovery/chat shapes, `tools: []`, restart/reattach, and
+persistent synthetic state. It never opens the canonical provider auth tree,
+never invokes browser authentication, and never spends provider quota.
+
+A paid-provider smoke is intentionally manual and opt-in. Run it only after
+explicitly choosing an authenticated provider account and accepting its cost:
+
+```sh
+centurion-stack up
+centurion-stack auth codex       # or claude / antigravity; completes browser login
+centurion repl
+# then enter: /models refresh
+# then enter one ordinary chat message and detach with /quit
+```
+
+This is not a CI gate. Record the selected provider/model, time, and redacted
+outcome separately; never copy OAuth files, bearer tokens, prompts, or raw
+provider responses into test logs.
 
 Catch2 cases are discovered individually by CTest. The store suite exercises
 reversible migrations, idempotency, checksum validation, sequence and pair

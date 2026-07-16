@@ -59,20 +59,31 @@ the same typed `RunService` boundary as direct callers. Outer console request
 replay returns the admitted transcript before reinvoking the mutation, while
 the typed request ledger remains the control authority. Health advertises
 `centurion.console.run_control = 1` only when the repository, adapter, and
-dispatch composition are executable. Interactions, model
-explanation, and session-close commands remain unavailable general
-capability slices. The CLI-private console
+dispatch composition are executable. Model explanation and session-close
+commands remain unavailable general capability slices. The CLI-private console
 controller and line-oriented REPL are implemented with durable cursor replay,
 bounded reconnect, daemon-derived help and completion, structured safe
 rendering, linked-run following, interactive-terminal editing, and an explicit
 local close control that durably closes the selected daemon session before
 stopping local observers. Local detach remains distinct from close. The
+REPL and TUI consume exact `/quit` and `/exit` input (plus compatibility
+`:quit`) before request-ID allocation or daemon submission; outer ASCII
+whitespace is accepted, while arguments, prefixes, and quoted variants remain
+ordinary input. All aliases reuse the owned observer shutdown and terminal
+restoration paths without closing a console or cancelling linked work. The
 full-screen TUI is shipped with session, transcript, linked-run,
 pending-interaction, daemon-status, and input panes; compact terminals retain
 the transcript, connection/session/run summary, and input editor. Its controls
 include catalog completion, pane/session/run selection, Unicode grapheme-safe
-editing, transcript scrolling, and catalog-gated run-control/interaction
-intents. Installed-bundle publication now probes the
+editing, transcript scrolling, and catalog-gated run query/control and
+interaction list/answer intents. REPL and TUI render the same complete daemon
+catalog (including required capabilities), structured query projections, opaque
+continuation tokens, run directives/status/events, and durable interaction
+state through terminal-safe presentation adapters. TUI Ctrl-L/O/G resolve run
+list/show/follow, Ctrl-P/R/K resolve pause/resume/cancel, Ctrl-U resolves
+interaction list, and pane selection prepares run show or interaction answer;
+missing or degraded catalog entries produce local diagnostics without a daemon
+mutation attempt. Installed-bundle publication now probes the
 checkout-independent `centurion repl` and `centurion tui` entry points and
 requires the exact daemon image selected for `~/.centurion` to advertise
 compiled `centurion.console` version 1 support before release selection.
@@ -119,8 +130,13 @@ health/readiness route publication. The additive typed model-refresh operation
 and authenticated daemon-owned `/models refresh` command now delegate to that
 same service, expose stable counts/snapshot/completion/replay/readiness fields,
 and retain bounded redacted failures across typed, REPL, and TUI rendering.
-The installed capability-free discovery proof remains the ordered
-implementation work for this increment.
+The installed capability-free discovery proof has landed in the isolated
+installed-console gate: the real installer and installed Compose topology use a
+CLIProxyAPI-compatible provider with one exact trusted model, run startup and
+manual refresh through the shared service, and prove authenticated discovery,
+qualified generation replacement, chat admission, restart rediscovery, frozen
+route provenance, `tools: []`, and tool-request rejection without provider
+credentials.
 
 Accepted
 [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) now freezes the
@@ -162,12 +178,15 @@ validation, and cancellation-tree convergence. The frozen `lua-5.5-v2`
 producer now validates and canonicalizes interaction commands, releases its
 fresh Lua state at the durable boundary, validates unified command history,
 replays frozen answers, and converges expiry during supervisor reconciliation.
-The typed interaction application service and loopback transport now implement
+The typed interaction application service and loopback transport implement
 principal plus selected-console authorization, bounded `ix1` keyset pages,
 safe projections, frozen answer validation, request-ledger replay, and
-post-commit workflow wake-up. Console execution and broader fault coverage
-remain unimplemented. Interaction capability version therefore remains zero
-until the safe client surface lands, and no milestone or gap is closed.
+post-commit workflow wake-up. Catalog-version-8 console execution, REPL/TUI
+projection and selection, capability-gated answer preparation, and
+transaction-boundary/race coverage have now landed. Health advertises
+`centurion.interactions = 1` only while list and answer are both executable.
+This completes the interaction operator slice without closing the broader
+GAP-002 workflow-language or GAP-013 control-plane contracts.
 
 Operator entry points are now stable for this slice:
 
@@ -177,13 +196,17 @@ centurion tui  [--config-dir <path>] [--session <uuidv7>]
 ```
 
 Without `--session`, each command creates a new durable console. Supplying a
-session reconnects from its committed cursor. In the REPL, `:quit` detaches and
-`:close` closes the selected daemon session before detaching; slash commands
-come from the daemon catalog, not a CLI-owned parser. TUI Escape/Ctrl-Q detaches,
+session reconnects from its committed cursor. Exact `/quit` and `/exit` detach
+both clients locally, compatibility `:quit` remains available, and `:close`
+closes the selected daemon session before detaching. Other slash commands come
+from the daemon catalog, not a CLI-owned parser. TUI Escape/Ctrl-Q detaches,
 Ctrl-C cancels the local client, Tab completes, Ctrl-F/Ctrl-B move pane focus,
 and Ctrl-P/Ctrl-R/Ctrl-K prepare catalog-gated pause/resume/cancel intents for a
-selected linked run. Those shortcuts execute only when catalog version 8
-advertises the corresponding run-control commands.
+selected linked run. Ctrl-L/Ctrl-O/Ctrl-G list, show, and follow runs, while
+Ctrl-U lists interactions; Enter uses the selected run or pending interaction.
+Those shortcuts execute only when catalog version 8 advertises the corresponding
+query, run-control, or interaction command and otherwise display the required
+capability without submitting an intent.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog
 contains at least one explicitly capability-qualified streaming chat route for
@@ -398,11 +421,19 @@ an opt-in mapped artifact directory on Linux hosts, preserving caller uid/gid
 ownership. A pre-Docker platform gate refuses the export on macOS, whose
 supported CLI remains the native Homebrew LLVM/libc++ build path; the default
 Compose stack and existing daemon runtime image are unchanged. A path-scoped CI
-smoke build now validates the daemon runtime image on `linux/amd64`, including
-the architecture-specific CMake/Ninja checksum branches, with an amd64-scoped
-BuildKit cache. The runtime packages migrations at
-`/usr/share/centuriond/migrations` and selects them with the daemon's explicit
-`--migrations` override, so the production image contains no build-time `/src`
+release gate now validates both the daemon runtime image and the non-shipping
+Linux release-gate image on `linux/amd64`. It covers the architecture-specific
+CMake/Ninja checksum branches, a complete daemon/CLI/test build, CTest, the
+isolated installed CLI smoke, and migration packaging, with an amd64-scoped
+BuildKit cache. Native CMake install now packages the exact 10 reversible
+migration pairs below `${CMAKE_INSTALL_DATADIR}/centurion/migrations`; the
+Linux gate verifies all 20 files under
+`/opt/centurion-smoke/share/centurion/migrations`, runs the installed daemon
+only against that directory, and requires ordered successful schema-history
+records for versions 1 through 10 with no failures. The runtime packages
+migrations at `/usr/share/centuriond/migrations` and selects them with the
+daemon's explicit `--migrations` override, so the production image contains no
+build-time `/src`
 tree; the same CI path also asserts that omitting libc++ produces a diagnosed
 dynamic-loader failure.
 

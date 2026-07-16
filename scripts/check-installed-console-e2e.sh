@@ -285,6 +285,47 @@ for _ in range(300):
 raise SystemExit("installed daemon did not become healthy after provider readiness")
 PY
 
+python3 - "$install_root/bin/centurion" "$install_root" "$tmp/preflight-repl.log" <<'PY'
+import os, pathlib, pty, select, sys, time
+cli, config, log_path = sys.argv[1:]
+pid, descriptor = pty.fork()
+if pid == 0:
+    os.execv(cli, ["centurion", "repl", "--config-dir", config])
+output = bytearray(); deadline = time.monotonic() + 45
+help_sent = refresh_sent = quit_sent = False
+try:
+    while time.monotonic() < deadline:
+        readable, _, _ = select.select([descriptor], [], [], 0.1)
+        if readable:
+            try: chunk = os.read(descriptor, 65536)
+            except OSError: break
+            if not chunk: break
+            output.extend(chunk)
+        if b"connected session" in output and b"centurion> " in output and not help_sent:
+            os.write(descriptor, b"/help\r"); help_sent = True
+        catalog_ready = (b"/models refresh" in output and
+                         b"/interaction answer <interaction-id> <answer>" in output and
+                         b"/quit, /exit, :quit" in output)
+        if catalog_ready and not refresh_sent:
+            os.write(descriptor, b"/models refresh\r"); refresh_sent = True
+        if refresh_sent and b"refresh.qualified_count: 1" in output and not quit_sent:
+            os.write(descriptor, b"/quit\r"); quit_sent = True
+        if quit_sent:
+            ended, status = os.waitpid(pid, os.WNOHANG)
+            if ended:
+                if os.waitstatus_to_exitcode(status) != 0:
+                    raise SystemExit("installed catalog/model-refresh preflight failed")
+                break
+    else:
+        raise SystemExit("installed catalog/model-refresh preflight timed out")
+finally:
+    pathlib.Path(log_path).write_bytes(output)
+    try: os.close(descriptor)
+    except OSError: pass
+if not (help_sent and refresh_sent and quit_sent):
+    raise SystemExit("installed catalog/model-refresh preflight was incomplete")
+PY
+
 session_file=$tmp/session-id
 python3 - "$install_root/bin/centurion" "$install_root" "$session_file" "$tmp/repl.log" <<'PY'
 import os, pathlib, pty, re, select, signal, sys, time
@@ -498,7 +539,7 @@ test "$canonical_containers" = "$(docker ps --all --quiet --filter label=com.doc
 
 echo "OK: real installer publishes REPL/TUI and records the immutable daemon image"
 echo "OK: installed launcher crosses an isolated Compose daemon/provider topology on synthetic ports and project"
-echo "OK: authenticated capability-free discovery, zero-tool enforcement, and frozen route provenance succeed"
+echo "OK: installed catalog/local controls, manual model refresh, capability-free discovery, zero-tool enforcement, and frozen route provenance succeed"
 echo "OK: REPL/TUI handoff, abrupt disconnect, Compose restart, reattach, and later-generation chat succeed"
 echo "OK: ordinary down and asset removal preserve synthetic provider/database state and canonical Centurion identities"
 echo "All 5 installed interactive console scenarios passed"

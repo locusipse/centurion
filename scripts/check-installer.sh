@@ -200,6 +200,7 @@ case "${1:-} ${2:-}" in
     esac
     [ -n "$value" ] || exit 1
     case "$*" in
+      *io.centurion.capability.console.command-catalog*) echo "${TEST_DAEMON_COMMAND_CATALOG_CAPABILITY:-8}" ;;
       *io.centurion.capability.console*) echo "${TEST_DAEMON_CONSOLE_CAPABILITY:-1}" ;;
       *) echo "$value" ;;
     esac
@@ -260,6 +261,7 @@ run_installer() {
     TEST_STALE_RACE_ROLE=${TEST_STALE_RACE_ROLE:-} \
     TEST_DOCKER_REENTER_RESULT=${TEST_DOCKER_REENTER_RESULT:-} \
     TEST_DAEMON_CONSOLE_CAPABILITY=${TEST_DAEMON_CONSOLE_CAPABILITY:-1} \
+    TEST_DAEMON_COMMAND_CATALOG_CAPABILITY=${TEST_DAEMON_COMMAND_CATALOG_CAPABILITY:-8} \
     TEST_SWAP_DAEMON_TAG_ON_CAPABILITY=${TEST_SWAP_DAEMON_TAG_ON_CAPABILITY:-0} \
     TEST_REPLACEMENT_IMAGE_ID=$replacement_image_id \
     TEST_INSTALLER_SCRIPT=$fixture/scripts/install.sh \
@@ -392,6 +394,16 @@ grep -F "does not advertise console capability version 1" \
 test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: install selection fails closed when the exact daemon image lacks console capability metadata"
 
+if TEST_DAEMON_COMMAND_CATALOG_CAPABILITY=7 run_installer >"$tmp/stale-command-catalog-capability.out" 2>&1; then
+  echo "expected a daemon image with stale command-catalog metadata to fail" >&2
+  exit 1
+fi
+unset TEST_DAEMON_COMMAND_CATALOG_CAPABILITY
+grep -F "does not advertise command catalog version 8" \
+  "$tmp/stale-command-catalog-capability.out" >/dev/null
+test "$(readlink "$home/.centurion/current")" = "releases/$revision"
+echo "OK: install selection requires the complete daemon command catalog version"
+
 # The diagnostic tag is mutable and therefore cannot be the authority for the
 # capability check. Simulate a concurrent retag after the explicit tag/ID
 # comparison: installation must inspect the already-recorded immutable ID.
@@ -399,6 +411,8 @@ echo "OK: install selection fails closed when the exact daemon image lacks conso
 TEST_SWAP_DAEMON_TAG_ON_CAPABILITY=1 run_installer >"$tmp/tag-swap.out"
 unset TEST_SWAP_DAEMON_TAG_ON_CAPABILITY
 grep -F "image inspect --format {{ index .Config.Labels \"io.centurion.capability.console\" }} $image_id" \
+  "$docker_log" >/dev/null
+grep -F "image inspect --format {{ index .Config.Labels \"io.centurion.capability.console.command-catalog\" }} $image_id" \
   "$docker_log" >/dev/null
 test "$(awk -F= -v tag="centuriond:local-$revision" '$1 == tag { value=$2 } END { print value }' "$docker_state")" = \
   "$replacement_image_id"

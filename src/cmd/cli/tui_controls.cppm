@@ -26,9 +26,13 @@ export enum class tui_key {
   complete,
   enter,
   escape,
+  run_list,
+  run_show,
+  run_follow,
   run_pause,
   run_resume,
   run_cancel,
+  interaction_list,
   answer_interaction,
   resize,
 };
@@ -53,7 +57,7 @@ export struct tui_input_event {
 };
 
 /** @brief Controller operation requested by the input reducer; execution remains outside the renderer. */
-export enum class tui_intent_kind { none, submit_input, select_session };
+export enum class tui_intent_kind { none, submit_input, select_session, local_detach };
 
 /** @brief One renderer-neutral intent for the shared daemon console controller. */
 export struct tui_controller_intent {
@@ -83,6 +87,8 @@ export auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui
  *
  * Tab and Ctrl-I are the same terminal byte (`0x09`), so that byte always
  * requests completion. Ctrl-F and Ctrl-B retain forward/backward pane focus.
+ * Ctrl-L/O/G/U request run list/show/follow and interaction list through the
+ * negotiated daemon catalog.
  */
 export auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_input_event>;
 

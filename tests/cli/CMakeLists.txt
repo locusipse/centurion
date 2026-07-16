@@ -11,8 +11,12 @@ target_link_libraries(
   centurion_cli_tests
   PRIVATE centurion::cli_app centurion::daemon_service centurion::async
           centurion::notify centurion::store
-          centurion::options centurion::warnings Catch2::Catch2WithMain
+          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_libraries(centurion_cli_tests PRIVATE util)
+endif()
 
 catch_discover_tests(
   centurion_cli_tests

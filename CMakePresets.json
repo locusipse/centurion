@@ -77,6 +77,19 @@
         "CENTURION_BUILD_CLI": "OFF",
         "BUILD_TESTING": "OFF"
       }
+    },
+    {
+      "name": "linux-container-test",
+      "inherits": "linux-container-base",
+      "displayName": "Linux container release gate",
+      "description": "Builds daemon, CLI, and tests under the pinned Linux toolchain for container CTest and install smoke coverage.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CENTURION_WARNINGS_AS_ERRORS": "ON",
+        "CENTURION_BUILD_DAEMON": "ON",
+        "CENTURION_BUILD_CLI": "ON",
+        "BUILD_TESTING": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -95,6 +108,10 @@
     {
       "name": "linux-container",
       "configurePreset": "linux-container"
+    },
+    {
+      "name": "linux-container-test",
+      "configurePreset": "linux-container-test"
     }
   ],
   "testPresets": [
@@ -115,6 +132,13 @@
     {
       "name": "release",
       "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-container-test",
+      "configurePreset": "linux-container-test",
       "output": {
         "outputOnFailure": true
       }

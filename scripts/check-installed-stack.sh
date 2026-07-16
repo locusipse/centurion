@@ -38,6 +38,8 @@ launcher = (root / "packaging/installed/centurion-stack").read_text(encoding="ut
 compose = (root / "packaging/installed/compose.yaml").read_text(encoding="utf-8")
 readme = (root / "README.md").read_text(encoding="utf-8")
 dockerfile = (root / "docker/centuriond.Dockerfile").read_text(encoding="utf-8")
+command_catalog = (root / "src/cmd/daemon/console_command.cpp").read_text(encoding="utf-8")
+local_controls = (root / "src/cmd/cli/local_controls.cppm").read_text(encoding="utf-8")
 
 
 def require(condition: bool, message: str) -> None:
@@ -60,9 +62,36 @@ for command in ("repl", "tui"):
             and 'for interactive_command in repl tui' in installer,
             f"installer no longer proves the installed {command} entry point")
 require('io.centurion.capability.console="1"' in dockerfile and
-        'io.centurion.capability.console.command-catalog="1"' in dockerfile and
-        'io.centurion.capability.console' in installer,
+        'io.centurion.capability.console.command-catalog="8"' in dockerfile and
+        'does not advertise command catalog version 8' in installer,
         "installed daemon console capability metadata is not published and verified")
+expected_commands = {
+    "/help [command]",
+    "/interaction answer <interaction-id> <answer>",
+    "/interaction list [status] [page-token]",
+    "/model explain",
+    "/models refresh",
+    "/run cancel <run-id>",
+    "/run follow <run-id> <after-sequence>",
+    "/run list [page-token]",
+    "/run pause <run-id>",
+    "/run resume <run-id>",
+    "/run show <run-id>",
+    "/session close",
+    "/session list",
+    "/session show",
+    "/workflow list [page-token]",
+    "/workflow run <definition-id> [input-json]",
+    "/workflow show <definition-id>",
+}
+for usage in expected_commands:
+    require(f'.usage_               = "{usage}"' in command_catalog,
+            f"daemon command catalog is missing {usage!r}")
+require('.version_  = 8U' in command_catalog,
+        "daemon command catalog no longer reports version 8")
+for control in ('"/exit"', '"/quit"', '":quit"'):
+    require(control in local_controls,
+            f"CLI local detach controls are missing {control}")
 require('--project-name "$project"' in launcher and
         'compose_project_name=centurion' in launcher and
         'compose_project "$compose_project_name"' in launcher,
@@ -88,7 +117,9 @@ for provider_default_port in ("8085:8085", "1455:1455", "54545:54545",
 
 for phrase in ("~/.centurion/bin", "centurion-stack auth codex",
                "centurion-stack purge-state", "scripts/install.sh",
-               "clean committed revision", "source checkout"):
+               "clean committed revision", "source checkout",
+               "/models refresh", "credential-free release matrix",
+               "paid-provider smoke"):
     require(phrase in readme, f"README installed workflow is missing {phrase!r}")
 
 require(not re.search(r"(?m)^\s*(build|context|dockerfile):", compose),
@@ -97,6 +128,7 @@ require(not re.search(r"(?m)^\s*(build|context|dockerfile):", compose),
 print("OK: installer, launcher, Compose, and operator documentation share one installed-layout contract")
 print("OK: exact image selection, provider auth persistence, ordinary shutdown, and explicit purge remain distinct")
 print("OK: installed REPL/TUI entry points and daemon console capability are publication requirements")
+print("OK: installed command catalog version 8 and all documented daemon/local controls are asserted")
 print("OK: authentication uses one-shot provider-fixed callbacks without a persistent callback publication")
 print("OK: aggregate validation uses synthetic install roots and never opens or mutates canonical Centurion state")
 PY

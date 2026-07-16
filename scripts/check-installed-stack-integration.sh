@@ -104,7 +104,9 @@ if args[:2] == ["build", "--file"]:
 if args[:2] == ["image", "inspect"]:
     value = image_for(args[-1])
     if not value: raise SystemExit(1)
-    if any("io.centurion.capability.console" in argument for argument in args):
+    if any("io.centurion.capability.console.command-catalog" in argument for argument in args):
+        print(8)
+    elif any("io.centurion.capability.console" in argument for argument in args):
         print(1)
     else:
         print(value)

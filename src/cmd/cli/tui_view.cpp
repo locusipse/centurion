@@ -185,19 +185,6 @@ auto normalized_event(const ftxui::Event& event) -> std::optional<tui_input_even
   return std::nullopt;
 }
 
-auto visible_entry_text(const console_entry_view& entry) -> std::string {
-  if (entry.text_) {
-    return display_text(*entry.text_);
-  }
-  if (entry.summary_) {
-    return display_text(*entry.summary_);
-  }
-  if (entry.status_) {
-    return display_text(*entry.status_);
-  }
-  return display_text(entry.content_json_);
-}
-
 auto transcript_view(const tui_state& state, std::size_t maximum_entries) -> Element {
   Elements rows;
   if (state.daemon_.console_.transcript_.empty()) {
@@ -213,7 +200,7 @@ auto transcript_view(const tui_state& state, std::size_t maximum_entries) -> Ele
   for (const auto& entry : std::span(state.daemon_.console_.transcript_).subspan(begin, end - begin)) {
     rows.push_back(
         ftxui::text(std::format("#{} {} entry={}", entry.sequence_, display_text(entry.kind_), display_text(entry.id_))));
-    rows.push_back(ftxui::paragraph(visible_entry_text(entry)));
+    rows.push_back(ftxui::paragraph(render_tui_entry_text(entry, state.daemon_.console_.commands_)));
     for (const auto& run : entry.run_links_) {
       rows.push_back(
           ftxui::text(std::format("  run={} relationship={}", display_text(run.run_id_), display_text(run.relationship_))));
@@ -329,15 +316,16 @@ auto compact_layout(const tui_state& state, std::size_t rows) -> Element {
   const auto  run     = state.presentation_.selected_run_id_
                             ? display_text(*state.presentation_.selected_run_id_)
                             : (console.linked_runs_.empty() ? "none" : display_text(console.linked_runs_.front().run_id_));
-  return ftxui::vbox({ftxui::text("Compact terminal — Ctrl-F/Ctrl-B: panes  Tab: complete  Enter: submit/select"),
-                      ftxui::text(std::format("daemon={} session={} run={}", connection_name(console.connection_), session, run)),
-                      transcript_view(state, std::max<std::size_t>(1, rows > 6 ? rows - 6 : 1)) | ftxui::flex,
-                      ftxui::text(std::format("linked-runs={} pending-entries={}", console.linked_runs_.size(),
-                                              std::ranges::count_if(console.transcript_,
-                                                                    [](const auto& entry) {
-                                                                      return entry.pending_interaction_count_.value_or(0) != 0;
-                                                                    }))),
-                      input_editor_view(state)});
+  return ftxui::vbox(
+      {ftxui::text("Compact terminal — Ctrl-F/Ctrl-B: panes  Tab: complete  Enter: submit/select"),
+       ftxui::text("Ctrl-L/O/G: run list/show/follow  Ctrl-U: interactions"), ftxui::text("Local detach: /quit /exit :quit"),
+       ftxui::text(std::format("daemon={} session={} run={}", connection_name(console.connection_), session, run)),
+       transcript_view(state, std::max<std::size_t>(1, rows > 6 ? rows - 6 : 1)) | ftxui::flex,
+       ftxui::text(std::format(
+           "linked-runs={} pending-entries={}", console.linked_runs_.size(),
+           std::ranges::count_if(console.transcript_,
+                                 [](const auto& entry) { return entry.pending_interaction_count_.value_or(0) != 0; }))),
+       input_editor_view(state)});
 }
 
 auto layout(const tui_state& state, std::size_t columns, std::size_t rows) -> Element {
@@ -347,11 +335,51 @@ auto layout(const tui_state& state, std::size_t columns, std::size_t rows) -> El
   const auto transcript_entries = std::max<std::size_t>(1, rows > 8 ? (rows - 8) / 3 : 1);
   auto       sidebar =
       ftxui::vbox({daemon_status_view(state), sessions_view(state), linked_runs_view(state), pending_interactions_view(state)});
-  return ftxui::vbox(
-      {ftxui::hbox({transcript_view(state, transcript_entries) | ftxui::flex, sidebar | ftxui::flex}), input_editor_view(state)});
+  return ftxui::vbox({ftxui::text("Ctrl-L/O/G: run list/show/follow  Ctrl-P/R/K: pause/resume/cancel  Ctrl-U: interactions"),
+                      ftxui::text("Local detach: /quit /exit :quit"),
+                      ftxui::hbox({transcript_view(state, transcript_entries) | ftxui::flex, sidebar | ftxui::flex}),
+                      input_editor_view(state)});
 }
 
 } // namespace
+
+auto render_tui_entry_text(const console_entry_view& entry, std::span<const console_command_view> commands) -> std::string {
+  if (entry.text_) {
+    return display_text(*entry.text_);
+  }
+
+  const auto  status = display_text(entry.status_.value_or("result"));
+  std::string result;
+  if (entry.shows_command_catalog_) {
+    result = "daemon commands:";
+    for (const auto& command : commands) {
+      result += std::format("\n{} — {}", display_text(command.usage_), display_text(command.summary_));
+      if (!command.available_) {
+        result += command.required_capability_
+                      ? std::format(" [unavailable: requires {}]", display_text(*command.required_capability_))
+                      : " [unavailable]";
+      }
+    }
+    return result;
+  }
+  if (entry.run_id_) {
+    result = std::format("{}: run {}", status, display_text(*entry.run_id_));
+  } else if (entry.summary_) {
+    result = std::format("{}: {}", status, display_text(*entry.summary_));
+  } else if (entry.pending_interaction_count_) {
+    result = std::format("{}: {} pending interaction(s)", status, *entry.pending_interaction_count_);
+  } else if (!entry.structured_fields_.empty()) {
+    result = std::format("{}:", status);
+  } else if (entry.status_) {
+    result = std::format("{}: {}", status, display_text(entry.content_json_));
+  } else {
+    result = display_text(entry.content_json_);
+  }
+  for (const auto& [key, value] : entry.structured_fields_) {
+    result += std::format("\n{}: {}", display_text(key), display_text(value));
+  }
+  return result;
+}
 
 auto render_tui_frame(const tui_state& state, const tui_viewport& viewport) -> std::string {
   const auto columns = std::clamp<std::size_t>(viewport.columns_, 1, static_cast<std::size_t>(std::numeric_limits<int>::max()));
@@ -477,6 +505,12 @@ auto run_tui_event_loop(tui_state state, const tui_loop_options& options) -> tui
       }
       auto reduced = reduce_tui_input(state, focus, *input);
       state        = std::move(reduced.state_);
+      if (reduced.intent_.kind_ == tui_intent_kind::local_detach) {
+        reason.store(tui_loop_exit_reason::local_detach);
+        app.Exit();
+        publish_state();
+        return true;
+      }
       if (reduced.intent_.kind_ != tui_intent_kind::none && options.intent_sink_ && !intents.push(reduced.intent_)) {
         state = reduce_tui_state(state, tui_controller_error_event{.message_ = "controller intent queue is full"});
       }
@@ -488,7 +522,8 @@ auto run_tui_event_loop(tui_state state, const tui_loop_options& options) -> tui
     std::jthread monitor([&](std::stop_token stop) {
       while (!stop.stop_requested() && !finished.load()) {
         if (options.cancellation_.stop_requested()) {
-          reason.store(tui_loop_exit_reason::cancellation);
+          if (reason.load() != tui_loop_exit_reason::local_detach)
+            reason.store(tui_loop_exit_reason::cancellation);
           app.Exit();
           return;
         }
@@ -500,7 +535,8 @@ auto run_tui_event_loop(tui_state state, const tui_loop_options& options) -> tui
             alive = false;
           }
           if (!alive) {
-            reason.store(tui_loop_exit_reason::connection_lost);
+            if (reason.load() != tui_loop_exit_reason::local_detach)
+              reason.store(tui_loop_exit_reason::connection_lost);
             app.Exit();
             return;
           }

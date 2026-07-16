@@ -16,12 +16,18 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#if defined(__APPLE__)
 #include <util.h>
+#else
+#include <pty.h>
+#include <utmp.h>
+#endif
 
 import centurion.async;
 import centurion.cli;
 import centurion.cli.console_controller;
 import centurion.cli.linked_run_observers;
+import centurion.cli.local_controls;
 import centurion.cli.repl;
 import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
@@ -559,10 +565,13 @@ class blocking_input_buffer : public std::streambuf {
   std::deque<char>        _bytes;
   char                    _current{};
   bool                    _closed{};
+  bool                    _waiting{};
 
 protected:
   auto underflow() -> int_type override {
     std::unique_lock lock(_mutex);
+    _waiting = true;
+    _ready.notify_all();
     _ready.wait(lock, [&] { return !_bytes.empty() || _closed; });
     if (_bytes.empty()) {
       return traits_type::eof();
@@ -574,6 +583,11 @@ protected:
   }
 
 public:
+  auto wait_until_reading() -> bool {
+    std::unique_lock lock(_mutex);
+    return _ready.wait_for(lock, std::chrono::seconds(3), [&] { return _waiting; });
+  }
+
   auto write(std::string_view text) -> void {
     {
       const std::scoped_lock lock(_mutex);
@@ -803,6 +817,7 @@ auto transition(centurion::store::workflow_repository& repository, std::string_v
 
 enum class tui_pty_exit {
   keyboard,
+  local_detach,
   cancellation,
   connection_loss,
   signal,
@@ -819,6 +834,7 @@ struct tui_pty_result {
   termios     before_{};
   termios     after_{};
   bool        termios_observed_{};
+  bool        raw_mode_observed_{};
   bool        restored_before_intent_finished_{};
   bool        controller_event_before_intent_finished_{};
   std::string output_;
@@ -942,6 +958,11 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
           cancellation.request_stop();
         }
       };
+    } else if (requested_exit == tui_pty_exit::local_detach) {
+      options.intent_sink_ = [](const centurion::cli::tui_controller_intent&) {
+        constexpr std::string_view unexpected = "UNEXPECTED_DAEMON_INTENT";
+        std::ignore                           = ::write(STDOUT_FILENO, unexpected.data(), unexpected.size());
+      };
     }
     const auto reason = centurion::cli::run_tui_event_loop(std::move(state), options);
     if (requested_exit == tui_pty_exit::interaction_answer) {
@@ -974,6 +995,9 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
   if (requested_exit == tui_pty_exit::keyboard) {
     constexpr char escape = '\x1b';
     std::ignore           = ::write(master_fd, &escape, 1);
+  } else if (requested_exit == tui_pty_exit::local_detach) {
+    constexpr std::string_view detach = "  /quit  \r";
+    std::ignore                       = ::write(master_fd, detach.data(), detach.size());
   } else if (requested_exit == tui_pty_exit::signal) {
     std::ignore = ::kill(child, SIGTERM);
   } else if (requested_exit == tui_pty_exit::interaction_answer) {
@@ -1038,8 +1062,8 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
 auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           const std::optional<std::string>& session_id           = std::nullopt,
                           const std::function<void()>&      post_start           = {},
-                          std::span<const std::string_view> expected_after_start = {}, bool send_escape = true)
-    -> tui_pty_result {
+                          std::span<const std::string_view> expected_after_start = {}, bool send_escape = true,
+                          std::string_view exit_input = {}) -> tui_pty_result {
   tui_pty_result        result;
   int                   master_fd{-1};
   int                   slave_fd{-1};
@@ -1100,7 +1124,9 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
     drain_output();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  if (send_escape) {
+  if (!exit_input.empty()) {
+    std::ignore = ::write(master_fd, exit_input.data(), exit_input.size());
+  } else if (send_escape) {
     constexpr char escape = '\x1b';
     std::ignore           = ::write(master_fd, &escape, 1);
   }
@@ -1115,6 +1141,82 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
     std::ignore = ::kill(child, SIGKILL);
     std::ignore = ::waitpid(child, &result.wait_status_, 0);
   }
+  const auto restored_slave = ::open(slave_name.data(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+  if (restored_slave >= 0) {
+    result.termios_observed_ = ::tcgetattr(restored_slave, &result.after_) == 0;
+    ::close(restored_slave);
+  }
+  drain_output();
+  ::close(master_fd);
+  return result;
+}
+
+auto exercise_shipped_repl(const std::filesystem::path& config_directory, std::string_view session_id,
+                           std::string_view exit_input) -> tui_pty_result {
+  tui_pty_result        result;
+  int                   master_fd{-1};
+  int                   slave_fd{-1};
+  std::array<char, 128> slave_name{};
+  winsize               dimensions{};
+  dimensions.ws_row = 24;
+  dimensions.ws_col = 100;
+  if (::openpty(&master_fd, &slave_fd, slave_name.data(), nullptr, &dimensions) != 0 ||
+      ::tcgetattr(slave_fd, &result.before_) != 0) {
+    result.wait_status_ = -1;
+    return result;
+  }
+  const auto child = ::fork();
+  if (child == 0) {
+    ::close(master_fd);
+    if (::login_tty(slave_fd) != 0) {
+      ::_exit(90);
+    }
+    const auto config  = config_directory.string();
+    const auto session = std::string(session_id);
+    ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "repl", "--config-dir", config.c_str(), "--session", session.c_str(),
+            nullptr);
+    ::_exit(91);
+  }
+  if (child < 0) {
+    ::close(master_fd);
+    ::close(slave_fd);
+    result.wait_status_ = -1;
+    return result;
+  }
+
+  std::ignore = ::fcntl(master_fd, F_SETFL, ::fcntl(master_fd, F_GETFL) | O_NONBLOCK);
+  std::array<char, 4096> buffer{};
+  const auto             drain_output = [&] {
+    auto count = ::read(master_fd, buffer.data(), buffer.size());
+    while (count > 0) {
+      result.output_.append(buffer.data(), static_cast<std::size_t>(count));
+      count = ::read(master_fd, buffer.data(), buffer.size());
+    }
+  };
+
+  const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!result.output_.contains("centurion> ") && std::chrono::steady_clock::now() < ready_deadline) {
+    drain_output();
+    termios active{};
+    if (::tcgetattr(slave_fd, &active) == 0 && (active.c_lflag & (ICANON | ECHO | ISIG)) == 0) {
+      result.raw_mode_observed_ = true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  std::ignore = ::write(master_fd, exit_input.data(), exit_input.size());
+
+  const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  auto       waited        = ::waitpid(child, &result.wait_status_, WNOHANG);
+  while (waited == 0 && std::chrono::steady_clock::now() < exit_deadline) {
+    drain_output();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    waited = ::waitpid(child, &result.wait_status_, WNOHANG);
+  }
+  if (waited == 0) {
+    std::ignore = ::kill(child, SIGKILL);
+    std::ignore = ::waitpid(child, &result.wait_status_, 0);
+  }
+  ::close(slave_fd);
   const auto restored_slave = ::open(slave_name.data(), O_RDWR | O_NOCTTY | O_NONBLOCK);
   if (restored_slave >= 0) {
     result.termios_observed_ = ::tcgetattr(restored_slave, &result.after_) == 0;
@@ -1488,6 +1590,21 @@ TEST_CASE("FTXUI adapter restores PTY modes and alternate screen on every owned 
   }
 }
 
+TEST_CASE("FTXUI exact slash detach bypasses daemon intents and restores the terminal",
+          "[cli][tui][local-control][terminal][pty]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::local_detach);
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::local_detach));
+  CHECK_FALSE(result.output_.contains("UNEXPECTED_DAEMON_INTENT"));
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+  CHECK(result.output_.contains("\x1b[?1049h"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
 TEST_CASE("FTXUI remains responsive and restores the terminal while a controller intent is delayed",
           "[cli][tui][terminal][pty][responsiveness]") {
   const auto result = exercise_tui_pty(tui_pty_exit::delayed_intent);
@@ -1566,12 +1683,88 @@ TEST_CASE("shipped centurion tui command connects to the daemon and exits cleanl
   const auto  result = exercise_shipped_tui(fixture.config_directory());
   REQUIRE(result.wait_status_ != -1);
   REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
   CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
   CHECK(result.output_.contains("Connection / daemon"));
   CHECK(result.output_.contains("daemon=connected"));
   CHECK(result.output_.contains("session="));
+  CHECK_FALSE(result.output_.contains(valid_token));
   CHECK(result.output_.contains("\x1b[?1049h"));
   CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
+TEST_CASE("shipped centurion repl selects raw PTY editing and slash detach restores the terminal without durable effects",
+          "[cli][repl][black-box][pty][raw-mode][local-control]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("shipped REPL PTY").has_value());
+  REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+  const auto session_id = *setup.state().session_id_;
+  const auto cursor     = setup.state().session_last_entry_sequence_;
+  REQUIRE(setup.state().linked_runs_.size() == 1U);
+  const auto run_id = setup.state().linked_runs_.front().run_id_;
+  auto       before = fixture.repository().run(run_id);
+  REQUIRE(before.has_value());
+  REQUIRE(before->has_value());
+
+  const auto result = exercise_shipped_repl(fixture.config_directory(), session_id, "discarded\x03  /exit  \r");
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.raw_mode_observed_);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+  CHECK_FALSE(result.output_.contains(valid_token));
+
+  centurion::cli::console_controller observed(fixture.config_directory());
+  REQUIRE(observed.select_session(session_id).has_value());
+  CHECK(observed.state().session_status_ == "CONSOLE_SESSION_STATUS_OPEN");
+  CHECK(observed.state().session_last_entry_sequence_ == cursor);
+  auto after = fixture.repository().run(run_id);
+  REQUIRE(after.has_value());
+  REQUIRE(after->has_value());
+  CHECK((**after).status_ == (**before).status_);
+  CHECK((**after).last_event_sequence_ == (**before).last_event_sequence_);
+}
+
+TEST_CASE("shipped TUI slash detach leaves its durable session and linked run unchanged",
+          "[cli][tui][local-control][black-box][pty]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("TUI slash detach").has_value());
+  REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+  const auto session_id = *setup.state().session_id_;
+  const auto cursor     = setup.state().session_last_entry_sequence_;
+  REQUIRE(setup.state().linked_runs_.size() == 1U);
+  const auto run_id = setup.state().linked_runs_.front().run_id_;
+  auto       before = fixture.repository().run(run_id);
+  REQUIRE(before.has_value());
+  REQUIRE(before->has_value());
+
+  const auto result = exercise_shipped_tui(fixture.config_directory(), session_id, {}, {}, false, " /exit  \r");
+  REQUIRE(result.wait_status_ != -1);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+  CHECK(result.output_.contains("\x1b[?1049l"));
+
+  centurion::cli::console_controller observed(fixture.config_directory());
+  REQUIRE(observed.select_session(session_id).has_value());
+  CHECK(observed.state().session_status_ == "CONSOLE_SESSION_STATUS_OPEN");
+  CHECK(observed.state().session_last_entry_sequence_ == cursor);
+  auto after = fixture.repository().run(run_id);
+  REQUIRE(after.has_value());
+  REQUIRE(after->has_value());
+  CHECK((**after).status_ == (**before).status_);
+  CHECK((**after).last_event_sequence_ == (**before).last_event_sequence_);
 }
 
 TEST_CASE("shipped centurion tui follows post-start console and linked-run events with its session catalog",
@@ -1610,6 +1803,50 @@ TEST_CASE("shipped centurion tui follows post-start console and linked-run event
   CHECK(result.output_.contains(selected_session));
 }
 
+TEST_CASE("shipped TUI reconnects across daemon restart without losing its durable session or linked run",
+          "[cli][tui][black-box][pty][restart][reconnect]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("TUI daemon restart").has_value());
+  REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+  const auto session_id = *setup.state().session_id_;
+  const auto cursor     = setup.state().session_last_entry_sequence_;
+  REQUIRE(setup.state().linked_runs_.size() == 1U);
+  const auto run_id = setup.state().linked_runs_.front().run_id_;
+  auto       before = fixture.repository().run(run_id);
+  REQUIRE(before.has_value());
+  REQUIRE(before->has_value());
+
+  constexpr std::array<std::string_view, 1> expected{"notice after daemon restart"};
+  const auto                                result = exercise_shipped_tui(
+      fixture.config_directory(), session_id,
+      [&] {
+        fixture.restart_listener();
+        append_console_entry(fixture.database_path(), session_id, cursor + 1U, "daemon_notice", expected.front());
+      },
+      expected);
+
+  REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
+  CHECK(WEXITSTATUS(result.wait_status_) == 0);
+  CHECK(result.output_.contains(expected.front()));
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
+
+  centurion::cli::console_controller observed(fixture.config_directory());
+  REQUIRE(observed.select_session(session_id).has_value());
+  CHECK(observed.state().session_status_ == "CONSOLE_SESSION_STATUS_OPEN");
+  CHECK(observed.state().session_last_entry_sequence_ == cursor + 1U);
+  REQUIRE(observed.state().linked_runs_.size() == 1U);
+  CHECK(observed.state().linked_runs_.front().run_id_ == run_id);
+  auto after = fixture.repository().run(run_id);
+  REQUIRE(after.has_value());
+  REQUIRE(after->has_value());
+  CHECK((**after).status_ == (**before).status_);
+  CHECK((**after).last_event_sequence_ == (**before).last_event_sequence_);
+}
+
 TEST_CASE("shipped centurion tui exits and restores the terminal after bounded follower reconnect exhaustion",
           "[cli][tui][black-box][pty][connection-loss]") {
   cli_fixture                               fixture;
@@ -1618,12 +1855,17 @@ TEST_CASE("shipped centurion tui exits and restores the terminal after bounded f
       exercise_shipped_tui(fixture.config_directory(), std::nullopt, [&] { fixture.stop_listener(); }, expected, false);
 
   REQUIRE(WIFEXITED(result.wait_status_));
+  REQUIRE(result.termios_observed_);
   CHECK(WEXITSTATUS(result.wait_status_) == 1);
+  CHECK(result.after_.c_iflag == result.before_.c_iflag);
+  CHECK(result.after_.c_lflag == result.before_.c_lflag);
+  CHECK(result.after_.c_oflag == result.before_.c_oflag);
   CHECK(result.output_.contains("TUI lost the daemon connection"));
+  CHECK_FALSE(result.output_.contains(valid_token));
   CHECK(result.output_.contains("\x1b[?1049l"));
 }
 
-TEST_CASE("TUI terminal bindings keep Tab completion reachable and dedicate Ctrl-F and Ctrl-B to pane focus",
+TEST_CASE("TUI terminal bindings keep completion, pane focus, and catalog query shortcuts reachable",
           "[cli][tui][adapter][bindings]") {
   const auto tab = centurion::cli::normalize_tui_terminal_input("\x09");
   REQUIRE(tab.has_value());
@@ -1634,6 +1876,45 @@ TEST_CASE("TUI terminal bindings keep Tab completion reachable and dedicate Ctrl
   const auto backward = centurion::cli::normalize_tui_terminal_input("\x02");
   REQUIRE(backward.has_value());
   CHECK(backward->key_ == centurion::cli::tui_key::previous_focus);
+  const auto run_list = centurion::cli::normalize_tui_terminal_input("\x0c");
+  REQUIRE(run_list.has_value());
+  CHECK(run_list->key_ == centurion::cli::tui_key::run_list);
+  const auto run_show = centurion::cli::normalize_tui_terminal_input("\x0f");
+  REQUIRE(run_show.has_value());
+  CHECK(run_show->key_ == centurion::cli::tui_key::run_show);
+  const auto run_follow = centurion::cli::normalize_tui_terminal_input("\x07");
+  REQUIRE(run_follow.has_value());
+  CHECK(run_follow->key_ == centurion::cli::tui_key::run_follow);
+  const auto interaction_list = centurion::cli::normalize_tui_terminal_input("\x15");
+  REQUIRE(interaction_list.has_value());
+  CHECK(interaction_list->key_ == centurion::cli::tui_key::interaction_list);
+}
+
+TEST_CASE("local detach aliases accept only exact input after outer ASCII whitespace", "[cli][local-control][unit]") {
+  for (const auto input : {"/quit", "/exit", ":quit", "  /quit\t", "\r\n/exit\f"})
+    CHECK(centurion::cli::is_local_detach_input(input));
+  for (const auto input : {"/quit now", "/exit-now", "prefix /quit", "\"/quit\"", "/quit/", ":exit", "/qui"})
+    CHECK_FALSE(centurion::cli::is_local_detach_input(input));
+  CHECK(centurion::cli::local_control_completions("/q") == std::vector<std::string>{"/quit"});
+  CHECK(centurion::cli::local_control_completions(":q") == std::vector<std::string>{":quit"});
+}
+
+TEST_CASE("TUI input reducer emits local detach before daemon submission", "[cli][tui][local-control][unit]") {
+  centurion::cli::tui_state state;
+  state.presentation_.input_        = " \t/exit\r ";
+  state.presentation_.input_cursor_ = state.presentation_.input_.size();
+  auto       focus                  = centurion::cli::tui_focus::input;
+  const auto reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::local_detach);
+  CHECK(reduced.state_.presentation_.input_.empty());
+
+  state.presentation_.input_        = "/quit now";
+  state.presentation_.input_cursor_ = state.presentation_.input_.size();
+  const auto ordinary =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(ordinary.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
+  CHECK(ordinary.intent_.value_ == "/quit now");
 }
 
 TEST_CASE("FTXUI keyboard adapter selects a durable interaction and emits its daemon answer intent",
@@ -1763,6 +2044,30 @@ TEST_CASE("TUI editor moves and deletes complete extended grapheme sequences", "
 TEST_CASE("TUI completion session selection and workflow controls emit only controller intents", "[cli][tui][controls][intent]") {
   centurion::cli::tui_state state;
   state.daemon_.console_.commands_ = {
+      {.key_                 = "run.list",
+       .path_                = {"run", "list"},
+       .summary_             = {},
+       .usage_               = "/run list [page-token]",
+       .mutating_            = false,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "run.show",
+       .path_                = {"run", "show"},
+       .summary_             = {},
+       .usage_               = "/run show <run-id>",
+       .mutating_            = false,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "run.follow",
+       .path_                = {"run", "follow"},
+       .summary_             = {},
+       .usage_               = "/run follow <run-id> <after-sequence>",
+       .mutating_            = false,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
       {.key_                 = "run.pause",
        .path_                = {"run", "pause"},
        .summary_             = {},
@@ -1792,6 +2097,14 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
        .summary_             = {},
        .usage_               = "/interaction answer <interaction-id> <answer>",
        .mutating_            = true,
+       .available_           = true,
+       .required_capability_ = std::nullopt,
+       .arguments_           = {}},
+      {.key_                 = "interaction.list",
+       .path_                = {"interaction", "list"},
+       .summary_             = {},
+       .usage_               = "/interaction list [status] [page-token]",
+       .mutating_            = false,
        .available_           = true,
        .required_capability_ = std::nullopt,
        .arguments_           = {}},
@@ -1831,6 +2144,20 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
   focus = centurion::cli::tui_focus::runs;
   reduced =
       centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::down));
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
+  CHECK(reduced.intent_.value_ == "/run show run-b");
+
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::run_list));
+  CHECK(reduced.intent_.value_ == "/run list");
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::run_show));
+  CHECK(reduced.intent_.value_ == "/run show run-b");
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::run_follow));
+  CHECK(reduced.intent_.value_ == "/run follow run-b 0");
   reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
                                              centurion::cli::tui_input_event(centurion::cli::tui_key::run_pause));
   CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
@@ -1845,11 +2172,119 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
   CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::submit_input);
   CHECK(reduced.intent_.value_ == "/run cancel run-b");
 
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::interaction_list));
+  CHECK(reduced.intent_.value_ == "/interaction list");
+
   reduced = centurion::cli::reduce_tui_input(
       reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::answer_interaction, "interaction-7"));
   CHECK(focus == centurion::cli::tui_focus::input);
   CHECK(reduced.state_.presentation_.input_ == "/interaction answer interaction-7 ");
   CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+}
+
+TEST_CASE("TUI catalog shortcuts fail closed when daemon capabilities are absent or degraded",
+          "[cli][tui][controls][catalog][degraded]") {
+  centurion::cli::tui_state state;
+  state.daemon_.console_.linked_runs_ = {{.run_id_ = "run-a", .relationship_ = "workflow"}};
+  state.daemon_.console_.commands_    = {
+      {.key_                 = "run.pause",
+       .path_                = {"run", "pause"},
+       .summary_             = {},
+       .usage_               = "/run pause <run-id>",
+       .mutating_            = true,
+       .available_           = false,
+       .required_capability_ = "centurion.console.run_control",
+       .arguments_           = {}},
+  };
+  auto focus = centurion::cli::tui_focus::runs;
+
+  auto reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::run_pause));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+  REQUIRE(reduced.state_.presentation_.transient_error_.has_value());
+  CHECK(reduced.state_.presentation_.transient_error_->contains("centurion.console.run_control"));
+
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::run_list));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+  REQUIRE(reduced.state_.presentation_.transient_error_.has_value());
+  CHECK(reduced.state_.presentation_.transient_error_->contains("not advertised"));
+}
+
+TEST_CASE("REPL and TUI render catalog capability and structured continuation fields safely",
+          "[cli][tui][repl][parity][structured]") {
+  const std::vector<centurion::cli::console_command_view> commands{
+      {.key_                 = "run.cancel",
+       .path_                = {"run", "cancel"},
+       .summary_             = "Cancel a linked run.",
+       .usage_               = "/run cancel <run-id>",
+       .mutating_            = true,
+       .available_           = false,
+       .required_capability_ = "centurion.console.run_control",
+       .arguments_           = {}},
+  };
+  centurion::cli::console_entry_view help;
+  help.kind_                  = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  help.status_                = "ok";
+  help.shows_command_catalog_ = true;
+
+  std::ostringstream repl_help;
+  centurion::cli::render_repl_entry(repl_help, help, commands);
+  const auto tui_help = centurion::cli::render_tui_entry_text(help, commands);
+  for (const auto expected : {std::string_view("/run cancel <run-id>"), std::string_view("Cancel a linked run."),
+                              std::string_view("unavailable: requires centurion.console.run_control")}) {
+    CHECK(repl_help.str().contains(expected));
+    CHECK(tui_help.contains(expected));
+  }
+
+  centurion::cli::console_entry_view query;
+  query.kind_              = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  query.status_            = "ok";
+  query.structured_fields_ = {{"runs", R"([{"id":"run-1"}])"}, {"next_page_token", "run1.secret\x1b[2J"}};
+  std::ostringstream repl_query;
+  centurion::cli::render_repl_entry(repl_query, query, commands);
+  const auto tui_query = centurion::cli::render_tui_entry_text(query, commands);
+  CHECK(repl_query.str().contains("runs: [{\"id\":\"run-1\"}]"));
+  CHECK(tui_query.contains("runs: [{\"id\":\"run-1\"}]"));
+  CHECK(repl_query.str().contains("next_page_token: run1.secret\\x1b[2J"));
+  CHECK(tui_query.contains("next_page_token: run1.secret\\x1b[2J"));
+  CHECK_FALSE(repl_query.str().contains('\x1b'));
+  CHECK_FALSE(tui_query.contains('\x1b'));
+}
+
+TEST_CASE("REPL and TUI expose identical completion and help for every advertised daemon command",
+          "[cli][tui][repl][parity][catalog]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller controller(fixture.config_directory());
+  REQUIRE(controller.create_session("catalog parity").has_value());
+  REQUIRE(controller.state().commands_.size() == 17U);
+
+  centurion::cli::tui_state state;
+  state.daemon_.console_            = controller.state();
+  state.presentation_.input_        = "/";
+  state.presentation_.input_cursor_ = 1;
+  centurion::cli::tui_focus focus   = centurion::cli::tui_focus::input;
+  const auto                reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
+  CHECK(reduced.state_.presentation_.completions_ == controller.completions("/"));
+
+  centurion::cli::console_entry_view help;
+  help.kind_                  = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  help.status_                = "ok";
+  help.shows_command_catalog_ = true;
+  std::ostringstream repl;
+  centurion::cli::render_repl_entry(repl, help, controller.state().commands_);
+  const auto tui = centurion::cli::render_tui_entry_text(help, controller.state().commands_);
+  for (const auto& command : controller.state().commands_) {
+    CAPTURE(command.key_);
+    CHECK(repl.str().contains(command.usage_));
+    CHECK(tui.contains(command.usage_));
+    if (!command.available_ && command.required_capability_) {
+      CHECK(repl.str().contains(*command.required_capability_));
+      CHECK(tui.contains(*command.required_capability_));
+    }
+  }
 }
 
 TEST_CASE("TUI resize reducer and frame retain essential controls in compact terminals", "[cli][tui][controls][resize]") {
@@ -2049,6 +2484,9 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list [page-token]",
                                                                   "/workflow run <definition-id> [input-json]",
                                                                   "/workflow show <definition-id>"});
+  CHECK(controller.completions("/q") == std::vector<std::string>{"/quit"});
+  CHECK(controller.completions("/e") == std::vector<std::string>{"/exit"});
+  CHECK(controller.completions(":q") == std::vector<std::string>{":quit"});
   REQUIRE(controller.create_session("controller test").has_value());
   REQUIRE(controller.state().session_id_.has_value());
   CHECK(controller.state().title_ == "controller test");
@@ -2580,11 +3018,51 @@ TEST_CASE("stream REPL creates a daemon session, renders multiline-safe entries,
   CHECK(output.str().find("command: /help") != std::string::npos);
   CHECK(output.str().find("local controls:\n") != std::string::npos);
   CHECK(output.str().find(":close — close the selected daemon session and exit") != std::string::npos);
-  CHECK(output.str().find(":quit — detach this client without closing the daemon session") != std::string::npos);
+  CHECK(output.str().find("/quit, /exit, :quit — detach this client without closing the daemon session") != std::string::npos);
   CHECK(output.str().find("daemon commands:\n") != std::string::npos);
   CHECK(output.str().find("/workflow run <definition-id> [input-json]") != std::string::npos);
   CHECK(output.str().find("session.id:") != std::string::npos);
   CHECK(output.str().find("never-submitted") == std::string::npos);
+}
+
+TEST_CASE("REPL slash detach aliases preserve the open session and active linked run", "[cli][repl][local-control][tcp]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("slash detach").has_value());
+  REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+  const auto session_id = *setup.state().session_id_;
+  REQUIRE(setup.state().linked_runs_.size() == 1U);
+  const auto run_id         = setup.state().linked_runs_.front().run_id_;
+  const auto durable_cursor = setup.state().session_last_entry_sequence_;
+
+  auto database = centurion::store::database::open({.path_ = fixture.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::workflow_repository workflows(*database);
+  auto                                  before = workflows.run(run_id);
+  REQUIRE(before.has_value());
+  REQUIRE(before->has_value());
+
+  for (const auto alias : {"/quit", "  /exit  "}) {
+    std::istringstream input(std::format("{}\n/never-submitted\n", alias));
+    std::ostringstream output;
+    std::ostringstream error;
+    CHECK(centurion::cli::run_repl({.config_directory_ = fixture.config_directory(), .session_id_ = session_id}, input, output,
+                                   error) == 0);
+    CHECK(error.str().empty());
+    CHECK_FALSE(output.str().contains("never-submitted"));
+
+    centurion::cli::console_controller observed(fixture.config_directory());
+    REQUIRE(observed.select_session(session_id).has_value());
+    CHECK(observed.state().session_status_ == "CONSOLE_SESSION_STATUS_OPEN");
+    CHECK(observed.state().session_last_entry_sequence_ == durable_cursor);
+    REQUIRE(observed.state().linked_runs_.size() == 1U);
+    CHECK(observed.state().linked_runs_.front().run_id_ == run_id);
+    auto after = workflows.run(run_id);
+    REQUIRE(after.has_value());
+    REQUIRE(after->has_value());
+    CHECK((**after).status_ == (**before).status_);
+    CHECK((**after).last_event_sequence_ == (**before).last_event_sequence_);
+  }
 }
 
 TEST_CASE("stream REPL closes the selected daemon session authoritatively and retries idempotently", "[cli][repl][close][tcp]") {
@@ -2652,7 +3130,7 @@ TEST_CASE("stream REPL close failure is actionable and local quit still leaves t
     exit_code = centurion::cli::run_repl({.config_directory_ = fixture.config_directory(), .session_id_ = session_id}, input,
                                          output, error);
   });
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  REQUIRE(input_buffer.wait_until_reading());
   fixture.stop_listener();
   input_buffer.write(":close\n:quit\n");
   input_buffer.close();
@@ -2660,7 +3138,7 @@ TEST_CASE("stream REPL close failure is actionable and local quit still leaves t
 
   CHECK(exit_code == 0);
   CHECK(error.str().contains("error: could not close selected session:"));
-  CHECK(error.str().contains("retry :close, or use :quit to detach without closing the daemon session"));
+  CHECK(error.str().contains("retry :close, or use /quit, /exit, or :quit to detach without closing the daemon session"));
   CHECK_FALSE(output.str().contains("closed session"));
 
   fixture.restart_listener();
@@ -3086,6 +3564,50 @@ TEST_CASE("terminal REPL restores raw terminal mode on EOF", "[cli][repl][termin
 
   constexpr char eof = '\x04';
   REQUIRE(::write(master_fd, &eof, 1) == 1);
+  repl.join();
+
+  termios restored{};
+  REQUIRE(::tcgetattr(slave_fd, &restored) == 0);
+  CHECK(exit_code == 0);
+  CHECK(error.str().empty());
+  CHECK(restored.c_iflag == original.c_iflag);
+  CHECK(restored.c_oflag == original.c_oflag);
+  CHECK(restored.c_cflag == original.c_cflag);
+  CHECK(restored.c_lflag == original.c_lflag);
+  CHECK(std::ranges::equal(restored.c_cc, original.c_cc));
+  REQUIRE(::close(master_fd) == 0);
+  REQUIRE(::close(slave_fd) == 0);
+}
+
+TEST_CASE("terminal REPL slash detach restores raw mode without daemon submission",
+          "[cli][repl][local-control][terminal][raw-mode]") {
+  cli_fixture fixture;
+  int         master_fd{-1};
+  int         slave_fd{-1};
+  REQUIRE(::openpty(&master_fd, &slave_fd, nullptr, nullptr, nullptr) == 0);
+  termios original{};
+  REQUIRE(::tcgetattr(slave_fd, &original) == 0);
+
+  std::ostringstream output;
+  std::ostringstream error;
+  int                exit_code{-1};
+  std::jthread       repl([&] {
+    exit_code =
+        centurion::cli::run_terminal_repl_io({.config_directory_ = fixture.config_directory()}, slave_fd, output, error, 80);
+  });
+
+  termios    active{};
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  do {
+    REQUIRE(::tcgetattr(slave_fd, &active) == 0);
+    if ((active.c_lflag & (ICANON | ECHO | ISIG)) == 0)
+      break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  } while (std::chrono::steady_clock::now() < deadline);
+  REQUIRE((active.c_lflag & (ICANON | ECHO | ISIG)) == 0);
+
+  constexpr std::string_view detach = "  /exit  \r";
+  REQUIRE(::write(master_fd, detach.data(), detach.size()) == static_cast<ssize_t>(detach.size()));
   repl.join();
 
   termios restored{};

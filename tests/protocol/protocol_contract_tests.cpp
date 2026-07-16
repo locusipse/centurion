@@ -6,6 +6,7 @@
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workflow.pb.h>
 #include <google/protobuf/descriptor.h>
+#include <google/protobuf/unknown_field_set.h>
 #include <string_view>
 
 extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const char*;
@@ -160,4 +161,64 @@ TEST_CASE("health negotiation has an additive capability-version map", "[protoco
   REQUIRE(capabilities != nullptr);
   CHECK(capabilities->number() == 4);
   CHECK(capabilities->is_map());
+}
+
+TEST_CASE("every v1 enum keeps an unspecified zero and unknown values remain non-authoritative",
+          "[protocol][compatibility][enum][golden]") {
+  constexpr std::array files{
+      std::string_view{"centurion/v1/common.proto"},      std::string_view{"centurion/v1/workflow.proto"},
+      std::string_view{"centurion/v1/activity.proto"},    std::string_view{"centurion/v1/run.proto"},
+      std::string_view{"centurion/v1/console.proto"},     std::string_view{"centurion/v1/health.proto"},
+      std::string_view{"centurion/v1/interaction.proto"},
+  };
+  for (const auto file_name : files) {
+    const auto* file = google::protobuf::DescriptorPool::generated_pool()->FindFileByName(std::string(file_name));
+    REQUIRE(file != nullptr);
+    for (int index = 0; index < file->enum_type_count(); ++index) {
+      const auto* type = file->enum_type(index);
+      CAPTURE(file_name, type->full_name());
+      REQUIRE(type->value_count() > 0);
+      CHECK(type->value(0)->number() == 0);
+      CHECK(type->value(0)->name().ends_with("UNSPECIFIED"));
+    }
+  }
+
+  centurion::v1::RunControlResult control;
+  control.set_intent(static_cast<centurion::v1::RunControlIntent>(777));
+  centurion::v1::RunControlResult parsed_control;
+  REQUIRE(parsed_control.ParseFromString(control.SerializeAsString()));
+  CHECK(static_cast<int>(parsed_control.intent()) == 777);
+  CHECK(parsed_control.intent() != centurion::v1::RUN_CONTROL_INTENT_UNSPECIFIED);
+  CHECK(parsed_control.intent() != centurion::v1::RUN_CONTROL_INTENT_PAUSE);
+  CHECK(parsed_control.intent() != centurion::v1::RUN_CONTROL_INTENT_CANCEL);
+
+  centurion::v1::Interaction interaction;
+  interaction.set_status(static_cast<centurion::v1::InteractionStatus>(777));
+  centurion::v1::Interaction parsed_interaction;
+  REQUIRE(parsed_interaction.ParseFromString(interaction.SerializeAsString()));
+  CHECK(static_cast<int>(parsed_interaction.status()) == 777);
+  CHECK(parsed_interaction.status() != centurion::v1::INTERACTION_STATUS_PENDING);
+  CHECK(parsed_interaction.status() != centurion::v1::INTERACTION_STATUS_ANSWERED);
+}
+
+TEST_CASE("additive unknown fields survive an older-message parse and reserialization",
+          "[protocol][compatibility][unknown-field]") {
+  centurion::v1::StartRunRequest request;
+  request.set_request_id("01980000-0000-7000-8000-000000000001");
+  request.GetReflection()->MutableUnknownFields(&request)->AddLengthDelimited(127, "future-additive-field");
+
+  centurion::v1::StartRunRequest parsed;
+  REQUIRE(parsed.ParseFromString(request.SerializeAsString()));
+  CHECK(parsed.request_id() == request.request_id());
+  const auto& unknown = parsed.GetReflection()->GetUnknownFields(parsed);
+  REQUIRE(unknown.field_count() == 1);
+  CHECK(unknown.field(0).number() == 127);
+  CHECK(unknown.field(0).length_delimited() == "future-additive-field");
+
+  centurion::v1::StartRunRequest reparsed;
+  REQUIRE(reparsed.ParseFromString(parsed.SerializeAsString()));
+  const auto& round_trip = reparsed.GetReflection()->GetUnknownFields(reparsed);
+  REQUIRE(round_trip.field_count() == 1);
+  CHECK(round_trip.field(0).number() == 127);
+  CHECK(round_trip.field(0).length_delimited() == "future-additive-field");
 }

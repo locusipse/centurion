@@ -4,6 +4,7 @@ module;
 
 module centurion.cli.console_controller;
 
+import centurion.cli.local_controls;
 import centurion.identity;
 import std;
 
@@ -148,7 +149,13 @@ auto console_completions(std::span<const console_command_view> commands, std::st
 }
 
 auto console_controller::completions(std::string_view input) const -> std::vector<std::string> {
-  return console_completions(_state.commands_, input);
+  auto result = console_completions(_state.commands_, input);
+  auto local  = local_control_completions(input);
+  result.insert(result.end(), std::make_move_iterator(local.begin()), std::make_move_iterator(local.end()));
+  std::ranges::sort(result);
+  const auto duplicates = std::ranges::unique(result);
+  result.erase(duplicates.begin(), duplicates.end());
+  return result;
 }
 
 auto console_controller::require_endpoint() -> std::expected<std::reference_wrapper<const tcp_endpoint>, ingress_error> {

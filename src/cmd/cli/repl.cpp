@@ -13,6 +13,7 @@ module centurion.cli.repl;
 
 import centurion.cli.console_controller;
 import centurion.cli.linked_run_observers;
+import centurion.cli.local_controls;
 import std;
 
 namespace centurion::cli {
@@ -184,12 +185,16 @@ auto safe_text(std::string_view text) -> std::string {
 auto render_catalog(std::ostream& out, std::span<const console_command_view> commands) -> void {
   out << "local controls:\n"
          "  :close — close the selected daemon session and exit\n"
-         "  :quit — detach this client without closing the daemon session\n"
+         "  /quit, /exit, :quit — detach this client without closing the daemon session\n"
          "daemon commands:\n";
   for (const auto& command : commands) {
     out << "  " << safe_text(command.usage_) << " — " << safe_text(command.summary_);
     if (!command.available_) {
-      out << " [unavailable]";
+      if (command.required_capability_) {
+        out << " [unavailable: requires " << safe_text(*command.required_capability_) << ']';
+      } else {
+        out << " [unavailable]";
+      }
     }
     out << '\n';
   }
@@ -299,9 +304,10 @@ auto submit_line(console_controller& controller, std::string_view line) -> std::
 
 auto close_selected_session(console_controller& controller) -> std::expected<std::string, std::string> {
   if (auto closed = controller.close_session(); !closed) {
-    return std::unexpected(std::format("error: could not close selected session: {}\n"
-                                       "hint: retry :close, or use :quit to detach without closing the daemon session\n",
-                                       safe_text(closed.error().message_)));
+    return std::unexpected(
+        std::format("error: could not close selected session: {}\n"
+                    "hint: retry :close, or use /quit, /exit, or :quit to detach without closing the daemon session\n",
+                    safe_text(closed.error().message_)));
   }
   return std::format("closed session {} ({})\n", safe_text(*controller.state().session_id_),
                      safe_text(controller.state().session_status_));
@@ -696,7 +702,7 @@ auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, 
     if (!has_line) {
       break;
     }
-    if (line == ":quit") {
+    if (is_local_detach_input(line)) {
       break;
     }
     if (line == ":close") {
@@ -844,7 +850,7 @@ auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostrea
       const auto cursor = editor.cursor();
       auto       line   = editor.take_line();
       renderer.finish_line(out);
-      if (line == ":quit") {
+      if (is_local_detach_input(line)) {
         break;
       }
       if (line == ":close") {

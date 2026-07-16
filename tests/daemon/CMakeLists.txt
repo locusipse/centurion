@@ -13,7 +13,7 @@ target_link_libraries(
   centurion_daemon_tests
   PRIVATE centurion::daemon_app centurion::daemon_service centurion::notify
           centurion::store centurion::options centurion::warnings
-          Catch2::Catch2WithMain centurion_catch2_compat)
+          SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_daemon_tests
@@ -87,7 +87,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_run_service_tests
   PRIVATE centurion::daemon_service centurion::notify centurion::store
-          centurion::options centurion::warnings Catch2::Catch2WithMain
+          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 
 catch_discover_tests(
@@ -104,7 +104,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_interaction_service_tests
   PRIVATE centurion::daemon_service centurion::store centurion::options centurion::warnings
-          Catch2::Catch2WithMain centurion_catch2_compat)
+          SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_interaction_service_tests
@@ -120,7 +120,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_console_service_tests
   PRIVATE centurion::daemon_service centurion::store centurion::options centurion::warnings
-          Catch2::Catch2WithMain centurion_catch2_compat)
+          SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 catch_discover_tests(
   centurion_console_service_tests
@@ -148,7 +148,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_tcp_listener_tests
   PRIVATE centurion::daemon_service centurion::notify centurion::store
-          centurion::options centurion::warnings Catch2::Catch2WithMain
+          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 
 catch_discover_tests(

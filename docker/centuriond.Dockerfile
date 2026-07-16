@@ -54,6 +54,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends \
          ca-certificates curl gnupg \
+         python3 \
     && curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
          -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc \
     && echo "deb http://apt.llvm.org/trixie/ llvm-toolchain-trixie-${LLVM_MAJOR} main" \
@@ -151,6 +152,62 @@ RUN --network=none cmake --preset linux-container \
       "-DCMAKE_EXE_LINKER_FLAGS=-stdlib=libc++ -Wl,-rpath,${CENTURION_CLI_RPATH:-\$ORIGIN/lib}"
 RUN --network=none cmake --build build/linux-container-cli --target centurion-cli
 
+# Full Linux parity gate. This stage is never shipped: it builds both command
+# applications and every test under the pinned container toolchain, runs CTest,
+# installs to an isolated prefix, verifies the exact reversible migration set,
+# and runs only the installed daemon against only those installed migrations.
+# The final SQLite assertion requires ten ordered successful migration records.
+# Keeping this in the production Dockerfile makes CI reuse the exact toolchain
+# stage documented by the parity contract.
+FROM toolchain AS release-gate
+
+WORKDIR /src
+COPY . .
+
+RUN --network=none cmake --preset linux-container-test
+RUN --network=none cmake --build --preset linux-container-test
+RUN ctest --preset linux-container-test --output-on-failure
+RUN cmake --install build/linux-container-test --prefix /opt/centurion-smoke
+RUN set -eu; \
+    test -x /opt/centurion-smoke/bin/centurion; \
+    test -x /opt/centurion-smoke/bin/centuriond; \
+    migration_dir=/opt/centurion-smoke/share/centurion/migrations; \
+    test -d "$migration_dir"; \
+    for migration in \
+      0001_workflow_core 0002_activities 0003_durable_timers \
+      0004_rpc_requests 0005_console_sessions \
+      0006_agent_context_snapshots 0007_chat_agent_lineage \
+      0008_model_registry_discovery 0009_run_control 0010_interactions; do \
+      test -f "$migration_dir/${migration}.up.sql"; \
+      test -f "$migration_dir/${migration}.down.sql"; \
+    done; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 20; \
+    set +e; \
+    /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
+    cli_status=$?; \
+    set -e; \
+    test "$cli_status" = 2; \
+    grep -F "usage: centurion" /tmp/centurion-cli-probe.out >/dev/null; \
+    /opt/centurion-smoke/bin/centuriond --database /tmp/centurion-smoke.db \
+      --migrations "$migration_dir" --migrate-only; \
+    test -s /tmp/centurion-smoke.db
+RUN python3 - <<'PY'
+import sqlite3
+
+connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
+rows = connection.execute(
+    "SELECT version, success FROM _sqlx_migrations ORDER BY version"
+).fetchall()
+expected = [(version, 1) for version in range(1, 11)]
+if rows != expected:
+    raise SystemExit(f"unexpected installed migration history: {rows!r}")
+failed = connection.execute(
+    "SELECT count(*) FROM _sqlx_migrations WHERE success <> 1"
+).fetchone()[0]
+if failed != 0:
+    raise SystemExit(f"installed migration history contains {failed} failures")
+PY
+
 # Export-only image. Compose runs it as the invoking Linux user's uid/gid, so
 # the mapped artifact is executable and host-owned rather than a root output.
 FROM debian:trixie-slim@${DEBIAN_DIGEST} AS cli-artifact
@@ -201,7 +258,7 @@ ARG TARGETARCH
 # daemon; runtime readiness (including model-provider availability) continues
 # to come from HealthService.Check.
 LABEL io.centurion.capability.console="1" \
-      io.centurion.capability.console.command-catalog="1"
+      io.centurion.capability.console.command-catalog="8"
 
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends util-linux \

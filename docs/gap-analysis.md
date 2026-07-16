@@ -48,7 +48,7 @@ than optimistic retry.
 | GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
 | GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
 
-## Implementation status snapshot (2026-07-15)
+## Implementation status snapshot (2026-07-16)
 
 Design-level closure (contract present in the specs above) is distinct from
 implementation. Where the P0 contracts stand in code today: GAP-004's topology
@@ -90,8 +90,11 @@ remain unrecorded in [adr/](adr/).
   command emission, live-state release, unified history checks, frozen-answer
   replay, and due expiry. The typed application service and loopback transport
   now provide authorized bounded pages and idempotent answer/run release over
-  that repository. Console execution and broader fault tests remain
-  unimplemented, so the broader workflow-language gap remains open.
+  that repository. Catalog-v8 console list/answer execution, capability
+  advertisement, REPL/TUI rendering, restart recovery, expiry, cancellation,
+  and wrong-principal fault coverage have also landed. General child
+  execution, parallelism, signals, timers-as-commands, and ceilings still keep
+  the broader workflow-language gap open.
 - **GAP-003** — design only. No integration outbox schema or Planar adapter.
 - **GAP-004** — decision closed by ADR-0002 (libuv loop thread, libcurl
   multi-socket HTTP, serialized SQLite writer, bounded blocking pool). The
@@ -135,8 +138,10 @@ milestone materially advances two P1 gaps without closing either one:
   success. Its migration and exact compiled seed/qualification path are now
   implemented. The shared refresh service now owns serialized startup/manual
   discovery, ledger replay, atomic activation or failed-readiness publication,
-  and complete route evidence replacement; the command and installed proof
-  remain, so this accepted contract does not close GAP-009.
+  and complete route evidence replacement. Catalog-v8 `/models refresh`,
+  capability/degraded-state reporting, exact trusted-route chat admission, and
+  credential-free installed-stack proof have landed. This accepted slice does
+  not close GAP-009.
   Still open: the general multi-turn/tool-call state machine, accepted and
   committed tool-result semantics, broader fallback handoff/checkpoint rules,
   and complete per-attempt capability/prompt-adapter snapshotting described by
@@ -170,11 +175,14 @@ The REPL and TUI consume that one contract, reconnect by durable session cursor,
 and keep workflow execution and command classification in the daemon. Bounded
 console watcher queues, subscribe-before-replay handoff, terminal-safe
 rendering, idempotent client retry, capability negotiation, and terminal-mode
-restoration have deterministic and pseudo-terminal coverage. The wire
+restoration have deterministic and pseudo-terminal coverage. The catalog-v8
+interaction list/answer adapter now uses the same service and transport path,
+with capability negotiation and installed-console coverage. The wire
 `centurion.v1.ErrorCode` enum still
 has no dedicated unauthenticated/permission-denied value, so an untokened call
-is rejected as `invalid_argument`. Bounded streaming adapters, keepalives, and
-the fuller gRPC socket transport (Phase 2) remain) and GAP-011/GAP-019
+is rejected as `invalid_argument`. Bounded general streaming adapters,
+keepalives, field-mask semantics, and the fuller gRPC socket transport (Phase
+2) remain) and GAP-011/GAP-019
 (partial, pulled forward by ADR-0003's containerized dev-stack slice: the
 `~/.centurion/` configuration/credential-directory layout, its
 loopback-endpoint-port precedence resolver — built-in default < config file <
@@ -187,8 +195,12 @@ permission repair and 64-hex format validation), and
 [ADR-0004](adr/0004-container-namespace-bind.md) resolves the
 container-namespace-bind question the dev-stack slice raised. Still open: the
 "system"/"project" configuration tiers of the general GAP-011 order have no
-defined path; and the rest of GAP-019's deployment/upgrade lifecycle — drain,
-upgrade negotiation, rollback — remains undesigned).
+defined path. The installed bundle now provides transactional install/update,
+immutable release selection, persistent daemon/proxy data, uninstall/purge,
+image-provenance checks, and an operator recovery table. The rest of GAP-019's
+deployment/upgrade lifecycle — graceful drain, backup-before-upgrade,
+compatibility negotiation, rollback limits, certificate rotation, and service
+manager integration — remains undesigned).
 
 ## P0 contracts
 
@@ -475,9 +487,11 @@ ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client
 compatibility for that slice. The Protobuf messages and field numbers,
 generated C++ schema integration, and golden compatibility fixtures have
-landed. Runtime services, transport dispatch/parity, repositories, migrations,
-production Lua execution, and console execution remain unimplemented, so
-GAP-013 remains open.
+landed. Repositories, migration, frozen Lua production/replay, recovery, typed
+service, loopback transport dispatch, and catalog-v8 console execution have
+also landed. Canonical authorization errors, general field-mask/deadline rules,
+keepalives, bounded general streams, artifact transport, and the fuller gRPC
+socket transport remain unimplemented, so GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 
@@ -534,6 +548,14 @@ daemon over the authenticated loopback TCP transport, while the daemon reads
 [ADR-0006](adr/0006-container-runtime-identity.md) additionally maps the Linux
 host identity, uses an unprivileged macOS fallback, and keeps the steady-state
 daemon non-root after narrowly bounded volume initialization.
+
+The per-user installed bundle adds transactional immutable releases, a stable
+launcher path, persistent daemon and CLIProxyAPI state, explicit host-port
+overrides, image-provenance verification, update/reinstall recovery, and
+uninstall with separately confirmed data purge. These are implemented slices,
+not closure of GAP-019: graceful drain, backup-before-upgrade, schema/protocol
+compatibility negotiation, rollback limits, certificate rotation, and service
+manager integration remain open.
 
 ## Walking-skeleton delivery plan
 

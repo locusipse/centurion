@@ -308,16 +308,20 @@ centurion run answer <interaction-id> --response <json>
 centurion session show <session-id>
 ```
 
-The current walking skeleton exposes `run start`, `run show`, `run watch`,
-`repl`, and `tui`. A REPL or TUI may create a durable console or attach with
-`--session <uuidv7>`; ordinary text starts the builtin chat workflow when chat
-readiness is available, and slash-prefixed input is classified by the daemon's
-versioned command catalog. `:quit` is a REPL-local detach, while `:close`
-durably closes the selected console before detaching. Exact names for the
-remaining target commands above are still design decisions. Protocol Buffers
-are the canonical contract; the implemented local adapter is authenticated
-loopback TCP, while gRPC, Unix-domain sockets, and remote TLS remain later
-transport slices.
+The current walking skeleton exposes direct `run start`, `run show`, and
+`run watch` commands plus `repl` and `tui`. A REPL or TUI may create a durable
+console or attach with `--session <uuidv7>`; ordinary text starts the builtin
+chat workflow when chat readiness is available, and slash-prefixed input is
+classified by daemon command catalog version 8. That catalog implements
+session list/show, workflow list/show/run, model refresh, linked-run
+list/show/follow/pause/resume/cancel, and durable interaction list/answer.
+Catalog entries remain visible with their required capability when degraded;
+model explanation and daemon-catalog session close remain reserved but
+unavailable. Exact `/quit` and `/exit` plus compatibility `:quit` detach
+locally, while `:close` durably closes the selected console before detaching.
+Protocol Buffers are the canonical contract; the implemented local adapter is
+authenticated loopback TCP, while gRPC, Unix-domain sockets, and remote TLS
+remain later transport slices.
 
 ## Success criteria
 

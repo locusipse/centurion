@@ -69,6 +69,28 @@ auto execute(const std::filesystem::path& path, std::string_view sql) -> void {
   REQUIRE(sqlite3_close(raw) == SQLITE_OK);
 }
 
+auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int64_t {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(raw, std::string(sql).c_str(), -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto value = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return value;
+}
+
+auto execute_code(const std::filesystem::path& path, std::string_view sql) -> int {
+  sqlite3* raw{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message{};
+  const auto code = sqlite3_exec(raw, std::string(sql).c_str(), nullptr, nullptr, &message);
+  sqlite3_free(message);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return code;
+}
+
 auto prepare(const std::filesystem::path& path, centurion::store::database& database) -> void {
   centurion::store::workflow_repository workflows(database);
   REQUIRE(workflows
@@ -349,6 +371,95 @@ TEST_CASE("failed interaction answer replay reauthorizes selected-console lineag
   CHECK(authorized_replay.error().message() == original_message);
 }
 
+TEST_CASE("interaction answer rolls back every SQLite commit boundary and converges after restart",
+          "[interaction][service][answer][fault-matrix][recovery]") {
+  struct fault_case {
+    std::string_view name_;
+    std::string_view trigger_;
+  };
+  constexpr std::array faults{
+      fault_case{"interaction response",
+                 R"sql(CREATE TRIGGER fault_interaction_response BEFORE UPDATE ON interactions
+                        WHEN NEW.status = 'answered'
+                        BEGIN SELECT RAISE(ABORT, 'fault interaction response'); END)sql"},
+      fault_case{"terminal event",
+                 R"sql(CREATE TRIGGER fault_interaction_event BEFORE INSERT ON workflow_events
+                        WHEN NEW.event_type = 'interaction.answered'
+                        BEGIN SELECT RAISE(ABORT, 'fault interaction event'); END)sql"},
+      fault_case{"run release",
+                 R"sql(CREATE TRIGGER fault_interaction_release BEFORE UPDATE ON workflow_runs
+                        WHEN OLD.status = 'waiting_user' AND NEW.status = 'runnable'
+                        BEGIN SELECT RAISE(ABORT, 'fault interaction release'); END)sql"},
+      fault_case{"ledger completion",
+                 R"sql(CREATE TRIGGER fault_interaction_ledger BEFORE UPDATE ON rpc_requests
+                        WHEN NEW.status = 'completed' AND NEW.response_type = 'centurion.store.InteractionAnswer'
+                        BEGIN SELECT RAISE(ABORT, 'fault interaction ledger'); END)sql"},
+  };
+
+  for (const auto& fault : faults) {
+    DYNAMIC_SECTION(fault.name_) {
+      service_workspace workspace;
+      auto              database = open_database(workspace.database_path());
+      prepare(workspace.database_path(), database);
+      const auto                               value = seed(database, workspace.database_path(), "000000000150");
+      centurion::store::interaction_repository repository(database);
+      centurion::store::console_repository     consoles(database);
+      centurion::service::interaction_service  service(repository, consoles, [] { return at(100); });
+      execute(workspace.database_path(), fault.trigger_);
+      const auto request = answer_request("019c0000-0000-7000-8000-000000000151", value, "approve");
+
+      auto failed = service.answer(request, principal);
+      REQUIRE_FALSE(failed.has_value());
+      CHECK(failed.error().code() == centurion::service::error_code::conflict);
+      auto unchanged = repository.get(value.id_);
+      REQUIRE(unchanged.has_value());
+      REQUIRE(unchanged->has_value());
+      CHECK((**unchanged).status_ == centurion::store::interaction_status::pending);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM workflow_events WHERE event_type = 'interaction.answered'") ==
+            0);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM rpc_requests WHERE request_id = "
+                                              "'019c0000-0000-7000-8000-000000000151'") == 0);
+      CHECK(scalar(workspace.database_path(),
+                   "SELECT count(*) FROM workflow_runs WHERE id = '019c0000-0000-7000-8000-000000000150' "
+                   "AND status = 'waiting_user' AND last_event_sequence = 4") == 1);
+
+      execute(workspace.database_path(),
+              std::format("DROP TRIGGER fault_{}", fault.name_ == "interaction response" ? "interaction_response"
+                                                   : fault.name_ == "terminal event"     ? "interaction_event"
+                                                   : fault.name_ == "run release"        ? "interaction_release"
+                                                                                         : "interaction_ledger"));
+      REQUIRE(database.close().has_value());
+
+      auto                                     restarted_database = open_database(workspace.database_path());
+      centurion::store::interaction_repository restarted_repository(restarted_database);
+      centurion::store::console_repository     restarted_consoles(restarted_database);
+      centurion::service::interaction_service  restarted(restarted_repository, restarted_consoles, [] { return at(101); });
+      auto                                     recovered = restarted.answer(request, principal);
+      REQUIRE(recovered.has_value());
+      CHECK(recovered->result().run_released());
+      auto replayed = restarted.answer(request, principal);
+      REQUIRE(replayed.has_value());
+      CHECK(replayed->result().replayed());
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM workflow_events WHERE event_type = 'interaction.answered'") ==
+            1);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM rpc_requests WHERE request_id = "
+                                              "'019c0000-0000-7000-8000-000000000151' AND status = 'completed'") == 1);
+
+      CHECK(execute_code(workspace.database_path(), "UPDATE interactions SET prompt = 'changed' WHERE id = "
+                                                    "'019c0000-0000-7000-8004-000000000150'") == SQLITE_CONSTRAINT);
+      CHECK(execute_code(workspace.database_path(),
+                         "DELETE FROM interactions WHERE id = '019c0000-0000-7000-8004-000000000150'") == SQLITE_CONSTRAINT);
+      CHECK(execute_code(workspace.database_path(),
+                         "INSERT INTO workflow_events "
+                         "(id, run_id, sequence, event_type, interaction_id, correlation_id, payload_json, created_at) VALUES "
+                         "('019c0000-0000-7000-8000-000000000159', "
+                         "'019c0000-0000-7000-8000-000000000150', 6, 'workflow.resumed', "
+                         "'019c0000-0000-7000-8004-000000000150', "
+                         "'019c0000-0000-7000-8000-000000000150', '{}', 102)") == SQLITE_CONSTRAINT);
+    }
+  }
+}
+
 TEST_CASE("production console interaction bridge repeats the postcommit workflow wake", "[interaction][service][bridge][wake]") {
   service_workspace workspace;
   auto              database = open_database(workspace.database_path());
@@ -494,4 +605,55 @@ TEST_CASE("concurrent interaction answers converge to release and achieved state
   REQUIRE((*outcomes[1]).has_value());
   CHECK(((*outcomes[0])->result().run_released() ? 1 : 0) + ((*outcomes[1])->result().run_released() ? 1 : 0) == 1);
   CHECK(((*outcomes[0])->result().achieved_state() ? 1 : 0) + ((*outcomes[1])->result().achieved_state() ? 1 : 0) == 1);
+}
+
+TEST_CASE("interaction answer and expiry race commits exactly one terminal outcome", "[interaction][service][race][expiry]") {
+  service_workspace workspace;
+  auto              setup = open_database(workspace.database_path());
+  prepare(workspace.database_path(), setup);
+  const auto value =
+      seed(setup, workspace.database_path(), "000000000160", centurion::store::interaction_type::approval, 40, true);
+  auto answer_database = centurion::store::database::open({.path_ = workspace.database_path(), .create_ = false});
+  auto expiry_database = centurion::store::database::open({.path_ = workspace.database_path(), .create_ = false});
+  REQUIRE(answer_database.has_value());
+  REQUIRE(expiry_database.has_value());
+  centurion::store::interaction_repository answer_repository(*answer_database);
+  centurion::store::interaction_repository expiry_repository(*expiry_database);
+  centurion::store::console_repository     consoles(*answer_database);
+  centurion::service::interaction_service  service(answer_repository, consoles, [] { return at(45); });
+  using answer_outcome = std::expected<centurion::service::answer_interaction_response, centurion::service::error>;
+  using expiry_outcome = std::expected<std::vector<centurion::store::interaction>, centurion::store::error>;
+  std::optional<answer_outcome> answer;
+  std::optional<expiry_outcome> expiry;
+  std::barrier                  start(3);
+  std::jthread                  answer_thread([&] {
+    start.arrive_and_wait();
+    answer = service.answer(answer_request("019c0000-0000-7000-8000-000000000161", value, "approve"), principal);
+  });
+  std::jthread                  expiry_thread([&] {
+    start.arrive_and_wait();
+    expiry = expiry_repository.expire_due(at(45), 10, [](const centurion::store::interaction&, std::string_view) {
+      return std::expected<std::string, centurion::store::error>{"019c0000-0000-7000-8000-000000000162"};
+    });
+  });
+  start.arrive_and_wait();
+  answer_thread.join();
+  expiry_thread.join();
+
+  REQUIRE(answer.has_value());
+  REQUIRE(expiry.has_value());
+  REQUIRE(expiry->has_value());
+  const auto answer_won = answer->has_value();
+  const auto expiry_won = !expiry->value().empty();
+  CHECK(answer_won != expiry_won);
+  if (!answer_won) {
+    CHECK(answer->error().code() == centurion::service::error_code::failed_precondition);
+  }
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM interactions WHERE id = '019c0000-0000-7000-8004-000000000160' "
+                                          "AND status IN ('answered', 'expired') AND terminal_event_sequence = 5") == 1);
+  CHECK(scalar(workspace.database_path(),
+               "SELECT count(*) FROM workflow_events WHERE run_id = '019c0000-0000-7000-8000-000000000160' "
+               "AND event_type IN ('interaction.answered', 'interaction.expired')") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM workflow_runs WHERE id = '019c0000-0000-7000-8000-000000000160' "
+                                          "AND status = 'runnable' AND last_event_sequence = 5") == 1);
 }

@@ -106,6 +106,16 @@ endif()
 # ------------------------------------------------------------------------------
 include(GNUInstallDirs)
 
+# The daemon's reversible schema history is part of the native runtime
+# artifact. Keep it beneath the conventional architecture-independent data
+# directory so an arbitrary --prefix install remains self-contained.
+install(
+  DIRECTORY "${PROJECT_SOURCE_DIR}/migrations/"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/centurion/migrations"
+  FILES_MATCHING
+  PATTERN "*.up.sql"
+  PATTERN "*.down.sql")
+
 # ------------------------------------------------------------------------------
 # Options
 # ------------------------------------------------------------------------------

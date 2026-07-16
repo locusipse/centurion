@@ -1,6 +1,6 @@
 file(REMOVE_RECURSE "${BINARY_DIR}")
 execute_process(
-  COMMAND "${CMAKE_COMMAND}" -S "${SOURCE_DIR}" -B "${BINARY_DIR}"
+  COMMAND "${CMAKE_COMMAND}" -G "${GENERATOR}" -S "${SOURCE_DIR}" -B "${BINARY_DIR}"
           "-DARCHITECTURE_CASE=${CASE}"
           "-DARCHITECTURE_MODULE=${CMAKE_CURRENT_LIST_DIR}/../../cmake/architecture.cmake"
   RESULT_VARIABLE configure_result
