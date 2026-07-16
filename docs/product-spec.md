@@ -22,10 +22,15 @@ selection, exact Compose projection, resumable recreation, and compensation are
 part of that slice. The daemon now reconciles the exact compiled
 `workspace.read_file.v1` metadata and atomically admits workflow-owned agent
 sessions with an immutable empty or exact read-tool snapshot derived from the
-selected console's current owner grant and bounded limits. Provider tool
-rendering, filesystem execution, the model/tool loop, remaining M3+ runtime work, and any
-launcher provenance stronger than the currently documented installed-release
-checks remain unimplemented; the read tool is not advertised.
+selected console's current owner grant and bounded limits. A daemon-owned
+synchronous filesystem primitive now normalizes relative paths, retains the
+registered root handle, rejects symlink traversal and non-regular targets, and
+returns byte- and result-bounded canonical UTF-8/base64 results with raw-byte
+SHA-256 digests. Daemon-owned blocking-pool dispatch, cancellation, generation
+fencing, and redacted telemetry are also implemented. Provider tool rendering,
+durable model/tool-loop invocation and recovery, remaining M5 runtime work, and
+any launcher provenance stronger than the currently documented
+installed-release checks remain unimplemented; the read tool is not advertised.
 
 ## Product summary
 

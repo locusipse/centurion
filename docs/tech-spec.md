@@ -29,9 +29,16 @@ session and freezes either no tools or that exact definition from the context
 console's selected workspace, current owner grant, revisions, and bounded limits.
 Snapshot construction is internal to that transaction; the registry exposes no
 raw caller-authoritative freeze operation.
-Provider tool rendering, the executor, model/tool continuation, remaining M3+
-runtime, and any stronger launcher provenance remain unavailable, so the tool
-capability is not advertised.
+The daemon now owns the synchronous filesystem executor primitive: it
+normalizes canonical relative paths, traverses from a retained root descriptor
+with no-follow handle-relative opens, validates regular files, applies frozen
+range/result limits, and emits lossless UTF-8/base64 content plus a raw-byte
+SHA-256 digest in canonical JSON. Daemon-owned dispatch now uses the bounded
+blocking pool with structured cancellation, attempt/generation fencing, and
+path/content-redacted telemetry. Configuration parsing, provider rendering,
+durable M5 invocation/recovery wiring, model/tool continuation, and any
+stronger launcher provenance remain unavailable, so the tool capability is
+not advertised.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
@@ -284,9 +291,10 @@ destroyed. A bounded `--once` mode performs startup recovery, fires due timers,
 drains currently claimable work, and exits; `--migrate-only` does not construct
 the runtime. The daemon still uses `thread_executor` as a transitional
 timer/work backend. The standalone `io_executor` and first libcurl multi-socket
-adapter are implemented and exercised against the scripted provider fake.
-Wiring them into the daemon, network/process completion adapters, the dedicated
-SQLite writer queue, and the blocking pool remain later work.
+adapter are implemented and exercised against the scripted provider fake. The
+daemon owns a fixed-size bounded blocking pool, now also used by the workspace
+read runtime. Wiring the libuv executor into the daemon, network/process
+completion adapters, and the dedicated SQLite writer queue remain later work.
 
 The `io_executor` owns one `uv_loop_t` on one dedicated thread. Cross-thread
 posts enter a bounded queue and use `uv_async_send` only as a wakeup; its loop
@@ -1134,9 +1142,9 @@ frozen into the immutable tool definition and each admitted agent snapshot:
 | Blocking-queue admission | 1 second |
 
 Policy may lower these values but cannot raise them for an already-admitted
-session. These keys and defaults are accepted design, not current entries in
-`~/.centurion/config`; the workspace tool runtime and its configuration parser
-have not landed.
+session. These keys and defaults are accepted design. The workspace tool
+runtime has landed; the corresponding `~/.centurion/config` parser entries and
+M5 durable tool-loop/provider wiring remain.
 
 ## Persistence and concurrency
 

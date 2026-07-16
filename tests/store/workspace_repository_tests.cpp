@@ -371,6 +371,59 @@ insert into tool_definitions (
   CHECK(drift.error().code() == error_code::conflict);
 }
 
+TEST_CASE("tool call admission rejects workspace and grant revision drift before filesystem dispatch",
+          "[store][tool-call][authority][revision][dispatch]") {
+  using centurion::store::error_code;
+
+  workspace_fixture fixture("tool-call-authority-drift");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 13U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path());
+  REQUIRE(snapshot.authority_.has_value());
+
+  std::atomic_size_t filesystem_dispatches{};
+  auto               filesystem_dispatch_spy = [&] { ++filesystem_dispatches; };
+  auto               admit_before_dispatch   = [&] {
+    centurion::store::tool_call_repository calls(database);
+    auto                                   admitted = calls.admit(logical_call());
+    if (admitted)
+      filesystem_dispatch_spy();
+    return admitted;
+  };
+
+  SECTION("workspace revision drift") {
+    REQUIRE(execute(fixture.database_path(), R"sql(
+DROP TRIGGER workspaces_validate_transition;
+UPDATE workspaces
+SET revision = revision + 1
+WHERE id = '019b0000-0000-7000-8000-000000000001'
+)sql") == SQLITE_OK);
+    CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspaces WHERE status = 'active' AND revision = 2") == 1);
+
+    auto rejected = admit_before_dispatch();
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == error_code::invalid_data);
+  }
+
+  SECTION("grant revision drift") {
+    REQUIRE(execute(fixture.database_path(), R"sql(
+DROP TRIGGER workspace_grants_validate_transition;
+UPDATE workspace_grants
+SET revision = revision + 1
+WHERE id = '019b0000-0000-7000-8000-000000000002'
+)sql") == SQLITE_OK);
+    CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspace_grants WHERE status = 'active' AND revision = 2") == 1);
+
+    auto rejected = admit_before_dispatch();
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == error_code::invalid_data);
+  }
+
+  CHECK(filesystem_dispatches.load() == 0U);
+  CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM tool_calls") == 0);
+}
+
 TEST_CASE("logical tool calls preserve normalized lineage and commit one terminal result",
           "[store][tool-call][repository][lineage]") {
   using centurion::store::error_code;

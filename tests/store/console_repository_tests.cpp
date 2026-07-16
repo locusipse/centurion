@@ -570,7 +570,7 @@ INSERT INTO agent_tool_snapshot_entries (
     REQUIRE(repository.admit_agent_session(request).has_value());
   }
 
-  SECTION("unavailable selected workspace rolls back the session") {
+  SECTION("advanced workspace revision makes selected authority stale and rolls back the session") {
     REQUIRE(workspaces.register_root(workspace_registration()).has_value());
     select_agent_workspace(test.database_path());
     REQUIRE(workspaces
@@ -584,7 +584,7 @@ INSERT INTO agent_tool_snapshot_entries (
     CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 0);
   }
 
-  SECTION("revoked grant rolls back the session") {
+  SECTION("advanced revoked grant revision makes selected authority stale and rolls back the session") {
     REQUIRE(workspaces.register_root(workspace_registration()).has_value());
     select_agent_workspace(test.database_path());
     execute_raw_sql(test.database_path(), R"sql(

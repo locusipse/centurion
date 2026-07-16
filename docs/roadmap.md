@@ -7,8 +7,9 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
-Walking skeleton 3 has completed only its first architecture/contract-freeze
-slice. [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
+Walking skeleton 3's M1-M4 foundations have landed; M5 durable provider/tool-loop
+wiring and model continuation remain, so the read capability is not advertised.
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus
 generated C++ integration and compatibility fixtures have landed. The accepted
@@ -27,10 +28,16 @@ rejected with `centurion-stack workspace add/remove` guidance. The installed
 launcher now owns deterministic owner-only mapping state, exact resolved
 long-form read/write bind validation, serialized/resumable add/remove, daemon-only
 recreation/readiness, pre-mutation removal fencing, and bounded compensation.
-The daemon still has no reader or durable
-model/tool continuation, and a new client process cannot query an existing
-selection because the accepted five-method wire contract has no selection
-query.
+The daemon now owns a synchronous read primitive that normalizes canonical
+relative paths, traverses beneath a retained root descriptor without following
+symlinks, validates regular files, and returns bounded canonical UTF-8/base64
+results with raw-byte SHA-256 digests. It does not yet dispatch that primitive
+through the durable tool/model loop. Daemon-owned read execution now uses the
+bounded blocking pool with structured cancellation, attempt/generation fencing,
+and path/content-redacted telemetry; cancellation or supersession discards late
+filesystem outcomes. A new client process also
+cannot query an existing selection because the accepted five-method wire
+contract has no selection query.
 The daemon now reconciles the one exact compiled read-tool definition, rejects
 durable registry drift, and atomically admits workflow-owned agent sessions with
 immutable empty or one-tool snapshots resolved from the selected console's
@@ -38,8 +45,8 @@ current owner grant, revisions, definition hash, and bounded limits. Typed
 logical tool-call/attempt persistence now binds
 exact snapshot, definition, workspace, grant, model-attempt, canonical argument,
 generation, dispatch, terminal-result, and forward-retention lineage. Tool
-provider rendering, execution, startup recovery, and model continuation remain
-unimplemented; the current provider request remains zero-tool.
+provider rendering, durable execution/recovery wiring, and model continuation
+remain unimplemented; the current provider request remains zero-tool.
 Those implementation slices remain ordered below.
 
 The daemon-owned interactive-console feature has completed its contract and
@@ -620,7 +627,9 @@ path.
    messages, usage, and schema-valid result.
 3. **One tool turn:** read-only idempotent tool → durable result → restart → model
    continuation without repeated execution. ADR-0020 and the additive wire
-   schema are frozen; schema, stack, daemon, client, executor, model-loop, and
+   schema, stack/daemon/client foundations, durable call ledger, and synchronous
+   filesystem primitive and its bounded, cancellation-aware blocking-pool
+   runtime have landed; durable dispatch/recovery, model-loop continuation, and
    end-to-end implementation remain.
 4. **Sequential coding loop:** coder → deterministic gates → independent reviewer
    → bounded terminal verdict.

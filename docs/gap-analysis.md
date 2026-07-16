@@ -118,9 +118,16 @@ remains open.
   grant and bounded limits. The typed canonical logical
   call/attempt repository now preserve normalized arguments, lineage,
   generation fencing, single terminal assignment, and forward-only retained
-  audit state. Provider tool rendering, the executor, startup recovery,
-  model/tool execution, remaining
-  M3+ runtime, and any stronger launcher provenance remain unimplemented.
+  audit state. The daemon-owned synchronous filesystem primitive now performs
+  canonical relative-path normalization, retained-handle no-follow traversal,
+  regular-file validation, frozen byte/result limiting, lossless UTF-8/base64
+  encoding, and raw-byte SHA-256 result hashing with redacted failures. Its
+  daemon-owned execution runtime uses the bounded blocking pool, structured
+  cancellation, attempt/generation fencing, and redacted telemetry; late
+  outcomes cannot become authoritative. M3 persistence and the M4 execution
+  runtime are complete. M5 provider tool rendering, durable dispatch/recovery
+  wiring, model/tool execution, and any stronger launcher provenance remain
+  unimplemented.
   Writable/process tools, platform sandboxing, secrets, network,
   resource/process-tree policy, and their escape tests remain open, so GAP-005
   is not closed.
@@ -173,10 +180,14 @@ closing them:
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
-  committed-result reuse, and fail-closed post-dispatch ambiguity. None of that
-  tool slice is implemented. The broader multi-turn state machine, fallback
-  handoff/checkpoint rules, and complete per-attempt capability/prompt-adapter
-  snapshotting remain open, so GAP-009 is not closed.
+  committed-result reuse, and fail-closed post-dispatch ambiguity. Canonical
+  call/attempt persistence, synchronous filesystem primitive, and bounded
+  cancellation-aware blocking execution runtime are implemented, but provider
+  rendering, durable dispatch/recovery, startup recovery, and exact-result
+  model continuation are not. The broader
+  multi-turn state machine, fallback handoff/checkpoint rules, and complete
+  per-attempt capability/prompt-adapter snapshotting remain open, so GAP-009 is
+  not closed.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and migration 0006 implement an authority-preserving console-context slice:
   each `agent.run` freezes compiler/tokenizer versions and entry, byte, and token
@@ -469,9 +480,10 @@ are snapshotted per attempt.
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
 first sequential tool-call/result and restart-recovery slice. Canonical logical
 call admission, attempt dispatch, generation fencing, terminal commitment, and
-retention persistence are implemented. Executor wiring, exact-result model
-continuation, restart recovery, and the broader fallback/checkpoint contract
-remain open.
+retention persistence are implemented. The synchronous daemon-owned filesystem
+primitive and its bounded cancellation-aware blocking runtime are also
+implemented. Durable dispatch/recovery wiring, exact-result model continuation,
+restart recovery, and the broader fallback/checkpoint contract remain open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).

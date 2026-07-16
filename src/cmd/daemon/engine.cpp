@@ -18,6 +18,7 @@ import centurion.config;
 import centurion.daemon.error;
 import centurion.daemon.model_qualification;
 import centurion.daemon.model_refresh;
+import centurion.daemon.workspace_read;
 import centurion.http;
 import centurion.http.sse;
 import centurion.identity;
@@ -1039,6 +1040,7 @@ class engine::state {
   std::unique_ptr<async::thread_executor>                              _executor;
   std::unique_ptr<async::io_executor>                                  _io_executor;
   std::unique_ptr<async::blocking_executor>                            _blocking_executor;
+  std::unique_ptr<workspace_read_runtime>                              _workspace_reads;
   std::unique_ptr<http::client>                                        _model_client;
   std::unique_ptr<store::model_registry_repository>                    _model_registry;
   std::unique_ptr<store::tool_registry_repository>                     _tool_registry;
@@ -1466,13 +1468,17 @@ auto engine::initialize() -> std::expected<void, error> {
         .worker_count_   = std::max<std::size_t>(2U, configuration.max_activity_concurrency_),
         .queue_capacity_ = std::max<std::size_t>(8U, configuration.max_activity_concurrency_ * 4U),
     });
-    auto activity_worker       = activity::activity_worker::create(*runtime._activities, *runtime._registry,
-                                                                   activity::worker_config{
-                                                                       .worker_id_          = "centuriond-local",
-                                                                       .lease_duration_     = std::chrono::seconds(30),
-                                                                       .heartbeat_interval_ = std::chrono::seconds(10),
-                                                                   },
-                                                                   utc_now, [&runtime] { return runtime._identifiers(); });
+    runtime._workspace_reads =
+        std::make_unique<workspace_read_runtime>(*runtime._blocking_executor, [](const workspace_read_telemetry& event) {
+          spdlog::info("workspace_read {}", workspace_read_telemetry_json(event));
+        });
+    auto activity_worker = activity::activity_worker::create(*runtime._activities, *runtime._registry,
+                                                             activity::worker_config{
+                                                                 .worker_id_          = "centuriond-local",
+                                                                 .lease_duration_     = std::chrono::seconds(30),
+                                                                 .heartbeat_interval_ = std::chrono::seconds(10),
+                                                             },
+                                                             utc_now, [&runtime] { return runtime._identifiers(); });
     if (!activity_worker) {
       return std::unexpected(error(std::string(activity_worker.error().message())));
     }
@@ -1683,6 +1689,7 @@ auto engine::shutdown() -> std::expected<void, error> {
   runtime._workflow_worker.reset();
   runtime._activity_worker.reset();
   runtime._model_client.reset();
+  runtime._workspace_reads.reset();
   runtime._blocking_executor.reset();
   runtime._io_executor.reset();
   runtime._executor.reset();
