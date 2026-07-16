@@ -70,6 +70,8 @@ export class run_control_repository;
 export class interaction_repository;
 export class console_repository;
 export class model_registry_repository;
+export class workspace_repository;
+export class rpc_request_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -84,6 +86,8 @@ export class database {
   friend class interaction_repository;
   friend class console_repository;
   friend class model_registry_repository;
+  friend class workspace_repository;
+  friend class rpc_request_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -288,6 +292,42 @@ export struct rpc_request_identity {
 export struct rpc_failure_outcome {
   std::string error_code_;    /**< Canonical application error code. */
   std::string error_message_; /**< Redacted client-safe message. */
+};
+
+/** @brief Admission state for a daemon mutation coordinated through the durable RPC ledger. */
+export struct rpc_request_admission {
+  std::int64_t                       row_id_{};       /**< Internal ledger row identifier. */
+  std::optional<std::string>         replay_payload_; /**< Exact bounded response payload for a completed request. */
+  std::optional<rpc_failure_outcome> replay_failure_; /**< Stable redacted failure for a failed request. */
+  bool                               executed_{};     /**< Whether this call atomically executed new domain work. */
+};
+
+/** @brief Exact successful outcome produced inside one request-ledger transaction. */
+export struct rpc_success_outcome {
+  std::string response_type_;    /**< Stable response type discriminator. */
+  std::string response_payload_; /**< Exact bounded payload retained for replay. */
+};
+
+/** @brief Non-suspending domain mutation run under the request-ledger transaction. */
+export using rpc_mutation = std::function<std::expected<rpc_success_outcome, rpc_failure_outcome>()>;
+
+/** @brief Generic durable request-ledger coordinator for daemon application services. */
+export class rpc_request_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit rpc_request_repository(database& target) noexcept;
+
+  /**
+   * @brief Atomically admit, execute, and record one domain mutation or replay its exact prior outcome.
+   * @param identity Authenticated principal-scoped request identity and semantic hash.
+   * @param executed_at Shared admission and terminal decision time.
+   * @param mutation Non-suspending domain mutation executed inside the ledger transaction.
+   * @return Exact success/failure replay or the newly executed durable outcome.
+   */
+  auto execute(const rpc_request_identity& identity, timestamp executed_at, const rpc_mutation& mutation)
+      -> std::expected<rpc_request_admission, error>;
 };
 
 /** @brief Non-suspending builder for the first event payload of an RPC-created run. */
@@ -779,6 +819,106 @@ public:
    * Intended for use during shutdown before quiescing the notifier.
    */
   auto clear_event_hook() noexcept -> void;
+};
+
+/** @brief Authority that owns registration visibility for a workspace root. */
+export enum class workspace_registration_mode { host_native, installed_stack };
+
+/** @brief Process-visible workspace mount mode, independent of model capability. */
+export enum class workspace_mount_mode { read_only, read_write };
+
+/** @brief Durable registered-root lifecycle. */
+export enum class workspace_status { registering, active, unavailable, disabling, disabled };
+
+/** @brief Safe and sensitive durable state for one registered workspace root. */
+export struct workspace {
+  std::string                 id_;                    /**< Stable workspace identity. */
+  std::string                 workspace_key_;         /**< Stable server-side selector. */
+  std::optional<std::string>  display_name_;          /**< Optional operator-facing name. */
+  std::string                 canonical_host_path_;   /**< Sensitive operator-approved host root. */
+  std::string                 canonical_daemon_path_; /**< Sensitive daemon-visible root. */
+  workspace_mount_mode        mount_mode_;            /**< Process visibility only. */
+  workspace_registration_mode registration_mode_;     /**< Registration authority. */
+  std::uint64_t               revision_;              /**< Monotonic selection fence. */
+  workspace_status            status_;                /**< Durable lifecycle. */
+  timestamp                   created_at_;            /**< Creation time. */
+  timestamp                   updated_at_;            /**< Last lifecycle change. */
+  std::optional<timestamp>    released_at_;           /**< Final disable time. */
+};
+
+/** @brief Owner authorization for one registered workspace. */
+export struct workspace_grant {
+  std::string              id_;           /**< Stable grant identity. */
+  std::string              workspace_id_; /**< Authorized workspace. */
+  std::string              principal_;    /**< Authenticated owner principal. */
+  std::uint64_t            revision_;     /**< Monotonic authorization fence. */
+  bool                     active_;       /**< Whether selection may use the grant. */
+  timestamp                created_at_;   /**< Creation time. */
+  std::optional<timestamp> expires_at_;   /**< Optional expiry. */
+  std::optional<timestamp> revoked_at_;   /**< Revocation time. */
+};
+
+/** @brief Input for atomically creating one registered root and owner grant. */
+export struct workspace_registration {
+  std::string                 id_;                    /**< Fresh or replayed workspace identity. */
+  std::string                 grant_id_;              /**< Fresh or replayed owner-grant identity. */
+  std::string                 workspace_key_;         /**< Stable server-side selector. */
+  std::optional<std::string>  display_name_;          /**< Optional operator-facing name. */
+  std::string                 canonical_host_path_;   /**< Canonical host root. */
+  std::string                 canonical_daemon_path_; /**< Canonical daemon-visible root. */
+  workspace_mount_mode        mount_mode_;            /**< Exact process mount mode. */
+  workspace_registration_mode registration_mode_;     /**< Host-native or installed-stack authority. */
+  std::string                 owner_principal_;       /**< Authenticated owner. */
+  timestamp                   created_at_;            /**< Shared creation time. */
+};
+
+/** @brief Registered root plus its exact owner authorization. */
+export struct registered_workspace {
+  workspace       workspace_; /**< Registered root. */
+  workspace_grant grant_;     /**< Owner read grant. */
+};
+
+/** @brief One current or released explicit console workspace selection. */
+export struct console_workspace_selection {
+  std::string              console_session_id_; /**< Authorized console. */
+  std::string              workspace_id_;       /**< Explicit selected root. */
+  std::uint64_t            workspace_revision_; /**< Frozen root revision. */
+  std::string              workspace_grant_id_; /**< Frozen owner grant. */
+  std::uint64_t            grant_revision_;     /**< Frozen grant revision. */
+  timestamp                selected_at_;        /**< Initial selection time. */
+  timestamp                updated_at_;         /**< Last selection change. */
+  std::optional<timestamp> released_at_;        /**< Release time, when not active. */
+};
+
+/** @brief Typed transactional access to registered roots and console selection. */
+export class workspace_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit workspace_repository(database& target) noexcept;
+
+  /** @brief Create or exactly replay one root and owner grant. @param request Canonical registration values. @return Registered root and grant, or a conflict/error. */
+  auto register_root(const workspace_registration& request) -> std::expected<registered_workspace, error>;
+
+  /** @brief Read one workspace only when the principal owns its grant. @param principal Authenticated principal. @param id Workspace identity. @return Authorized workspace, empty when absent or unauthorized. */
+  [[nodiscard]] auto get(std::string_view principal, std::string_view id) const -> std::expected<std::optional<workspace>, error>;
+
+  /** @brief List a bounded authorized workspace page. @param principal Authenticated principal. @param offset Stable row offset. @param limit Row limit from one through 101. @return Workspaces ordered by update time and identity. */
+  [[nodiscard]] auto list(std::string_view principal, std::size_t offset, std::size_t limit) const
+      -> std::expected<std::vector<workspace>, error>;
+
+  /** @brief Select one exact active revision for an owned idle console. @param principal Authenticated owner. @param console_session_id Console identity. @param workspace_id Workspace identity. @param expected_revision Required root revision. @param selected_at Mutation time. @return Created, changed, or exactly replayed selection. */
+  auto select(std::string_view principal, std::string_view console_session_id, std::string_view workspace_id,
+              std::uint64_t expected_revision, timestamp selected_at) -> std::expected<console_workspace_selection, error>;
+
+  /** @brief Release an owned console selection while no turn is active. @param principal Authenticated owner. @param console_session_id Console identity. @param released_at Mutation time. @return Released selection, empty when absent or unauthorized. */
+  auto release_selection(std::string_view principal, std::string_view console_session_id, timestamp released_at)
+      -> std::expected<std::optional<console_workspace_selection>, error>;
+
+  /** @brief Advance an owned workspace through one legal lifecycle transition. @param principal Authenticated owner. @param id Workspace identity. @param expected_revision Required current revision. @param target Target lifecycle. @param changed_at Mutation time. @return Updated root; removal fencing rejects active selections. */
+  auto transition(std::string_view principal, std::string_view id, std::uint64_t expected_revision, workspace_status target,
+                  timestamp changed_at) -> std::expected<workspace, error>;
 };
 
 /** @brief Durable lifecycle of an operator console session. */

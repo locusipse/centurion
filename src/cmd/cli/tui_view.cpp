@@ -287,7 +287,13 @@ auto modern_chat_context(const tui_state& state) -> Element {
   const auto& theme   = resolve_tui_theme(state.presentation_.theme_id_);
   const auto  session =
       console.title_ ? display_text(*console.title_) : (console.session_id_ ? display_text(*console.session_id_) : "new session");
-  return ftxui::hbox({ftxui::text(std::format(" {}", session)) | ftxui::color(color(theme.muted_)), ftxui::filler(),
+  const auto workspace =
+      console.selected_workspace_
+          ? std::format("workspace {} r{} {}", display_text(console.selected_workspace_->id_),
+                        console.selected_workspace_->revision_, display_text(console.selected_workspace_->status_))
+          : "workspace none (explicit selection required)";
+  return ftxui::hbox({ftxui::text(std::format(" {}  ·  {}", session, workspace)) | ftxui::color(color(theme.muted_)),
+                      ftxui::filler(),
                       ftxui::text(std::format("cursor {}  ·  {} runs  ·  {} pending ", console.cursor_,
                                               console.linked_runs_.size(), pending_count(state))) |
                           ftxui::color(color(theme.muted_))});

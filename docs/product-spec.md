@@ -4,7 +4,7 @@
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
-in [roadmap.md](roadmap.md). As of 2026-07-15 the durable kernel, authenticated
+in [roadmap.md](roadmap.md). As of 2026-07-16 the durable kernel, authenticated
 loopback run and console services, one bounded zero-tool interactive-chat turn,
 and daemon-backed `centurion repl` and `centurion tui` clients are implemented.
 The clients share one durable console contract and never execute workflows or
@@ -14,9 +14,15 @@ surface remain roadmap work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive
-`centurion.v1` workspace registration/selection messages are defined. No
-workspace registry, installed mapping lifecycle, file reader, model/tool loop,
-or workspace client command is implemented or advertised yet.
+`centurion.v1` workspace registration/selection messages are defined. The
+canonical schema/store, authorized daemon registry and explicit-selection
+service, CLI/TUI workspace client, and installed owner-only mapping lifecycle
+are implemented. Durable request replay, loopback dispatch, revision-fenced
+selection, exact Compose projection, resumable recreation, and compensation are
+part of that slice. `workspace.read_file.v1`, filesystem execution, the
+model/tool loop, M3+ runtime work, and any launcher provenance stronger than the
+currently documented installed-release checks remain unimplemented and are not
+advertised.
 
 ## Product summary
 

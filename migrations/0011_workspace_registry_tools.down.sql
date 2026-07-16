@@ -1,0 +1,50 @@
+drop trigger terminal_tool_call_attempts_are_immutable;
+drop trigger tool_call_attempts_keep_identity;
+drop trigger tool_call_attempts_require_next_ordinal;
+drop table tool_call_attempts;
+
+drop trigger tool_calls_require_explicit_retention_delete;
+drop trigger terminal_tool_calls_keep_result;
+drop trigger tool_calls_validate_transition;
+drop trigger tool_calls_frozen_fields_are_immutable;
+drop trigger tool_calls_validate_lineage;
+drop trigger workspaces_fence_active_tool_calls;
+drop index tool_calls_retention_idx;
+drop index tool_calls_recovery_idx;
+drop table tool_calls;
+
+drop trigger agent_tool_snapshot_entries_are_not_deleted;
+drop trigger agent_tool_snapshot_entries_are_immutable;
+drop trigger agent_tool_snapshot_entries_require_next_ordinal;
+drop table agent_tool_snapshot_entries;
+
+drop trigger agent_tool_snapshots_are_not_deleted;
+drop trigger agent_tool_snapshots_are_immutable;
+drop trigger agent_tool_snapshots_validate_authority;
+drop trigger workspaces_fence_active_agent_sessions;
+drop table agent_tool_snapshots;
+
+drop trigger tool_definitions_are_not_deleted;
+drop trigger tool_definitions_are_immutable;
+drop table tool_definitions;
+
+drop trigger workspaces_fence_deactivation;
+drop trigger console_session_workspaces_validate_update;
+drop trigger console_session_workspaces_fence_active_turn_delete;
+drop trigger console_session_workspaces_fence_active_turn_update;
+drop trigger console_session_workspaces_validate_authority;
+drop index console_session_workspaces_active_workspace_idx;
+drop table console_session_workspaces;
+
+drop trigger workspace_grants_validate_transition;
+drop trigger workspace_grants_keep_identity;
+drop index workspace_grants_one_active_principal_idx;
+drop table workspace_grants;
+
+drop trigger disabled_workspaces_are_immutable;
+drop trigger workspaces_validate_transition;
+drop trigger workspaces_require_next_revision;
+drop trigger workspaces_keep_identity;
+drop index workspaces_status_updated_idx;
+drop index workspaces_run_kind_idx;
+drop table workspaces;

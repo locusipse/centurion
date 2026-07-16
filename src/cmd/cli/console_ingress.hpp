@@ -105,6 +105,43 @@ struct console_submission_record {
   std::optional<console_entry_record> result_entry_;
 };
 
+/** @brief Safe daemon workspace projection with canonical roots omitted. */
+struct workspace_record {
+  std::string                id_;
+  std::uint64_t              revision_{};
+  std::optional<std::string> display_name_;
+  std::string                status_;
+  std::string                registration_mode_;
+  std::string                mount_mode_;
+};
+
+/** @brief Explicit daemon-owned console workspace selection. */
+struct workspace_selection_record {
+  std::string      console_session_id_;
+  workspace_record workspace_;
+};
+
+/** @brief Health-negotiated executable workspace protocol versions. */
+struct workspace_capability_record {
+  bool          serving_{};
+  std::uint32_t registry_version_{};
+  std::uint32_t selection_version_{};
+};
+
+auto workspace_capabilities_over_tcp(const tcp_endpoint& endpoint) -> std::expected<workspace_capability_record, ingress_error>;
+auto list_workspaces_over_tcp(const tcp_endpoint& endpoint) -> std::expected<std::vector<workspace_record>, ingress_error>;
+auto register_host_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view canonical_root,
+                                      std::optional<std::string> display_name) -> std::expected<workspace_record, ingress_error>;
+auto register_installed_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view workspace_id,
+                                           std::string_view canonical_host_root, std::string_view daemon_root,
+                                           std::optional<std::string> display_name)
+    -> std::expected<workspace_record, ingress_error>;
+auto unregister_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view workspace_id,
+                                   std::uint64_t expected_revision) -> std::expected<workspace_record, ingress_error>;
+auto select_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view console_session_id,
+                               std::string_view workspace_id, std::uint64_t expected_revision)
+    -> std::expected<workspace_selection_record, ingress_error>;
+
 using console_entry_sink      = std::function<std::expected<void, ingress_error>(const console_entry_record&)>;
 using console_run_status_sink = std::function<std::expected<void, ingress_error>(const console_run_status_record&)>;
 

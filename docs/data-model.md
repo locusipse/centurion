@@ -18,18 +18,20 @@ and indexes described below; immutable `agent_context_snapshots` plus ordered
 lineage ledger (0007); and the trusted model registry, discovery snapshots,
 qualification generations, and frozen attempt route provenance (0008); and
 durable run-control intent, cancellation fencing, and exact control outcomes
-(0009); and normalized durable interactions plus their event lineage (0010). All
-other domains (signals, generalized model turns,
-prompts, messages, skills, context, tools, workspaces,
+(0009); normalized durable interactions plus their event lineage (0010); and
+the canonical workspace registry, console selection, tool definitions,
+immutable agent tool snapshots, and logical tool-call ledgers (0011). All other
+domains (signals, generalized model turns, prompts, messages, skills, context,
 integration sagas, RPC audit, configuration, budgets, logs,
 schedules) are design only.
 
-[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts a
-target workspace/tool evolution, but no corresponding migration exists. The
-canonical target entities are `workspaces`, `workspace_grants`,
-`console_session_workspaces`, `tool_definitions`, `agent_tool_snapshots`,
-`tool_calls`, and `tool_call_attempts`; this document's target-schema tables
-below must not be read as current migration state.
+[ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
+workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
+schema and typed workspace repository have landed. The daemon workspace service
+uses `rpc_requests` to retain exact bounded mutation responses and stable
+failures for principal-scoped replay; compiled registry reconciliation,
+tool-ledger repository operations, execution, and the model/tool loop remain
+later slices.
 
 ## Scope
 
@@ -977,8 +979,9 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 
 ### Tools and authorization
 
-This entire section is target schema accepted by ADR-0020; migrations 0001–0010
-create none of these tool tables.
+Migration `0011_workspace_registry_tools` creates these canonical tables and
+their SQLite invariants. Runtime registry reconciliation and tool-call APIs are
+deliberately deferred to their roadmap slices.
 
 #### `tool_definitions`
 
@@ -1066,8 +1069,10 @@ closed.
 
 ### Workspaces and artifacts
 
-The workspace rows below are also target schema. Current migrations do not
-create `workspaces`, grants, or console selection.
+Migration `0011_workspace_registry_tools` creates these workspace, grant, and
+selection rows. Typed repository operations use short writer transactions for
+exact registration replay, owner-filtered reads, selection/release, and legal
+lifecycle transitions.
 
 #### `workspaces`
 
@@ -1103,7 +1108,11 @@ create `workspaces`, grants, or console selection.
 | `revision`, `status` | Frozen authorization generation and active/revoked lifecycle |
 | `created_at`, `expires_at` | Grant lifetime |
 
-Unique `(workspace_id, principal)` for active grants.
+Unique `(workspace_id, principal)` for active grants. Version 1 stores exactly
+the canonical `filesystem.workspace.read` scope. Revocation advances the grant
+revision. The stack's bounded removal compensation may reactivate the same
+matching workspace/grant identity and advances both revisions again; ordinary
+registration and client operations cannot rewrite its authority or scope.
 
 #### `console_session_workspaces`
 
@@ -1115,8 +1124,10 @@ Unique `(workspace_id, principal)` for active grants.
 | `selected_at`, `released_at` | Selection lifecycle |
 
 Selection never derives from cwd and cannot change while a console turn is
-active. Removal must reject before registry or mount mutation while an active
-turn or selection depends on the workspace.
+active. Insert/update triggers re-prove the console owner, active workspace and
+grant, exact revisions, and unexpired grant. Removal rejects before registry or
+mount mutation while an active selection depends on the workspace; releasing
+that selection is itself fenced by an active turn.
 
 #### `artifacts`
 

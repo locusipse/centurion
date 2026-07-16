@@ -152,9 +152,21 @@ auto console_controller::completions(std::string_view input) const -> std::vecto
   auto result = console_completions(_state.commands_, input);
   auto local  = local_control_completions(input);
   result.insert(result.end(), std::make_move_iterator(local.begin()), std::make_move_iterator(local.end()));
+  auto workspace = workspace_control_completions(input);
+  result.insert(result.end(), std::make_move_iterator(workspace.begin()), std::make_move_iterator(workspace.end()));
   std::ranges::sort(result);
   const auto duplicates = std::ranges::unique(result);
   result.erase(duplicates.begin(), duplicates.end());
+  return result;
+}
+
+auto workspace_control_completions(std::string_view input) -> std::vector<std::string> {
+  std::vector<std::string> result;
+  for (const auto usage : {std::string_view("/workspace list"), std::string_view("/workspace select <id> <revision>")}) {
+    if (usage.starts_with(input)) {
+      result.emplace_back(usage);
+    }
+  }
   return result;
 }
 
@@ -183,6 +195,7 @@ auto console_controller::apply_session(const console_session_record& session, bo
     _state.transcript_.clear();
     _state.linked_runs_.clear();
     _state.active_turn_status_ = std::nullopt;
+    _state.selected_workspace_.reset();
   } else if (session.last_entry_sequence_ < _state.cursor_) {
     return std::unexpected(reducer_error(
         std::format("daemon session cursor regressed from {} to {}", _state.cursor_, session.last_entry_sequence_)));
@@ -190,6 +203,76 @@ auto console_controller::apply_session(const console_session_record& session, bo
   _state.title_                       = session.title_;
   _state.session_status_              = session.status_;
   _state.session_last_entry_sequence_ = session.last_entry_sequence_;
+  return {};
+}
+
+auto console_controller::list_workspaces() -> std::expected<std::vector<console_workspace_view>, ingress_error> {
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto capabilities = workspace_capabilities_over_tcp(endpoint->get());
+  if (!capabilities) {
+    return std::unexpected(std::move(capabilities.error()));
+  }
+  if (!capabilities->serving_ || capabilities->registry_version_ < 1U) {
+    return std::unexpected(ingress_error{.code_    = ingress_error_code::unavailable,
+                                         .message_ = "daemon workspace registry capability is unavailable or degraded"});
+  }
+  auto listed = list_workspaces_over_tcp(endpoint->get());
+  if (!listed) {
+    _state.last_error_ = listed.error().message_;
+    return std::unexpected(std::move(listed.error()));
+  }
+  std::vector<console_workspace_view> result;
+  result.reserve(listed->size());
+  for (auto& workspace : *listed) {
+    result.push_back({.id_                = std::move(workspace.id_),
+                      .revision_          = workspace.revision_,
+                      .display_name_      = std::move(workspace.display_name_),
+                      .status_            = std::move(workspace.status_),
+                      .registration_mode_ = std::move(workspace.registration_mode_),
+                      .mount_mode_        = std::move(workspace.mount_mode_)});
+  }
+  _state.workspaces_ = result;
+  _state.last_error_.reset();
+  return result;
+}
+
+auto console_controller::select_workspace(std::string_view workspace_id, std::uint64_t expected_revision)
+    -> std::expected<void, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before selecting a workspace"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto capabilities = workspace_capabilities_over_tcp(endpoint->get());
+  if (!capabilities) {
+    return std::unexpected(std::move(capabilities.error()));
+  }
+  if (!capabilities->serving_ || capabilities->selection_version_ < 1U) {
+    return std::unexpected(ingress_error{.code_    = ingress_error_code::unavailable,
+                                         .message_ = "daemon workspace selection capability is unavailable or degraded"});
+  }
+  auto selected =
+      select_workspace_over_tcp(endpoint->get(), _next_request_id(), *_state.session_id_, workspace_id, expected_revision);
+  if (!selected) {
+    _state.last_error_ = selected.error().message_;
+    return std::unexpected(std::move(selected.error()));
+  }
+  if (selected->console_session_id_ != *_state.session_id_) {
+    return std::unexpected(reducer_error("daemon returned a workspace selection for another console"));
+  }
+  auto& workspace            = selected->workspace_;
+  _state.selected_workspace_ = console_workspace_view{.id_                = std::move(workspace.id_),
+                                                      .revision_          = workspace.revision_,
+                                                      .display_name_      = std::move(workspace.display_name_),
+                                                      .status_            = std::move(workspace.status_),
+                                                      .registration_mode_ = std::move(workspace.registration_mode_),
+                                                      .mount_mode_        = std::move(workspace.mount_mode_)};
+  _state.last_error_.reset();
   return {};
 }
 
@@ -392,6 +475,28 @@ auto console_controller::commit_entry(console_entry_view entry) -> std::expected
 auto console_controller::submit(std::string_view input) -> std::expected<void, ingress_error> {
   if (!_state.session_id_) {
     return std::unexpected(reducer_error("select or create a console session before submitting input"));
+  }
+  if (input == "/workspace list") {
+    auto listed = list_workspaces();
+    if (!listed) {
+      return std::unexpected(std::move(listed.error()));
+    }
+    return {};
+  }
+  constexpr std::string_view select_prefix = "/workspace select ";
+  if (input.starts_with(select_prefix)) {
+    const auto    arguments = input.substr(select_prefix.size());
+    const auto    separator = arguments.find(' ');
+    std::uint64_t revision{};
+    if (separator == std::string_view::npos || separator == 0 || separator + 1 == arguments.size()) {
+      return std::unexpected(reducer_error("usage: /workspace select <id> <revision>"));
+    }
+    const auto revision_text = arguments.substr(separator + 1);
+    const auto [end, code]   = std::from_chars(revision_text.data(), revision_text.data() + revision_text.size(), revision);
+    if (code != std::errc{} || end != revision_text.data() + revision_text.size() || revision == 0) {
+      return std::unexpected(reducer_error("workspace revision must be a positive integer"));
+    }
+    return select_workspace(arguments.substr(0, separator), revision);
   }
   if (_pending_mutation) {
     if (_pending_mutation->session_id_ != *_state.session_id_ || _pending_mutation->input_ != input) {

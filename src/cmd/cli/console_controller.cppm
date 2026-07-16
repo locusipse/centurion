@@ -42,6 +42,16 @@ export struct console_session_view {
   std::uint64_t              last_entry_sequence_{}; /**< Latest daemon-reported committed sequence. */
 };
 
+/** @brief Safe daemon workspace projection rendered without canonical paths. */
+export struct console_workspace_view {
+  std::string                id_;                /**< Stable daemon workspace identity. */
+  std::uint64_t              revision_{};        /**< Current daemon-owned revision. */
+  std::optional<std::string> display_name_;      /**< Safe operator label, when present. */
+  std::string                status_;            /**< Stable workspace lifecycle name. */
+  std::string                registration_mode_; /**< Stable registration authority name. */
+  std::string                mount_mode_;        /**< Process visibility only, never tool authority. */
+};
+
 /** @brief One renderer-neutral command argument supplied by the daemon catalog. */
 export struct console_command_argument_view {
   std::string              name_;       /**< Daemon-defined argument name. */
@@ -99,7 +109,9 @@ export struct console_view_state {
   std::optional<std::string>                 last_error_;                /**< Latest transport or reducer diagnostic. */
   std::uint32_t                              command_catalog_version_{}; /**< Daemon command-catalog compatibility version. */
   std::vector<console_command_view>          commands_;                  /**< Authoritative daemon help/completion metadata. */
-  std::vector<console_session_view>          sessions_; /**< Latest explicitly requested authorized session list. */
+  std::vector<console_session_view>          sessions_;           /**< Latest explicitly requested authorized session list. */
+  std::vector<console_workspace_view>        workspaces_;         /**< Latest explicitly requested safe workspace list. */
+  std::optional<console_workspace_view>      selected_workspace_; /**< Last successful selection for this selected console. */
 };
 
 /** @brief Bounded reconnect timing used after a lost console watch. */
@@ -132,6 +144,9 @@ export auto console_reconnect_delay(const console_reconnect_policy& policy, std:
  */
 export auto console_completions(std::span<const console_command_view> commands, std::string_view input)
     -> std::vector<std::string>;
+
+/** @brief Complete CLI workspace-service controls. @param input Partial input. @return Matching canonical usages. */
+export auto workspace_control_completions(std::string_view input) -> std::vector<std::string>;
 
 /** @brief CLI-private protocol controller shared by the REPL and TUI renderers. */
 export class console_controller {
@@ -185,6 +200,17 @@ public:
    * @return Session projections or daemon/transport failure.
    */
   auto list_sessions(bool include_closed = false) -> std::expected<std::vector<console_session_view>, ingress_error>;
+
+  /** @brief List safe authorized workspaces through the daemon. @return Safe projections or a classified failure. */
+  auto list_workspaces() -> std::expected<std::vector<console_workspace_view>, ingress_error>;
+
+  /**
+   * @brief Explicitly bind the selected console to one daemon workspace revision.
+   * @param workspace_id Stable daemon workspace identity.
+   * @param expected_revision Revision shown by a prior daemon projection.
+   * @return Success or a classified daemon failure.
+   */
+  auto select_workspace(std::string_view workspace_id, std::uint64_t expected_revision) -> std::expected<void, ingress_error>;
 
   /**
    * @brief Select an authorized persisted session and reset cross-session state.

@@ -3,6 +3,7 @@
 #include "console_service.hpp"
 #include "interaction_service.hpp"
 #include "run_service.hpp"
+#include "workspace_service.hpp"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -13,6 +14,7 @@
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
+#include <centurion/v1/workspace.pb.h>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -62,6 +64,11 @@ constexpr std::uint8_t method_resume_run                 = 15;
 constexpr std::uint8_t method_cancel_run                 = 16;
 constexpr std::uint8_t method_list_interactions          = 17;
 constexpr std::uint8_t method_answer_interaction         = 18;
+constexpr std::uint8_t method_register_workspace         = 19;
+constexpr std::uint8_t method_unregister_workspace       = 20;
+constexpr std::uint8_t method_list_workspaces            = 21;
+constexpr std::uint8_t method_show_workspace             = 22;
+constexpr std::uint8_t method_select_workspace           = 23;
 constexpr std::uint8_t frame_message                     = 1;
 constexpr std::uint8_t frame_end                         = 2;
 constexpr std::uint8_t frame_error                       = 3;
@@ -354,7 +361,9 @@ struct tcp_listener::impl {
     ++active_jobs_;
     const auto mutating = method == method_start_run || method == method_create_console || method == method_close_console ||
                           method == method_submit_console || method == method_refresh_models || method == method_pause_run ||
-                          method == method_resume_run || method == method_cancel_run || method == method_answer_interaction;
+                          method == method_resume_run || method == method_cancel_run || method == method_answer_interaction ||
+                          method == method_register_workspace || method == method_unregister_workspace ||
+                          method == method_select_workspace;
     auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                    : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted =
@@ -393,12 +402,15 @@ struct tcp_listener::impl {
                                          : store::event_hook{[notifier](std::string_view run_id, std::uint64_t sequence) {
                                              notifier->publish(run_id, sequence);
                                            }});
+      store::workspace_repository   workspace_repository(*database);
+      store::rpc_request_repository request_repository(*database);
       run_service service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
                           [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
                             if (signal)
                               signal(run_id, action != run_control_action::resume, action == run_control_action::cancel);
                           });
       interaction_service interactions(interaction_repository, console_repository);
+      workspace_service   workspaces(workspace_repository, request_repository);
       console_service     consoles(*console_engine_);
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
       if (method == method_start_run) {
@@ -537,6 +549,56 @@ struct tcp_listener::impl {
           output.push_back(encode_message(*result));
           output.push_back(encode_frame(frame_end, {}));
         }
+      } else if (method == method_register_workspace) {
+        ::centurion::v1::RegisterWorkspaceRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = workspaces.register_workspace(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_unregister_workspace) {
+        ::centurion::v1::UnregisterWorkspaceRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = workspaces.unregister_workspace(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_list_workspaces) {
+        ::centurion::v1::ListWorkspacesRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = workspaces.list_workspaces(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_show_workspace) {
+        ::centurion::v1::ShowWorkspaceRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = workspaces.show_workspace(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_select_workspace) {
+        ::centurion::v1::SelectWorkspaceRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = workspaces.select_workspace(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
       } else if (method == method_create_console) {
         ::centurion::v1::CreateConsoleSessionRequest request;
         if (!request.ParseFromString(request_bytes)) {
@@ -609,7 +671,8 @@ struct tcp_listener::impl {
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
         } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService" &&
-                   request.service() != "centurion.v1.InteractionService") {
+                   request.service() != "centurion.v1.InteractionService" &&
+                   request.service() != "centurion.v1.WorkspaceService") {
           output.push_back(encode_error(error_code::not_found, "service does not exist"));
         } else {
           output.push_back(encode_message(consoles.health()));

@@ -308,6 +308,10 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(health.capabilities().at("centurion.console.run_query") == 1U);
   CHECK(health.capabilities().at("centurion.console.run_control") == 0U);
   CHECK(health.capabilities().at("centurion.interactions") == 0U);
+  CHECK(health.capabilities().at("centurion.workspace.registry") == 1U);
+  CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  CHECK_FALSE(health.capabilities().contains("workspace.read_file.v1"));
+  CHECK_FALSE(health.capabilities().contains("filesystem.workspace.read"));
   REQUIRE(health.capabilities().contains("centurion.console.chat"));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
   for (const auto capability : chat_prerequisites) {

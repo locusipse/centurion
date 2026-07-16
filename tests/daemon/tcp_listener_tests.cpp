@@ -15,6 +15,7 @@ import centurion.async;
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
+#include <centurion/v1/workspace.pb.h>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
@@ -81,6 +82,9 @@ constexpr std::uint8_t method_command_catalog    = 11;
 constexpr std::uint8_t method_prepare_run_follow = 13;
 constexpr std::uint8_t method_list_interactions  = 17;
 constexpr std::uint8_t method_answer_interaction = 18;
+constexpr std::uint8_t method_register_workspace = 19;
+constexpr std::uint8_t method_list_workspaces    = 21;
+constexpr std::uint8_t method_show_workspace     = 22;
 constexpr std::uint8_t frame_message             = 1;
 constexpr std::uint8_t frame_end                 = 2;
 constexpr std::uint8_t frame_error               = 3;
@@ -113,6 +117,10 @@ public:
 
   [[nodiscard]] auto database_path() const -> std::filesystem::path {
     return _path / "centurion.db";
+  }
+
+  [[nodiscard]] auto project_path() const -> std::filesystem::path {
+    return _path / "project";
   }
 };
 
@@ -597,6 +605,77 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   CHECK(catalog.catalog().commands_size() == 17);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
 
+  ::close(fd);
+}
+
+TEST_CASE("loopback listener dispatches workspace registry queries through the authenticated service",
+          "[service][tcp][listener][workspace][authorization]") {
+  fixture harness("workspace-service");
+  std::filesystem::create_directories(harness.workspace.project_path());
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  ::centurion::v1::RegisterWorkspaceRequest request;
+  request.set_request_id("01990000-0000-7000-8000-000000005190");
+  request.set_display_name("TCP project");
+  request.mutable_registration()->set_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_HOST_NATIVE);
+  request.mutable_registration()->set_canonical_host_path(harness.workspace.project_path().string());
+  request.mutable_registration()->set_daemon_path(harness.workspace.project_path().string());
+  request.mutable_registration()->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
+  send_message(method_register_workspace, request);
+  auto registered_frame = read_frame(fd);
+  REQUIRE(registered_frame.has_value());
+  REQUIRE(registered_frame->kind_ == frame_message);
+  ::centurion::v1::RegisterWorkspaceResponse registered;
+  REQUIRE(registered.ParseFromString(registered_frame->payload_));
+  CHECK(registered.result().workspace().display_name() == "TCP project");
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  send_message(method_register_workspace, request);
+  auto replay_frame = read_frame(fd);
+  REQUIRE(replay_frame.has_value());
+  ::centurion::v1::RegisterWorkspaceResponse replay;
+  REQUIRE(replay.ParseFromString(replay_frame->payload_));
+  CHECK(replay.result().replayed());
+  CHECK(replay.result().workspace().id() == registered.result().workspace().id());
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::ListWorkspacesRequest list;
+  send_message(method_list_workspaces, list);
+  auto list_frame = read_frame(fd);
+  REQUIRE(list_frame.has_value());
+  ::centurion::v1::ListWorkspacesResponse listed;
+  REQUIRE(listed.ParseFromString(list_frame->payload_));
+  REQUIRE(listed.workspaces_size() == 1);
+  CHECK(listed.workspaces(0).id() == registered.result().workspace().id());
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::ShowWorkspaceRequest show;
+  show.set_workspace_id(registered.result().workspace().id());
+  send_message(method_show_workspace, show);
+  auto show_frame = read_frame(fd);
+  REQUIRE(show_frame.has_value());
+  ::centurion::v1::ShowWorkspaceResponse shown;
+  REQUIRE(shown.ParseFromString(show_frame->payload_));
+  CHECK(shown.workspace().id() == registered.result().workspace().id());
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::CheckRequest health_request;
+  health_request.set_service("centurion.v1.WorkspaceService");
+  send_message(method_check_health, health_request);
+  auto health_frame = read_frame(fd);
+  REQUIRE(health_frame.has_value());
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_frame->payload_));
+  CHECK(health.capabilities().at("centurion.workspace.registry") == 1U);
+  CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  CHECK_FALSE(health.capabilities().contains("workspace.read_file.v1"));
+  CHECK_FALSE(health.capabilities().contains("filesystem.workspace.read"));
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
   ::close(fd);
 }
 

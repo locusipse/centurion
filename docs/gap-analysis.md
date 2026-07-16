@@ -108,11 +108,15 @@ remains open.
 - **GAP-005** — [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md)
   accepts the first bounded read-only slice: explicit registered-workspace
   selection, mount/capability separation, handle-relative file access,
-  daemon-only execution, and canonical durable call/result recovery. It remains
-  design only; no workspace service, mapping lifecycle, tool registry, ledger,
-  executor, or model/tool runtime exists. Writable/process tools, platform
-  sandboxing, secrets, network, resource/process-tree policy, and their escape
-  tests remain open, so GAP-005 is not closed.
+  daemon-only execution, and canonical durable call/result recovery. Canonical
+  schema, typed workspace registry repository, authorized replay-safe daemon
+  registry/selection service, CLI/TUI workspace client, and installed mapping
+  lifecycle now exist. `workspace.read_file.v1`, compiled registry
+  reconciliation, tool-call repository, executor, model/tool execution, M3+
+  runtime, and any stronger launcher provenance remain unimplemented.
+  Writable/process tools, platform sandboxing, secrets, network,
+  resource/process-tree policy, and their escape tests remain open, so GAP-005
+  is not closed.
 - **GAP-006** — schema carries continuation lineage (`continued_from_run_id`,
   `history_generation`, `replay_count`) and lineage invariants are tested;
   `continue_as_new` behavior itself is unimplemented.
@@ -131,8 +135,9 @@ closing them:
 - **GAP-007/GAP-008** — ADR-0020 accepts a bounded local workspace slice: one
   stable registered-root identity, owner grant, explicit selected revision,
   and stack-owned exact read/write mapping whose visibility does not grant a
-  model capability. This slice is unimplemented. General remote principals,
-  workspace ACLs and credentials, checkout policy, artifact transfer, and Git
+  model capability. The canonical owner-grant and explicit-selection storage
+  boundary and daemon service authorization are implemented. General remote principals, workspace ACLs and
+  credentials, checkout policy, artifact transfer, and Git
   credential contracts remain open, so neither gap is closed.
 
 - **GAP-009** — the frozen version-1 zero-tool chat profile now durably records

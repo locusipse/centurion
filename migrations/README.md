@@ -125,12 +125,17 @@ identity, one-pending-per-run enforcement, selected-console and expiry indexes,
 and the same-run `workflow_events.interaction_id` link. Its downgrade removes
 only the additive event link and interaction schema.
 
-There is currently no workspace/tool migration. The accepted target in
-[ADR-0020](../docs/adr/0020-durable-read-only-workspace-tool-boundary.md) must
-arrive as a later reversible pair that evolves the canonical `workspaces`,
-`workspace_grants`, `tool_calls`, and `tool_call_attempts` model and adds
-`console_session_workspaces`, `tool_definitions`, and immutable
-`agent_tool_snapshots` (with ordered definition entries). It must not introduce
-parallel chat-only workspace or tool-result tables. Until that pair and its
-down/up round-trip tests land, those entities remain documentation-only and no
-workspace-tool capability may be advertised.
+`0011_workspace_registry_tools` creates the canonical `workspaces` and
+`workspace_grants` registry, explicit revision-fenced console selection,
+compiled tool definitions, immutable ordered per-agent snapshots, and the
+provider-neutral `tool_calls` / `tool_call_attempts` ledger. SQLite triggers
+enforce owner authorization at selection, active-turn and active-selection
+removal fences, monotonic revisions, legal lifecycle and call transitions,
+terminal result single-assignment, and explicit retention/archive eligibility.
+The installed stack compensation path may revision-advance a matching disabled
+workspace and its revoked owner grant back to active after restoring its exact
+mapping; identity, root, mount semantics, principal, and scope remain immutable.
+Its downgrade removes only this new schema and preserves all 0010 and earlier
+data. Schema presence alone does not advertise workspace-tool capability;
+service, registry reconciliation, executor, and model-loop readiness remain
+separate gates.

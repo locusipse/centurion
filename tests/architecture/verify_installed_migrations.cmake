@@ -33,7 +33,9 @@ set(expected_migrations
     0009_run_control.down.sql
     0009_run_control.up.sql
     0010_interactions.down.sql
-    0010_interactions.up.sql)
+    0010_interactions.up.sql
+    0011_workspace_registry_tools.down.sql
+    0011_workspace_registry_tools.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -59,7 +61,7 @@ endif()
 
 set(damaged_dir "${STAGING_DIR}/damaged-migrations")
 file(COPY "${migration_dir}/" DESTINATION "${damaged_dir}")
-file(REMOVE "${damaged_dir}/0010_interactions.down.sql")
+file(REMOVE "${damaged_dir}/0011_workspace_registry_tools.down.sql")
 has_exact_migration_set("${damaged_dir}" damaged_set_is_exact)
 if(damaged_set_is_exact)
   message(FATAL_ERROR "Deleting one installed migration was not detected")
@@ -67,4 +69,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 10 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 11 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

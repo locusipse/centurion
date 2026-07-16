@@ -7,6 +7,8 @@ usage() {
 usage: centurion-stack up|down|restart|status
        centurion-stack logs [docker-compose-logs-option ...]
        centurion-stack auth {codex|claude|antigravity}
+       centurion-stack workspace add <canonical-absolute-directory> [--name <display-name>]
+       centurion-stack workspace remove <workspace-id>
        centurion-stack purge-state --confirm 'DELETE CENTURION AUTH LOGS AND DATABASE'
 EOF
   exit 64
@@ -408,17 +410,549 @@ fi
 
 compose_project() {
   project=$1; shift
-  CENTURION_INSTALL_ROOT=$install_root CENTURION_USER_HOME=$user_home \
-  CENTURIOND_IMAGE_ID=$daemon_image_id CENTURIOND_IMAGE_TAG=$daemon_image_tag \
-  CENTURION_RELEASE_REVISION=$revision CENTURION_HOST_PLATFORM=$host_platform \
-  CENTURION_HOST_UID=$host_uid CENTURION_HOST_GID=$host_gid \
-  CENTURION_CLIPROXYAPI_UID=$proxy_uid CENTURION_CLIPROXYAPI_GID=$proxy_gid \
-  CENTURION_PUBLISHED_PORT=$published_port CLIPROXYAPI_PORT=$proxy_port \
-    docker_compose --compatibility=false --project-name "$project" \
-      --project-directory "$install_root" \
-      --file "$release_dir/compose.yaml" "$@"
+  CENTURION_INSTALL_ROOT=$install_root; CENTURION_USER_HOME=$user_home
+  CENTURIOND_IMAGE_ID=$daemon_image_id; CENTURIOND_IMAGE_TAG=$daemon_image_tag
+  CENTURION_RELEASE_REVISION=$revision; CENTURION_HOST_PLATFORM=$host_platform
+  CENTURION_HOST_UID=$host_uid; CENTURION_HOST_GID=$host_gid
+  CENTURION_CLIPROXYAPI_UID=$proxy_uid; CENTURION_CLIPROXYAPI_GID=$proxy_gid
+  CENTURION_PUBLISHED_PORT=$published_port; CLIPROXYAPI_PORT=$proxy_port
+  export CENTURION_INSTALL_ROOT CENTURION_USER_HOME CENTURIOND_IMAGE_ID CENTURIOND_IMAGE_TAG \
+    CENTURION_RELEASE_REVISION CENTURION_HOST_PLATFORM CENTURION_HOST_UID CENTURION_HOST_GID \
+    CENTURION_CLIPROXYAPI_UID CENTURION_CLIPROXYAPI_GID CENTURION_PUBLISHED_PORT CLIPROXYAPI_PORT
+    if [ -f "$install_root/workspaces/compose.json" ]; then
+      docker_compose --compatibility=false --project-name "$project" \
+        --project-directory "$install_root" \
+        --file "$release_dir/compose.yaml" \
+        --file "$install_root/workspaces/compose.json" "$@"
+    else
+      docker_compose --compatibility=false --project-name "$project" \
+        --project-directory "$install_root" \
+        --file "$release_dir/compose.yaml" "$@"
+    fi
 }
 compose() { compose_project "$compose_project_name" "$@"; }
+
+workspace_state() {
+  CENTURION_WORKSPACE_ROOT=$install_root/workspaces python3 - "$@" <<'PY'
+import json
+import os
+import pathlib
+import secrets
+import stat
+import sys
+import time
+import uuid
+
+root = pathlib.Path(os.environ["CENTURION_WORKSPACE_ROOT"])
+command = sys.argv[1]
+uid = os.getuid()
+
+def fail(message):
+    print(f"centurion-stack error: {message}", file=sys.stderr)
+    raise SystemExit(64)
+
+def uuid7():
+    timestamp = int(time.time_ns() // 1_000_000) & ((1 << 48) - 1)
+    value = (timestamp << 80) | (0x7 << 76) | (secrets.randbits(12) << 64)
+    value |= (0b10 << 62) | secrets.randbits(62)
+    return str(uuid.UUID(int=value))
+
+def validate_uuid7(value, label="workspace identity"):
+    try:
+        parsed = uuid.UUID(value)
+    except (ValueError, AttributeError):
+        fail(f"{label} must be a canonical UUIDv7")
+    if parsed.version != 7 or str(parsed) != value:
+        fail(f"{label} must be a canonical UUIDv7")
+
+def ensure_root(create):
+    if not root.exists():
+        if not create:
+            return False
+        root.mkdir(mode=0o700)
+    info = root.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or root.is_symlink() or info.st_uid != uid
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        fail(f"{root} must be an owner-owned real directory with mode 0700")
+    return True
+
+def read_json(name, default=None):
+    path = root / name
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if default is not None:
+            return default
+        fail(f"{path} is missing")
+    if (not stat.S_ISREG(info.st_mode) or path.is_symlink() or info.st_uid != uid
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+        fail(f"{path} must be a uniquely linked owner-owned regular file with mode 0600")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        fail(f"cannot parse {path}: {error}")
+
+def atomic_json(name, value):
+    temporary = root / f".{name}.{secrets.token_hex(16)}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", closefd=True) as output:
+            descriptor = -1
+            json.dump(value, output, ensure_ascii=False, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, root / name)
+        directory = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+
+def validate_mapping_document(document, label="workspace mapping document"):
+    if (not isinstance(document, dict) or document.get("schema") != 1
+            or not isinstance(document.get("mappings"), list)):
+        fail(f"{label} has an unsupported schema")
+    seen_ids, seen_sources, seen_targets = set(), set(), set()
+    for entry in document["mappings"]:
+        if not isinstance(entry, dict):
+            fail("workspace mapping entries must be objects")
+        identity = entry.get("workspace_id")
+        source = entry.get("source")
+        target = entry.get("target")
+        validate_uuid7(identity)
+        if (not isinstance(source, str) or "\x00" in source or not isinstance(target, str)
+                or target != f"/workspaces/{identity}"):
+            fail("workspace mapping source or target is invalid")
+        revision = entry.get("revision", 1)
+        if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
+            fail("workspace mapping revision is invalid")
+        if identity in seen_ids or source in seen_sources or target in seen_targets:
+            fail("workspace mappings contain a duplicate identity, source, or target")
+        seen_ids.add(identity); seen_sources.add(source); seen_targets.add(target)
+    if document["mappings"] != sorted(document["mappings"], key=lambda item: item["workspace_id"]):
+        fail("workspace mappings are not in deterministic identity order")
+    return document
+
+def mapping_document():
+    return validate_mapping_document(
+        read_json("mappings.json", {"schema": 1, "mappings": []}),
+        str(root / "mappings.json"))
+
+def write_mapping(document):
+    validate_mapping_document(document, "journal mapping document")
+    document = {"schema": 1, "mappings": sorted(document["mappings"], key=lambda item: item["workspace_id"])}
+    atomic_json("mappings.json", document)
+    volumes = [{"type": "bind", "source": item["source"], "target": item["target"], "read_only": False,
+                "bind": {"create_host_path": False}}
+               for item in document["mappings"]]
+    atomic_json("compose.json", {"services": {"centuriond": {"volumes": volumes}}})
+
+def journal():
+    return read_json("operation.json")
+
+def write_journal(value):
+    atomic_json("operation.json", value)
+
+def canonical_directory(raw):
+    if "\x00" in raw:
+        fail("workspace path contains NUL")
+    try:
+        raw.encode("utf-8", errors="strict")
+    except UnicodeError:
+        fail("workspace path must be valid UTF-8")
+    supplied = pathlib.Path(raw)
+    if not supplied.is_absolute() or ".." in supplied.parts:
+        fail("workspace path must be canonical and absolute without parent traversal")
+    try:
+        canonical = supplied.resolve(strict=True)
+    except OSError as error:
+        fail(f"workspace path is unavailable: {error}")
+    if canonical != supplied or not canonical.is_dir() or supplied.is_symlink():
+        fail("workspace path must name an existing canonical real directory")
+    return str(canonical)
+
+def validate_add_journal(current, source, display_name):
+    if (current.get("schema") != 1 or current.get("operation") != "add"
+            or current.get("phase") not in ("prepared", "mapping_staged")
+            or current.get("source") != source or current.get("display_name") != display_name):
+        fail("resumable workspace add journal does not match this request")
+    identity = current.get("workspace_id")
+    request_id = current.get("request_id")
+    validate_uuid7(identity)
+    validate_uuid7(request_id, "workspace request identity")
+    target = f"/workspaces/{identity}"
+    if current.get("target") != target:
+        fail("resumable workspace add journal target is invalid")
+    prior = validate_mapping_document(current.get("prior"), "journal prior mapping")
+    desired = validate_mapping_document(current.get("desired"), "journal desired mapping")
+    desired_entry = next((item for item in desired["mappings"]
+                          if item["workspace_id"] == identity), None)
+    if (desired_entry is None or desired_entry.get("source") != source
+            or desired_entry.get("target") != target
+            or desired_entry.get("display_name") != display_name):
+        fail("resumable workspace add journal desired mapping is invalid")
+    expected = [item for item in prior["mappings"] if item["workspace_id"] != identity]
+    expected.append(desired_entry)
+    expected.sort(key=lambda item: item["workspace_id"])
+    if desired["mappings"] != expected:
+        fail("resumable workspace add journal does not encode one exact mapping transition")
+    if any(item["source"] == source and item["workspace_id"] != identity
+           for item in prior["mappings"]):
+        fail("resumable workspace add journal changes an existing source identity")
+    prior_entry = next((item for item in prior["mappings"]
+                        if item["workspace_id"] == identity), None)
+    expected_registration = ({"state": "active", "revision": prior_entry.get("revision", 1)}
+                             if prior_entry is not None else {"state": "absent"})
+    if current.get("prior_registration") != expected_registration:
+        fail("resumable workspace add journal prior registration state is invalid")
+    return current
+
+def stage_add(current):
+    # Both files are projections of the immutable desired journal state. Rewriting
+    # the pair makes prepared and split-file crashes converge before Compose runs.
+    write_mapping(current["desired"])
+    current["phase"] = "mapping_staged"
+    write_journal(current)
+
+def begin_add(raw, display_name):
+    ensure_root(True)
+    source = canonical_directory(raw)
+    if display_name is not None and (not display_name or "\x00" in display_name
+                                     or len(display_name.encode("utf-8")) > 256):
+        fail("workspace display name must be non-empty UTF-8 data of at most 256 bytes")
+    operation_path = root / "operation.json"
+    if operation_path.exists():
+        current = validate_add_journal(journal(), source, display_name)
+        stage_add(current)
+        print(current["workspace_id"], current["request_id"])
+        return
+    prior = mapping_document()
+    existing = next((item for item in prior["mappings"] if item["source"] == source), None)
+    identity = existing["workspace_id"] if existing else uuid7()
+    target = f"/workspaces/{identity}"
+    entry = {"workspace_id": identity, "source": source, "target": target, "revision": existing.get("revision", 1) if existing else 1}
+    if display_name is not None:
+        entry["display_name"] = display_name
+    desired = {"schema": 1, "mappings": [item for item in prior["mappings"] if item["workspace_id"] != identity] + [entry]}
+    desired["mappings"].sort(key=lambda item: item["workspace_id"])
+    current = {"schema": 1, "operation": "add", "phase": "prepared", "workspace_id": identity,
+               "request_id": uuid7(), "source": source, "target": target, "display_name": display_name,
+               "prior": prior, "desired": desired,
+               "prior_registration": ({"state": "active", "revision": existing.get("revision", 1)}
+                                      if existing is not None else {"state": "absent"})}
+    write_journal(current)
+    stage_add(current)
+    print(identity, current["request_id"])
+
+def begin_remove(identity):
+    ensure_root(True)
+    validate_uuid7(identity)
+    operation_path = root / "operation.json"
+    if operation_path.exists():
+        current = journal()
+        if current.get("operation") != "remove" or current.get("workspace_id") != identity:
+            fail("another resumable workspace operation must finish before this request")
+        print(identity, current["request_id"], current["revision"])
+        return
+    prior = mapping_document()
+    existing = next((item for item in prior["mappings"] if item["workspace_id"] == identity), None)
+    if existing is None:
+        print(identity, "absent", 0)
+        return
+    current = {"schema": 1, "operation": "remove", "phase": "prepared", "workspace_id": identity,
+               "request_id": uuid7(), "revision": existing.get("revision", 1), "source": existing["source"],
+               "target": existing["target"], "display_name": existing.get("display_name"), "prior": prior,
+               "desired": {"schema": 1, "mappings": [item for item in prior["mappings"] if item["workspace_id"] != identity]}}
+    write_journal(current)
+    print(identity, current["request_id"], current["revision"])
+
+def stage_remove():
+    current = journal()
+    if current.get("operation") != "remove":
+        fail("resumable removal journal is invalid")
+    write_mapping(current["desired"])
+    current["phase"] = "mapping_staged"
+    write_journal(current)
+
+def validate_model():
+    ensure_root(False)
+    expected = mapping_document()["mappings"]
+    for item in expected:
+        source = pathlib.Path(item["source"])
+        try:
+            if source.resolve(strict=True) != source or not source.is_dir() or source.is_symlink():
+                fail("a mapped workspace source is no longer a canonical real directory")
+        except OSError as error:
+            fail(f"a mapped workspace source is unavailable: {error}")
+    try:
+        with pathlib.Path(sys.argv[2]).open(encoding="utf-8") as stream:
+            model = json.load(stream)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        fail(f"Compose did not produce valid resolved JSON: {error}")
+    service = model.get("services", {}).get("centuriond", {})
+    volumes = service.get("volumes", [])
+    actual = []
+    for volume in volumes:
+        if isinstance(volume, dict) and str(volume.get("target", "")).startswith("/workspaces/"):
+            actual.append({"workspace_id": str(volume.get("target", "")).removeprefix("/workspaces/"),
+                           "source": volume.get("source"), "target": volume.get("target"),
+                           "type": volume.get("type"), "read_only": volume.get("read_only", False)})
+    wanted = [{"workspace_id": item["workspace_id"], "source": item["source"], "target": item["target"],
+               "type": "bind", "read_only": False} for item in expected]
+    if actual != wanted:
+        fail("resolved Compose workspace binds do not exactly match the deterministic mapping")
+
+def finish(revision=None):
+    current = journal()
+    if current.get("operation") == "add":
+        if revision is None or revision < 1:
+            fail("daemon returned an invalid workspace revision")
+        desired = current["desired"]
+        for item in desired["mappings"]:
+            if item["workspace_id"] == current["workspace_id"]:
+                item["revision"] = revision
+        write_mapping(desired)
+    outcome = {"schema": 1, "operation": current["operation"], "workspace_id": current["workspace_id"],
+               "primary": "succeeded", "compensation": "not_required"}
+    atomic_json("last-outcome.json", outcome)
+    (root / "operation.json").unlink()
+
+def rollback(primary):
+    current = journal()
+    write_mapping(current["prior"])
+    atomic_json("last-outcome.json", {"schema": 1, "operation": current["operation"],
+                "workspace_id": current["workspace_id"], "primary": primary, "compensation": "mapping_restored"})
+
+def restore_registration(revision, response):
+    current = journal()
+    if current.get("operation") not in ("add", "remove") or not isinstance(revision, int) or revision < 1:
+        fail("compensated workspace registration state is invalid")
+    if (current.get("operation") == "add"
+            and current.get("prior_registration", {}).get("state") != "active"):
+        fail("add compensation cannot restore an absent prior registration")
+    prior_entry = next((item for item in current["prior"]["mappings"]
+                        if item["workspace_id"] == current["workspace_id"]), None)
+    if prior_entry is None:
+        fail("compensated workspace registration has no prior mapping")
+    prior_entry["revision"] = revision
+    current["revision"] = revision
+    if current.get("operation") == "add":
+        desired_entry = next((item for item in current["desired"]["mappings"]
+                              if item["workspace_id"] == current["workspace_id"]), None)
+        if desired_entry is None:
+            fail("add compensation has no desired mapping")
+        desired_entry["revision"] = revision
+    current["compensation_registration"] = {"revision": revision, "response": response}
+    write_mapping(current["prior"])
+    write_journal(current)
+    outcome = read_json("last-outcome.json")
+    outcome["compensation_registration"] = current["compensation_registration"]
+    atomic_json("last-outcome.json", outcome)
+
+if command == "begin-add":
+    begin_add(sys.argv[2], None if len(sys.argv) == 3 else sys.argv[3])
+elif command == "begin-remove":
+    begin_remove(sys.argv[2])
+elif command == "stage-remove":
+    stage_remove()
+elif command == "validate-model":
+    validate_model()
+elif command == "finish":
+    finish(None if len(sys.argv) == 2 else int(sys.argv[2]))
+elif command == "rollback":
+    rollback(sys.argv[2])
+elif command == "restore-registration":
+    restore_registration(int(sys.argv[2]), sys.argv[3])
+elif command == "add-compensation":
+    current = journal()
+    if current.get("operation") != "add":
+        fail("workspace add compensation journal is invalid")
+    state = current.get("prior_registration", {}).get("state")
+    if state == "active":
+        print("restore")
+    elif state == "absent":
+        print("remove")
+    else:
+        fail("workspace add prior registration state is invalid")
+elif command == "abort":
+    (root / "operation.json").unlink()
+elif command == "record-compensation":
+    outcome = read_json("last-outcome.json")
+    outcome["compensation"] = sys.argv[2]
+    atomic_json("last-outcome.json", outcome)
+elif command == "journal":
+    current = journal()
+    print(current["operation"], current["workspace_id"], current["request_id"], current.get("revision", 1))
+else:
+    fail("unknown internal workspace state operation")
+PY
+}
+
+workspace_lock_acquire() {
+  workspace_lock=$install_root/.workspace.lock
+  if ! mkdir -m 0700 "$workspace_lock" 2>/dev/null; then
+    if [ -f "$workspace_lock/pid" ]; then
+      lock_pid=$(sed -n '1p' "$workspace_lock/pid")
+      case $lock_pid in ''|*[!0-9]*) lock_pid=invalid ;; esac
+      if [ "$lock_pid" != invalid ] && ! kill -0 "$lock_pid" 2>/dev/null; then
+        rm -f "$workspace_lock/pid" 2>/dev/null || true
+        rmdir "$workspace_lock" 2>/dev/null || true
+      fi
+    fi
+    mkdir -m 0700 "$workspace_lock" 2>/dev/null || fail "another workspace lifecycle owns $workspace_lock"
+  fi
+  workspace_lock_held=1
+  umask 077
+  printf '%s\n' "$$" >"$workspace_lock/pid"
+}
+
+workspace_lock_release() {
+  [ "${workspace_lock_held:-0}" = 1 ] || return 0
+  rm -f "$workspace_lock/pid"
+  rmdir "$workspace_lock" || return 1
+  workspace_lock_held=0
+}
+
+workspace_validate_model() {
+  resolved_model=$install_root/workspaces/.resolved-compose.$$.json
+  umask 077
+  if ! compose config --format json >"$resolved_model"; then
+    rm -f "$resolved_model"
+    return 1
+  fi
+  validation_status=0
+  workspace_state validate-model "$resolved_model" || validation_status=$?
+  rm -f "$resolved_model"
+  return "$validation_status"
+}
+
+workspace_recreate_and_wait() {
+  compose up --detach --no-deps --force-recreate centuriond >/dev/null || return $?
+  attempts=0
+  while [ "$attempts" -lt 30 ]; do
+    daemon_id=$(compose ps --all --quiet centuriond) || return $?
+    if [ -n "$daemon_id" ]; then
+      health=$(docker inspect --format '{{.State.Health.Status}}' "$daemon_id" 2>/dev/null || true)
+      [ "$health" = healthy ] && return 0
+      [ "$health" != unhealthy ] || return 1
+    fi
+    attempts=$((attempts + 1))
+    sleep 1
+  done
+  return 1
+}
+
+workspace_register() {
+  identity=$1 request_id=$2 source=$3 display_name=$4
+  set -- workspace register --config-dir "$install_root" --mode installed-stack \
+    --path "$source" --daemon-path "/workspaces/$identity" --id "$identity" --request-id "$request_id"
+  [ -z "$display_name" ] || set -- "$@" --name "$display_name"
+  CENTURION_STACK_AUTHORITY=1 "$release_dir/bin/centurion" "$@"
+}
+
+workspace_unregister() {
+  identity=$1 request_id=$2 expected_revision=$3
+  CENTURION_STACK_AUTHORITY=1 "$release_dir/bin/centurion" workspace unregister \
+    --config-dir "$install_root" --mode installed-stack --id "$identity" \
+    --revision "$expected_revision" --request-id "$request_id"
+}
+
+workspace_compensate_registry() {
+  compensation=$1
+  CENTURION_WORKSPACE_ROOT=$install_root/workspaces CENTURION_STACK_CLI=$release_dir/bin/centurion \
+    CENTURION_STACK_CONFIG=$install_root CENTURION_STACK_COMPENSATION=$compensation \
+    CENTURION_STACK_AUTHORITY=1 python3 - <<'PY'
+import json
+import os
+import pathlib
+import secrets
+import subprocess
+import time
+import uuid
+
+def uuid7():
+    timestamp = int(time.time_ns() // 1_000_000) & ((1 << 48) - 1)
+    value = (timestamp << 80) | (0x7 << 76) | (secrets.randbits(12) << 64)
+    value |= (0b10 << 62) | secrets.randbits(62)
+    return str(uuid.UUID(int=value))
+
+root = pathlib.Path(os.environ["CENTURION_WORKSPACE_ROOT"])
+operation = json.loads((root / "operation.json").read_text(encoding="utf-8"))
+cli = os.environ["CENTURION_STACK_CLI"]
+config = os.environ["CENTURION_STACK_CONFIG"]
+identity = operation["workspace_id"]
+if os.environ["CENTURION_STACK_COMPENSATION"] == "restore":
+    arguments = [cli, "workspace", "register", "--config-dir", config,
+                 "--mode", "installed-stack", "--path", operation["source"],
+                 "--daemon-path", operation["target"], "--id", identity,
+                 "--request-id", uuid7()]
+    if operation.get("display_name"):
+        arguments += ["--name", operation["display_name"]]
+else:
+    arguments = [cli, "workspace", "unregister", "--config-dir", config,
+                 "--mode", "installed-stack", "--id", identity,
+                 "--revision", str(operation.get("revision", 1)),
+                 "--request-id", uuid7()]
+completed = subprocess.run(arguments, env=os.environ.copy(), text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+if completed.stdout:
+    print(completed.stdout, end="")
+if completed.stderr:
+    print(completed.stderr, end="", file=os.sys.stderr)
+raise SystemExit(completed.returncode)
+PY
+}
+
+workspace_fail_with_compensation() {
+  primary=$1 registry_action=$2
+  compensation_status=0
+  workspace_state rollback "$primary" || compensation_status=$?
+  if [ "$compensation_status" = 0 ]; then
+    workspace_validate_model || compensation_status=$?
+  fi
+  if [ "$compensation_status" = 0 ]; then
+    workspace_recreate_and_wait || compensation_status=$?
+  fi
+  if [ "$compensation_status" = 0 ] && [ "$registry_action" != none ]; then
+    compensation_output=
+    workspace_compensate_registry_status=0
+    compensation_output=$(workspace_compensate_registry "$registry_action") || workspace_compensate_registry_status=$?
+    compensation_status=$workspace_compensate_registry_status
+    if [ "$compensation_status" = 0 ] && [ "$registry_action" = restore ]; then
+      compensation_revision=$(printf '%s\n' "$compensation_output" | sed -n 's/^revision: \([1-9][0-9]*\)$/\1/p')
+      compensation_identity=$(printf '%s\n' "$compensation_output" | sed -n 's/^workspace_id: \(.*\)$/\1/p')
+      journal_identity=$(workspace_state journal | awk '{print $2}')
+      case $compensation_revision in ''|*[!0-9]*) compensation_status=65 ;; esac
+      [ "$compensation_identity" = "$journal_identity" ] || compensation_status=65
+      if [ "$compensation_status" = 0 ]; then
+        workspace_state restore-registration "$compensation_revision" "$compensation_output" || compensation_status=$?
+      fi
+    fi
+  fi
+  if [ "$compensation_status" = 0 ]; then
+    workspace_state abort || compensation_status=$?
+  fi
+  if [ "$compensation_status" = 0 ]; then
+    workspace_state record-compensation restored || compensation_status=$?
+  else
+    workspace_state record-compensation "failed:$compensation_status" || true
+  fi
+  workspace_lock_release || true
+  trap - EXIT HUP INT TERM
+  if [ "$compensation_status" = 0 ]; then
+    fail "$primary; compensation restored the prior mapping, daemon, and registry state"
+  fi
+  fail "$primary; compensation also failed with status $compensation_status; inspect $install_root/workspaces/operation.json and last-outcome.json"
+}
 
 verify_image() {
   actual_id=$(docker image inspect --format '{{.Id}}' "$daemon_image_id" 2>/dev/null) ||
@@ -887,6 +1421,99 @@ PY
     [ "$restore_status" = 0 ] ||
       fail "provider authentication finished but the canonical CLIProxyAPI could not be restored"
     exit "$auth_status"
+    ;;
+  workspace)
+    [ "$#" -ge 1 ] || usage
+    workspace_command=$1; shift
+    workspace_lock_held=0
+    workspace_lock_acquire
+    trap 'workspace_lock_release || echo "centurion-stack error: could not release the workspace lifecycle lock" >&2' EXIT
+    trap 'workspace_lock_release || true; trap - EXIT HUP INT TERM; exit 129' HUP
+    trap 'workspace_lock_release || true; trap - EXIT HUP INT TERM; exit 130' INT
+    trap 'workspace_lock_release || true; trap - EXIT HUP INT TERM; exit 143' TERM
+    verify_image
+    case $workspace_command in
+      add)
+        [ "$#" -eq 1 ] || [ "$#" -eq 3 ] || usage
+        workspace_path=$1; shift
+        workspace_name=
+        if [ "$#" -eq 2 ]; then
+          [ "$1" = --name ] || usage
+          workspace_name=$2
+        fi
+        workspace_begin_status=0
+        if [ -n "$workspace_name" ]; then
+          workspace_begin=$(workspace_state begin-add "$workspace_path" "$workspace_name") || workspace_begin_status=$?
+        else
+          workspace_begin=$(workspace_state begin-add "$workspace_path") || workspace_begin_status=$?
+        fi
+        if [ "$workspace_begin_status" != 0 ]; then
+          exit "$workspace_begin_status"
+        fi
+        set -- $workspace_begin
+        [ "$#" -eq 2 ] || fail "workspace add journal returned invalid identifiers"
+        workspace_id=$1
+        request_id=$2
+        registration_compensation=$(workspace_state add-compensation) ||
+          workspace_fail_with_compensation "could not recover prior workspace registration state" none
+        case $registration_compensation in restore|remove) ;; *)
+          workspace_fail_with_compensation "workspace add journal returned invalid compensation state" none ;;
+        esac
+        workspace_validate_model || workspace_fail_with_compensation \
+          "resolved Compose validation failed before daemon recreation" none
+        workspace_recreate_and_wait || workspace_fail_with_compensation \
+          "daemon recreation or readiness failed during workspace add" none
+        registration_output=
+        if ! registration_output=$(workspace_register "$workspace_id" "$request_id" "$workspace_path" "$workspace_name"); then
+          workspace_fail_with_compensation "daemon workspace registration failed" "$registration_compensation"
+        fi
+        workspace_revision=$(printf '%s\n' "$registration_output" | sed -n 's/^revision: \([1-9][0-9]*\)$/\1/p')
+        case $workspace_revision in ''|*[!0-9]*)
+          workspace_fail_with_compensation "daemon workspace registration returned no canonical revision" "$registration_compensation" ;;
+        esac
+        workspace_state finish "$workspace_revision" || workspace_fail_with_compensation \
+          "could not finalize durable workspace mapping" "$registration_compensation"
+        workspace_lock_release || fail "could not release the workspace lifecycle lock"
+        trap - EXIT HUP INT TERM
+        printf '%s\n' "$registration_output"
+        ;;
+      remove)
+        [ "$#" -eq 1 ] || usage
+        workspace_begin=$(workspace_state begin-remove "$1") || exit $?
+        set -- $workspace_begin
+        [ "$#" -eq 3 ] || fail "workspace remove journal returned invalid identifiers"
+        workspace_id=$1
+        request_id=$2
+        workspace_revision=$3
+        if [ "$request_id" = absent ]; then
+          workspace_lock_release || fail "could not release the workspace lifecycle lock"
+          trap - EXIT HUP INT TERM
+          echo "workspace_id: $workspace_id"
+          echo "status: already absent"
+          exit 0
+        fi
+        # This RPC is deliberately first: it is the active-selection/turn fence,
+        # so a rejected removal cannot change the mount model.
+        unregistration_output=
+        if ! unregistration_output=$(workspace_unregister "$workspace_id" "$request_id" "$workspace_revision"); then
+          workspace_lock_release || true
+          trap - EXIT HUP INT TERM
+          fail "daemon rejected workspace removal before mount mutation"
+        fi
+        workspace_state stage-remove || workspace_fail_with_compensation \
+          "could not stage workspace removal" restore
+        workspace_validate_model || workspace_fail_with_compensation \
+          "resolved Compose validation failed during workspace removal" restore
+        workspace_recreate_and_wait || workspace_fail_with_compensation \
+          "daemon recreation or readiness failed during workspace removal" restore
+        workspace_state finish || workspace_fail_with_compensation \
+          "could not finalize durable workspace removal" restore
+        workspace_lock_release || fail "could not release the workspace lifecycle lock"
+        trap - EXIT HUP INT TERM
+        printf '%s\n' "$unregistration_output"
+        ;;
+      *) usage ;;
+    esac
     ;;
   purge-state)
     [ "$#" -eq 2 ] && [ "$1" = --confirm ] || usage

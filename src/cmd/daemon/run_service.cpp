@@ -656,7 +656,15 @@ auto loopback_token_principal(std::string_view validated_token) -> std::string {
   return std::format("centurion:loopback:token-sha256:{}", sha256(validated_token));
 }
 
+auto semantic_sha256(std::string_view canonical_bytes) -> std::string {
+  return sha256(canonical_bytes);
+}
+
 error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
+}
+
+error::error(error_code code, std::string message, ::google::protobuf::Any typed_detail)
+    : _code(code), _message(std::move(message)), _typed_detail(std::move(typed_detail)) {
 }
 
 auto error::code() const noexcept -> error_code {
@@ -671,6 +679,8 @@ auto error::detail() const -> error_detail {
   error_detail result;
   result.set_code(protobuf_error_code(_code));
   result.set_message(_message);
+  if (_typed_detail)
+    *result.add_details() = *_typed_detail;
   return result;
 }
 

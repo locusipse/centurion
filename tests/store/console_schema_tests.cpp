@@ -118,11 +118,11 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 10U);
+  CHECK(*applied == 11U);
 
   {
     raw_database raw(workspace.database_path());
-    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name like 'console_%';") == 4);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name like 'console_%';") == 5);
     CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'index' and name = "
                      "'console_turns_one_active_per_session_idx';") == 1);
     CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'trigger' and name = "
@@ -153,6 +153,11 @@ insert into console_entries (
 );
 )sql") == SQLITE_OK);
   }
+
+  auto reverted_workspace = migrations.revert(connection);
+  REQUIRE(reverted_workspace.has_value());
+  REQUIRE(reverted_workspace->has_value());
+  CHECK(**reverted_workspace == 11);
 
   auto reverted_interactions = migrations.revert(connection);
   REQUIRE(reverted_interactions.has_value());
@@ -186,7 +191,12 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 3U);
+  CHECK(*reapplied_registry == 4U);
+
+  auto reverted_workspace_again = migrations.revert(connection);
+  REQUIRE(reverted_workspace_again.has_value());
+  REQUIRE(reverted_workspace_again->has_value());
+  CHECK(**reverted_workspace_again == 11);
 
   auto reverted_interactions_again = migrations.revert(connection);
   REQUIRE(reverted_interactions_again.has_value());
@@ -245,7 +255,7 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 6U);
+  CHECK(*reapplied == 7U);
 }
 
 TEST_CASE("chat lineage identifiers and frozen fields are enforced by SQLite", "[store][console][schema][lineage]") {

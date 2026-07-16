@@ -4,6 +4,8 @@
 #include <array>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
+#include <centurion/v1/health.pb.h>
+#include <centurion/v1/workspace.pb.h>
 #include <cerrno>
 #include <charconv>
 #include <cstring>
@@ -15,26 +17,33 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <unordered_set>
 #include <utility>
 
 namespace centurion::cli {
 namespace {
 
-constexpr std::size_t  frame_header_size      = 5;
-constexpr std::uint8_t method_create_console  = 4;
-constexpr std::uint8_t method_get_console     = 5;
-constexpr std::uint8_t method_list_consoles   = 6;
-constexpr std::uint8_t method_close_console   = 7;
-constexpr std::uint8_t method_submit_console  = 9;
-constexpr std::uint8_t method_watch_console   = 10;
-constexpr std::uint8_t method_command_catalog = 11;
-constexpr std::uint8_t frame_message          = 1;
-constexpr std::uint8_t frame_end              = 2;
-constexpr std::uint8_t frame_error            = 3;
-constexpr auto         unary_timeout          = std::chrono::seconds(30);
-constexpr auto         watch_poll_timeout     = std::chrono::milliseconds(200);
-constexpr std::size_t  maximum_render_fields  = 256;
-constexpr std::size_t  maximum_console_pages  = 1000;
+constexpr std::size_t  frame_header_size           = 5;
+constexpr std::uint8_t method_create_console       = 4;
+constexpr std::uint8_t method_get_console          = 5;
+constexpr std::uint8_t method_list_consoles        = 6;
+constexpr std::uint8_t method_close_console        = 7;
+constexpr std::uint8_t method_submit_console       = 9;
+constexpr std::uint8_t method_watch_console        = 10;
+constexpr std::uint8_t method_command_catalog      = 11;
+constexpr std::uint8_t method_check_health         = 8;
+constexpr std::uint8_t method_register_workspace   = 19;
+constexpr std::uint8_t method_unregister_workspace = 20;
+constexpr std::uint8_t method_list_workspaces      = 21;
+constexpr std::uint8_t method_select_workspace     = 23;
+constexpr std::uint8_t frame_message               = 1;
+constexpr std::uint8_t frame_end                   = 2;
+constexpr std::uint8_t frame_error                 = 3;
+constexpr auto         unary_timeout               = std::chrono::seconds(30);
+constexpr auto         watch_poll_timeout          = std::chrono::milliseconds(200);
+constexpr std::size_t  maximum_render_fields       = 256;
+constexpr std::size_t  maximum_console_pages       = 1000;
+constexpr std::size_t  maximum_workspace_pages     = 1000;
 
 struct framed_response {
   std::uint8_t kind_{};
@@ -220,6 +229,15 @@ auto session_record(const ::centurion::v1::ConsoleSession& session) -> console_s
           .title_               = session.has_title() ? std::optional(session.title()) : std::nullopt,
           .status_              = ::centurion::v1::ConsoleSessionStatus_Name(session.status()),
           .last_entry_sequence_ = session.last_entry_sequence()};
+}
+
+auto workspace_record_from(const ::centurion::v1::Workspace& workspace) -> workspace_record {
+  return {.id_                = workspace.id(),
+          .revision_          = workspace.revision(),
+          .display_name_      = workspace.has_display_name() ? std::optional(workspace.display_name()) : std::nullopt,
+          .status_            = ::centurion::v1::WorkspaceStatus_Name(workspace.status()),
+          .registration_mode_ = ::centurion::v1::WorkspaceRegistrationMode_Name(workspace.registration_mode()),
+          .mount_mode_        = ::centurion::v1::WorkspaceMountMode_Name(workspace.mount_mode())};
 }
 
 auto flatten_content(std::string prefix, const ::google::protobuf::Value& value,
@@ -624,6 +642,126 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
   }
   ::close(*fd);
   return {};
+}
+
+auto workspace_capabilities_over_tcp(const tcp_endpoint& endpoint) -> std::expected<workspace_capability_record, ingress_error> {
+  ::centurion::v1::CheckRequest request;
+  request.set_service("centurion.v1.WorkspaceService");
+  auto response = unary<::centurion::v1::CheckRequest, ::centurion::v1::CheckResponse>(endpoint, method_check_health, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  const auto capability = [&response](std::string_view key) {
+    const auto found = response->capabilities().find(std::string(key));
+    return found == response->capabilities().end() ? 0U : found->second;
+  };
+  return workspace_capability_record{.serving_           = response->status() == ::centurion::v1::HEALTH_STATUS_SERVING,
+                                     .registry_version_  = capability("centurion.workspace.registry"),
+                                     .selection_version_ = capability("centurion.workspace.selection")};
+}
+
+auto list_workspaces_over_tcp(const tcp_endpoint& endpoint) -> std::expected<std::vector<workspace_record>, ingress_error> {
+  std::vector<workspace_record>   result;
+  std::string                     page_token;
+  std::unordered_set<std::string> seen_page_tokens;
+  for (std::size_t page = 0; page < maximum_workspace_pages; ++page) {
+    ::centurion::v1::ListWorkspacesRequest request;
+    request.mutable_page()->set_page_size(100);
+    request.mutable_page()->set_page_token(page_token);
+    auto response = unary<::centurion::v1::ListWorkspacesRequest, ::centurion::v1::ListWorkspacesResponse>(
+        endpoint, method_list_workspaces, request);
+    if (!response) {
+      return std::unexpected(std::move(response.error()));
+    }
+    result.reserve(result.size() + static_cast<std::size_t>(response->workspaces_size()));
+    for (const auto& workspace : response->workspaces()) {
+      result.push_back(workspace_record_from(workspace));
+    }
+    const auto& next = response->page().next_page_token();
+    if (next.empty()) {
+      return result;
+    }
+    if (next == page_token || !seen_page_tokens.insert(next).second) {
+      return std::unexpected(internal_error("daemon repeated a workspace-list page token"));
+    }
+    page_token = next;
+  }
+  return std::unexpected(internal_error("daemon workspace-list pagination exceeded the client bound"));
+}
+
+auto register_host_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view canonical_root,
+                                      std::optional<std::string> display_name) -> std::expected<workspace_record, ingress_error> {
+  ::centurion::v1::RegisterWorkspaceRequest request;
+  request.set_request_id(std::move(request_id));
+  auto* registration = request.mutable_registration();
+  registration->set_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_HOST_NATIVE);
+  registration->set_canonical_host_path(canonical_root);
+  registration->set_daemon_path(canonical_root);
+  registration->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
+  if (display_name) {
+    request.set_display_name(std::move(*display_name));
+  }
+  auto response = unary<::centurion::v1::RegisterWorkspaceRequest, ::centurion::v1::RegisterWorkspaceResponse>(
+      endpoint, method_register_workspace, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return workspace_record_from(response->result().workspace());
+}
+
+auto register_installed_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view workspace_id,
+                                           std::string_view canonical_host_root, std::string_view daemon_root,
+                                           std::optional<std::string> display_name)
+    -> std::expected<workspace_record, ingress_error> {
+  ::centurion::v1::RegisterWorkspaceRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_requested_workspace_id(workspace_id);
+  auto* registration = request.mutable_registration();
+  registration->set_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_INSTALLED_STACK);
+  registration->set_canonical_host_path(canonical_host_root);
+  registration->set_daemon_path(daemon_root);
+  registration->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
+  if (display_name) {
+    request.set_display_name(std::move(*display_name));
+  }
+  auto response = unary<::centurion::v1::RegisterWorkspaceRequest, ::centurion::v1::RegisterWorkspaceResponse>(
+      endpoint, method_register_workspace, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return workspace_record_from(response->result().workspace());
+}
+
+auto unregister_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view workspace_id,
+                                   std::uint64_t expected_revision) -> std::expected<workspace_record, ingress_error> {
+  ::centurion::v1::UnregisterWorkspaceRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_workspace_id(workspace_id);
+  request.set_expected_revision(expected_revision);
+  auto response = unary<::centurion::v1::UnregisterWorkspaceRequest, ::centurion::v1::UnregisterWorkspaceResponse>(
+      endpoint, method_unregister_workspace, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  return workspace_record_from(response->result().workspace());
+}
+
+auto select_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view console_session_id,
+                               std::string_view workspace_id, std::uint64_t expected_revision)
+    -> std::expected<workspace_selection_record, ingress_error> {
+  ::centurion::v1::SelectWorkspaceRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_console_session_id(console_session_id);
+  request.set_workspace_id(workspace_id);
+  request.set_expected_workspace_revision(expected_revision);
+  auto response = unary<::centurion::v1::SelectWorkspaceRequest, ::centurion::v1::SelectWorkspaceResponse>(
+      endpoint, method_select_workspace, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  const auto& selection = response->result().selection();
+  return workspace_selection_record{.console_session_id_ = selection.console_session_id(),
+                                    .workspace_          = workspace_record_from(selection.workspace())};
 }
 
 } // namespace centurion::cli

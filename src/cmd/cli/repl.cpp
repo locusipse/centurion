@@ -186,6 +186,9 @@ auto render_catalog(std::ostream& out, std::span<const console_command_view> com
   out << "local controls:\n"
          "  :close — close the selected daemon session and exit\n"
          "  /quit, /exit, :quit — detach this client without closing the daemon session\n"
+         "workspace service controls:\n"
+         "  /workspace list — list safe daemon workspace projections\n"
+         "  /workspace select <id> <revision> — explicitly select a daemon workspace for this session\n"
          "daemon commands:\n";
   for (const auto& command : commands) {
     out << "  " << safe_text(command.usage_) << " — " << safe_text(command.summary_);
@@ -300,6 +303,23 @@ auto submit_line(console_controller& controller, std::string_view line) -> std::
                                           .recoverable = recoverable_submission_error(submitted.error())});
   }
   return {};
+}
+
+auto render_workspace_state(std::ostream& out, const console_view_state& state) -> void {
+  if (state.selected_workspace_) {
+    const auto& workspace = *state.selected_workspace_;
+    out << "selected workspace " << safe_text(workspace.id_) << " revision " << workspace.revision_ << " ("
+        << safe_text(workspace.status_) << ")\n";
+    return;
+  }
+  out << "selected workspace: none (selection is never inferred from cwd)\n";
+  for (const auto& workspace : state.workspaces_) {
+    out << "  " << safe_text(workspace.id_) << " revision " << workspace.revision_ << " " << safe_text(workspace.status_);
+    if (workspace.display_name_) {
+      out << " — " << safe_text(*workspace.display_name_);
+    }
+    out << '\n';
+  }
 }
 
 auto close_selected_session(console_controller& controller) -> std::expected<std::string, std::string> {
@@ -724,6 +744,9 @@ auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, 
       }
       continue;
     }
+    if (line.starts_with("/workspace ")) {
+      render_workspace_state(out, controller.state());
+    }
     for (const auto& entry : controller.state().transcript_) {
       render_entry(entry);
     }
@@ -872,6 +895,10 @@ auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostrea
           return submitted.error().exit_code;
         }
         editor.restore_line(std::move(line), cursor);
+      } else if (line.starts_with("/workspace ")) {
+        std::ostringstream workspace_output;
+        render_workspace_state(workspace_output, controller.state());
+        renderer.write(out, out, workspace_output.str(), false);
       }
       for (const auto& entry : controller.state().transcript_) {
         render_entry(entry);

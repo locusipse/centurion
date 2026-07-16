@@ -362,28 +362,45 @@ PY
 session_id=$(cat "$session_file")
 
 python3 - "$install_root/bin/centurion" "$install_root" "$session_id" "$tmp/tui.log" <<'PY'
-import fcntl, os, pathlib, pty, select, struct, sys, termios, time
+import fcntl, os, pathlib, pty, select, signal, struct, sys, termios, time
 cli, config, session_id, log_path = sys.argv[1:]
 pid, descriptor = pty.fork()
 if pid == 0: os.execv(cli, ["centurion", "tui", "--config-dir", config, "--session", session_id])
 fcntl.ioctl(descriptor, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
-output = bytearray(); deadline = time.monotonic() + 30; detached = False
-while time.monotonic() < deadline:
-    readable, _, _ = select.select([descriptor], [], [], 0.1)
-    if readable:
-        try: chunk = os.read(descriptor, 65536)
-        except OSError: break
-        if not chunk: break
-        output.extend(chunk)
-    if b"installed chat answer" in output and b"/workflow run" in output and not detached:
-        os.write(descriptor, b"\x1b"); detached = True
-    if detached:
+output = bytearray(); deadline = time.monotonic() + 30
+detached = completed = reaped = stream_closed = False
+try:
+    while time.monotonic() < deadline:
+        readable, _, _ = select.select([] if stream_closed else [descriptor], [], [], 0.1)
+        if readable and not stream_closed:
+            try: chunk = os.read(descriptor, 65536)
+            except OSError:
+                chunk = b""; stream_closed = True
+            if chunk: output.extend(chunk)
+            else: stream_closed = True
+        if b"installed chat answer" in output and b"/workflow run" in output and not detached:
+            # Ctrl-Q is the shipped/documented dedicated TUI detach control.
+            os.write(descriptor, b"\x11"); detached = True
         ended, status = os.waitpid(pid, os.WNOHANG)
         if ended:
-            if os.waitstatus_to_exitcode(status) != 0: raise SystemExit("installed TUI failed")
+            reaped = True
+            if os.waitstatus_to_exitcode(status) != 0:
+                raise SystemExit("installed TUI failed")
+            if not detached:
+                raise SystemExit("installed TUI exited before the handoff was requested")
+            completed = True
             break
-else: raise SystemExit("installed TUI handoff timed out")
-pathlib.Path(log_path).write_bytes(output); os.close(descriptor)
+    if not completed:
+        raise SystemExit("installed TUI handoff timed out or terminated before clean detach")
+finally:
+    pathlib.Path(log_path).write_bytes(output)
+    try: os.close(descriptor)
+    except OSError: pass
+    if not reaped:
+        try: os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+        try: os.waitpid(pid, 0)
+        except ChildProcessError: pass
 if b"\x1b[?1049l" not in output or b"\x1b[?25h" not in output:
     raise SystemExit("installed TUI did not restore screen and cursor state")
 PY

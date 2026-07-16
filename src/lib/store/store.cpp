@@ -4136,6 +4136,609 @@ WHERE id = ?2 AND status = 'running' AND lease_generation = ?3
 
 namespace {
 
+class writer_transaction {
+  sqlite3*    _connection{};
+  bool        _active{};
+  std::string _savepoint;
+
+public:
+  explicit writer_transaction(sqlite3* connection) : _connection(connection) {
+  }
+  ~writer_transaction() {
+    if (_active) {
+      if (_savepoint.empty()) {
+        rollback(_connection);
+      } else {
+        static_cast<void>(execute_sql(_connection, std::format("ROLLBACK TO {}", _savepoint), "rollback nested transaction"));
+        static_cast<void>(execute_sql(_connection, std::format("RELEASE {}", _savepoint), "release rolled back transaction"));
+      }
+    }
+  }
+  writer_transaction(const writer_transaction&)                    = delete;
+  auto operator=(const writer_transaction&) -> writer_transaction& = delete;
+
+  auto begin(std::string_view context) -> std::expected<void, error> {
+    static std::atomic_uint64_t next_savepoint{};
+    if (sqlite3_get_autocommit(_connection) == 0)
+      _savepoint = std::format("centurion_nested_{}", next_savepoint.fetch_add(1U, std::memory_order_relaxed));
+    auto result =
+        execute_sql(_connection, _savepoint.empty() ? "BEGIN IMMEDIATE" : std::format("SAVEPOINT {}", _savepoint), context);
+    _active = result.has_value();
+    return result;
+  }
+
+  auto commit(std::string_view context) -> std::expected<void, error> {
+    auto result = execute_sql(_connection, _savepoint.empty() ? "COMMIT" : std::format("RELEASE {}", _savepoint), context);
+    if (result) {
+      _active = false;
+    }
+    return result;
+  }
+};
+
+auto workspace_registration_mode_name(workspace_registration_mode value) noexcept -> std::string_view {
+  return value == workspace_registration_mode::host_native ? "host_native" : "installed_stack";
+}
+
+auto workspace_mount_mode_name(workspace_mount_mode value) noexcept -> std::string_view {
+  return value == workspace_mount_mode::read_only ? "read_only" : "read_write";
+}
+
+auto workspace_status_name(workspace_status value) noexcept -> std::string_view {
+  constexpr std::array values{
+      std::pair{workspace_status::registering, std::string_view{"registering"}},
+      std::pair{workspace_status::active, std::string_view{"active"}},
+      std::pair{workspace_status::unavailable, std::string_view{"unavailable"}},
+      std::pair{workspace_status::disabling, std::string_view{"disabling"}},
+      std::pair{workspace_status::disabled, std::string_view{"disabled"}},
+  };
+  return std::ranges::find(values, value, &decltype(values)::value_type::first)->second;
+}
+
+auto parse_workspace_registration_mode(std::string_view value) -> std::expected<workspace_registration_mode, error> {
+  if (value == "host_native")
+    return workspace_registration_mode::host_native;
+  if (value == "installed_stack")
+    return workspace_registration_mode::installed_stack;
+  return std::unexpected(error(error_code::sqlite, std::format("unknown workspace registration mode {}", value)));
+}
+
+auto parse_workspace_mount_mode(std::string_view value) -> std::expected<workspace_mount_mode, error> {
+  if (value == "read_only")
+    return workspace_mount_mode::read_only;
+  if (value == "read_write")
+    return workspace_mount_mode::read_write;
+  return std::unexpected(error(error_code::sqlite, std::format("unknown workspace mount mode {}", value)));
+}
+
+auto parse_workspace_status(std::string_view value) -> std::expected<workspace_status, error> {
+  constexpr std::array values{
+      std::pair{std::string_view{"registering"}, workspace_status::registering},
+      std::pair{std::string_view{"active"}, workspace_status::active},
+      std::pair{std::string_view{"unavailable"}, workspace_status::unavailable},
+      std::pair{std::string_view{"disabling"}, workspace_status::disabling},
+      std::pair{std::string_view{"disabled"}, workspace_status::disabled},
+  };
+  const auto found = std::ranges::find(values, value, &decltype(values)::value_type::first);
+  if (found == values.end())
+    return std::unexpected(error(error_code::sqlite, std::format("unknown workspace status {}", value)));
+  return found->second;
+}
+
+constexpr std::string_view workspace_columns =
+    "id, workspace_key, display_name, canonical_host_path, canonical_daemon_path, mount_mode, "
+    "registration_mode, revision, status, created_at, updated_at, released_at";
+
+auto read_workspace_row(sqlite3_stmt* row) -> std::expected<workspace, error> {
+  auto id          = required_text(row, 0, "workspaces.id");
+  auto key         = required_text(row, 1, "workspaces.workspace_key");
+  auto host_path   = required_text(row, 3, "workspaces.canonical_host_path");
+  auto daemon_path = required_text(row, 4, "workspaces.canonical_daemon_path");
+  auto mount       = required_text(row, 5, "workspaces.mount_mode");
+  auto mode        = required_text(row, 6, "workspaces.registration_mode");
+  auto status      = required_text(row, 8, "workspaces.status");
+  if (!id || !key || !host_path || !daemon_path || !mount || !mode || !status)
+    return std::unexpected(error(error_code::sqlite, "workspace row is malformed"));
+  auto parsed_mount  = parse_workspace_mount_mode(*mount);
+  auto parsed_mode   = parse_workspace_registration_mode(*mode);
+  auto parsed_status = parse_workspace_status(*status);
+  if (!parsed_mount || !parsed_mode || !parsed_status)
+    return std::unexpected(error(error_code::sqlite, "workspace row has an unknown enum value"));
+  return workspace{
+      .id_                    = std::move(*id),
+      .workspace_key_         = std::move(*key),
+      .display_name_          = optional_text(row, 2),
+      .canonical_host_path_   = std::move(*host_path),
+      .canonical_daemon_path_ = std::move(*daemon_path),
+      .mount_mode_            = *parsed_mount,
+      .registration_mode_     = *parsed_mode,
+      .revision_              = static_cast<std::uint64_t>(sqlite3_column_int64(row, 7)),
+      .status_                = *parsed_status,
+      .created_at_            = from_milliseconds(sqlite3_column_int64(row, 9)),
+      .updated_at_            = from_milliseconds(sqlite3_column_int64(row, 10)),
+      .released_at_           = column_timestamp(row, 11),
+  };
+}
+
+auto read_workspace_grant_row(sqlite3_stmt* row) -> std::expected<workspace_grant, error> {
+  auto id        = required_text(row, 0, "workspace_grants.id");
+  auto workspace = required_text(row, 1, "workspace_grants.workspace_id");
+  auto principal = required_text(row, 2, "workspace_grants.principal");
+  auto status    = required_text(row, 4, "workspace_grants.status");
+  if (!id || !workspace || !principal || !status)
+    return std::unexpected(error(error_code::sqlite, "workspace grant row is malformed"));
+  return workspace_grant{
+      .id_           = std::move(*id),
+      .workspace_id_ = std::move(*workspace),
+      .principal_    = std::move(*principal),
+      .revision_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 3)),
+      .active_       = *status == "active",
+      .created_at_   = from_milliseconds(sqlite3_column_int64(row, 5)),
+      .expires_at_   = column_timestamp(row, 6),
+      .revoked_at_   = column_timestamp(row, 7),
+  };
+}
+
+auto read_workspace_selection_row(sqlite3_stmt* row) -> std::expected<console_workspace_selection, error> {
+  auto session   = required_text(row, 0, "console_session_workspaces.console_session_id");
+  auto workspace = required_text(row, 1, "console_session_workspaces.workspace_id");
+  auto grant     = required_text(row, 3, "console_session_workspaces.workspace_grant_id");
+  if (!session || !workspace || !grant)
+    return std::unexpected(error(error_code::sqlite, "console workspace selection row is malformed"));
+  return console_workspace_selection{
+      .console_session_id_ = std::move(*session),
+      .workspace_id_       = std::move(*workspace),
+      .workspace_revision_ = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
+      .workspace_grant_id_ = std::move(*grant),
+      .grant_revision_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 4)),
+      .selected_at_        = from_milliseconds(sqlite3_column_int64(row, 5)),
+      .updated_at_         = from_milliseconds(sqlite3_column_int64(row, 6)),
+      .released_at_        = column_timestamp(row, 7),
+  };
+}
+
+auto find_authorized_workspace(sqlite3* connection, std::string_view principal, std::string_view id)
+    -> std::expected<std::optional<workspace>, error> {
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM workspaces WHERE id = ?1 AND EXISTS "
+                               "(SELECT 1 FROM workspace_grants WHERE workspace_id = workspaces.id AND principal = ?2)",
+                               workspace_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind workspace id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, principal, "bind workspace principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<workspace>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read authorized workspace"));
+  auto result = read_workspace_row(query.get());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  return std::optional<workspace>{std::move(*result)};
+}
+
+} // namespace
+
+workspace_repository::workspace_repository(database& target) noexcept : _database(&target) {
+}
+
+auto workspace_repository::register_root(const workspace_registration& request) -> std::expected<registered_workspace, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot register a workspace in a closed database"));
+  if (request.id_.empty() || request.grant_id_.empty() || request.workspace_key_.empty() ||
+      request.canonical_host_path_.empty() || request.canonical_daemon_path_.empty() || request.owner_principal_.empty())
+    return std::unexpected(error(error_code::invalid_data, "workspace registration is incomplete"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workspace registration"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  statement  existing;
+  const auto existing_sql = std::format("SELECT {} FROM workspaces WHERE id = ?1 OR workspace_key = ?2", workspace_columns);
+  if (auto prepared = existing.prepare(connection, existing_sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, existing.get(), 1, request.id_, "bind registration id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, existing.get(), 2, request.workspace_key_, "bind registration key"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(existing.get());
+  if (step == SQLITE_ROW) {
+    auto found = read_workspace_row(existing.get());
+    if (!found)
+      return std::unexpected(std::move(found.error()));
+    if (found->id_ != request.id_ || found->workspace_key_ != request.workspace_key_ ||
+        found->canonical_host_path_ != request.canonical_host_path_ ||
+        found->canonical_daemon_path_ != request.canonical_daemon_path_ || found->mount_mode_ != request.mount_mode_ ||
+        found->registration_mode_ != request.registration_mode_)
+      return std::unexpected(error(error_code::conflict, "workspace registration identity is already used differently"));
+    statement grant_query;
+    if (auto prepared =
+            grant_query.prepare(connection, "SELECT id, workspace_id, principal, revision, status, created_at, expires_at, "
+                                            "revoked_at FROM workspace_grants WHERE workspace_id = ?1 AND principal = ?2");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, grant_query.get(), 1, request.id_, "bind replay grant workspace"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, grant_query.get(), 2, request.owner_principal_, "bind replay grant owner"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(grant_query.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "workspace replay does not match its owner grant"));
+    auto grant = read_workspace_grant_row(grant_query.get());
+    if (!grant)
+      return std::unexpected(std::move(grant.error()));
+    if (found->status_ == workspace_status::disabled && !grant->active_) {
+      statement reactivate_workspace;
+      if (auto prepared = reactivate_workspace.prepare(connection, R"sql(
+UPDATE workspaces
+SET status = 'active', revision = revision + 1, updated_at = ?1, released_at = NULL
+WHERE id = ?2 AND status = 'disabled'
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (sqlite3_bind_int64(reactivate_workspace.get(), 1, to_milliseconds(request.created_at_)) != SQLITE_OK)
+        return std::unexpected(sqlite_error(connection, "bind workspace reactivation time"));
+      if (auto bound = bind_text(connection, reactivate_workspace.get(), 2, request.id_, "bind reactivated workspace"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_step(reactivate_workspace.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+        return std::unexpected(constraint_error(connection, "reactivate workspace"));
+
+      statement reactivate_grant;
+      if (auto prepared = reactivate_grant.prepare(connection, R"sql(
+UPDATE workspace_grants
+SET status = 'active', revision = revision + 1, revoked_at = NULL
+WHERE id = ?1 AND workspace_id = ?2 AND status = 'revoked'
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, reactivate_grant.get(), 1, grant->id_, "bind reactivated grant"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (auto bound = bind_text(connection, reactivate_grant.get(), 2, request.id_, "bind reactivated grant workspace"); !bound)
+        return std::unexpected(std::move(bound.error()));
+      if (sqlite3_step(reactivate_grant.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+        return std::unexpected(constraint_error(connection, "reactivate workspace grant"));
+      auto reactivated = find_authorized_workspace(connection, request.owner_principal_, request.id_);
+      if (!reactivated || !*reactivated)
+        return std::unexpected(error(error_code::sqlite, "reactivated workspace cannot be read"));
+      found          = std::move(**reactivated);
+      grant->active_ = true;
+      ++grant->revision_;
+      grant->revoked_at_ = std::nullopt;
+    }
+    if (auto committed = transaction.commit("commit workspace registration replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return registered_workspace{.workspace_ = std::move(*found), .grant_ = std::move(*grant)};
+  }
+  if (step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "inspect workspace registration replay"));
+
+  statement insert_workspace;
+  if (auto prepared = insert_workspace.prepare(connection, R"sql(
+INSERT INTO workspaces
+  (id, kind, workspace_key, display_name, canonical_host_path, canonical_daemon_path,
+   mount_mode, registration_mode, revision, status, created_at, updated_at)
+VALUES (?1, 'registered_root', ?2, ?3, ?4, ?5, ?6, ?7, 1, 'active', ?8, ?8)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array text_values{
+      std::tuple{1, std::string_view(request.id_), std::string_view{"bind workspace id"}},
+      std::tuple{2, std::string_view(request.workspace_key_), std::string_view{"bind workspace key"}},
+      std::tuple{4, std::string_view(request.canonical_host_path_), std::string_view{"bind workspace host root"}},
+      std::tuple{5, std::string_view(request.canonical_daemon_path_), std::string_view{"bind workspace daemon root"}},
+      std::tuple{6, workspace_mount_mode_name(request.mount_mode_), std::string_view{"bind workspace mount mode"}},
+      std::tuple{7, workspace_registration_mode_name(request.registration_mode_),
+                 std::string_view{"bind workspace registration mode"}},
+  };
+  for (const auto& [index, value, context] : text_values)
+    if (auto bound = bind_text(connection, insert_workspace.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert_workspace.get(), 3, request.display_name_, "bind workspace name");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert_workspace.get(), 8, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert_workspace.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert workspace"));
+
+  statement insert_grant;
+  if (auto prepared = insert_grant.prepare(connection, R"sql(
+INSERT INTO workspace_grants
+  (id, workspace_id, principal, scopes_json, revision, status, created_at)
+VALUES (?1, ?2, ?3, '["filesystem.workspace.read"]', 1, 'active', ?4)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value, context] : std::array{
+           std::tuple{1, std::string_view(request.grant_id_), std::string_view{"bind workspace grant id"}},
+           std::tuple{2, std::string_view(request.id_), std::string_view{"bind workspace grant workspace"}},
+           std::tuple{3, std::string_view(request.owner_principal_), std::string_view{"bind workspace grant owner"}},
+       })
+    if (auto bound = bind_text(connection, insert_grant.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert_grant.get(), 4, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert_grant.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert workspace grant"));
+
+  auto created = find_authorized_workspace(connection, request.owner_principal_, request.id_);
+  if (!created || !*created)
+    return std::unexpected(error(error_code::sqlite, "created workspace cannot be read"));
+  if (auto committed = transaction.commit("commit workspace registration"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return registered_workspace{
+      .workspace_ = std::move(**created),
+      .grant_     = workspace_grant{.id_           = request.grant_id_,
+                                    .workspace_id_ = request.id_,
+                                    .principal_    = request.owner_principal_,
+                                    .revision_     = 1,
+                                    .active_       = true,
+                                    .created_at_   = request.created_at_,
+                                    .expires_at_   = std::nullopt,
+                                    .revoked_at_   = std::nullopt},
+  };
+}
+
+auto workspace_repository::get(std::string_view principal, std::string_view id) const
+    -> std::expected<std::optional<workspace>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read a workspace from a closed database"));
+  return find_authorized_workspace(_database->_impl->connection, principal, id);
+}
+
+auto workspace_repository::list(std::string_view principal, std::size_t offset, std::size_t limit) const
+    -> std::expected<std::vector<workspace>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot list workspaces from a closed database"));
+  if (limit == 0U || limit > 101U || offset > static_cast<std::size_t>(std::numeric_limits<std::int64_t>::max()))
+    return std::unexpected(error(error_code::invalid_data, "workspace page parameters are invalid"));
+  auto*      connection = _database->_impl->connection;
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM workspaces WHERE EXISTS "
+                               "(SELECT 1 FROM workspace_grants WHERE workspace_id = workspaces.id AND principal = ?1) "
+                               "ORDER BY updated_at DESC, id ASC LIMIT ?2 OFFSET ?3",
+                               workspace_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind workspace list principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(query.get(), 2, static_cast<std::int64_t>(limit)) != SQLITE_OK ||
+      sqlite3_bind_int64(query.get(), 3, static_cast<std::int64_t>(offset)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind workspace page bounds"));
+  std::vector<workspace> result;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      return result;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "list authorized workspaces"));
+    auto record = read_workspace_row(query.get());
+    if (!record)
+      return std::unexpected(std::move(record.error()));
+    result.push_back(std::move(*record));
+  }
+}
+
+auto workspace_repository::select(std::string_view principal, std::string_view console_session_id, std::string_view workspace_id,
+                                  std::uint64_t expected_revision, timestamp selected_at)
+    -> std::expected<console_workspace_selection, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot select a workspace in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console workspace selection"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement authority;
+  if (auto prepared = authority.prepare(connection, R"sql(
+SELECT workspace_grants.id, workspace_grants.revision
+FROM console_sessions
+INNER JOIN workspaces ON workspaces.id = ?1
+INNER JOIN workspace_grants ON workspace_grants.workspace_id = workspaces.id
+WHERE console_sessions.id = ?2 AND console_sessions.owner_principal = ?3
+  AND console_sessions.status = 'open' AND workspaces.status = 'active'
+  AND workspaces.revision = ?4 AND workspace_grants.principal = ?3
+  AND workspace_grants.status = 'active'
+  AND (workspace_grants.expires_at IS NULL OR workspace_grants.expires_at > ?5)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value, context] : std::array{
+           std::tuple{1, workspace_id, std::string_view{"bind selection workspace"}},
+           std::tuple{2, console_session_id, std::string_view{"bind selection console"}},
+           std::tuple{3, principal, std::string_view{"bind selection principal"}},
+       })
+    if (auto bound = bind_text(connection, authority.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (expected_revision > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()) ||
+      sqlite3_bind_int64(authority.get(), 4, static_cast<std::int64_t>(expected_revision)) != SQLITE_OK ||
+      sqlite3_bind_int64(authority.get(), 5, to_milliseconds(selected_at)) != SQLITE_OK)
+    return std::unexpected(error(error_code::invalid_data, "workspace selection revision is invalid"));
+  if (sqlite3_step(authority.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::not_found, "workspace selection authority was not found"));
+  auto grant_id = required_text(authority.get(), 0, "workspace_grants.id");
+  if (!grant_id)
+    return std::unexpected(std::move(grant_id.error()));
+  const auto grant_revision = sqlite3_column_int64(authority.get(), 1);
+
+  statement existing;
+  if (auto prepared = existing.prepare(connection, "SELECT console_session_id, workspace_id, workspace_revision, "
+                                                   "workspace_grant_id, grant_revision, selected_at, updated_at, released_at "
+                                                   "FROM console_session_workspaces WHERE console_session_id = ?1");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, existing.get(), 1, console_session_id, "bind existing selected console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto existing_step = sqlite3_step(existing.get());
+  if (existing_step == SQLITE_ROW) {
+    auto selection = read_workspace_selection_row(existing.get());
+    if (!selection)
+      return std::unexpected(std::move(selection.error()));
+    if (!selection->released_at_ && selection->workspace_id_ == workspace_id &&
+        selection->workspace_revision_ == expected_revision && selection->workspace_grant_id_ == *grant_id &&
+        selection->grant_revision_ == static_cast<std::uint64_t>(grant_revision)) {
+      if (auto committed = transaction.commit("commit console workspace selection replay"); !committed)
+        return std::unexpected(std::move(committed.error()));
+      return selection;
+    }
+  } else if (existing_step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "inspect existing console workspace selection"));
+  }
+
+  statement upsert;
+  if (auto prepared = upsert.prepare(connection, R"sql(
+INSERT INTO console_session_workspaces
+  (console_session_id, workspace_id, workspace_revision, workspace_grant_id, grant_revision,
+   selected_at, updated_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+ON CONFLICT(console_session_id) DO UPDATE SET
+  workspace_id = excluded.workspace_id,
+  workspace_revision = excluded.workspace_revision,
+  workspace_grant_id = excluded.workspace_grant_id,
+  grant_revision = excluded.grant_revision,
+  updated_at = excluded.updated_at,
+  released_at = NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value, context] : std::array{
+           std::tuple{1, console_session_id, std::string_view{"bind selected console"}},
+           std::tuple{2, workspace_id, std::string_view{"bind selected workspace"}},
+           std::tuple{4, std::string_view(*grant_id), std::string_view{"bind selected grant"}},
+       })
+    if (auto bound = bind_text(connection, upsert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(upsert.get(), 3, static_cast<std::int64_t>(expected_revision)) != SQLITE_OK ||
+      sqlite3_bind_int64(upsert.get(), 5, grant_revision) != SQLITE_OK ||
+      sqlite3_bind_int64(upsert.get(), 6, to_milliseconds(selected_at)) != SQLITE_OK || sqlite3_step(upsert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "select console workspace"));
+
+  statement read;
+  if (auto prepared = read.prepare(connection, "SELECT console_session_id, workspace_id, workspace_revision, "
+                                               "workspace_grant_id, grant_revision, selected_at, updated_at, released_at "
+                                               "FROM console_session_workspaces WHERE console_session_id = ?1");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, read.get(), 1, console_session_id, "bind selected console read"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(read.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::sqlite, "selected console workspace cannot be read"));
+  auto result = read_workspace_selection_row(read.get());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  if (auto committed = transaction.commit("commit console workspace selection"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto workspace_repository::release_selection(std::string_view principal, std::string_view console_session_id,
+                                             timestamp released_at)
+    -> std::expected<std::optional<console_workspace_selection>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot release a workspace selection in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console workspace release"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE console_session_workspaces
+SET released_at = ?1, updated_at = ?1
+WHERE console_session_id = ?2 AND released_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM console_sessions
+    WHERE id = console_session_workspaces.console_session_id AND owner_principal = ?3
+  )
+RETURNING console_session_id, workspace_id, workspace_revision, workspace_grant_id,
+          grant_revision, selected_at, updated_at, released_at
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(released_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind workspace selection release time"));
+  if (auto bound = bind_text(connection, update.get(), 2, console_session_id, "bind released console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, update.get(), 3, principal, "bind release principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(update.get());
+  if (step == SQLITE_DONE) {
+    if (auto committed = transaction.commit("commit empty console workspace release"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return std::optional<console_workspace_selection>{};
+  }
+  if (step != SQLITE_ROW)
+    return std::unexpected(constraint_error(connection, "release console workspace"));
+  auto result = read_workspace_selection_row(update.get());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  if (sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "finish workspace selection release"));
+  if (auto committed = transaction.commit("commit console workspace release"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return std::optional<console_workspace_selection>{std::move(*result)};
+}
+
+auto workspace_repository::transition(std::string_view principal, std::string_view id, std::uint64_t expected_revision,
+                                      workspace_status target, timestamp changed_at) -> std::expected<workspace, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot transition a workspace in a closed database"));
+  if (expected_revision == 0U || expected_revision >= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+    return std::unexpected(error(error_code::invalid_data, "workspace revision is invalid"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workspace transition"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto current = find_authorized_workspace(connection, principal, id);
+  if (!current)
+    return std::unexpected(std::move(current.error()));
+  if (!*current)
+    return std::unexpected(error(error_code::not_found, "workspace does not exist"));
+  if ((**current).revision_ != expected_revision)
+    return std::unexpected(error(error_code::conflict, "workspace revision does not match"));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workspaces
+SET status = ?1, revision = revision + 1, updated_at = ?2,
+    released_at = CASE WHEN ?1 = 'disabled' THEN ?2 ELSE NULL END
+WHERE id = ?3 AND revision = ?4
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, workspace_status_name(target), "bind workspace target status"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(changed_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind workspace transition time"));
+  if (auto bound = bind_text(connection, update.get(), 3, id, "bind transitioning workspace"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 4, static_cast<std::int64_t>(expected_revision)) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return std::unexpected(constraint_error(connection, "transition workspace"));
+  if (target == workspace_status::disabled) {
+    statement revoke;
+    if (auto prepared = revoke.prepare(connection, R"sql(
+UPDATE workspace_grants
+SET status = 'revoked', revision = revision + 1, revoked_at = ?1
+WHERE workspace_id = ?2 AND status = 'active'
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (sqlite3_bind_int64(revoke.get(), 1, to_milliseconds(changed_at)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind workspace grant revocation time"));
+    if (auto bound = bind_text(connection, revoke.get(), 2, id, "bind revoked workspace grants"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(revoke.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "revoke workspace grants"));
+  }
+  auto changed = find_authorized_workspace(connection, principal, id);
+  if (!changed || !*changed)
+    return std::unexpected(error(error_code::sqlite, "transitioned workspace cannot be read"));
+  auto result = std::move(**changed);
+  if (auto committed = transaction.commit("commit workspace transition"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+namespace {
+
 auto console_entry_kind_name(console_entry_kind value) noexcept -> std::string_view {
   switch (value) {
   case console_entry_kind::user_input:
@@ -4301,36 +4904,6 @@ constexpr std::string_view console_turn_columns =
     "id, console_session_id, input_entry_id, run_id, response_entry_id, terminal_notice_entry_id, "
     "response_commit_key, terminal_notice_commit_key, status, created_at, updated_at, completed_at";
 
-class writer_transaction {
-  sqlite3* _connection{};
-  bool     _active{};
-
-public:
-  explicit writer_transaction(sqlite3* connection) : _connection(connection) {
-  }
-  ~writer_transaction() {
-    if (_active) {
-      rollback(_connection);
-    }
-  }
-  writer_transaction(const writer_transaction&)                    = delete;
-  auto operator=(const writer_transaction&) -> writer_transaction& = delete;
-
-  auto begin(std::string_view context) -> std::expected<void, error> {
-    auto result = execute_sql(_connection, "BEGIN IMMEDIATE", context);
-    _active     = result.has_value();
-    return result;
-  }
-
-  auto commit(std::string_view context) -> std::expected<void, error> {
-    auto result = execute_sql(_connection, "COMMIT", context);
-    if (result) {
-      _active = false;
-    }
-    return result;
-  }
-};
-
 struct ledger_admission {
   std::optional<std::string> replay_ref;
   std::optional<error>       replay_failure;
@@ -4489,6 +5062,71 @@ WHERE id = ?4 AND status = 'running'
   }
   return {};
 }
+
+} // namespace
+
+rpc_request_repository::rpc_request_repository(database& target) noexcept : _database(std::addressof(target)) {
+}
+
+auto rpc_request_repository::execute(const rpc_request_identity& identity, timestamp executed_at, const rpc_mutation& mutation)
+    -> std::expected<rpc_request_admission, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot execute a request in a closed database"));
+  if (!mutation)
+    return std::unexpected(error(error_code::invalid_data, "durable RPC mutation is empty"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin atomic RPC request"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto admitted = admit_ledger(connection, identity, executed_at, true, true);
+  if (!admitted)
+    return std::unexpected(std::move(admitted.error()));
+  rpc_request_admission result{.row_id_         = admitted->row_id,
+                               .replay_payload_ = std::move(admitted->replay_ref),
+                               .replay_failure_ = std::nullopt,
+                               .executed_       = false};
+  if (admitted->replay_failure) {
+    const auto code = admitted->replay_failure->code() == error_code::not_found      ? "not_found"
+                      : admitted->replay_failure->code() == error_code::conflict     ? "conflict"
+                      : admitted->replay_failure->code() == error_code::invalid_data ? "invalid_argument"
+                                                                                     : "failed_precondition";
+    result.replay_failure_ =
+        rpc_failure_outcome{.error_code_ = code, .error_message_ = std::string(admitted->replay_failure->message())};
+  }
+  if (result.replay_payload_ || result.replay_failure_) {
+    if (auto committed = transaction.commit("commit atomic RPC replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return result;
+  }
+  if (auto saved = execute_sql(connection, "SAVEPOINT centurion_rpc_domain", "begin RPC domain mutation"); !saved)
+    return std::unexpected(std::move(saved.error()));
+  auto outcome = mutation();
+  if (!outcome) {
+    if (auto rolled = execute_sql(connection, "ROLLBACK TO centurion_rpc_domain", "rollback RPC domain mutation"); !rolled)
+      return std::unexpected(std::move(rolled.error()));
+    if (auto released = execute_sql(connection, "RELEASE centurion_rpc_domain", "release failed RPC domain mutation"); !released)
+      return std::unexpected(std::move(released.error()));
+    if (auto failed = fail_ledger(connection, admitted->row_id, outcome.error(), executed_at); !failed)
+      return std::unexpected(std::move(failed.error()));
+    result.replay_failure_ = std::move(outcome.error());
+  } else {
+    if (outcome->response_payload_.empty() || outcome->response_payload_.size() > 1024U * 1024U)
+      return std::unexpected(error(error_code::invalid_data, "durable RPC response payload exceeds its bound"));
+    if (auto released = execute_sql(connection, "RELEASE centurion_rpc_domain", "commit RPC domain mutation"); !released)
+      return std::unexpected(std::move(released.error()));
+    if (auto completed =
+            complete_ledger(connection, admitted->row_id, outcome->response_type_, outcome->response_payload_, executed_at);
+        !completed)
+      return std::unexpected(std::move(completed.error()));
+    result.replay_payload_ = std::move(outcome->response_payload_);
+    result.executed_       = true;
+  }
+  if (auto committed = transaction.commit("commit atomic RPC request"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+namespace {
 
 auto find_console_session(sqlite3* connection, std::string_view principal, std::string_view id)
     -> std::expected<std::optional<console_session>, error> {

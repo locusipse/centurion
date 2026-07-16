@@ -166,6 +166,21 @@ either client guess support. Press Tab in either client to use daemon-derived
 completion; `/help` and the TUI transcript render that same full catalog,
 including degraded capability diagnostics.
 
+Workspace registration and selection remain explicit protocol operations:
+
+```sh
+centurion workspace register --mode host-native --path /absolute/project --name project
+centurion workspace list
+centurion workspace select --session <console-id> --id <workspace-id> --revision <revision>
+centurion workspace unregister --mode host-native --id <workspace-id> --revision <revision>
+```
+
+Inside the REPL or TUI, `/workspace list` and `/workspace select <id>
+<revision>` use the same daemon service. The last successful selection response
+is shown with identity, revision, and status for that client process; an
+explicit console switch clears it because the five-method v1 contract has no
+selection query. No client infers a workspace from its current directory.
+
 The current daemon catalog is version 8. Availability is negotiated per
 command; a command shown as unavailable remains visible in help and completion
 with the capability needed to enable it.
@@ -293,17 +308,29 @@ centurion-stack logs -f
 centurion-stack down
 ```
 
-Workspace deployment is an accepted, not-yet-implemented contract. A future
-`centurion-stack workspace add/remove` surface will exclusively own installed
-workspace mappings: one exact long-form read/write bind per registered root,
-owner-only mapping state, daemon recreation/readiness, idempotent registration,
-and bounded compensation back to the prior healthy mapping and registry state.
+Installed workspace deployment is owned exclusively by the stack launcher:
+
+```sh
+centurion-stack workspace add /canonical/absolute/project --name project
+centurion-stack workspace remove <workspace-id>
+```
+
+The source must be an existing canonical real directory. The launcher serializes
+changes under its ownership lock, stores atomic mapping/operation/outcome JSON in
+`~/.centurion/workspaces` (`0700` directory and `0600` files), renders one exact
+long-form read/write bind per root in stable workspace-ID order, and verifies the
+fully resolved Compose JSON before changing the running daemon. It recreates only
+`centuriond`, waits for health, and then performs the durable workspace RPC. A
+repeated interrupted request resumes its journal; a failed request performs bounded
+compensation to the prior mapping, daemon model, and registry state. Removal asks
+the daemon to fence active selections/turns before changing a mount.
 Mount visibility will not grant model authority; the first eligible agent
 snapshot may expose only `workspace.read_file.v1` with
-`filesystem.workspace.read`. These commands, mappings, daemon services, and
-tool runtime do not exist in the current installed bundle, and health does not
-advertise them. Host-native registration/selection is likewise future daemon
-and client work. See
+`filesystem.workspace.read`. The stack commands and mapping lifecycle are
+implemented, but the file-reader/model-tool runtime remains unimplemented and
+health does not advertise a read tool. Direct CLI installed-stack mutations fail
+with guidance to use
+`centurion-stack workspace add/remove`. See
 [ADR-0020](docs/adr/0020-durable-read-only-workspace-tool-boundary.md).
 
 `up` verifies the selected release digests, the local daemon tag, its exact

@@ -18,6 +18,7 @@ for check in \
   check-installed-compose-bundle.sh \
   check-installer.sh \
   check-installed-stack-launcher.sh \
+  check-installed-workspace-mapping.sh \
   check-installed-stack-integration.sh \
   check-installed-console-e2e.sh
 do

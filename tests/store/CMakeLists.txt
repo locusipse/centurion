@@ -1,7 +1,7 @@
 add_executable(centurion_store_tests activity_repository_tests.cpp
                                      console_repository_tests.cpp interaction_repository_tests.cpp
                                      console_schema_tests.cpp model_registry_repository_tests.cpp run_control_repository_tests.cpp store_tests.cpp
-                                     workflow_repository_tests.cpp)
+                                     workflow_repository_tests.cpp workspace_repository_tests.cpp)
 
 set_target_properties(centurion_store_tests PROPERTIES CXX_MODULE_STD ON)
 

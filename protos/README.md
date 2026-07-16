@@ -68,10 +68,14 @@ applicable) are executable. The only model capability associated with that tool
 is `filesystem.workspace.read`. Contract or mount presence is insufficient:
 each health key remains absent or `0` until its complete runtime slice lands.
 
-This change implements only the additive contract, generated C++ integration,
-and golden compatibility checks. It does not implement the service, mapping,
-selection store, tool registry, or executor, so no workspace capability is
-advertised by the daemon yet.
+The additive contract, generated C++ integration, canonical workspace store,
+daemon service, durable request replay, loopback dispatch, CLI/TUI workspace
+client, and installed mapping lifecycle are implemented. Health advertises
+`centurion.workspace.registry = 1` and `centurion.workspace.selection = 1`.
+The compiled tool registry, `workspace.read_file.v1`, filesystem executor,
+model/tool execution, M3+ runtime, and any stronger launcher provenance remain
+later slices, so `workspace.read_file.v1` and `filesystem.workspace.read`
+remain absent.
 
 ## Operational query and control contracts
 

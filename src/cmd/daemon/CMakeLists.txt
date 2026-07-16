@@ -9,7 +9,7 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 # header exception documented by the project style guide.
 target_sources(
   centurion_daemon_service
-  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp interaction_console_bridge.cpp interaction_service.cpp model_qualification.cpp model_refresh.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp
+  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp interaction_console_bridge.cpp interaction_service.cpp model_qualification.cpp model_refresh.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_service.cpp
   PUBLIC FILE_SET CXX_MODULES FILES model_qualification.cppm model_refresh.cppm
   PUBLIC FILE_SET
          HEADERS
@@ -23,7 +23,8 @@ target_sources(
          interaction_service.hpp
          run_control_console_bridge.hpp
          run_service.hpp
-         tcp_listener.hpp)
+         tcp_listener.hpp
+         workspace_service.hpp)
 
 set_target_properties(centurion_daemon_service PROPERTIES CXX_MODULE_STD ON)
 

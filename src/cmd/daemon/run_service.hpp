@@ -6,6 +6,8 @@
 #include <concepts>
 #include <expected>
 #include <functional>
+#include <google/protobuf/any.pb.h>
+#include <optional>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -80,8 +82,9 @@ enum class error_code {
 
 /** @brief Classified failure produced by the Protobuf application service. */
 class error {
-  error_code  _code;
-  std::string _message;
+  error_code                             _code;
+  std::string                            _message;
+  std::optional<::google::protobuf::Any> _typed_detail;
 
 public:
   /**
@@ -90,6 +93,9 @@ public:
    * @param message Human-readable diagnostic without secrets.
    */
   error(error_code code, std::string message);
+
+  /** @brief Construct a classified failure with one bounded typed detail. */
+  error(error_code code, std::string message, ::google::protobuf::Any typed_detail);
 
   /**
    * @brief Return the stable service classification.
@@ -159,6 +165,9 @@ public:
  * @return Stable principal containing no recoverable credential material.
  */
 [[nodiscard]] auto loopback_token_principal(std::string_view validated_token) -> std::string;
+
+/** @brief Return the lowercase SHA-256 digest of canonical semantic request bytes. */
+[[nodiscard]] auto semantic_sha256(std::string_view canonical_bytes) -> std::string;
 
 /** @brief Daemon application service for durable workflow-run operations. */
 class run_service {

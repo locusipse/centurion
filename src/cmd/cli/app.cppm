@@ -24,11 +24,15 @@ export struct watch_run_flags {
 
 /** @brief Selected `run` subcommand. */
 export enum class subcommand {
-  run_start, /**< `centurion run start`. */
-  run_show,  /**< `centurion run show`. */
-  run_watch, /**< `centurion run watch`. */
-  repl,      /**< `centurion repl`. */
-  tui,       /**< `centurion tui`. */
+  run_start,            /**< `centurion run start`. */
+  run_show,             /**< `centurion run show`. */
+  run_watch,            /**< `centurion run watch`. */
+  repl,                 /**< `centurion repl`. */
+  tui,                  /**< `centurion tui`. */
+  workspace_list,       /**< `centurion workspace list`. */
+  workspace_select,     /**< `centurion workspace select`. */
+  workspace_register,   /**< `centurion workspace register`. */
+  workspace_unregister, /**< `centurion workspace unregister`. */
 };
 
 /** @brief One fully parsed `centurion run <subcommand>` invocation. */
@@ -41,6 +45,14 @@ export struct parsed_command {
   watch_run_flags            watch_{};                                  /**< Populated when `command_ == run_watch`. */
   std::optional<std::string> repl_session_id_{};                        /**< `--session <id>` for explicit REPL resume. */
   std::optional<std::string> tui_session_id_{};                         /**< `--session <id>` for explicit TUI resume. */
+  std::string                workspace_id_{};                           /**< Explicit workspace identity. */
+  std::uint64_t              workspace_revision_{};                     /**< Expected workspace revision. */
+  std::optional<std::string> workspace_session_id_{};                   /**< Explicit console identity for selection. */
+  std::optional<std::string> workspace_path_{};                         /**< Host-native root sent only to the daemon. */
+  std::optional<std::string> workspace_daemon_path_{};                  /**< Stack-authority daemon mount target. */
+  std::optional<std::string> workspace_name_{};                         /**< Optional safe display name. */
+  std::optional<std::string> workspace_request_id_{};                   /**< Stack-authority durable request identity. */
+  std::string                workspace_mode_{};                         /**< Explicit registration authority mode. */
 };
 
 /**

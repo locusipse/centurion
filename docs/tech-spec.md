@@ -16,11 +16,15 @@ transports remain design or later roadmap work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
 architecture for the first registered workspace and read-only tool. The
-additive `centurion.v1` workspace messages and generated schema integration
-exist, but the workspace application service, stack mapping lifecycle, schema
-migration, registry, executor, model/tool continuation, and client commands do
-not. Health must not advertise workspace-tool readiness until all of those
-runtime dependencies are executable.
+additive `centurion.v1` workspace messages, canonical schema/repository, daemon
+application service, CLI/TUI client, and installed mapping lifecycle now exist.
+Register/unregister/list/show/select use transport-authenticated principals,
+durable exact response replay, bounded safe projections, selection/removal
+fences, and loopback dispatch. The launcher owns exact structured Compose
+projection, resumable recreation, and compensated add/remove. Health advertises
+only `centurion.workspace.registry` and `centurion.workspace.selection`;
+`workspace.read_file.v1`, the executor, model/tool continuation, M3+ runtime,
+and any stronger launcher provenance remain unavailable.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
@@ -672,16 +676,27 @@ and owner grant. Selection binds one authorized revision to a console and
 cannot change beneath an active turn. Neither client cwd nor daemon cwd creates
 or selects a workspace.
 
-For an installed stack, only the future `centurion-stack workspace add/remove`
+For an installed stack, only `centurion-stack workspace add/remove`
 surface may change mappings. Under the stack ownership lock it stages an
 owner-only mapping, renders one exact long-form read/write bind to
 `/workspaces/<workspace-id>`, verifies the resolved Compose JSON, recreates the
 daemon, waits for readiness, and registers or releases the same identity.
 Requests are resumable. Any failure performs bounded compensation to restore
 the prior mapping, healthy Compose model, and registration state, recording
-both primary and compensation outcomes. Host-native registration invokes the
-daemon service directly and never mutates installed mounts. None of these
-operations is implemented in the current stack.
+both primary and compensation outcomes. The implemented launcher stores its
+sorted mapping, resumable operation journal, generated JSON Compose override,
+and last outcome in an owner-only `workspaces` state directory. Removal uses the
+daemon unregister transition as its active-selection/turn fence before publishing
+the reduced mount model; compensation may revision-advance the same disabled
+workspace and owner grant back to active. Host-native registration invokes the
+daemon service directly and never mutates installed mounts.
+
+The launcher's internal client-routing environment flag is a support-surface
+guard, not authentication and not proof of launcher provenance. Security remains
+the daemon's authenticated owner token/principal, same-user owner-only installed
+state, and service-side validation that an installed target is exactly
+`/workspaces/<workspace-id>`. A stronger cryptographic launcher-provenance
+credential would require a separate wire/service design.
 
 #### Workspace file reader
 
@@ -1198,8 +1213,10 @@ The additive `WorkspaceService` schema is present and freezes idempotent
 register/unregister, bounded list/show, and explicit console selection with safe
 projections and typed errors. Canonical host and daemon roots appear only on
 registration input and never in ordinary projections or failures. The generated
-contract is not evidence of an executable handler; no workspace service or
-health capability is currently composed.
+contract is now backed by the daemon-owned handler and loopback dispatch over
+the canonical repository and request ledger. Registry and selection advertise
+version 1 while the later read-tool and filesystem capability keys remain
+absent.
 
 ### Adapters
 

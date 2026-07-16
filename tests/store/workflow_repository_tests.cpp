@@ -121,11 +121,17 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 10U);
+  CHECK(*applied == 11U);
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
   CHECK(*repeated == 0U);
+
+  auto reverted_eleven = migrations->revert(connection);
+  INFO((reverted_eleven.has_value() ? std::string_view{} : reverted_eleven.error().message()));
+  REQUIRE(reverted_eleven.has_value());
+  REQUIRE(reverted_eleven->has_value());
+  CHECK(**reverted_eleven == 11);
 
   auto reverted_ten = migrations->revert(connection);
   INFO((reverted_ten.has_value() ? std::string_view{} : reverted_ten.error().message()));
@@ -190,7 +196,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 10U);
+  CHECK(*reapplied == 11U);
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {

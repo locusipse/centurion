@@ -12,11 +12,27 @@ slice. [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus
 generated C++ integration and compatibility fixtures have landed. The accepted
-contract does not change the current zero-tool runtime: migrations 0001–0010
-contain no workspace/tool schema; the installed stack has no workspace mapping
-commands; the daemon has no workspace service, registry, reader, durable
-model/tool continuation, or workspace health capability; and the CLI/TUI has no
-workspace command surface. Those implementation slices remain ordered below.
+contract does not change the current zero-tool runtime: the reversible canonical
+workspace/tool schema, typed workspace repository, and daemon register,
+unregister, list, show, and explicit-selection service have landed. Mutations
+use durable request replay, bounded safe projections, active selection/turn
+fences, transport principals, and loopback dispatch. Health advertises
+`centurion.workspace.registry = 1` and `centurion.workspace.selection = 1`, but
+does not advertise a read tool or filesystem capability. The CLI/TUI now
+negotiates those workspace capabilities, lists safe projections, performs
+explicit revision-fenced selection, renders the last successful selection
+response, and exposes host-native-only register/unregister commands. It never
+infers selection from cwd or opens a workspace. Installed mutations are
+rejected with `centurion-stack workspace add/remove` guidance. The installed
+launcher now owns deterministic owner-only mapping state, exact resolved
+long-form read/write bind validation, serialized/resumable add/remove, daemon-only
+recreation/readiness, pre-mutation removal fencing, and bounded compensation.
+The daemon still has no reader or durable
+model/tool continuation, and a new client process cannot query an existing
+selection because the accepted five-method wire contract has no selection
+query.
+Compiled registry reconciliation and tool-call repository operations also
+remain unimplemented. Those implementation slices remain ordered below.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

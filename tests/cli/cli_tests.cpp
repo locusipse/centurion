@@ -7,8 +7,10 @@
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
+#include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/run.pb.h>
+#include <centurion/v1/workspace.pb.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sqlite3.h>
@@ -317,6 +319,190 @@ public:
   [[nodiscard]] auto submit_request_ids() -> std::vector<std::string> {
     const std::scoped_lock lock(_mutex);
     return _submit_request_ids;
+  }
+};
+
+class workspace_pagination_server {
+  std::filesystem::path    _path;
+  int                      _listener{-1};
+  std::uint16_t            _port{};
+  bool                     _repeat_second_token{};
+  std::mutex               _mutex;
+  std::vector<std::string> _page_tokens;
+  std::jthread             _thread;
+
+  static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
+    auto* bytes = static_cast<unsigned char*>(buffer);
+    while (size > 0) {
+      const auto received = ::recv(fd, bytes, size, 0);
+      if (received <= 0) {
+        return false;
+      }
+      bytes += received;
+      size -= static_cast<std::size_t>(received);
+    }
+    return true;
+  }
+
+  static auto send_all(int fd, const void* buffer, std::size_t size) -> bool {
+    const auto* bytes = static_cast<const unsigned char*>(buffer);
+    while (size > 0) {
+      const auto written = ::send(fd, bytes, size, 0);
+      if (written <= 0) {
+        return false;
+      }
+      bytes += written;
+      size -= static_cast<std::size_t>(written);
+    }
+    return true;
+  }
+
+  static auto send_frame(int fd, const ::google::protobuf::MessageLite& message) -> void {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    std::array<unsigned char, 5> header{};
+    header[0]         = 1;
+    const auto length = static_cast<std::uint32_t>(payload.size());
+    header[1]         = static_cast<unsigned char>((length >> 24U) & 0xffU);
+    header[2]         = static_cast<unsigned char>((length >> 16U) & 0xffU);
+    header[3]         = static_cast<unsigned char>((length >> 8U) & 0xffU);
+    header[4]         = static_cast<unsigned char>(length & 0xffU);
+    REQUIRE(send_all(fd, header.data(), header.size()));
+    REQUIRE(send_all(fd, payload.data(), payload.size()));
+  }
+
+  static auto append_workspace(::centurion::v1::ListWorkspacesResponse& response, std::size_t index) -> void {
+    auto* workspace = response.add_workspaces();
+    workspace->set_id(std::format("019b0000-0000-7000-8000-{:012x}", index));
+    workspace->set_revision(index + 1U);
+    workspace->set_display_name(std::format("Workspace {:03}", index));
+    workspace->set_status(::centurion::v1::WORKSPACE_STATUS_ACTIVE);
+    workspace->set_registration_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_HOST_NATIVE);
+    workspace->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
+  }
+
+  auto handle(int fd) -> void {
+    std::array<unsigned char, 5> header{};
+    if (!receive_all(fd, header.data(), header.size())) {
+      return;
+    }
+    const auto  length = (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
+                         (static_cast<std::uint32_t>(header[3]) << 8U) | static_cast<std::uint32_t>(header[4]);
+    std::string payload(length, '\0');
+    if (!payload.empty() && !receive_all(fd, payload.data(), payload.size())) {
+      return;
+    }
+    REQUIRE(payload.starts_with(valid_token));
+    const auto request = std::string_view(payload).substr(valid_token.size());
+    switch (header[0]) {
+    case 8: {
+      ::centurion::v1::CheckResponse response;
+      response.set_status(::centurion::v1::HEALTH_STATUS_SERVING);
+      (*response.mutable_capabilities())["centurion.workspace.registry"]  = 1;
+      (*response.mutable_capabilities())["centurion.workspace.selection"] = 1;
+      send_frame(fd, response);
+      break;
+    }
+    case 11: {
+      ::centurion::v1::GetConsoleCommandCatalogResponse response;
+      response.mutable_catalog()->set_version(1);
+      send_frame(fd, response);
+      break;
+    }
+    case 21: {
+      ::centurion::v1::ListWorkspacesRequest parsed;
+      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      REQUIRE(parsed.page().page_size() == 100);
+      {
+        const std::scoped_lock lock(_mutex);
+        _page_tokens.push_back(parsed.page().page_token());
+      }
+      ::centurion::v1::ListWorkspacesResponse response;
+      if (parsed.page().page_token().empty()) {
+        for (std::size_t index = 0; index < 100; ++index) {
+          append_workspace(response, index);
+        }
+        response.mutable_page()->set_next_page_token("page-2");
+      } else {
+        REQUIRE(parsed.page().page_token() == "page-2");
+        for (std::size_t index = 100; index < 105; ++index) {
+          append_workspace(response, index);
+        }
+        if (_repeat_second_token) {
+          response.mutable_page()->set_next_page_token("page-2");
+        }
+      }
+      send_frame(fd, response);
+      break;
+    }
+    default:
+      FAIL(std::format("unexpected workspace pagination method {}", header[0]));
+    }
+  }
+
+  auto serve(std::stop_token stop) -> void {
+    while (!stop.stop_requested()) {
+      const auto fd = ::accept(_listener, nullptr, nullptr);
+      if (fd < 0) {
+        return;
+      }
+      handle(fd);
+      ::close(fd);
+    }
+  }
+
+public:
+  explicit workspace_pagination_server(bool repeat_second_token = false)
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-cli-workspace-pages-{}", std::chrono::steady_clock::now().time_since_epoch().count())),
+        _repeat_second_token(repeat_second_token) {
+    _listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(_listener >= 0);
+    const int reuse = 1;
+    REQUIRE(::setsockopt(_listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0);
+    ::sockaddr_in address{};
+    address.sin_family      = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(_listener, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(_listener, 16) == 0);
+    ::socklen_t address_size = sizeof(address);
+    REQUIRE(::getsockname(_listener, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
+    _port = ntohs(address.sin_port);
+
+    std::filesystem::create_directories(config_directory());
+    {
+      std::ofstream config(config_directory() / "config", std::ios::binary | std::ios::trunc);
+      config << std::format(R"({{"port":{}}})", _port);
+    }
+    {
+      std::ofstream token(config_directory() / "token", std::ios::binary | std::ios::trunc);
+      token << valid_token << '\n';
+    }
+    std::filesystem::permissions(config_directory() / "token",
+                                 std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::replace);
+    _thread = std::jthread([this](std::stop_token stop) { serve(stop); });
+  }
+
+  ~workspace_pagination_server() {
+    _thread.request_stop();
+    ::shutdown(_listener, SHUT_RDWR);
+    ::close(_listener);
+    _thread.join();
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  workspace_pagination_server(const workspace_pagination_server&)                    = delete;
+  auto operator=(const workspace_pagination_server&) -> workspace_pagination_server& = delete;
+
+  [[nodiscard]] auto config_directory() const -> std::filesystem::path {
+    return _path / "config";
+  }
+
+  [[nodiscard]] auto page_tokens() -> std::vector<std::string> {
+    const std::scoped_lock lock(_mutex);
+    return _page_tokens;
   }
 };
 
@@ -1248,6 +1434,148 @@ auto exercise_shipped_repl(const std::filesystem::path& config_directory, std::s
 
 } // namespace
 
+TEST_CASE("workspace CLI parsing requires explicit authority, identity, session, and revision", "[cli][workspace]") {
+  using centurion::cli::parse_arguments;
+  using centurion::cli::subcommand;
+
+  const std::array list_args{std::string_view("workspace"), std::string_view("list")};
+  REQUIRE(parse_arguments(list_args).has_value());
+  CHECK(parse_arguments(list_args)->command_ == subcommand::workspace_list);
+
+  const std::array select_args{std::string_view("workspace"),  std::string_view("select"),
+                               std::string_view("--session"),  std::string_view("019b0000-0000-7000-8000-000000000001"),
+                               std::string_view("--id"),       std::string_view("019b0000-0000-7000-8000-000000000002"),
+                               std::string_view("--revision"), std::string_view("2")};
+  const auto       select = parse_arguments(select_args);
+  REQUIRE(select.has_value());
+  CHECK(select->command_ == subcommand::workspace_select);
+  CHECK(select->workspace_revision_ == 2);
+
+  const std::array implicit_register{std::string_view("workspace"), std::string_view("register"), std::string_view("--path"),
+                                     std::string_view(".")};
+  CHECK_FALSE(parse_arguments(implicit_register).has_value());
+}
+
+TEST_CASE("workspace CLI routes installed mapping mutations to centurion-stack without contacting the daemon",
+          "[cli][workspace][authority]") {
+  const std::array arguments{std::string_view("workspace"),       std::string_view("register"), std::string_view("--mode"),
+                             std::string_view("installed-stack"), std::string_view("--path"),   std::string_view("/tmp/project")};
+  std::ostringstream out;
+  std::ostringstream err;
+  CHECK(centurion::cli::run_arguments(arguments, out, err) == 5);
+  CHECK(out.str().empty());
+  CHECK(err.str().contains("centurion-stack workspace add"));
+}
+
+TEST_CASE("workspace protocol client lists, explicitly selects, renders safe state, and never infers cwd",
+          "[cli][workspace][integration][tui]") {
+  cli_fixture fixture;
+  const auto  config = fixture.config_directory();
+  const auto  root   = config.parent_path() / "workspace-root";
+  std::filesystem::create_directories(root);
+
+  const std::array   register_arguments{std::string_view("workspace"),    std::string_view("register"),
+                                        std::string_view("--config-dir"), std::string_view(config.c_str()),
+                                        std::string_view("--mode"),       std::string_view("host-native"),
+                                        std::string_view("--path"),       std::string_view(root.c_str()),
+                                        std::string_view("--name"),       std::string_view("Project")};
+  std::ostringstream registered;
+  std::ostringstream errors;
+  const auto         registration_exit = centurion::cli::run_arguments(register_arguments, registered, errors);
+  INFO(errors.str());
+  REQUIRE(registration_exit == 0);
+  CHECK_FALSE(registered.str().contains(root.string()));
+  const auto id_begin     = registered.str().find("workspace_id: ") + std::string_view("workspace_id: ").size();
+  const auto id_end       = registered.str().find('\n', id_begin);
+  const auto workspace_id = registered.str().substr(id_begin, id_end - id_begin);
+
+  centurion::cli::console_controller controller(config);
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.create_session().has_value());
+  CHECK_FALSE(controller.state().selected_workspace_.has_value());
+  REQUIRE(controller.submit("/workspace list").has_value());
+  REQUIRE(controller.state().workspaces_.size() == 1);
+  REQUIRE(controller.submit(std::format("/workspace select {} 1", workspace_id)).has_value());
+  REQUIRE(controller.state().selected_workspace_.has_value());
+  CHECK(controller.state().selected_workspace_->id_ == workspace_id);
+  CHECK(controller.state().selected_workspace_->revision_ == 1);
+
+  centurion::cli::tui_state state;
+  state.daemon_.console_ = controller.state();
+  const auto frame       = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 40});
+  CHECK(frame.contains(workspace_id));
+  CHECK(frame.contains("r1"));
+
+  const auto second_root = config.parent_path() / "workspace-root-two";
+  std::filesystem::create_directories(second_root);
+  const auto endpoint = centurion::cli::resolve_tcp_endpoint(config);
+  REQUIRE(endpoint.has_value());
+  auto second = centurion::cli::register_host_workspace_over_tcp(*endpoint, "019b0000-0000-7000-8000-000000000010",
+                                                                 second_root.string(), "Second");
+  REQUIRE(second.has_value());
+  auto disabled = centurion::cli::unregister_workspace_over_tcp(*endpoint, "019b0000-0000-7000-8000-000000000011", second->id_,
+                                                                second->revision_);
+  REQUIRE(disabled.has_value());
+  CHECK(disabled->status_ == "WORKSPACE_STATUS_DISABLED");
+
+  fixture.restart_listener();
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.state().selected_workspace_.has_value());
+  CHECK(controller.state().selected_workspace_->id_ == workspace_id);
+  REQUIRE(controller.create_session().has_value());
+  CHECK_FALSE(controller.state().selected_workspace_.has_value());
+}
+
+TEST_CASE("workspace listing follows every authorized page into root CLI and shared controller state",
+          "[cli][workspace][pagination][integration]") {
+  workspace_pagination_server server;
+  const auto                  config = server.config_directory();
+  const std::array            arguments{std::string_view("workspace"), std::string_view("list"), std::string_view("--config-dir"),
+                                        std::string_view(config.c_str())};
+  std::ostringstream          output;
+  std::ostringstream          errors;
+  REQUIRE(centurion::cli::run_arguments(arguments, output, errors) == 0);
+  CHECK(errors.str().empty());
+
+  const auto first_id = std::string("019b0000-0000-7000-8000-000000000000");
+  const auto last_id  = std::string("019b0000-0000-7000-8000-000000000068");
+  REQUIRE(output.str().contains(first_id));
+  REQUIRE(output.str().contains(last_id));
+  CHECK(output.str().find(first_id) < output.str().find(last_id));
+  std::size_t rendered_count{};
+  for (std::size_t offset = 0; (offset = output.str().find("workspace_id: ", offset)) != std::string::npos;
+       offset += std::string_view("workspace_id: ").size()) {
+    ++rendered_count;
+  }
+  CHECK(rendered_count == 105);
+
+  centurion::cli::console_controller controller(config);
+  REQUIRE(controller.connect().has_value());
+  auto listed = controller.list_workspaces();
+  REQUIRE(listed.has_value());
+  REQUIRE(listed->size() == 105);
+  REQUIRE(controller.state().workspaces_.size() == 105);
+  CHECK(listed->front().id_ == first_id);
+  CHECK(listed->back().id_ == last_id);
+  CHECK(controller.state().workspaces_.front().id_ == first_id);
+  CHECK(controller.state().workspaces_.back().id_ == last_id);
+  CHECK(server.page_tokens() == std::vector<std::string>{"", "page-2", "", "page-2"});
+}
+
+TEST_CASE("workspace listing rejects a repeated non-advancing page token without partial output",
+          "[cli][workspace][pagination][error]") {
+  workspace_pagination_server server(true);
+  const auto                  config = server.config_directory();
+  const std::array            arguments{std::string_view("workspace"), std::string_view("list"), std::string_view("--config-dir"),
+                                        std::string_view(config.c_str())};
+  std::ostringstream          output;
+  std::ostringstream          errors;
+  CHECK(centurion::cli::run_arguments(arguments, output, errors) == 1);
+  CHECK(output.str().empty());
+  CHECK(errors.str() == "daemon repeated a workspace-list page token\n");
+  CHECK(server.page_tokens() == std::vector<std::string>{"", "page-2"});
+}
+
 TEST_CASE("CLI exit-code mapping is exhaustive", "[cli][exit-code][unit]") {
   using centurion::cli::exit_code_for;
   using centurion::cli::ingress_error_code;
@@ -1607,8 +1935,8 @@ TEST_CASE("TUI Tab and Shift-Tab traverse the same completion ring in opposite d
 
   auto reduced =
       centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete_previous));
-  REQUIRE(reduced.state_.presentation_.completions_.size() == 2U);
-  CHECK(reduced.state_.presentation_.completion_index_ == 1U);
+  REQUIRE(reduced.state_.presentation_.completions_.size() == 4U);
+  CHECK(reduced.state_.presentation_.completion_index_ == 3U);
 
   reduced =
       centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
@@ -2289,7 +2617,7 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
   state.presentation_.input_cursor_ = 3;
   auto reduced =
       centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
-  REQUIRE(reduced.state_.presentation_.completions_.size() == 1);
+  REQUIRE(reduced.state_.presentation_.completions_.size() == 3);
   reduced =
       centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
   CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
@@ -2642,9 +2970,9 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   REQUIRE(controller.connect().has_value());
   CHECK(controller.state().command_catalog_version_ == 8U);
   CHECK(controller.state().commands_.size() == 17U);
-  CHECK(controller.completions("/wo") == std::vector<std::string>{"/workflow list [page-token]",
-                                                                  "/workflow run <definition-id> [input-json]",
-                                                                  "/workflow show <definition-id>"});
+  CHECK(controller.completions("/wo") ==
+        std::vector<std::string>{"/workflow list [page-token]", "/workflow run <definition-id> [input-json]",
+                                 "/workflow show <definition-id>", "/workspace list", "/workspace select <id> <revision>"});
   CHECK(controller.completions("/q") == std::vector<std::string>{"/quit"});
   CHECK(controller.completions("/e") == std::vector<std::string>{"/exit"});
   CHECK(controller.completions(":q") == std::vector<std::string>{":quit"});

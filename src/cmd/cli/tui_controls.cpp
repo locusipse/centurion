@@ -448,7 +448,11 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
   case tui_key::complete:
     if (view.completions_.empty()) {
       view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
-      auto local        = local_control_completions(view.input_);
+      auto workspace    = workspace_control_completions(view.input_);
+      view.completions_.insert(view.completions_.end(), std::make_move_iterator(workspace.begin()),
+                               std::make_move_iterator(workspace.end()));
+      std::ranges::sort(view.completions_);
+      auto local = local_control_completions(view.input_);
       view.completions_.insert(view.completions_.end(), std::make_move_iterator(local.begin()),
                                std::make_move_iterator(local.end()));
       std::ranges::sort(view.completions_);
@@ -462,7 +466,11 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
   case tui_key::complete_previous:
     if (view.completions_.empty()) {
       view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
-      auto local        = local_control_completions(view.input_);
+      auto workspace    = workspace_control_completions(view.input_);
+      view.completions_.insert(view.completions_.end(), std::make_move_iterator(workspace.begin()),
+                               std::make_move_iterator(workspace.end()));
+      std::ranges::sort(view.completions_);
+      auto local = local_control_completions(view.input_);
       view.completions_.insert(view.completions_.end(), std::make_move_iterator(local.begin()),
                                std::make_move_iterator(local.end()));
       std::ranges::sort(view.completions_);

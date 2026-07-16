@@ -1,15 +1,18 @@
 module;
 
+#include "console_ingress.hpp"
 #include "ingress.hpp"
 #include "tcp_ingress.hpp"
 
 #include <csignal>
+#include <cstdlib>
 #include <unistd.h>
 
 module centurion.cli;
 
 import centurion.cli.repl;
 import centurion.cli.tui_runtime;
+import centurion.identity;
 import std;
 
 namespace centurion::cli {
@@ -92,6 +95,78 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
     }
     return result;
   }
+  if (arguments.front() == "workspace") {
+    if (arguments.size() < 2) {
+      return std::unexpected("usage: centurion workspace <list|select|register|unregister> [flags]");
+    }
+    parsed_command result{};
+    const auto     verb = arguments[1];
+    if (verb == "list") {
+      result.command_ = subcommand::workspace_list;
+    } else if (verb == "select") {
+      result.command_ = subcommand::workspace_select;
+    } else if (verb == "register") {
+      result.command_ = subcommand::workspace_register;
+    } else if (verb == "unregister") {
+      result.command_ = subcommand::workspace_unregister;
+    } else {
+      return std::unexpected(
+          std::format("unknown workspace subcommand '{}': expected list, select, register, or unregister", verb));
+    }
+    for (std::size_t index = 2; index < arguments.size(); ++index) {
+      const auto flag = arguments[index];
+      if (++index >= arguments.size()) {
+        return std::unexpected(std::format("{} requires a value", flag));
+      }
+      const auto value = arguments[index];
+      if (flag == "--config-dir") {
+        result.config_directory_override_ = std::filesystem::path(value);
+      } else if (flag == "--id") {
+        result.workspace_id_ = value;
+      } else if (flag == "--revision") {
+        const auto revision = parse_sequence(value);
+        if (!revision || *revision == 0) {
+          return std::unexpected("--revision requires a positive integer");
+        }
+        result.workspace_revision_ = *revision;
+      } else if (flag == "--session") {
+        result.workspace_session_id_ = value;
+      } else if (flag == "--path") {
+        result.workspace_path_ = value;
+      } else if (flag == "--daemon-path") {
+        result.workspace_daemon_path_ = value;
+      } else if (flag == "--request-id") {
+        result.workspace_request_id_ = value;
+      } else if (flag == "--name") {
+        result.workspace_name_ = value;
+      } else if (flag == "--mode") {
+        result.workspace_mode_ = value;
+      } else {
+        return std::unexpected(std::format("unknown flag '{}' for workspace {}", flag, verb));
+      }
+    }
+    if (result.command_ == subcommand::workspace_list) {
+      return result;
+    }
+    if (result.command_ == subcommand::workspace_register) {
+      if (!result.workspace_path_ || result.workspace_mode_.empty()) {
+        return std::unexpected(
+            "usage: centurion workspace register --mode <host-native|installed-stack> --path <path> [--name <name>]");
+      }
+      return result;
+    }
+    if (result.workspace_id_.empty() || result.workspace_revision_ == 0 ||
+        (result.command_ == subcommand::workspace_select && !result.workspace_session_id_)) {
+      return std::unexpected(result.command_ == subcommand::workspace_select
+                                 ? "usage: centurion workspace select --session <id> --id <id> --revision <revision>"
+                                 : "usage: centurion workspace unregister --mode <host-native|installed-stack> --id <id> "
+                                   "--revision <revision>");
+    }
+    if (result.command_ == subcommand::workspace_unregister && result.workspace_mode_.empty()) {
+      return std::unexpected("workspace unregister requires explicit --mode <host-native|installed-stack>");
+    }
+    return result;
+  }
   if (arguments.front() != "run") {
     return std::unexpected(std::string(usage_line));
   }
@@ -169,6 +244,108 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
 }
 
 auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& err) -> int {
+  const auto render_workspace = [&out](const workspace_record& workspace, std::string_view prefix = {}) {
+    out << prefix << "workspace_id: " << workspace.id_ << '\n'
+        << prefix << "revision: " << workspace.revision_ << '\n'
+        << prefix << "status: " << workspace.status_ << '\n'
+        << prefix << "registration_mode: " << workspace.registration_mode_ << '\n'
+        << prefix << "mount_mode: " << workspace.mount_mode_ << '\n';
+    if (workspace.display_name_) {
+      out << prefix << "display_name: " << *workspace.display_name_ << '\n';
+    }
+  };
+  if (command.command_ == subcommand::workspace_register || command.command_ == subcommand::workspace_unregister) {
+    if (command.workspace_mode_ == "installed-stack") {
+      // This flag selects the launcher-only client route; it is not authentication.
+      // The daemon still authenticates the owner token/principal and validates the
+      // exact installed /workspaces/<workspace-id> target before mutation.
+      if (::getenv("CENTURION_STACK_AUTHORITY") == nullptr || std::string_view(::getenv("CENTURION_STACK_AUTHORITY")) != "1") {
+        err << "installed-stack workspace mappings are owned by centurion-stack; use `centurion-stack workspace "
+            << (command.command_ == subcommand::workspace_register ? "add" : "remove") << "`\n";
+        return exit_code_for(ingress_error_code::failed_precondition);
+      }
+      const auto valid_stack_request =
+          command.workspace_request_id_.has_value() && !command.workspace_id_.empty() &&
+          (command.command_ == subcommand::workspace_unregister || command.workspace_daemon_path_.has_value());
+      if (!valid_stack_request) {
+        err << "internal installed-stack workspace request is incomplete\n";
+        return exit_code_for(ingress_error_code::invalid_argument);
+      }
+    } else if (command.workspace_mode_ != "host-native") {
+      err << "workspace mutation requires explicit --mode host-native (or use centurion-stack for installed-stack)\n";
+      return exit_code_for(ingress_error_code::invalid_argument);
+    }
+  }
+  if (command.command_ == subcommand::workspace_list || command.command_ == subcommand::workspace_select ||
+      command.command_ == subcommand::workspace_register || command.command_ == subcommand::workspace_unregister) {
+    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+    if (!endpoint) {
+      err << endpoint.error().message_ << '\n';
+      return exit_code_for(endpoint.error().code_);
+    }
+    auto capabilities = workspace_capabilities_over_tcp(*endpoint);
+    if (!capabilities) {
+      err << capabilities.error().message_ << '\n';
+      return exit_code_for(capabilities.error().code_);
+    }
+    const auto required_version =
+        command.command_ == subcommand::workspace_select ? capabilities->selection_version_ : capabilities->registry_version_;
+    if (!capabilities->serving_ || required_version < 1U) {
+      err << "daemon workspace capability is unavailable or degraded\n";
+      return exit_code_for(ingress_error_code::unavailable);
+    }
+    identity::uuid_v7_source identifiers;
+    if (command.command_ == subcommand::workspace_list) {
+      auto result = list_workspaces_over_tcp(*endpoint);
+      if (!result) {
+        err << result.error().message_ << '\n';
+        return exit_code_for(result.error().code_);
+      }
+      if (result->empty()) {
+        out << "no registered workspaces; no workspace is selected implicitly\n";
+      }
+      for (std::size_t index = 0; index < result->size(); ++index) {
+        if (index != 0) {
+          out << '\n';
+        }
+        render_workspace((*result)[index]);
+      }
+      return 0;
+    }
+    if (command.command_ == subcommand::workspace_register) {
+      auto result =
+          command.workspace_mode_ == "installed-stack"
+              ? register_installed_workspace_over_tcp(*endpoint, *command.workspace_request_id_, command.workspace_id_,
+                                                      *command.workspace_path_, *command.workspace_daemon_path_,
+                                                      command.workspace_name_)
+              : register_host_workspace_over_tcp(*endpoint, identifiers(), *command.workspace_path_, command.workspace_name_);
+      if (!result) {
+        err << result.error().message_ << '\n';
+        return exit_code_for(result.error().code_);
+      }
+      render_workspace(*result);
+      return 0;
+    }
+    if (command.command_ == subcommand::workspace_unregister) {
+      auto result = unregister_workspace_over_tcp(*endpoint, command.workspace_request_id_.value_or(identifiers()),
+                                                  command.workspace_id_, command.workspace_revision_);
+      if (!result) {
+        err << result.error().message_ << '\n';
+        return exit_code_for(result.error().code_);
+      }
+      render_workspace(*result);
+      return 0;
+    }
+    auto result = select_workspace_over_tcp(*endpoint, identifiers(), *command.workspace_session_id_, command.workspace_id_,
+                                            command.workspace_revision_);
+    if (!result) {
+      err << result.error().message_ << '\n';
+      return exit_code_for(result.error().code_);
+    }
+    out << "console_session_id: " << result->console_session_id_ << '\n';
+    render_workspace(result->workspace_, "selected_");
+    return 0;
+  }
   switch (command.command_) {
   case subcommand::repl:
     return run_repl(
@@ -269,6 +446,11 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     // distinguish them, so a clean stop exits 0 here.
     return 0;
   }
+  case subcommand::workspace_list:
+  case subcommand::workspace_select:
+  case subcommand::workspace_register:
+  case subcommand::workspace_unregister:
+    std::unreachable();
   }
   std::unreachable();
 }

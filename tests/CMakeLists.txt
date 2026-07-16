@@ -26,6 +26,13 @@ set_tests_properties(
   PROPERTIES LABELS "model;fake;contract"
              ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 
+add_test(
+  NAME centurion.installed-workspace-mapping
+  COMMAND sh "${CMAKE_SOURCE_DIR}/scripts/check-installed-workspace-mapping.sh")
+set_tests_properties(
+  centurion.installed-workspace-mapping
+  PROPERTIES LABELS "installed;workspace;compose")
+
 add_subdirectory(architecture)
 add_subdirectory(protocol)
 
