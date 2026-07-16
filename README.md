@@ -327,9 +327,12 @@ the daemon to fence active selections/turns before changing a mount.
 Mount visibility will not grant model authority; the first eligible agent
 snapshot may expose only `workspace.read_file.v1` with
 `filesystem.workspace.read`. The stack commands and mapping lifecycle are
-implemented, but the file-reader/model-tool runtime remains unimplemented and
-health does not advertise a read tool. Direct CLI installed-stack mutations fail
-with guidance to use
+implemented. The daemon reconciles that one compiled definition and atomically
+admits each workflow-owned agent session with either an immutable bounded read-tool
+snapshot or an empty snapshot according to its selected owner grant. Provider tool
+rendering and the file-reader/model-tool runtime remain unimplemented, so health
+does not advertise a read tool. Direct
+CLI installed-stack mutations fail with guidance to use
 `centurion-stack workspace add/remove`. See
 [ADR-0020](docs/adr/0020-durable-read-only-workspace-tool-boundary.md).
 

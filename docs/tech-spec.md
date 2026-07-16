@@ -23,8 +23,15 @@ durable exact response replay, bounded safe projections, selection/removal
 fences, and loopback dispatch. The launcher owns exact structured Compose
 projection, resumable recreation, and compensated add/remove. Health advertises
 only `centurion.workspace.registry` and `centurion.workspace.selection`;
-`workspace.read_file.v1`, the executor, model/tool continuation, M3+ runtime,
-and any stronger launcher provenance remain unavailable.
+the exact compiled `workspace.read_file.v1` definition is reconciled at startup.
+The shared workflow-owned `agent.run` admission transaction creates the logical
+session and freezes either no tools or that exact definition from the context
+console's selected workspace, current owner grant, revisions, and bounded limits.
+Snapshot construction is internal to that transaction; the registry exposes no
+raw caller-authoritative freeze operation.
+Provider tool rendering, the executor, model/tool continuation, remaining M3+
+runtime, and any stronger launcher provenance remain unavailable, so the tool
+capability is not advertised.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
@@ -666,6 +673,10 @@ capability-gated tools while this snapshot contains either the read tool or no
 tool at all. Interactive and workflow-started agents use the same snapshot,
 logical-call ledger, and executor. See
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md).
+SQLite rejects child insertion beneath an empty snapshot and accepts only the
+exact ordinal-one compiled read definition beneath complete context-owner and
+workspace-grant authority. Typed snapshot reads recompute the canonical digest
+and fail closed on malformed empty/exact shapes or principal lineage.
 
 #### Workspace application service
 
@@ -1418,8 +1429,10 @@ hold. Only the explicit archive/retention lifecycle may remove eligible
 content; restart and continuation must never substitute a reread of a possibly
 changed file for retained canonical bytes.
 
-This accepted retention rule has no current workspace-tool rows to operate on.
-The retention/archive executor itself remains roadmap work.
+Canonical tool-call rows and typed forward-only retention/audit-hold operations
+now enforce this boundary for terminal calls and preserve rows while their
+agent session or owning/root run is live. Automated archival policy, export
+lineage, startup recovery, and result continuation remain roadmap work.
 
 ## Observability
 

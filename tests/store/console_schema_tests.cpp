@@ -118,7 +118,7 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 11U);
+  CHECK(*applied == 13U);
 
   {
     raw_database raw(workspace.database_path());
@@ -153,6 +153,16 @@ insert into console_entries (
 );
 )sql") == SQLITE_OK);
   }
+
+  auto reverted_authority = migrations.revert(connection);
+  REQUIRE(reverted_authority.has_value());
+  REQUIRE(reverted_authority->has_value());
+  CHECK(**reverted_authority == 13);
+
+  auto reverted_retention = migrations.revert(connection);
+  REQUIRE(reverted_retention.has_value());
+  REQUIRE(reverted_retention->has_value());
+  CHECK(**reverted_retention == 12);
 
   auto reverted_workspace = migrations.revert(connection);
   REQUIRE(reverted_workspace.has_value());
@@ -191,7 +201,17 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 4U);
+  CHECK(*reapplied_registry == 6U);
+
+  auto reverted_authority_again = migrations.revert(connection);
+  REQUIRE(reverted_authority_again.has_value());
+  REQUIRE(reverted_authority_again->has_value());
+  CHECK(**reverted_authority_again == 13);
+
+  auto reverted_retention_again = migrations.revert(connection);
+  REQUIRE(reverted_retention_again.has_value());
+  REQUIRE(reverted_retention_again->has_value());
+  CHECK(**reverted_retention_again == 12);
 
   auto reverted_workspace_again = migrations.revert(connection);
   REQUIRE(reverted_workspace_again.has_value());
@@ -255,7 +275,7 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 7U);
+  CHECK(*reapplied == 9U);
 }
 
 TEST_CASE("chat lineage identifiers and frozen fields are enforced by SQLite", "[store][console][schema][lineage]") {

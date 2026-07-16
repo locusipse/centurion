@@ -72,10 +72,11 @@ The additive contract, generated C++ integration, canonical workspace store,
 daemon service, durable request replay, loopback dispatch, CLI/TUI workspace
 client, and installed mapping lifecycle are implemented. Health advertises
 `centurion.workspace.registry = 1` and `centurion.workspace.selection = 1`.
-The compiled tool registry, `workspace.read_file.v1`, filesystem executor,
-model/tool execution, M3+ runtime, and any stronger launcher provenance remain
-later slices, so `workspace.read_file.v1` and `filesystem.workspace.read`
-remain absent.
+The exact compiled `workspace.read_file.v1` registry metadata, startup
+reconciliation, and daemon-owned empty-or-read-tool agent snapshot admission are
+implemented. Provider tool rendering, the filesystem executor, model/tool
+execution, remaining M3+ runtime, and any stronger launcher provenance remain later slices, so
+`workspace.read_file.v1` and `filesystem.workspace.read` remain absent.
 
 ## Operational query and control contracts
 

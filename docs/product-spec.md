@@ -19,10 +19,13 @@ canonical schema/store, authorized daemon registry and explicit-selection
 service, CLI/TUI workspace client, and installed owner-only mapping lifecycle
 are implemented. Durable request replay, loopback dispatch, revision-fenced
 selection, exact Compose projection, resumable recreation, and compensation are
-part of that slice. `workspace.read_file.v1`, filesystem execution, the
-model/tool loop, M3+ runtime work, and any launcher provenance stronger than the
-currently documented installed-release checks remain unimplemented and are not
-advertised.
+part of that slice. The daemon now reconciles the exact compiled
+`workspace.read_file.v1` metadata and atomically admits workflow-owned agent
+sessions with an immutable empty or exact read-tool snapshot derived from the
+selected console's current owner grant and bounded limits. Provider tool
+rendering, filesystem execution, the model/tool loop, remaining M3+ runtime work, and any
+launcher provenance stronger than the currently documented installed-release
+checks remain unimplemented; the read tool is not advertised.
 
 ## Product summary
 

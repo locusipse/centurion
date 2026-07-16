@@ -139,3 +139,20 @@ Its downgrade removes only this new schema and preserves all 0010 and earlier
 data. Schema presence alone does not advertise workspace-tool capability;
 service, registry reconciliation, executor, and model-loop readiness remain
 separate gates.
+
+`0012_tool_call_retention_invariants` corrects the canonical tool-call
+transition boundary so terminal calls can advance only their explicit
+retention/audit lineage while result, identity, generation, and status remain
+immutable. Retention advances forward from retained to archive-eligible to
+archived only after the agent session and owning/root run are terminal, audit
+holds fence advancement, and archived calls cannot acquire a new hold. Its
+downgrade restores the original 0011 transition trigger without changing any
+tool-call data.
+
+`0013_agent_tool_snapshot_authority` adds an independent insertion guard that
+requires a tool-bearing snapshot's workspace grant principal to match the owner
+of the console session frozen through the agent context snapshot. A second guard
+permits only the exact ordinal-one compiled read tool and only beneath a parent
+with complete active workspace, grant, and context-owner authority; an empty
+snapshot cannot gain a child row later. Its downgrade removes only these
+auxiliary guards and restores the exact 0012 schema.

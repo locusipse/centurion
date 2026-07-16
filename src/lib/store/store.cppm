@@ -71,6 +71,8 @@ export class interaction_repository;
 export class console_repository;
 export class model_registry_repository;
 export class workspace_repository;
+export class tool_registry_repository;
+export class tool_call_repository;
 export class rpc_request_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
@@ -87,6 +89,8 @@ export class database {
   friend class console_repository;
   friend class model_registry_repository;
   friend class workspace_repository;
+  friend class tool_registry_repository;
+  friend class tool_call_repository;
   friend class rpc_request_repository;
 
 public:
@@ -921,6 +925,247 @@ public:
                   timestamp changed_at) -> std::expected<workspace, error>;
 };
 
+/** @brief Closed effect classification for the first compiled tool registry. */
+export enum class tool_effect_class { idempotent_read };
+
+/** @brief Frozen version-1 ceilings for one workspace read tool definition or snapshot. */
+export struct workspace_read_tool_limits {
+  std::uint64_t             maximum_path_bytes_{4096};             /**< Canonical relative-path byte ceiling. */
+  std::uint64_t             maximum_read_bytes_{262144};           /**< Bytes returned by one read. */
+  std::uint64_t             maximum_result_bytes_{393216};         /**< Serialized canonical-result ceiling. */
+  std::uint64_t             maximum_sequential_calls_per_turn_{8}; /**< Sequential calls admitted per turn. */
+  std::uint64_t             maximum_continuations_per_turn_{8};    /**< Model continuations admitted per turn. */
+  std::chrono::milliseconds read_deadline_{10000};                 /**< Filesystem read deadline. */
+  std::chrono::milliseconds blocking_queue_admission_{1000};       /**< Blocking-pool admission deadline. */
+
+  /** @brief Compare every frozen ceiling. @return Whether every ceiling matches. */
+  auto operator==(const workspace_read_tool_limits&) const -> bool = default;
+};
+
+/** @brief One immutable compiled tool definition reconciled at daemon startup. */
+export struct tool_definition {
+  std::string                id_;                     /**< Stable compiled definition identity. */
+  std::string                name_;                   /**< Provider-visible versioned tool name. */
+  std::uint64_t              version_;                /**< Definition version. */
+  tool_effect_class          effect_class_;           /**< Durable effect classification. */
+  std::string                capability_;             /**< Canonical authorization capability. */
+  std::string                arguments_schema_json_;  /**< Canonical JSON input schema. */
+  std::string                result_schema_json_;     /**< Canonical JSON result schema. */
+  std::string                implementation_version_; /**< Compiled executor contract version. */
+  std::string                definition_sha256_;      /**< Canonical metadata/implementation digest. */
+  workspace_read_tool_limits limits_;                 /**< Frozen startup ceilings. */
+  timestamp                  created_at_;             /**< First successful reconciliation time. */
+};
+
+/** @brief Immutable authority evidence attached to one agent tool snapshot. */
+export struct tool_snapshot_authority {
+  std::string   workspace_id_;       /**< Selected workspace identity. */
+  std::uint64_t workspace_revision_; /**< Frozen workspace revision. */
+  std::string   workspace_grant_id_; /**< Authorizing owner grant. */
+  std::uint64_t grant_revision_;     /**< Frozen grant revision. */
+
+  /** @brief Compare the complete frozen workspace and grant lineage. @return Whether every lineage field matches. */
+  auto operator==(const tool_snapshot_authority&) const -> bool = default;
+};
+
+/** @brief Internal snapshot request used only after daemon-owned admission proves context-console authority. */
+struct new_agent_tool_snapshot {
+  std::string                            id_;                     /**< Fresh snapshot UUIDv7. */
+  std::string                            session_id_;             /**< Owning durable agent session. */
+  std::optional<tool_snapshot_authority> authority_;              /**< Optional selected workspace authority. */
+  workspace_read_tool_limits             limits_;                 /**< Effective limits, never above defaults. */
+  bool                                   include_workspace_read_; /**< Whether ordinal one freezes the read tool. */
+  timestamp                              created_at_;             /**< Admission time. */
+};
+
+/** @brief One ordered immutable entry in an agent tool snapshot. */
+export struct agent_tool_snapshot_entry {
+  std::size_t ordinal_;            /**< Stable one-based presentation order. */
+  std::string tool_definition_id_; /**< Exact compiled definition identity. */
+  std::string definition_sha256_;  /**< Exact compiled definition digest. */
+};
+
+/** @brief Durable immutable tool set and authority frozen for one agent session. */
+export struct agent_tool_snapshot {
+  std::string                            id_;              /**< Snapshot identity. */
+  std::string                            session_id_;      /**< Owning agent session. */
+  std::optional<tool_snapshot_authority> authority_;       /**< Frozen selected workspace/grant evidence. */
+  workspace_read_tool_limits             limits_;          /**< Effective bounded limits. */
+  std::string                            snapshot_sha256_; /**< Authority and ordered-entry digest. */
+  timestamp                              created_at_;      /**< Admission time. */
+  std::vector<agent_tool_snapshot_entry> entries_;         /**< Ordered frozen definition evidence. */
+};
+
+/** @brief Stable compiled identity for the only version-1 workspace tool definition. */
+export constexpr std::string_view workspace_read_file_definition_id = "019e0000-0000-7000-8000-000000000001";
+/** @brief Provider-visible name of the only version-1 workspace tool. */
+export constexpr std::string_view workspace_read_file_tool_name = "workspace.read_file.v1";
+/** @brief Canonical capability authorizing the version-1 workspace tool. */
+export constexpr std::string_view workspace_read_file_capability = "filesystem.workspace.read";
+/** @brief SHA-256 of the canonical version-1 schemas, limits, classification, and implementation version. */
+export constexpr std::string_view workspace_read_file_definition_sha256 =
+    "0f8c2b74f6bf751b40a81c8e1251b30004fe17d0c06f0fadcb671cbc28099874";
+
+/** @brief Construct the exact compiled workspace-read definition. @param created_at First reconciliation time. @return Canonical definition metadata and digest. */
+export auto compiled_workspace_read_file_definition(timestamp created_at) -> tool_definition;
+
+/** @brief Typed access to compiled tool definitions and immutable agent snapshots. */
+export class tool_registry_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit tool_registry_repository(database& target) noexcept;
+
+  /** @brief Reconcile the complete one-definition compiled registry. @param definition Exact compiled definition. @return Exact replay or classified drift/error. */
+  auto reconcile(const tool_definition& definition) -> std::expected<void, error>;
+
+  /** @brief Read one compiled definition by identity. @param id Stable definition identity. @return Definition, empty if absent, or store error. */
+  [[nodiscard]] auto definition(std::string_view id) const -> std::expected<std::optional<tool_definition>, error>;
+
+  /** @brief Read the immutable snapshot owned by one agent session. @param session_id Durable agent session. @return Snapshot, empty if absent, or store error. */
+  [[nodiscard]] auto snapshot_for_session(std::string_view session_id) const
+      -> std::expected<std::optional<agent_tool_snapshot>, error>;
+};
+
+/** @brief Durable lifecycle of one provider-neutral logical tool call. */
+export enum class tool_call_status { accepted, pending, dispatched, succeeded, failed };
+
+/** @brief Explicit retention lifecycle for one terminal canonical tool result. */
+export enum class tool_call_retention { retained, archive_eligible, archived };
+
+/** @brief Durable dispatch lifecycle of one bounded tool-call attempt. */
+export enum class tool_call_attempt_state { prepared, dispatched, ambiguous, completed };
+
+/** @brief Stable terminal classification for one tool-call attempt. */
+export enum class tool_call_attempt_outcome { succeeded, failed, cancelled, ambiguous };
+
+/** @brief Canonical typed arguments admitted for `workspace.read_file.v1`. */
+export struct workspace_read_arguments {
+  std::string                  normalized_path_; /**< Already-normalized UTF-8 relative path. */
+  std::uint64_t                offset_{};        /**< Requested starting byte offset. */
+  std::optional<std::uint64_t> length_;          /**< Optional requested byte count. */
+
+  /** @brief Compare the complete normalized byte-range request. @return Whether the path and range match. */
+  auto operator==(const workspace_read_arguments&) const -> bool = default;
+};
+
+/** @brief Request to admit one provider-neutral logical workspace-read call. */
+export struct new_tool_call {
+  std::string                id_;                         /**< Fresh logical-call UUIDv7. */
+  std::string                session_id_;                 /**< Owning durable agent session. */
+  std::string                model_attempt_id_;           /**< Concrete model attempt that requested the call. */
+  std::string                call_key_;                   /**< Stable call key unique within the agent session. */
+  std::string                tool_snapshot_id_;           /**< Frozen tool and authority snapshot. */
+  workspace_read_arguments   arguments_;                  /**< Canonical typed workspace-read arguments. */
+  std::optional<std::string> provider_call_id_;           /**< Optional provider provenance, never logical identity. */
+  std::string                authorization_json_;         /**< Canonical bounded authorization evidence. */
+  std::string                reconciliation_policy_json_; /**< Canonical bounded ambiguous-effect policy. */
+  timestamp                  started_at_;                 /**< Durable admission time. */
+};
+
+/** @brief Durable provider-neutral logical tool call with exact lineage and terminal authority. */
+export struct tool_call {
+  std::string                id_;                         /**< Logical-call identity. */
+  std::string                session_id_;                 /**< Owning agent session. */
+  std::string                model_attempt_id_;           /**< Requesting concrete model attempt. */
+  std::string                call_key_;                   /**< Session-scoped idempotency key. */
+  std::string                tool_definition_id_;         /**< Immutable compiled definition identity. */
+  std::string                tool_snapshot_id_;           /**< Immutable frozen snapshot identity. */
+  std::string                tool_name_;                  /**< Normalized registered tool name. */
+  std::string                workspace_id_;               /**< Authorized workspace identity. */
+  std::uint64_t              workspace_revision_;         /**< Frozen workspace revision. */
+  std::string                workspace_grant_id_;         /**< Authorizing grant identity. */
+  std::uint64_t              grant_revision_;             /**< Frozen grant revision. */
+  tool_effect_class          effect_class_;               /**< Durable effect classification. */
+  std::string                capability_;                 /**< Canonical granular capability. */
+  tool_call_status           status_;                     /**< Logical-call lifecycle. */
+  std::string                arguments_json_;             /**< Canonical normalized arguments. */
+  std::string                arguments_sha256_;           /**< SHA-256 of exact canonical arguments. */
+  std::uint64_t              generation_;                 /**< Authoritative cancellation/completion fence. */
+  std::optional<std::string> provider_call_id_;           /**< Optional provider provenance. */
+  std::optional<std::string> dispatch_evidence_json_;     /**< Bounded redacted dispatch evidence. */
+  std::optional<std::string> result_json_;                /**< Exact canonical successful result. */
+  std::optional<std::string> result_sha256_;              /**< SHA-256 of the exact result. */
+  std::optional<std::string> error_json_;                 /**< Stable bounded terminal failure. */
+  std::string                authorization_json_;         /**< Frozen authorization evidence. */
+  std::string                reconciliation_policy_json_; /**< Frozen ambiguous-effect policy. */
+  tool_call_retention        retention_;                  /**< Explicit retention/archive state. */
+  bool                       audit_hold_;                 /**< Whether explicit audit retention fences deletion. */
+  timestamp                  started_at_;                 /**< Admission time. */
+  std::optional<timestamp>   completed_at_;               /**< Terminal commitment time. */
+};
+
+/** @brief Request to atomically record one dispatch attempt and advance its logical call. */
+export struct new_tool_call_attempt {
+  std::string                id_;                     /**< Fresh attempt UUIDv7. */
+  std::string                tool_call_id_;           /**< Owning logical call. */
+  std::uint64_t              expected_generation_;    /**< Required current logical-call generation. */
+  std::optional<std::string> worker_id_;              /**< Optional bounded worker provenance. */
+  std::string                evidence_json_;          /**< Redacted bounded attempt evidence. */
+  std::string                dispatch_evidence_json_; /**< Redacted bounded logical dispatch evidence. */
+  timestamp                  started_at_;             /**< Dispatch time. */
+};
+
+/** @brief Durable bounded dispatch or reconciliation attempt. */
+export struct tool_call_attempt {
+  std::string                              id_;                  /**< Attempt identity. */
+  std::string                              tool_call_id_;        /**< Owning logical call. */
+  std::size_t                              ordinal_;             /**< Gap-free one-based attempt ordinal. */
+  std::uint64_t                            captured_generation_; /**< Captured logical-call generation. */
+  tool_call_attempt_state                  state_;               /**< Attempt dispatch lifecycle. */
+  std::optional<std::string>               worker_id_;           /**< Optional worker provenance. */
+  std::string                              evidence_json_;       /**< Bounded redacted evidence. */
+  std::optional<tool_call_attempt_outcome> outcome_;             /**< Stable terminal outcome. */
+  std::optional<std::string>               error_class_;         /**< Optional stable error classification. */
+  timestamp                                started_at_;          /**< Attempt start time. */
+  std::optional<timestamp>                 completed_at_;        /**< Terminal attempt time. */
+};
+
+/** @brief Typed repository for logical tool calls, fenced attempts, and exact terminal results. */
+export class tool_call_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit tool_call_repository(database& target) noexcept;
+
+  /** @brief Admit or exactly replay one normalized logical call. @param request Agent/model/snapshot identity and typed arguments. @return Durable call or classified lineage/replay error. */
+  auto admit(const new_tool_call& request) -> std::expected<tool_call, error>;
+
+  /** @brief Read one logical call by identity. @param id Logical-call identity. @return Call, empty when absent, or store error. */
+  [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<tool_call>, error>;
+
+  /** @brief Advance an accepted call to pending at one generation. @param id Logical-call identity. @param expected_generation Required current generation. @return Updated call or stale/illegal-state error. */
+  auto mark_pending(std::string_view id, std::uint64_t expected_generation) -> std::expected<tool_call, error>;
+
+  /** @brief Atomically record dispatch and its first bounded attempt. @param request Attempt identity, evidence, and generation. @return Durable attempt or stale/illegal-state error. */
+  auto record_dispatch(const new_tool_call_attempt& request) -> std::expected<tool_call_attempt, error>;
+
+  /** @brief Advance the authoritative generation and classify any dispatched attempt as ambiguous. @param id Logical-call identity. @param expected_generation Required prior generation. @param fenced_at Ambiguity classification time. @return Updated call or stale/terminal error. */
+  auto fence_generation(std::string_view id, std::uint64_t expected_generation, timestamp fenced_at)
+      -> std::expected<tool_call, error>;
+
+  /** @brief Commit one exact successful result and terminal attempt atomically. @param id Logical-call identity. @param attempt_id Dispatch attempt identity. @param expected_generation Required captured generation. @param result_json Canonical result JSON. @param completed_at Terminal time. @return Single-assignment terminal call or stale/conflict error. */
+  auto succeed(std::string_view id, std::string_view attempt_id, std::uint64_t expected_generation, std::string_view result_json,
+               timestamp completed_at) -> std::expected<tool_call, error>;
+
+  /** @brief Commit one stable logical failure and optional terminal attempt atomically. @param id Logical-call identity. @param attempt_id Optional dispatch attempt identity. @param expected_generation Required current generation. @param error_json Canonical bounded error JSON. @param outcome Stable attempt outcome when an attempt exists. @param error_class Optional stable attempt error class. @param completed_at Terminal time. @return Single-assignment terminal call or stale/conflict error. */
+  auto fail(std::string_view id, std::optional<std::string_view> attempt_id, std::uint64_t expected_generation,
+            std::string_view error_json, tool_call_attempt_outcome outcome, std::optional<std::string_view> error_class,
+            timestamp completed_at) -> std::expected<tool_call, error>;
+
+  /** @brief List bounded attempts in ordinal order. @param id Logical-call identity. @return Durable attempt history or store error. */
+  [[nodiscard]] auto attempts(std::string_view id) const -> std::expected<std::vector<tool_call_attempt>, error>;
+
+  /** @brief Advance one terminal call through the explicit retention lifecycle. @param id Logical-call identity. @param expected Current retention state. @param target Next retention state. @return Updated call or protected/illegal-state error. */
+  auto advance_retention(std::string_view id, tool_call_retention expected, tool_call_retention target)
+      -> std::expected<tool_call, error>;
+
+  /** @brief Set or clear explicit terminal audit retention. @param id Logical-call identity. @param held New audit-hold value. @return Updated call or non-terminal/not-found error. */
+  auto set_audit_hold(std::string_view id, bool held) -> std::expected<tool_call, error>;
+};
+
 /** @brief Durable lifecycle of an operator console session. */
 export enum class console_session_status { open, closed };
 
@@ -1279,6 +1524,20 @@ export struct new_agent_session {
   timestamp   started_at_;             /**< Lifecycle start. */
 };
 
+/** @brief Daemon-owned request to atomically admit one agent session and its immutable tool snapshot. */
+export struct new_agent_admission {
+  new_agent_session          session_;          /**< Logical session and frozen model budgets. */
+  std::string                principal_;        /**< Authorized owner of the context snapshot's console. */
+  std::string                tool_snapshot_id_; /**< Fresh immutable tool-snapshot UUIDv7. */
+  workspace_read_tool_limits tool_limits_;      /**< Effective tool ceilings, never above compiled defaults. */
+};
+
+/** @brief Atomic logical-agent admission result shared by interactive and workflow-started agents. */
+export struct admitted_agent_session {
+  agent_session       session_;       /**< Created or exactly replayed logical session. */
+  agent_tool_snapshot tool_snapshot_; /**< Empty or exact one-read-tool frozen authority. */
+};
+
 /** @brief One ordered concrete provider/model attempt. */
 export struct model_attempt {
   std::string                           id_;                  /**< Concrete attempt identity. */
@@ -1628,6 +1887,9 @@ public:
 
   /** @brief Start or exactly replay one logical session after validating its activity/context lineage. @param request Session identity and frozen budgets. @return Created or matching session. */
   auto start_agent_session(const new_agent_session& request) -> std::expected<agent_session, error>;
+
+  /** @brief Atomically admit or replay one session and resolve its tool snapshot from daemon-owned selected-workspace authority. @param request Session, principal, snapshot identity, and lowered limits. @return Session plus empty or exact read-tool snapshot. */
+  auto admit_agent_session(const new_agent_admission& request) -> std::expected<admitted_agent_session, error>;
 
   /** @brief Atomically start the next concrete attempt and append its dispatch effect. @param request Resolved route and dispatch identities. @return Running attempt. */
   auto start_model_attempt(const start_model_attempt_request& request) -> std::expected<model_attempt, error>;

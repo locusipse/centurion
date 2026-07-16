@@ -656,17 +656,28 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   store::agent_session session;
   if ((**lineage).agent_session_) {
     session = *(**lineage).agent_session_;
+    store::tool_registry_repository tools(*database);
+    auto                            snapshot = tools.snapshot_for_session(session.id_);
+    if (!snapshot || !*snapshot)
+      co_return agent_failure("tool_snapshot_unavailable", snapshot ? "agent session has no immutable tool snapshot"
+                                                                    : std::string(snapshot.error().message()));
   } else {
-    auto started = repository.start_agent_session({.id_                     = identifiers(),
-                                                   .activity_id_            = context.claim_.activity_.id_,
-                                                   .context_snapshot_id_    = prepared->snapshot_id_,
-                                                   .model_profile_          = input->model_profile_,
-                                                   .maximum_model_attempts_ = input->maximum_attempts_,
-                                                   .maximum_model_tokens_   = input->maximum_tokens_,
-                                                   .started_at_             = utc_now()});
-    if (!started)
-      co_return agent_failure("agent_session_start_failed", std::string(started.error().message()));
-    session = std::move(*started);
+    const auto admitted_at = utc_now();
+    auto       admitted    = repository.admit_agent_session({
+        .session_          = {.id_                     = identifiers(),
+                              .activity_id_            = context.claim_.activity_.id_,
+                              .context_snapshot_id_    = prepared->snapshot_id_,
+                              .model_profile_          = input->model_profile_,
+                              .maximum_model_attempts_ = input->maximum_attempts_,
+                              .maximum_model_tokens_   = input->maximum_tokens_,
+                              .started_at_             = admitted_at},
+        .principal_        = input->principal_,
+        .tool_snapshot_id_ = identifiers(),
+        .tool_limits_      = {},
+    });
+    if (!admitted)
+      co_return agent_failure("agent_tool_admission_failed", std::string(admitted.error().message()));
+    session = std::move(admitted->session_);
     lineage = repository.inspect_chat_lineage(input->principal_, input->turn_id_);
     if (!lineage || !*lineage)
       co_return agent_failure("lineage_unavailable", "agent session lineage cannot be reloaded");
@@ -1030,6 +1041,7 @@ class engine::state {
   std::unique_ptr<async::blocking_executor>                            _blocking_executor;
   std::unique_ptr<http::client>                                        _model_client;
   std::unique_ptr<store::model_registry_repository>                    _model_registry;
+  std::unique_ptr<store::tool_registry_repository>                     _tool_registry;
   std::unique_ptr<model_refresh_service>                               _model_refresh;
   std::unique_ptr<workflow::workflow_worker>                           _workflow_worker;
   std::unique_ptr<activity::activity_worker>                           _activity_worker;
@@ -1087,6 +1099,11 @@ auto engine::initialize() -> std::expected<void, error> {
     runtime._model_registry = std::make_unique<store::model_registry_repository>(*runtime._database);
     if (auto reconciled = reconcile_interactive_chat_seeds(*runtime._model_registry, utc_now()); !reconciled) {
       return std::unexpected(error(std::format("reconcile trusted model registry: {}", reconciled.error().message())));
+    }
+    runtime._tool_registry = std::make_unique<store::tool_registry_repository>(*runtime._database);
+    if (auto reconciled = runtime._tool_registry->reconcile(store::compiled_workspace_read_file_definition(utc_now()));
+        !reconciled) {
+      return std::unexpected(error(std::format("reconcile compiled tool registry: {}", reconciled.error().message())));
     }
     runtime._notifier           = std::make_unique<notify::run_notifier>();
     runtime._chat_prerequisites = std::make_shared<service::chat_prerequisite_gate>();

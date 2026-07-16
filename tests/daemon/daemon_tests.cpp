@@ -548,6 +548,13 @@ TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[dae
   auto status = migrations->status(database);
   REQUIRE(status.has_value());
   CHECK(std::ranges::all_of(*status, &centurion::store::migration_status::applied_));
+  centurion::store::tool_registry_repository tools(database);
+  auto                                       definition = tools.definition(centurion::store::workspace_read_file_definition_id);
+  REQUIRE(definition.has_value());
+  REQUIRE(definition->has_value());
+  CHECK((**definition).name_ == centurion::store::workspace_read_file_tool_name);
+  CHECK((**definition).capability_ == centurion::store::workspace_read_file_capability);
+  CHECK((**definition).definition_sha256_ == centurion::store::workspace_read_file_definition_sha256);
 }
 
 TEST_CASE("daemon loads migrations from an explicit relocated directory", "[daemon][migration]") {
@@ -2013,6 +2020,14 @@ WHERE endpoint_adapter = 'openai-chat-completions-v1'
   CHECK(table_row_count(workspace.database_path(), "model_registry_entries") == 2);
   CHECK(table_row_count(workspace.database_path(), "model_discovery_entries") == 2);
   CHECK(table_row_count(workspace.database_path(), "model_qualified_routes") == 2);
+  CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshots") == 1);
+  CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshot_entries") == 0);
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT CAST(count(*) AS TEXT)
+FROM agent_sessions sessions
+INNER JOIN agent_tool_snapshots snapshots ON snapshots.session_id = sessions.id
+WHERE snapshots.workspace_id IS NULL AND snapshots.workspace_grant_id IS NULL
+)sql") == "1");
   CHECK(database_text(workspace.database_path(),
                       "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
                       "WHERE activity_type = 'agent.run'") == "durable hello");

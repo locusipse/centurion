@@ -20,18 +20,21 @@ qualification generations, and frozen attempt route provenance (0008); and
 durable run-control intent, cancellation fencing, and exact control outcomes
 (0009); normalized durable interactions plus their event lineage (0010); and
 the canonical workspace registry, console selection, tool definitions,
-immutable agent tool snapshots, and logical tool-call ledgers (0011). All other
-domains (signals, generalized model turns, prompts, messages, skills, context,
+immutable agent tool snapshots, and logical tool-call ledgers (0011). The 0012
+migration narrows terminal-row updates to forward retention and audit
+hold changes while retaining the 0011 lifecycle and result immutability rules.
+The 0013 migration independently binds every tool-bearing snapshot's grant
+principal to the owner of its immutable context console.
+All other domains (signals, generalized model turns, prompts, messages, skills, context,
 integration sagas, RPC audit, configuration, budgets, logs,
 schedules) are design only.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
-schema and typed workspace repository have landed. The daemon workspace service
-uses `rpc_requests` to retain exact bounded mutation responses and stable
+schema and typed workspace and tool-call repositories have landed. The daemon
+workspace service uses `rpc_requests` to retain exact bounded mutation responses and stable
 failures for principal-scoped replay; compiled registry reconciliation,
-tool-ledger repository operations, execution, and the model/tool loop remain
-later slices.
+tool execution and the model/tool loop remain later slices.
 
 ## Scope
 
@@ -979,9 +982,12 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 
 ### Tools and authorization
 
-Migration `0011_workspace_registry_tools` creates these canonical tables and
-their SQLite invariants. Runtime registry reconciliation and tool-call APIs are
-deliberately deferred to their roadmap slices.
+Migrations `0011_workspace_registry_tools`,
+`0012_tool_call_retention_invariants`, and
+`0013_agent_tool_snapshot_authority` create these canonical tables and their
+SQLite invariants. Runtime reconciliation of the one compiled definition,
+immutable snapshot persistence, exact snapshot admission, and typed logical
+call/attempt operations are implemented.
 
 #### `tool_definitions`
 
@@ -1012,7 +1018,19 @@ second tool and no write-capable definition.
 Ordered snapshot entries freeze definition ID/version/hash and ordinal. An
 eligible session receives exactly `workspace.read_file.v1`; a session without
 the selected grant receives an empty snapshot. Interactive and workflow-started
-agents use the same entity.
+agents use the same daemon-owned admission transaction: it resolves authority
+from the immutable context snapshot's console, verifies the authenticated owner
+and current active selection/grant revisions, and creates the logical session
+and tool snapshot atomically. Stale or mismatched authority rolls both back;
+later workspace changes cannot mutate an admitted snapshot. The registry exposes
+snapshots read-only; no public repository API can attach caller-supplied grant
+identity to an existing session. The insertion trigger independently requires
+the session's immutable context-console owner to match the frozen grant
+principal. Migration 0013 also prevents an empty snapshot from later gaining a
+child and restricts a tool-bearing snapshot to the exact ordinal-one compiled
+read definition beneath complete active authority, without changing the applied
+0011 migration. Typed reads recompute the canonical aggregate digest and reject
+any empty/exact shape, definition, principal lineage, or digest mismatch.
 
 #### `agent_tool_snapshot_entries`
 
@@ -1023,7 +1041,9 @@ agents use the same entity.
 | `definition_sha256` | Frozen definition/schema/implementation evidence |
 
 Unique `(snapshot_id, ordinal)` and `(snapshot_id, tool_definition_id)` prevent
-ordering drift and duplicate presentation.
+ordering drift and duplicate presentation. The 0013 insertion guard additionally
+requires the only permitted child to belong to an authorized non-empty parent;
+the immutable update/delete triggers remain the mutation fence afterward.
 
 #### `tool_calls`
 
@@ -1035,7 +1055,7 @@ ordering drift and duplicate presentation.
 | `call_key` | Stable idempotency key within the session |
 | `tool_definition_id`, `tool_snapshot_id` | Exact compiled definition and frozen presentation lineage |
 | `tool_name` | Normalized registered name |
-| `workspace_id`, `workspace_revision`, `workspace_grant_id` | Selected root and authorization lineage |
+| `workspace_id`, `workspace_revision`, `workspace_grant_id`, `grant_revision` | Selected root and exact authorization lineage |
 | `effect_class` | Tool effect/idempotency classification |
 | `capability` | Authorized granular capability |
 | `status` | Call lifecycle state |
@@ -1050,6 +1070,7 @@ ordering drift and duplicate presentation.
 | `authorization_json` | Policy decision and approval reference |
 | `reconciliation_policy_json` | Ambiguous-effect policy |
 | `started_at`, `completed_at` | Timing |
+| `retention_status`, `audit_hold` | Forward-only replay retention and explicit audit protection |
 
 Unique `(session_id, call_key)`.
 
@@ -1057,6 +1078,10 @@ The accepted version-1 states are `tool_call_accepted`, `tool_pending`,
 `tool_dispatched`, `tool_succeeded`, and `tool_failed`. Legal-transition
 triggers, generation fencing, and terminal single-assignment prevent a provider
 retry or late worker from creating or overwriting a logical result.
+Migration 0012 permits same-state updates only so terminal calls can advance
+`retained` → `archive_eligible` → `archived` or change an audit hold. Retention
+cannot advance for a live agent session or owning/root workflow run or while
+held, cannot move backward, and the hold cannot change after archival.
 
 #### `tool_call_attempts`
 
@@ -1629,7 +1654,7 @@ resumes at activity completion without provider I/O. A dispatched attempt with
 no terminal effect becomes an ambiguous terminal session; availability never
 overrides the at-most-once dispatch decision.
 
-When the workspace/tool schema lands, recovery must additionally scan
+Workspace/tool recovery must additionally scan
 non-terminal `tool_calls`. Admitted pre-dispatch calls may become dispatchable;
 recorded dispatch without a terminal result becomes an ambiguous failed-closed
 outcome; and terminal calls supply their exact stored `result_json` to model

@@ -31,8 +31,16 @@ The daemon still has no reader or durable
 model/tool continuation, and a new client process cannot query an existing
 selection because the accepted five-method wire contract has no selection
 query.
-Compiled registry reconciliation and tool-call repository operations also
-remain unimplemented. Those implementation slices remain ordered below.
+The daemon now reconciles the one exact compiled read-tool definition, rejects
+durable registry drift, and atomically admits workflow-owned agent sessions with
+immutable empty or one-tool snapshots resolved from the selected console's
+current owner grant, revisions, definition hash, and bounded limits. Typed
+logical tool-call/attempt persistence now binds
+exact snapshot, definition, workspace, grant, model-attempt, canonical argument,
+generation, dispatch, terminal-result, and forward-retention lineage. Tool
+provider rendering, execution, startup recovery, and model continuation remain
+unimplemented; the current provider request remains zero-tool.
+Those implementation slices remain ordered below.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

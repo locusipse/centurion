@@ -86,6 +86,143 @@ auto registration() -> centurion::store::workspace_registration {
   };
 }
 
+auto seed_agent_session(const std::filesystem::path& path, bool include_agent = true) -> void {
+  const auto skip_agent = include_agent ? std::string{} : std::string{R"sql(
+create temp trigger skip_agent_session before insert on agent_sessions begin select raise(ignore); end;
+create temp trigger skip_model_attempt before insert on model_attempts begin select raise(ignore); end;
+)sql"};
+  REQUIRE(execute(path, skip_agent + R"sql(
+insert into workflow_definitions (
+  id, name, version, source, source_sha256, lua_version, engine_version,
+  capabilities_json, default_policy_json, origin, created_at
+) values (
+  '019b0000-0000-7000-8000-000000000100', 'tool.snapshot.fixture', 1, 'return workflow.complete({})',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '5.5', '1', '{}', '{}', 'builtin', 100
+);
+insert into workflow_runs (
+  id, definition_id, root_run_id, status, input_json, policy_snapshot_json,
+  budget_snapshot_json, auto_resume, created_at, updated_at
+) values (
+  '019b0000-0000-7000-8000-000000000110', '019b0000-0000-7000-8000-000000000100',
+  '019b0000-0000-7000-8000-000000000110', 'runnable', '{}', '{}', '{}', 1, 101, 101
+);
+insert into activities (
+  id, run_id, command_key, activity_type, effect_class, reconciliation_policy_json,
+  late_result_policy_json, status, input_json, input_sha256, retry_policy_json, created_at
+) values (
+  '019b0000-0000-7000-8000-000000000120', '019b0000-0000-7000-8000-000000000110',
+  'interactive.chat.turn.agent', 'agent.run', 'idempotent', '{}', '{}', 'pending', '{}',
+  'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', '{}', 102
+);
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('019b0000-0000-7000-8000-000000000130', 'centurion:test:owner', 'open', 103, 103);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values (
+  '019b0000-0000-7000-8000-000000000140', '019b0000-0000-7000-8000-000000000130',
+  1, 'user_input', '{}', 104
+);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values (
+  '019b0000-0000-7000-8000-000000000130', '019b0000-0000-7000-8000-000000000110',
+  '019b0000-0000-7000-8000-000000000140', 'chat_turn', 105
+);
+insert into console_turns (
+  id, console_session_id, input_entry_id, run_id, response_commit_key,
+  terminal_notice_commit_key, status, created_at, updated_at
+) values (
+  '019b0000-0000-7000-8000-000000000150', '019b0000-0000-7000-8000-000000000130',
+  '019b0000-0000-7000-8000-000000000140', '019b0000-0000-7000-8000-000000000110',
+  'tool-response', 'tool-notice', 'accepted', 106, 106
+);
+insert into agent_context_snapshots (
+  id, console_session_id, turn_id, run_id, activity_id, model_profile,
+  compiler_name, compiler_version, tokenizer_version, maximum_entries, maximum_bytes,
+  maximum_tokens, selected_entry_count, selected_bytes, selected_tokens, truncated,
+  snapshot_sha256, created_at
+) values (
+  '019b0000-0000-7000-8000-000000000160', '019b0000-0000-7000-8000-000000000130',
+  '019b0000-0000-7000-8000-000000000150', '019b0000-0000-7000-8000-000000000110',
+  '019b0000-0000-7000-8000-000000000120', 'interactive.chat.default', 'fixture', '1', '1',
+  1, 2, 1, 1, 2, 1, 0, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 107
+);
+insert into agent_sessions (
+  id, run_id, activity_id, context_snapshot_id, model_profile, status,
+  maximum_model_attempts, maximum_model_tokens, started_at
+) values (
+  '019b0000-0000-7000-8000-000000000170', '019b0000-0000-7000-8000-000000000110',
+  '019b0000-0000-7000-8000-000000000120', '019b0000-0000-7000-8000-000000000160',
+  'interactive.chat.default', 'running', 3, 4096, 108
+);
+insert into model_attempts (
+  id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason, status, started_at
+) values (
+  '019b0000-0000-7000-8000-000000000171', '019b0000-0000-7000-8000-000000000170', 1,
+  'provider-a', 'model-a', 'openai-chat', 'initial', 'running', 109
+);
+)sql") == SQLITE_OK);
+}
+
+auto seed_tool_lineage(centurion::store::database& database, const std::filesystem::path& path)
+    -> centurion::store::agent_tool_snapshot {
+  seed_agent_session(path, false);
+  centurion::store::workspace_repository workspaces(database);
+  auto                                   registered = workspaces.register_root(registration());
+  REQUIRE(registered.has_value());
+  REQUIRE(execute(path, R"sql(
+insert into console_session_workspaces (
+  console_session_id, workspace_id, workspace_revision, workspace_grant_id,
+  grant_revision, selected_at, updated_at
+) values (
+  '019b0000-0000-7000-8000-000000000130', '019b0000-0000-7000-8000-000000000001', 1,
+  '019b0000-0000-7000-8000-000000000002', 1, 107, 107
+);
+)sql") == SQLITE_OK);
+  centurion::store::tool_registry_repository registry(database);
+  REQUIRE(registry.reconcile(centurion::store::compiled_workspace_read_file_definition(at(200))).has_value());
+  centurion::store::console_repository sessions(database);
+  auto                                 admitted = sessions.admit_agent_session({
+      .session_          = {.id_                     = "019b0000-0000-7000-8000-000000000170",
+                            .activity_id_            = "019b0000-0000-7000-8000-000000000120",
+                            .context_snapshot_id_    = "019b0000-0000-7000-8000-000000000160",
+                            .model_profile_          = "interactive.chat.default",
+                            .maximum_model_attempts_ = 3,
+                            .maximum_model_tokens_   = 4096,
+                            .started_at_             = at(201)},
+      .principal_        = "centurion:test:owner",
+      .tool_snapshot_id_ = "019b0000-0000-7000-8000-000000000180",
+      .tool_limits_      = {.maximum_result_bytes_ = 64U},
+  });
+  REQUIRE(admitted.has_value());
+  REQUIRE(sessions
+              .start_model_attempt({.attempt_id_          = "019b0000-0000-7000-8000-000000000171",
+                                    .dispatch_effect_id_  = "019b0000-0000-7000-8000-000000000172",
+                                    .session_id_          = admitted->session_.id_,
+                                    .provider_            = "provider-a",
+                                    .model_               = "model-a",
+                                    .endpoint_adapter_    = "openai-chat",
+                                    .routing_reason_      = centurion::store::model_routing_reason::initial,
+                                    .provider_request_id_ = std::nullopt,
+                                    .started_at_          = at(202)})
+              .has_value());
+  return std::move(admitted->tool_snapshot_);
+}
+
+auto logical_call(std::string id = "019b0000-0000-7000-8000-000000000190", std::string key = "provider-call-1")
+    -> centurion::store::new_tool_call {
+  return centurion::store::new_tool_call{
+      .id_                         = std::move(id),
+      .session_id_                 = "019b0000-0000-7000-8000-000000000170",
+      .model_attempt_id_           = "019b0000-0000-7000-8000-000000000171",
+      .call_key_                   = std::move(key),
+      .tool_snapshot_id_           = "019b0000-0000-7000-8000-000000000180",
+      .arguments_                  = {.normalized_path_ = "src/main.cpp", .offset_ = 4U, .length_ = 32U},
+      .provider_call_id_           = "provider-provenance-1",
+      .authorization_json_         = R"json({"decision":"allow","grant":"owner"})json",
+      .reconciliation_policy_json_ = R"json({"ambiguous":"fail_closed"})json",
+      .started_at_                 = at(202),
+  };
+}
+
 } // namespace
 
 TEST_CASE("workspace registration selection and removal are owner and revision fenced", "[store][workspace][repository]") {
@@ -96,7 +233,7 @@ TEST_CASE("workspace registration selection and removal are owner and revision f
   workspace_fixture fixture("repository");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 11U);
+  REQUIRE(migrator.run(database).value() == 13U);
 
   centurion::store::console_repository consoles(database);
   auto                                 console = consoles.create_session(centurion::store::new_console_session{
@@ -186,11 +323,258 @@ where id = '019b0000-0000-7000-8000-000000000001';
   CHECK(reactivated->grant_.revision_ == 3U);
 }
 
+TEST_CASE("compiled read tool reconciliation and agent snapshots freeze exact bounded authority",
+          "[store][tool-registry][snapshot]") {
+  using centurion::store::error_code;
+  using centurion::store::tool_effect_class;
+
+  workspace_fixture fixture("tool-registry");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 13U);
+
+  centurion::store::tool_registry_repository tools(database);
+  const auto                                 compiled = centurion::store::compiled_workspace_read_file_definition(at(200));
+  CHECK(compiled.id_ == centurion::store::workspace_read_file_definition_id);
+  CHECK(compiled.name_ == centurion::store::workspace_read_file_tool_name);
+  CHECK(compiled.version_ == 1U);
+  CHECK(compiled.effect_class_ == tool_effect_class::idempotent_read);
+  CHECK(compiled.capability_ == centurion::store::workspace_read_file_capability);
+  CHECK(compiled.definition_sha256_ == centurion::store::workspace_read_file_definition_sha256);
+  CHECK(compiled.limits_.maximum_path_bytes_ == 4096U);
+  CHECK(compiled.limits_.maximum_read_bytes_ == 256U * 1024U);
+  CHECK(compiled.limits_.maximum_result_bytes_ == 384U * 1024U);
+  CHECK(compiled.limits_.maximum_sequential_calls_per_turn_ == 8U);
+  CHECK(compiled.limits_.maximum_continuations_per_turn_ == 8U);
+  CHECK(compiled.limits_.read_deadline_ == std::chrono::seconds(10));
+  CHECK(compiled.limits_.blocking_queue_admission_ == std::chrono::seconds(1));
+
+  REQUIRE(tools.reconcile(compiled).has_value());
+  REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(at(999))).has_value());
+  auto durable = tools.definition(centurion::store::workspace_read_file_definition_id);
+  REQUIRE(durable.has_value());
+  REQUIRE(durable->has_value());
+  CHECK((**durable).created_at_ == at(200));
+
+  CHECK(execute(fixture.database_path(), R"sql(
+insert into tool_definitions (
+  id, name, version, effect_class, capability, arguments_schema_json,
+  result_schema_json, implementation_version, definition_sha256, limits_json, created_at
+) values (
+  '019b0000-0000-7000-8000-000000000190', 'workspace.unknown.v1', 1, 'idempotent_read',
+  'filesystem.workspace.read', '{}', '{}', 'unknown',
+  'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', '{}', 202
+);
+)sql") == SQLITE_OK);
+  auto drift = tools.reconcile(compiled);
+  REQUIRE_FALSE(drift.has_value());
+  CHECK(drift.error().code() == error_code::conflict);
+}
+
+TEST_CASE("logical tool calls preserve normalized lineage and commit one terminal result",
+          "[store][tool-call][repository][lineage]") {
+  using centurion::store::error_code;
+  using centurion::store::tool_call_attempt_outcome;
+  using centurion::store::tool_call_attempt_state;
+  using centurion::store::tool_call_status;
+
+  workspace_fixture fixture("tool-call-terminal");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 13U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path());
+
+  centurion::store::tool_call_repository calls(database);
+  auto                                   request  = logical_call();
+  auto                                   admitted = calls.admit(request);
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK(admitted->status_ == tool_call_status::accepted);
+  CHECK(admitted->tool_snapshot_id_ == snapshot.id_);
+  REQUIRE(snapshot.authority_.has_value());
+  CHECK(admitted->workspace_id_ == snapshot.authority_->workspace_id_);
+  CHECK(admitted->workspace_revision_ == snapshot.authority_->workspace_revision_);
+  CHECK(admitted->workspace_grant_id_ == snapshot.authority_->workspace_grant_id_);
+  CHECK(admitted->grant_revision_ == snapshot.authority_->grant_revision_);
+  CHECK(admitted->arguments_json_ == R"json({"length":32,"offset":4,"path":"src/main.cpp"})json");
+  CHECK(admitted->arguments_sha256_.size() == 64U);
+  CHECK(admitted->generation_ == 1U);
+
+  auto replay        = request;
+  replay.id_         = "019b0000-0000-7000-8000-000000000191";
+  replay.started_at_ = at(999);
+  auto replayed      = calls.admit(replay);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->id_ == request.id_);
+
+  auto conflict               = replay;
+  conflict.arguments_.length_ = 31U;
+  auto rejected               = calls.admit(conflict);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::conflict);
+
+  auto traversal                        = request;
+  traversal.id_                         = "019b0000-0000-7000-8000-000000000193";
+  traversal.call_key_                   = "workspace-read-traversal";
+  traversal.arguments_.normalized_path_ = "src/../secrets";
+  auto invalid_path                     = calls.admit(traversal);
+  REQUIRE_FALSE(invalid_path.has_value());
+  CHECK(invalid_path.error().code() == error_code::invalid_data);
+
+  auto pending = calls.mark_pending(request.id_, 1U);
+  REQUIRE(pending.has_value());
+  CHECK(pending->status_ == tool_call_status::pending);
+  auto attempt = calls.record_dispatch({
+      .id_                     = "019b0000-0000-7000-8000-000000000192",
+      .tool_call_id_           = request.id_,
+      .expected_generation_    = 1U,
+      .worker_id_              = "blocking-worker-1",
+      .evidence_json_          = R"json({"queue":"accepted"})json",
+      .dispatch_evidence_json_ = R"json({"generation":1,"state":"dispatched"})json",
+      .started_at_             = at(203),
+  });
+  REQUIRE(attempt.has_value());
+  CHECK(attempt->ordinal_ == 1U);
+  CHECK(attempt->state_ == tool_call_attempt_state::dispatched);
+
+  auto oversized =
+      calls.succeed(request.id_, attempt->id_, 1U,
+                    R"json({"content":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})json", at(204));
+  REQUIRE_FALSE(oversized.has_value());
+  CHECK(oversized.error().code() == error_code::invalid_data);
+
+  constexpr std::string_view result_json = R"json({"content":"alpha","normalized_path":"src/main.cpp"})json";
+  auto                       completed   = calls.succeed(request.id_, attempt->id_, 1U, result_json, at(204));
+  REQUIRE(completed.has_value());
+  CHECK(completed->status_ == tool_call_status::succeeded);
+  CHECK(completed->result_json_ == std::optional{std::string(result_json)});
+  REQUIRE(completed->result_sha256_.has_value());
+  CHECK(completed->result_sha256_->size() == 64U);
+  CHECK(completed->completed_at_ == at(204));
+
+  auto history = calls.attempts(request.id_);
+  REQUIRE(history.has_value());
+  REQUIRE(history->size() == 1U);
+  CHECK(history->front().state_ == tool_call_attempt_state::completed);
+  CHECK(history->front().outcome_ == tool_call_attempt_outcome::succeeded);
+
+  auto duplicate = calls.succeed(request.id_, attempt->id_, 1U, R"json({"content":"changed"})json", at(205));
+  REQUIRE_FALSE(duplicate.has_value());
+  CHECK(duplicate.error().code() == error_code::conflict);
+  CHECK_FALSE(calls.fence_generation(request.id_, 1U, at(205)).has_value());
+  CHECK(execute(fixture.database_path(), R"sql(
+update tool_calls set result_json = '{"content":"changed"}'
+where id = '019b0000-0000-7000-8000-000000000190';
+)sql") == SQLITE_CONSTRAINT);
+  CHECK(execute(fixture.database_path(), R"sql(
+update tool_call_attempts set evidence_json = '{"queue":"changed"}'
+where id = '019b0000-0000-7000-8000-000000000192';
+)sql") == SQLITE_CONSTRAINT);
+}
+
+TEST_CASE("generation fences stale completion and retention preserves live replay lineage",
+          "[store][tool-call][repository][generation][retention][migration]") {
+  using centurion::store::error_code;
+  using centurion::store::tool_call_attempt_outcome;
+  using centurion::store::tool_call_attempt_state;
+  using centurion::store::tool_call_retention;
+  using centurion::store::tool_call_status;
+
+  workspace_fixture fixture("tool-call-fence");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 13U);
+  std::ignore = seed_tool_lineage(database, fixture.database_path());
+
+  centurion::store::tool_call_repository calls(database);
+  const auto                             request = logical_call();
+  REQUIRE(calls.admit(request).has_value());
+  REQUIRE(calls.mark_pending(request.id_, 1U).has_value());
+  auto attempt = calls.record_dispatch({
+      .id_                     = "019b0000-0000-7000-8000-000000000192",
+      .tool_call_id_           = request.id_,
+      .expected_generation_    = 1U,
+      .worker_id_              = std::nullopt,
+      .evidence_json_          = R"json({"queue":"accepted"})json",
+      .dispatch_evidence_json_ = R"json({"generation":1})json",
+      .started_at_             = at(203),
+  });
+  REQUIRE(attempt.has_value());
+
+  auto fenced = calls.fence_generation(request.id_, 1U, at(204));
+  REQUIRE(fenced.has_value());
+  CHECK(fenced->generation_ == 2U);
+  CHECK(fenced->status_ == tool_call_status::dispatched);
+  auto history = calls.attempts(request.id_);
+  REQUIRE(history.has_value());
+  REQUIRE(history->size() == 1U);
+  CHECK(history->front().state_ == tool_call_attempt_state::ambiguous);
+  CHECK(history->front().outcome_ == tool_call_attempt_outcome::ambiguous);
+  CHECK(history->front().error_class_ == std::optional<std::string>{"generation_fenced"});
+
+  auto stale = calls.succeed(request.id_, attempt->id_, 1U, R"json({"content":"late"})json", at(205));
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code() == error_code::conflict);
+  auto failed = calls.fail(request.id_, std::nullopt, 2U, R"json({"code":"ambiguous_dispatch"})json",
+                           tool_call_attempt_outcome::ambiguous, std::nullopt, at(206));
+  REQUIRE(failed.has_value());
+  CHECK(failed->status_ == tool_call_status::failed);
+  CHECK(failed->generation_ == 2U);
+  CHECK(failed->retention_ == tool_call_retention::retained);
+
+  auto held = calls.set_audit_hold(request.id_, true);
+  INFO((held ? std::string_view{} : held.error().message()));
+  REQUIRE(held.has_value());
+  CHECK(held->audit_hold_);
+  CHECK_FALSE(
+      calls.advance_retention(request.id_, tool_call_retention::retained, tool_call_retention::archive_eligible).has_value());
+  REQUIRE(calls.set_audit_hold(request.id_, false).has_value());
+  auto live = calls.advance_retention(request.id_, tool_call_retention::retained, tool_call_retention::archive_eligible);
+  REQUIRE_FALSE(live.has_value());
+  CHECK(live.error().code() == error_code::conflict);
+  CHECK(execute(fixture.database_path(), R"sql(
+update agent_sessions set status = 'completed', completed_at = 207
+where id = '019b0000-0000-7000-8000-000000000170';
+)sql") == SQLITE_OK);
+  auto live_run = calls.advance_retention(request.id_, tool_call_retention::retained, tool_call_retention::archive_eligible);
+  REQUIRE_FALSE(live_run.has_value());
+  CHECK(live_run.error().code() == error_code::conflict);
+  CHECK(execute(fixture.database_path(), R"sql(
+update workflow_runs
+set status = 'completed', result_json = '{}', completed_at = 208, updated_at = 208
+where id = '019b0000-0000-7000-8000-000000000110';
+)sql") == SQLITE_OK);
+  auto eligible = calls.advance_retention(request.id_, tool_call_retention::retained, tool_call_retention::archive_eligible);
+  REQUIRE(eligible.has_value());
+  CHECK(eligible->retention_ == tool_call_retention::archive_eligible);
+  CHECK(execute(fixture.database_path(), R"sql(
+update tool_calls
+set retention_status = 'archived', audit_hold = 1
+where id = '019b0000-0000-7000-8000-000000000190';
+)sql") == SQLITE_CONSTRAINT);
+  auto preserved = calls.get(request.id_);
+  REQUIRE(preserved.has_value());
+  REQUIRE(preserved->has_value());
+  CHECK((**preserved).retention_ == tool_call_retention::archive_eligible);
+  CHECK_FALSE((**preserved).audit_hold_);
+  REQUIRE(calls.set_audit_hold(request.id_, true).has_value());
+  CHECK_FALSE(
+      calls.advance_retention(request.id_, tool_call_retention::archive_eligible, tool_call_retention::archived).has_value());
+  REQUIRE(calls.set_audit_hold(request.id_, false).has_value());
+  auto archived = calls.advance_retention(request.id_, tool_call_retention::archive_eligible, tool_call_retention::archived);
+  REQUIRE(archived.has_value());
+  CHECK(archived->retention_ == tool_call_retention::archived);
+  CHECK_FALSE(calls.set_audit_hold(request.id_, true).has_value());
+  CHECK(execute(fixture.database_path(), R"sql(
+delete from tool_calls where id = '019b0000-0000-7000-8000-000000000190';
+)sql") == SQLITE_CONSTRAINT);
+}
+
 TEST_CASE("workspace tool migration downgrades to 0010 and reapplies without prior data loss", "[store][workspace][migration]") {
   workspace_fixture fixture("migration");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 11U);
+  REQUIRE(migrator.run(database).value() == 13U);
 
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
@@ -209,7 +593,9 @@ TEST_CASE("workspace tool migration downgrades to 0010 and reapplies without pri
                "select count(*) from sqlite_schema where type = 'trigger' and name in "
                "('workspaces_fence_deactivation', 'console_session_workspaces_fence_active_turn_update', "
                "'tool_calls_validate_transition', 'terminal_tool_calls_keep_result', "
-               "'tool_calls_require_explicit_retention_delete')") == 5);
+               "'tool_calls_require_explicit_retention_delete', 'tool_calls_validate_retention_update', "
+               "'agent_tool_snapshots_validate_context_principal', "
+               "'agent_tool_snapshot_entries_validate_exact_authority')") == 8);
   CHECK(execute(fixture.database_path(), R"sql(
 insert into tool_definitions (
   id, name, version, effect_class, capability, arguments_schema_json,
@@ -220,6 +606,31 @@ insert into tool_definitions (
   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 201
 );
 )sql") == SQLITE_CONSTRAINT);
+
+  auto reverted_authority = migrator.revert(database);
+  REQUIRE(reverted_authority.has_value());
+  REQUIRE(reverted_authority->has_value());
+  CHECK(**reverted_authority == 13);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
+                                        "('agent_tool_snapshots_validate_context_principal', "
+                                        "'agent_tool_snapshot_entries_validate_exact_authority')") == 0);
+
+  REQUIRE(migrator.run(database).value() == 1U);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
+                                        "('agent_tool_snapshots_validate_context_principal', "
+                                        "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
+
+  auto reverted_authority_again = migrator.revert(database);
+  REQUIRE(reverted_authority_again.has_value());
+  REQUIRE(reverted_authority_again->has_value());
+  CHECK(**reverted_authority_again == 13);
+
+  auto reverted_retention = migrator.revert(database);
+  REQUIRE(reverted_retention.has_value());
+  REQUIRE(reverted_retention->has_value());
+  CHECK(**reverted_retention == 12);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name = "
+                                        "'tool_calls_validate_retention_update'") == 0);
 
   auto reverted = migrator.revert(database);
   REQUIRE(reverted.has_value());
@@ -232,10 +643,15 @@ insert into tool_definitions (
   CHECK(scalar(fixture.database_path(), "select count(*) from console_sessions where id = "
                                         "'019b0000-0000-7000-8000-000000000020'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 1U);
+  REQUIRE(migrator.run(database).value() == 3U);
   CHECK(scalar(fixture.database_path(),
                "select count(*) from sqlite_schema where type = 'table' and name in "
                "('workspaces', 'workspace_grants', 'console_session_workspaces', 'tool_definitions', "
                "'agent_tool_snapshots', 'agent_tool_snapshot_entries', 'tool_calls', 'tool_call_attempts')") == 8);
   CHECK(scalar(fixture.database_path(), "select count(*) from workspaces") == 0);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name = "
+                                        "'tool_calls_validate_retention_update'") == 1);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
+                                        "('agent_tool_snapshots_validate_context_principal', "
+                                        "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
 }

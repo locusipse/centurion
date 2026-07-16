@@ -35,7 +35,11 @@ set(expected_migrations
     0010_interactions.down.sql
     0010_interactions.up.sql
     0011_workspace_registry_tools.down.sql
-    0011_workspace_registry_tools.up.sql)
+    0011_workspace_registry_tools.up.sql
+    0012_tool_call_retention_invariants.down.sql
+    0012_tool_call_retention_invariants.up.sql
+    0013_agent_tool_snapshot_authority.down.sql
+    0013_agent_tool_snapshot_authority.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -69,4 +73,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 11 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 13 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

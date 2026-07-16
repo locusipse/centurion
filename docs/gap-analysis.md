@@ -111,9 +111,16 @@ remains open.
   daemon-only execution, and canonical durable call/result recovery. Canonical
   schema, typed workspace registry repository, authorized replay-safe daemon
   registry/selection service, CLI/TUI workspace client, and installed mapping
-  lifecycle now exist. `workspace.read_file.v1`, compiled registry
-  reconciliation, tool-call repository, executor, model/tool execution, M3+
-  runtime, and any stronger launcher provenance remain unimplemented.
+  lifecycle now exist. The exact compiled `workspace.read_file.v1` metadata,
+  startup reconciliation, and immutable bounded per-agent snapshot persistence
+  also exist. Daemon-owned workflow agent admission now atomically freezes an
+  empty or exact read-tool snapshot from the selected console's current owner
+  grant and bounded limits. The typed canonical logical
+  call/attempt repository now preserve normalized arguments, lineage,
+  generation fencing, single terminal assignment, and forward-only retained
+  audit state. Provider tool rendering, the executor, startup recovery,
+  model/tool execution, remaining
+  M3+ runtime, and any stronger launcher provenance remain unimplemented.
   Writable/process tools, platform sandboxing, secrets, network,
   resource/process-tree policy, and their escape tests remain open, so GAP-005
   is not closed.
@@ -460,8 +467,11 @@ supports resumable fragments. Capability-registry and prompt-adapter versions
 are snapshotted per attempt.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
-first sequential tool-call/result and restart-recovery slice. Its implementation
-and the broader fallback/checkpoint contract remain open.
+first sequential tool-call/result and restart-recovery slice. Canonical logical
+call admission, attempt dispatch, generation fencing, terminal commitment, and
+retention persistence are implemented. Executor wiring, exact-result model
+continuation, restart recovery, and the broader fallback/checkpoint contract
+remain open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).

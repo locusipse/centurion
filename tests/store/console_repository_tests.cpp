@@ -427,6 +427,47 @@ auto seed_context_snapshot(const std::filesystem::path& path) -> void {
   REQUIRE(repository.prepare_agent_context(context_request()).has_value());
 }
 
+auto workspace_registration() -> centurion::store::workspace_registration {
+  return centurion::store::workspace_registration{
+      .id_                    = "01990000-0000-7000-8000-000000000200",
+      .grant_id_              = "01990000-0000-7000-8000-000000000201",
+      .workspace_key_         = "registered:agent-admission",
+      .display_name_          = "Agent admission workspace",
+      .canonical_host_path_   = "/tmp/centurion-agent-admission",
+      .canonical_daemon_path_ = "/workspaces/01990000-0000-7000-8000-000000000200",
+      .mount_mode_            = centurion::store::workspace_mount_mode::read_write,
+      .registration_mode_     = centurion::store::workspace_registration_mode::host_native,
+      .owner_principal_       = "principal:alice",
+      .created_at_            = at(20),
+  };
+}
+
+auto agent_admission_request() -> centurion::store::new_agent_admission {
+  return centurion::store::new_agent_admission{
+      .session_          = {.id_                     = "01990000-0000-7000-8000-000000000081",
+                            .activity_id_            = "01990000-0000-7000-8000-000000000070",
+                            .context_snapshot_id_    = "01990000-0000-7000-8000-000000000080",
+                            .model_profile_          = "interactive.chat.default",
+                            .maximum_model_attempts_ = 3,
+                            .maximum_model_tokens_   = 1000,
+                            .started_at_             = at(24)},
+      .principal_        = "principal:alice",
+      .tool_snapshot_id_ = "01990000-0000-7000-8000-000000000082",
+      .tool_limits_      = {},
+  };
+}
+
+auto select_agent_workspace(const std::filesystem::path& path) -> void {
+  execute_raw_sql(path, R"sql(
+INSERT INTO console_session_workspaces
+  (console_session_id, workspace_id, workspace_revision, workspace_grant_id, grant_revision,
+   selected_at, updated_at)
+VALUES
+  ('01990000-0000-7000-8000-000000000010', '01990000-0000-7000-8000-000000000200', 1,
+   '01990000-0000-7000-8000-000000000201', 1, 1760000000022, 1760000000022)
+)sql");
+}
+
 auto execute_raw(const std::filesystem::path& path, std::string_view sql) -> void {
   sqlite3* connection = nullptr;
   REQUIRE(sqlite3_open(path.c_str(), &connection) == SQLITE_OK);
@@ -439,6 +480,178 @@ auto execute_raw(const std::filesystem::path& path, std::string_view sql) -> voi
 }
 
 } // namespace
+
+TEST_CASE("workflow-owned interactive agent admission freezes the selected exact read tool and lowered limits",
+          "[store][console][agent][tool-admission]") {
+  workspace test;
+  seed_context_snapshot(test.database_path());
+  auto                                       database = open_and_migrate(test.database_path());
+  centurion::store::tool_registry_repository tools(database);
+  centurion::store::workspace_repository     workspaces(database);
+  centurion::store::console_repository       repository(database);
+  REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(at(24))).has_value());
+  REQUIRE(workspaces.register_root(workspace_registration()).has_value());
+  select_agent_workspace(test.database_path());
+
+  auto request                                            = agent_admission_request();
+  request.tool_limits_.maximum_read_bytes_                = 128U * 1024U;
+  request.tool_limits_.maximum_sequential_calls_per_turn_ = 4U;
+  auto admitted                                           = repository.admit_agent_session(request);
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK(admitted->session_.run_id_ == "01990000-0000-7000-8000-000000000050");
+  REQUIRE(admitted->tool_snapshot_.authority_.has_value());
+  CHECK(admitted->tool_snapshot_.authority_->workspace_id_ == workspace_registration().id_);
+  CHECK(admitted->tool_snapshot_.authority_->workspace_revision_ == 1U);
+  CHECK(admitted->tool_snapshot_.authority_->workspace_grant_id_ == workspace_registration().grant_id_);
+  CHECK(admitted->tool_snapshot_.authority_->grant_revision_ == 1U);
+  CHECK(admitted->tool_snapshot_.limits_ == request.tool_limits_);
+  REQUIRE(admitted->tool_snapshot_.entries_.size() == 1U);
+  CHECK(admitted->tool_snapshot_.entries_[0].ordinal_ == 1U);
+  CHECK(admitted->tool_snapshot_.entries_[0].tool_definition_id_ == centurion::store::workspace_read_file_definition_id);
+  CHECK(admitted->tool_snapshot_.entries_[0].definition_sha256_ == centurion::store::workspace_read_file_definition_sha256);
+
+  auto unavailable = workspaces.transition("principal:alice", workspace_registration().id_, 1U,
+                                           centurion::store::workspace_status::unavailable, at(25));
+  REQUIRE(unavailable.has_value());
+  auto replayed = repository.admit_agent_session(request);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->tool_snapshot_.snapshot_sha256_ == admitted->tool_snapshot_.snapshot_sha256_);
+  CHECK(replayed->tool_snapshot_.authority_ == admitted->tool_snapshot_.authority_);
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(test.database_path().c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  CHECK(sqlite3_exec(connection, "UPDATE agent_tool_snapshots SET limits_json = '{}'", nullptr, nullptr, nullptr) ==
+        SQLITE_CONSTRAINT);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  CHECK(table_rows(test.database_path(), "agent_sessions") == 1);
+  CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 1);
+}
+
+TEST_CASE("agent admission freezes no tools without selection and fails closed on stale authority or limits",
+          "[store][console][agent][tool-admission]") {
+  workspace test;
+  seed_context_snapshot(test.database_path());
+  auto                                       database = open_and_migrate(test.database_path());
+  centurion::store::tool_registry_repository tools(database);
+  centurion::store::workspace_repository     workspaces(database);
+  centurion::store::console_repository       repository(database);
+  REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(at(24))).has_value());
+
+  SECTION("absent selection is an immutable zero-tool workflow admission") {
+    const auto request  = agent_admission_request();
+    auto       admitted = repository.admit_agent_session(request);
+    REQUIRE(admitted.has_value());
+    CHECK_FALSE(admitted->tool_snapshot_.authority_.has_value());
+    CHECK(admitted->tool_snapshot_.entries_.empty());
+    const auto empty_digest = admitted->tool_snapshot_.snapshot_sha256_;
+    sqlite3*   connection   = nullptr;
+    REQUIRE(sqlite3_open_v2(test.database_path().c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    char*      message = nullptr;
+    const auto result  = sqlite3_exec(connection, R"sql(
+INSERT INTO agent_tool_snapshot_entries (
+  snapshot_id, ordinal, tool_definition_id, definition_sha256
+) VALUES (
+  '01990000-0000-7000-8000-000000000082', 1,
+  '019e0000-0000-7000-8000-000000000001',
+  '0f8c2b74f6bf751b40a81c8e1251b30004fe17d0c06f0fadcb671cbc28099874'
+)
+)sql",
+                                      nullptr, nullptr, &message);
+    CHECK(result == SQLITE_CONSTRAINT);
+    REQUIRE(message != nullptr);
+    CHECK(std::string_view(message) == "agent tool snapshot entry lacks exact authorized lineage");
+    sqlite3_free(message);
+    REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+    auto preserved = tools.snapshot_for_session(request.session_.id_);
+    REQUIRE(preserved.has_value());
+    REQUIRE(preserved->has_value());
+    CHECK((**preserved).entries_.empty());
+    CHECK((**preserved).snapshot_sha256_ == empty_digest);
+    REQUIRE(repository.admit_agent_session(request).has_value());
+  }
+
+  SECTION("unavailable selected workspace rolls back the session") {
+    REQUIRE(workspaces.register_root(workspace_registration()).has_value());
+    select_agent_workspace(test.database_path());
+    REQUIRE(workspaces
+                .transition("principal:alice", workspace_registration().id_, 1U, centurion::store::workspace_status::unavailable,
+                            at(23))
+                .has_value());
+    auto rejected = repository.admit_agent_session(agent_admission_request());
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::store::error_code::conflict);
+    CHECK(table_rows(test.database_path(), "agent_sessions") == 0);
+    CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 0);
+  }
+
+  SECTION("revoked grant rolls back the session") {
+    REQUIRE(workspaces.register_root(workspace_registration()).has_value());
+    select_agent_workspace(test.database_path());
+    execute_raw_sql(test.database_path(), R"sql(
+UPDATE workspace_grants
+SET revision = 2, status = 'revoked', revoked_at = 1760000000023
+WHERE id = '01990000-0000-7000-8000-000000000201'
+)sql");
+    auto rejected = repository.admit_agent_session(agent_admission_request());
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::store::error_code::conflict);
+    CHECK(table_rows(test.database_path(), "agent_sessions") == 0);
+  }
+
+  SECTION("mismatched owner rolls back the session") {
+    REQUIRE(workspaces.register_root(workspace_registration()).has_value());
+    select_agent_workspace(test.database_path());
+    execute_raw_sql(test.database_path(), R"sql(
+UPDATE console_sessions SET owner_principal = 'principal:bob'
+WHERE id = '01990000-0000-7000-8000-000000000010'
+)sql");
+    auto request       = agent_admission_request();
+    request.principal_ = "principal:bob";
+    auto rejected      = repository.admit_agent_session(request);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::store::error_code::conflict);
+    CHECK(table_rows(test.database_path(), "agent_sessions") == 0);
+    execute_raw_sql(test.database_path(), R"sql(
+INSERT INTO agent_sessions (
+  id, run_id, activity_id, context_snapshot_id, model_profile, status,
+  maximum_model_attempts, maximum_model_tokens, started_at
+) VALUES (
+  '01990000-0000-7000-8000-000000000081', '01990000-0000-7000-8000-000000000050',
+  '01990000-0000-7000-8000-000000000070', '01990000-0000-7000-8000-000000000080',
+  'interactive.chat.default', 'running', 3, 1000, 1760000000024
+)
+)sql");
+    sqlite3* connection = nullptr;
+    REQUIRE(sqlite3_open_v2(test.database_path().c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    char*      message = nullptr;
+    const auto result  = sqlite3_exec(connection, R"sql(
+INSERT INTO agent_tool_snapshots (
+  id, session_id, workspace_id, workspace_revision, workspace_grant_id,
+  grant_revision, limits_json, snapshot_sha256, created_at
+) VALUES (
+  '01990000-0000-7000-8000-000000000082', '01990000-0000-7000-8000-000000000081',
+  '01990000-0000-7000-8000-000000000200', 1, '01990000-0000-7000-8000-000000000201', 1,
+  '{}', 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', 1760000000024
+)
+)sql",
+                                      nullptr, nullptr, &message);
+    CHECK(result == SQLITE_CONSTRAINT);
+    REQUIRE(message != nullptr);
+    CHECK(std::string_view(message) == "agent tool snapshot context principal is not authorized");
+    sqlite3_free(message);
+    REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+    CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 0);
+  }
+
+  SECTION("limits above the compiled ceiling roll back the session") {
+    auto request                             = agent_admission_request();
+    request.tool_limits_.maximum_read_bytes_ = 256U * 1024U + 1U;
+    auto rejected                            = repository.admit_agent_session(request);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::store::error_code::invalid_data);
+    CHECK(table_rows(test.database_path(), "agent_sessions") == 0);
+  }
+}
 
 TEST_CASE("console lifecycle is principal scoped, gap free, and restart safe", "[store][console]") {
   workspace test;
