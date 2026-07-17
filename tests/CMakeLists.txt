@@ -36,6 +36,7 @@ set_tests_properties(
 add_subdirectory(architecture)
 add_subdirectory(protocol)
 
+add_subdirectory(argparse)
 add_subdirectory(config)
 add_subdirectory(crypto)
 add_subdirectory(store)

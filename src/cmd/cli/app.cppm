@@ -53,6 +53,7 @@ export struct parsed_command {
   std::optional<std::string> workspace_name_{};                         /**< Optional safe display name. */
   std::optional<std::string> workspace_request_id_{};                   /**< Stack-authority durable request identity. */
   std::string                workspace_mode_{};                         /**< Explicit registration authority mode. */
+  std::optional<std::string> help_text_{}; /**< Set when `--help` was requested; print to stdout and exit 0. */
 };
 
 /**

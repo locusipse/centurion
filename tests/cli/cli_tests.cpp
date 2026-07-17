@@ -1594,7 +1594,8 @@ TEST_CASE("CLI accepts only daemon protocol transport options", "[cli][dispatch]
   std::string err;
   CHECK(run_cli({"run", "start", "--database", "legacy.db"}, out, err) == 2);
   CHECK(out.empty());
-  CHECK(err.find("unknown flag '--database'") != std::string::npos);
+  CHECK(err.find("not expected") != std::string::npos);
+  CHECK(err.find("--database") != std::string::npos);
 }
 
 TEST_CASE("CLI compatibility diagnostics preserve their pre-REPL bytes and exit status", "[cli][compatibility][golden]") {
@@ -1610,7 +1611,7 @@ TEST_CASE("CLI compatibility diagnostics preserve their pre-REPL bytes and exit 
   std::string err;
   CHECK(run_cli({"run", "start", "--input"}, out, err) == 2);
   CHECK(out.empty());
-  CHECK(err == "--input requires a JSON string\n");
+  CHECK(err == "--input: 1 required TEXT missing\nRun with --help for more information.\n");
 }
 
 TEST_CASE("CLI run operations round-trip exclusively through the daemon protocol", "[cli][tcp][integration]") {

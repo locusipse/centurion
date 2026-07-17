@@ -196,6 +196,23 @@ if(BUILD_TESTING)
       "CATCH_INSTALL_EXTRAS OFF")
 endif()
 
+# CLI11 — command-line parsing (subcommands, validation, env binding),
+# consumed exclusively through centurion::argparse.
+# https://github.com/CLIUtils/CLI11
+CPMAddPackage(
+  NAME CLI11
+  VERSION 2.6.2
+  URL https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.6.2.tar.gz
+  URL_HASH SHA256=c6ea6b2e5608b3ea8617999bd5f47420c71b2ebdb8dc4767c1034d1da5785711
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "CLI11_BUILD_DOCS OFF"
+    "CLI11_BUILD_TESTS OFF"
+    "CLI11_BUILD_EXAMPLES OFF"
+    "CLI11_INSTALL OFF"
+    "CLI11_SINGLE_FILE OFF")
+
 # Botan — cryptographic primitives (SHA-256/384, system CSPRNG, base64,
 # constant-time comparison) consumed exclusively through centurion::crypto.
 # https://botan.randombit.net

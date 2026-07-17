@@ -688,6 +688,7 @@ needed once vendored.
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
 | [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
+| [CLI11](https://github.com/CLIUtils/CLI11)             | 2.6.2      | Command-line parsing |
 
 Botan is vendored as its pristine release archive; a minimized amalgamation
 (SHA-256/384, base64, hex, system CSPRNG only) is generated from it at

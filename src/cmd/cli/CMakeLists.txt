@@ -29,6 +29,7 @@ set_source_files_properties(console_ingress.cpp ingress.cpp tcp_ingress.cpp
 target_link_libraries(
   centurion_cli_app
   PRIVATE centurion_protocol_generated
+          centurion::argparse
           centurion::async
           centurion::config
           centurion::crypto

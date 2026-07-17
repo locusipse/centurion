@@ -10,6 +10,7 @@ module;
 
 module centurion.cli;
 
+import centurion.argparse;
 import centurion.cli.repl;
 import centurion.cli.tui_runtime;
 import centurion.crypto;
@@ -28,15 +29,6 @@ constexpr std::string_view usage_line = "usage: centurion run <start|show|watch>
 // canonical table for the CLI exit-code contract. Every error path in this
 // file, including the usage/parse failures below, funnels through that one
 // table rather than hardcoding an exit code locally.
-
-auto parse_sequence(std::string_view text) -> std::optional<std::uint64_t> {
-  std::uint64_t value{};
-  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-  if (error != std::errc{} || end != text.data() + text.size()) {
-    return std::nullopt;
-  }
-  return value;
-}
 
 // SIGINT handling for `run watch` (Decision: "SIGINT during watch: request
 // the follow stop source, drain promptly, exit cleanly"). Mirrors the daemon's
@@ -58,192 +50,114 @@ auto request_watch_stop() -> void {
 }
 
 auto parse_arguments(std::span<const std::string_view> arguments) -> std::expected<parsed_command, std::string> {
-  if (arguments.empty()) {
-    return std::unexpected(std::string(usage_line));
-  }
-  if (arguments.front() == "repl") {
-    parsed_command result{.command_ = subcommand::repl};
-    for (std::size_t index = 1; index < arguments.size(); ++index) {
-      const auto argument = arguments[index];
-      if (++index >= arguments.size()) {
-        return std::unexpected("usage: centurion repl [--config-dir <path>] [--session <id>]");
-      }
-      if (argument == "--config-dir") {
-        result.config_directory_override_ = std::filesystem::path(arguments[index]);
-      } else if (argument == "--session") {
-        result.repl_session_id_ = std::string(arguments[index]);
-      } else {
-        return std::unexpected("usage: centurion repl [--config-dir <path>] [--session <id>]");
-      }
-    }
-    return result;
-  }
-  if (arguments.front() == "tui") {
-    parsed_command result{.command_ = subcommand::tui};
-    for (std::size_t index = 1; index < arguments.size(); ++index) {
-      const auto argument = arguments[index];
-      if (++index >= arguments.size()) {
-        return std::unexpected("usage: centurion tui [--config-dir <path>] [--session <id>]");
-      }
-      if (argument == "--config-dir") {
-        result.config_directory_override_ = std::filesystem::path(arguments[index]);
-      } else if (argument == "--session") {
-        result.tui_session_id_ = std::string(arguments[index]);
-      } else {
-        return std::unexpected("usage: centurion tui [--config-dir <path>] [--session <id>]");
-      }
-    }
-    return result;
-  }
-  if (arguments.front() == "workspace") {
-    if (arguments.size() < 2) {
-      return std::unexpected("usage: centurion workspace <list|select|register|unregister> [flags]");
-    }
-    parsed_command result{};
-    const auto     verb = arguments[1];
-    if (verb == "list") {
-      result.command_ = subcommand::workspace_list;
-    } else if (verb == "select") {
-      result.command_ = subcommand::workspace_select;
-    } else if (verb == "register") {
-      result.command_ = subcommand::workspace_register;
-    } else if (verb == "unregister") {
-      result.command_ = subcommand::workspace_unregister;
-    } else {
-      return std::unexpected(
-          std::format("unknown workspace subcommand '{}': expected list, select, register, or unregister", verb));
-    }
-    for (std::size_t index = 2; index < arguments.size(); ++index) {
-      const auto flag = arguments[index];
-      if (++index >= arguments.size()) {
-        return std::unexpected(std::format("{} requires a value", flag));
-      }
-      const auto value = arguments[index];
-      if (flag == "--config-dir") {
-        result.config_directory_override_ = std::filesystem::path(value);
-      } else if (flag == "--id") {
-        result.workspace_id_ = value;
-      } else if (flag == "--revision") {
-        const auto revision = parse_sequence(value);
-        if (!revision || *revision == 0) {
-          return std::unexpected("--revision requires a positive integer");
-        }
-        result.workspace_revision_ = *revision;
-      } else if (flag == "--session") {
-        result.workspace_session_id_ = value;
-      } else if (flag == "--path") {
-        result.workspace_path_ = value;
-      } else if (flag == "--daemon-path") {
-        result.workspace_daemon_path_ = value;
-      } else if (flag == "--request-id") {
-        result.workspace_request_id_ = value;
-      } else if (flag == "--name") {
-        result.workspace_name_ = value;
-      } else if (flag == "--mode") {
-        result.workspace_mode_ = value;
-      } else {
-        return std::unexpected(std::format("unknown flag '{}' for workspace {}", flag, verb));
-      }
-    }
-    if (result.command_ == subcommand::workspace_list) {
-      return result;
-    }
-    if (result.command_ == subcommand::workspace_register) {
-      if (!result.workspace_path_ || result.workspace_mode_.empty()) {
-        return std::unexpected(
-            "usage: centurion workspace register --mode <host-native|installed-stack> --path <path> [--name <name>]");
-      }
-      return result;
-    }
-    if (result.workspace_id_.empty() || result.workspace_revision_ == 0 ||
-        (result.command_ == subcommand::workspace_select && !result.workspace_session_id_)) {
-      return std::unexpected(result.command_ == subcommand::workspace_select
-                                 ? "usage: centurion workspace select --session <id> --id <id> --revision <revision>"
-                                 : "usage: centurion workspace unregister --mode <host-native|installed-stack> --id <id> "
-                                   "--revision <revision>");
-    }
-    if (result.command_ == subcommand::workspace_unregister && result.workspace_mode_.empty()) {
-      return std::unexpected("workspace unregister requires explicit --mode <host-native|installed-stack>");
-    }
-    return result;
-  }
-  if (arguments.front() != "run") {
-    return std::unexpected(std::string(usage_line));
-  }
-  if (arguments.size() < 2) {
+  // Preserved byte contract (see usage_line above): no arguments, an unknown
+  // verb, and a bare `run` answer with the exact pre-REPL usage diagnostic.
+  // Everything else is the argparse grammar's own diagnostics and help.
+  constexpr std::array known_verbs{std::string_view("repl"), std::string_view("tui"), std::string_view("workspace"),
+                                   std::string_view("run")};
+  if (arguments.empty() || (!arguments.front().starts_with('-') && !std::ranges::contains(known_verbs, arguments.front())) ||
+      (arguments.front() == "run" && arguments.size() == 1U)) {
     return std::unexpected(std::string(usage_line));
   }
 
   parsed_command result{};
-  const auto     verb = arguments[1];
-  if (verb == "start") {
+
+  argparse::command root("centurion", "centurion workflow agent runner CLI");
+  root.require_subcommand();
+
+  const std::string config_dir_help = "override ~/.centurion for endpoint/token discovery";
+
+  auto& repl = root.add_subcommand("repl", "interactive line-oriented console");
+  repl.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  repl.add_option("--session", result.repl_session_id_, "resume an explicit console session");
+
+  auto& tui = root.add_subcommand("tui", "interactive terminal UI");
+  tui.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  tui.add_option("--session", result.tui_session_id_, "resume an explicit console session");
+
+  auto& workspace = root.add_subcommand("workspace", "manage registered workspaces");
+  workspace.require_subcommand();
+
+  auto& workspace_list = workspace.add_subcommand("list", "list registered workspaces");
+  workspace_list.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+
+  auto& workspace_select = workspace.add_subcommand("select", "bind a console session to a workspace revision");
+  workspace_select.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  workspace_select.add_option("--session", result.workspace_session_id_, "console session identity").required();
+  workspace_select.add_option("--id", result.workspace_id_, "workspace identity").required();
+  workspace_select.add_option("--revision", result.workspace_revision_, "expected workspace revision").required().positive();
+
+  auto& workspace_register = workspace.add_subcommand("register", "register a workspace root");
+  workspace_register.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  workspace_register.add_option("--mode", result.workspace_mode_, "registration authority mode (host-native|installed-stack)")
+      .required();
+  workspace_register.add_option("--path", result.workspace_path_, "host-native workspace root").required();
+  workspace_register.add_option("--name", result.workspace_name_, "optional safe display name");
+  workspace_register.add_option("--daemon-path", result.workspace_daemon_path_, "stack-authority daemon mount target");
+  workspace_register.add_option("--request-id", result.workspace_request_id_, "durable request identity");
+
+  auto& workspace_unregister = workspace.add_subcommand("unregister", "unregister a workspace");
+  workspace_unregister.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  workspace_unregister.add_option("--mode", result.workspace_mode_, "registration authority mode (host-native|installed-stack)")
+      .required();
+  workspace_unregister.add_option("--id", result.workspace_id_, "workspace identity").required();
+  workspace_unregister.add_option("--revision", result.workspace_revision_, "expected workspace revision").required().positive();
+  workspace_unregister.add_option("--request-id", result.workspace_request_id_, "durable request identity");
+
+  auto& run_group = root.add_subcommand("run", "start and observe workflow runs");
+  run_group.require_subcommand();
+
+  auto& run_start = run_group.add_subcommand("start", "start a workflow run");
+  run_start.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  run_start.add_option("--definition", result.start_.definition_id_, "workflow definition id (empty selects the builtin)");
+  run_start.add_option("--input", result.start_.input_json_, "canonical JSON object input");
+  run_start.add_option("--request-id", result.start_.request_id_, "UUIDv7 idempotency key");
+
+  auto& run_show = run_group.add_subcommand("show", "show one run");
+  run_show.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  run_show.add_option("run-id", result.show_.run_id_, "run to inspect").required();
+
+  auto& run_watch = run_group.add_subcommand("watch", "follow one run's events");
+  run_watch.add_option("--config-dir", result.config_directory_override_, config_dir_help);
+  run_watch.add_option("run-id", result.watch_.run_id_, "run to follow").required();
+  run_watch.add_option("--after", result.watch_.after_, "exclusive replay cursor sequence");
+
+  if (auto outcome = root.parse(arguments); !outcome) {
+    if (outcome.error().help_) {
+      parsed_command help{};
+      help.help_text_ = std::move(outcome.error().message_);
+      return help;
+    }
+    return std::unexpected(std::move(outcome.error().message_));
+  }
+
+  if (repl.parsed()) {
+    result.command_ = subcommand::repl;
+  } else if (tui.parsed()) {
+    result.command_ = subcommand::tui;
+  } else if (workspace_list.parsed()) {
+    result.command_ = subcommand::workspace_list;
+  } else if (workspace_select.parsed()) {
+    result.command_ = subcommand::workspace_select;
+  } else if (workspace_register.parsed()) {
+    result.command_ = subcommand::workspace_register;
+  } else if (workspace_unregister.parsed()) {
+    result.command_ = subcommand::workspace_unregister;
+  } else if (run_start.parsed()) {
     result.command_ = subcommand::run_start;
-  } else if (verb == "show") {
+  } else if (run_show.parsed()) {
     result.command_ = subcommand::run_show;
-  } else if (verb == "watch") {
+  } else if (run_watch.parsed()) {
     result.command_ = subcommand::run_watch;
-  } else {
-    return std::unexpected(std::format("unknown run subcommand '{}': expected start, show, or watch", verb));
   }
-
-  std::vector<std::string_view> positional;
-
-  for (std::size_t index = 2; index < arguments.size(); ++index) {
-    const auto argument = arguments[index];
-    if (argument == "--config-dir") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--config-dir requires a path");
-      }
-      result.config_directory_override_ = std::filesystem::path(arguments[index]);
-    } else if (result.command_ == subcommand::run_start && argument == "--definition") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--definition requires an id");
-      }
-      result.start_.definition_id_ = std::string(arguments[index]);
-    } else if (result.command_ == subcommand::run_start && argument == "--input") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--input requires a JSON string");
-      }
-      result.start_.input_json_ = std::string(arguments[index]);
-    } else if (result.command_ == subcommand::run_start && argument == "--request-id") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--request-id requires a UUIDv7");
-      }
-      result.start_.request_id_ = std::string(arguments[index]);
-    } else if (result.command_ == subcommand::run_watch && argument == "--after") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--after requires a sequence number");
-      }
-      const auto parsed = parse_sequence(arguments[index]);
-      if (!parsed) {
-        return std::unexpected(std::format("--after requires a non-negative integer, got '{}'", arguments[index]));
-      }
-      result.watch_.after_ = *parsed;
-    } else if (argument.starts_with("--")) {
-      return std::unexpected(std::format("unknown flag '{}' for run {}", argument, verb));
-    } else {
-      positional.push_back(argument);
-    }
-  }
-
-  if (result.command_ == subcommand::run_show) {
-    if (positional.size() != 1) {
-      return std::unexpected("usage: centurion run show [--config-dir <path>] <run-id>");
-    }
-    result.show_.run_id_ = std::string(positional.front());
-  } else if (result.command_ == subcommand::run_watch) {
-    if (positional.size() != 1) {
-      return std::unexpected("usage: centurion run watch [--config-dir <path>] <run-id> [--after <sequence>]");
-    }
-    result.watch_.run_id_ = std::string(positional.front());
-  } else if (!positional.empty()) {
-    return std::unexpected(std::format("unexpected argument '{}' for run start", positional.front()));
-  }
-
   return result;
 }
 
 auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& err) -> int {
+  if (command.help_text_) {
+    out << *command.help_text_ << '\n';
+    return 0;
+  }
   const auto render_workspace = [&out](const workspace_record& workspace, std::string_view prefix = {}) {
     out << prefix << "workspace_id: " << workspace.id_ << '\n'
         << prefix << "revision: " << workspace.revision_ << '\n'
@@ -487,6 +401,10 @@ auto run(int argc, char** argv) -> int {
     if (!parsed) {
       std::cerr << parsed.error() << '\n';
       return exit_code_for(ingress_error_code::invalid_argument);
+    }
+    if (parsed->help_text_) {
+      std::cout << *parsed->help_text_ << '\n';
+      return 0;
     }
     return run_terminal_repl(
         repl_options{.config_directory_ = parsed->config_directory_override_, .session_id_ = parsed->repl_session_id_});

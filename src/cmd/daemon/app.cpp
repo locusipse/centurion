@@ -9,6 +9,7 @@ module;
 
 module centurion.daemon;
 
+import centurion.argparse;
 import centurion.config;
 import centurion.daemon.engine;
 import centurion.protocol;
@@ -55,91 +56,68 @@ auto probe_listener(std::uint16_t port) -> bool {
   return connected;
 }
 
-auto parse_arguments(int argc, char** argv) -> std::expected<configuration, std::string> {
+auto parse_arguments(int argc, char** argv) -> std::expected<configuration, argparse::parse_exit> {
   configuration result{.database_path_ = "centurion.db"};
   result.enable_listener_ = true;
-  if (const char* value = std::getenv("CENTURION_CLIPROXYAPI_URL"); value != nullptr && std::string_view(value).size() > 0U) {
-    result.model_base_url_ = value;
+
+  bool                     once         = false;
+  bool                     migrate_only = false;
+  bool                     healthcheck  = false;
+  bool                     no_listen    = false;
+  std::string              model_base_url;
+  std::string              model_api_key;
+  std::vector<std::string> trusted_hostnames;
+
+  argparse::command root("centuriond", "centurion workflow agent runner daemon");
+  root.add_option("--database", result.database_path_, "SQLite database path");
+  root.add_option("--migrations", result.migrations_path_, "SQL migration directory (empty selects the build default)");
+  root.add_flag("--once", once, "drain ready work, then exit");
+  root.add_flag("--migrate-only", migrate_only, "apply migrations, then exit");
+  root.add_flag("--healthcheck", healthcheck, "probe the loopback TCP listener, then exit");
+  root.add_flag("--no-listen", no_listen, "disable the loopback TCP listener");
+  root.add_option("--listen-port", result.listener_port_, "explicit loopback TCP port").positive();
+  root.add_flag("--start", result.start_run_, "start the builtin workflow through the embedded service");
+  root.add_option("--start-input", result.start_input_json_, "canonical JSON input for --start");
+  root.add_option("--start-request-id", result.start_request_id_, "UUIDv7 idempotency key for --start");
+  root.add_option("--max-activities", result.max_activity_concurrency_, "logical activity admission bound").positive();
+  root.add_option("--max-workflows", result.max_workflow_concurrency_, "workflow evaluation admission bound").positive();
+  root.add_option("--model-base-url", model_base_url, "CLIProxyAPI base URL").envname("CENTURION_CLIPROXYAPI_URL");
+  root.add_option("--model-api-key", model_api_key, "CLIProxyAPI bearer credential").envname("CENTURION_CLIPROXYAPI_API_KEY");
+  root.add_option("--trusted-http-hostname", trusted_hostnames, "DNS names allowed for the model transport")
+      .envname("CENTURION_TRUSTED_HTTP_HOSTNAMES")
+      .delimiter(',');
+
+  const std::span               argument_values(argv, static_cast<std::size_t>(argc));
+  std::vector<std::string_view> arguments;
+  arguments.reserve(argument_values.size() > 0 ? argument_values.size() - 1U : 0U);
+  for (std::size_t index = 1; index < argument_values.size(); ++index) {
+    arguments.emplace_back(argument_values[index]);
   }
-  if (const char* value = std::getenv("CENTURION_CLIPROXYAPI_API_KEY"); value != nullptr && std::string_view(value).size() > 0U) {
-    result.model_api_key_ = value;
+  if (auto outcome = root.parse(arguments); !outcome) {
+    return std::unexpected(std::move(outcome.error()));
   }
-  if (const char* value = std::getenv("CENTURION_TRUSTED_HTTP_HOSTNAMES"); value != nullptr) {
-    for (const auto hostname : std::string_view(value) | std::views::split(',')) {
-      auto text = hostname | std::ranges::to<std::string>();
-      if (!text.empty()) {
-        result.trusted_http_hostnames_.push_back(std::move(text));
-      }
-    }
+
+  // Lifecycle flags escalate: a healthcheck outranks migrate-only, which
+  // outranks a single drain pass.
+  if (once) {
+    result.mode_ = run_mode::once;
   }
-  const std::span arguments(argv, static_cast<std::size_t>(argc));
-  for (std::size_t index = 1; index < arguments.size(); ++index) {
-    const std::string_view argument(arguments[index]);
-    if (argument == "--database") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--database requires a path");
-      }
-      result.database_path_ = arguments[index];
-    } else if (argument == "--migrations") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--migrations requires a path");
-      }
-      result.migrations_path_ = arguments[index];
-    } else if (argument == "--once") {
-      result.mode_ = run_mode::once;
-    } else if (argument == "--migrate-only") {
-      result.mode_ = run_mode::migrate_only;
-    } else if (argument == "--healthcheck") {
-      result.mode_ = run_mode::healthcheck;
-    } else if (argument == "--no-listen") {
-      result.enable_listener_ = false;
-    } else if (argument == "--listen-port") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--listen-port requires a TCP port");
-      }
-      std::uint16_t parsed{};
-      const auto    text                 = std::string_view(arguments[index]);
-      const auto [end, conversion_error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
-      if (conversion_error != std::errc{} || end != text.data() + text.size()) {
-        return std::unexpected("--listen-port requires a TCP port");
-      }
-      result.listener_port_ = parsed;
-    } else if (argument == "--start") {
-      result.start_run_ = true;
-    } else if (argument == "--start-input") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--start-input requires a JSON string");
-      }
-      result.start_input_json_ = arguments[index];
-    } else if (argument == "--start-request-id") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--start-request-id requires a UUIDv7");
-      }
-      result.start_request_id_ = std::string(arguments[index]);
-    } else if (argument == "--max-activities") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--max-activities requires a positive integer");
-      }
-      std::size_t parsed{};
-      const auto  text                   = std::string_view(arguments[index]);
-      const auto [end, conversion_error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
-      if (conversion_error != std::errc{} || end != text.data() + text.size() || parsed == 0) {
-        return std::unexpected("--max-activities requires a positive integer");
-      }
-      result.max_activity_concurrency_ = parsed;
-    } else if (argument == "--max-workflows") {
-      if (++index >= arguments.size()) {
-        return std::unexpected("--max-workflows requires a positive integer");
-      }
-      std::size_t parsed{};
-      const auto  text                   = std::string_view(arguments[index]);
-      const auto [end, conversion_error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
-      if (conversion_error != std::errc{} || end != text.data() + text.size() || parsed == 0) {
-        return std::unexpected("--max-workflows requires a positive integer");
-      }
-      result.max_workflow_concurrency_ = parsed;
-    } else {
-      return std::unexpected(std::format("unknown argument {}", argument));
+  if (migrate_only) {
+    result.mode_ = run_mode::migrate_only;
+  }
+  if (healthcheck) {
+    result.mode_ = run_mode::healthcheck;
+  }
+  result.enable_listener_ = !no_listen;
+  if (!model_base_url.empty()) {
+    result.model_base_url_ = std::move(model_base_url);
+  }
+  if (!model_api_key.empty()) {
+    result.model_api_key_ = std::move(model_api_key);
+  }
+  for (auto& hostname : trusted_hostnames) {
+    if (!hostname.empty()) {
+      result.trusted_http_hostnames_.push_back(std::move(hostname));
     }
   }
   return result;
@@ -235,7 +213,11 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
 auto run(int argc, char** argv) -> int {
   auto configuration = parse_arguments(argc, argv);
   if (!configuration) {
-    spdlog::error("{}", configuration.error());
+    if (configuration.error().help_) {
+      std::println("{}", configuration.error().message_);
+      return 0;
+    }
+    spdlog::error("{}", configuration.error().message_);
     return 2;
   }
   spdlog::info("centuriond starting (API {})", centurion::protocol::api_package());
