@@ -196,6 +196,90 @@ if(BUILD_TESTING)
       "CATCH_INSTALL_EXTRAS OFF")
 endif()
 
+# Botan — cryptographic primitives (SHA-256/384, system CSPRNG, base64,
+# constant-time comparison) consumed exclusively through centurion::crypto.
+# https://botan.randombit.net
+#
+# Botan has no CMake build; the pristine release archive is vendored
+# (DOWNLOAD_ONLY, like sqlite/lua) and a *minimized amalgamation* — only the
+# modules named below plus their dependencies — is generated at configure time
+# by upstream's configure.py into the build tree, then compiled as a static
+# library. Generation is per-target (hardware SHA-2 on arm64/x86_64), touches
+# no network, and never writes into vendor/. Requires python3, which both the
+# host toolchain and docker/centuriond.Dockerfile already provide (ADR-0024).
+CPMAddPackage(
+  NAME botan
+  VERSION 3.12.0
+  URL https://github.com/randombit/botan/archive/3.12.0.tar.gz
+  URL_HASH SHA256=cf152f47723876a7b8544925fc37183089933b95b9b30f41e79ab2f263ab7995
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+if(botan_ADDED)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
+  set(_botan_modules "sha2_32,sha2_64,hex,base64,system_rng")
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    string(APPEND _botan_modules ",sha2_32_armv8,sha2_64_armv8")
+  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    string(APPEND _botan_modules ",sha2_32_x86,sha2_64_x86")
+  endif()
+
+  set(_botan_work "${CMAKE_BINARY_DIR}/botan-amalgamation-3.12.0")
+  set(_botan_stamp "${_botan_work}/modules.stamp")
+  set(_botan_stamp_content "${_botan_modules}")
+  set(_botan_regenerate YES)
+  if(EXISTS "${_botan_stamp}" AND EXISTS "${_botan_work}/botan_all.cpp")
+    file(READ "${_botan_stamp}" _botan_previous_stamp)
+    if(_botan_previous_stamp STREQUAL _botan_stamp_content)
+      set(_botan_regenerate NO)
+    endif()
+  endif()
+
+  if(_botan_regenerate)
+    file(MAKE_DIRECTORY "${_botan_work}")
+    message(STATUS "Generating Botan amalgamation (modules: ${_botan_modules})")
+    execute_process(
+      COMMAND
+        "${Python3_EXECUTABLE}" "${botan_SOURCE_DIR}/configure.py"
+        --minimized-build "--enable-modules=${_botan_modules}" --amalgamation
+        --without-documentation --build-targets=static --cc=clang
+        "--cc-bin=${CMAKE_CXX_COMPILER}"
+      WORKING_DIRECTORY "${_botan_work}"
+      RESULT_VARIABLE _botan_configure_result
+      OUTPUT_VARIABLE _botan_configure_output
+      ERROR_VARIABLE _botan_configure_output)
+    if(NOT _botan_configure_result EQUAL 0)
+      message(FATAL_ERROR "Botan amalgamation generation failed:\n${_botan_configure_output}")
+    endif()
+    file(WRITE "${_botan_stamp}" "${_botan_stamp_content}")
+  endif()
+
+  add_library(botan STATIC "${_botan_work}/botan_all.cpp")
+  add_library(Botan::Botan ALIAS botan)
+  target_compile_features(botan PRIVATE cxx_std_20)
+  target_include_directories(botan SYSTEM PUBLIC "${_botan_work}")
+endif()
+
+# uuidv7-h — single-header RFC 9562 UUIDv7 field/monotonicity primitive; the
+# caller (centurion::crypto) supplies clock, CSPRNG bytes, and state.
+# https://github.com/LiosK/uuidv7-h
+CPMAddPackage(
+  NAME uuidv7
+  VERSION 0.1.6
+  URL https://github.com/LiosK/uuidv7-h/archive/refs/tags/v0.1.6.tar.gz
+  URL_HASH SHA256=c4daf5690b1959f2f6eb14c5514a979f455a9bf90fb849033ba44cbf8c2973d9
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+if(uuidv7_ADDED)
+  add_library(uuidv7 INTERFACE)
+  add_library(Uuidv7::Uuidv7 ALIAS uuidv7)
+  target_include_directories(uuidv7 SYSTEM INTERFACE "${uuidv7_SOURCE_DIR}")
+endif()
+
 # Abseil — support library required by Protocol Buffers.
 # https://github.com/abseil/abseil-cpp
 CPMAddPackage(

@@ -12,7 +12,7 @@ module centurion.cli;
 
 import centurion.cli.repl;
 import centurion.cli.tui_runtime;
-import centurion.identity;
+import centurion.crypto;
 import std;
 
 namespace centurion::cli {
@@ -294,7 +294,7 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
       err << "daemon workspace capability is unavailable or degraded\n";
       return exit_code_for(ingress_error_code::unavailable);
     }
-    identity::uuid_v7_source identifiers;
+    crypto::uuid_v7_source identifiers;
     if (command.command_ == subcommand::workspace_list) {
       auto result = list_workspaces_over_tcp(*endpoint);
       if (!result) {

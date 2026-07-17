@@ -10,7 +10,7 @@
 #include <limits>
 #include <simdjson.h>
 
-import centurion.identity;
+import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 
@@ -134,77 +134,18 @@ auto is_valid_utf8(std::string_view value) noexcept -> bool {
   return true;
 }
 
-constexpr auto sha256_constants = std::array{
-    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4fU, 0x5b9cca4fU, 0x682e6ff3U,
-    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
-};
-
-auto sha256(std::string_view input) -> std::string {
-  std::vector<std::uint8_t> bytes(input.begin(), input.end());
-  const auto                bit_length = static_cast<std::uint64_t>(bytes.size()) * 8U;
-  bytes.push_back(0x80U);
-  while ((bytes.size() % 64U) != 56U)
-    bytes.push_back(0U);
-  for (auto shift = 56; shift >= 0; shift -= 8)
-    bytes.push_back(static_cast<std::uint8_t>(bit_length >> shift));
-  std::array state{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
-  for (std::size_t offset = 0; offset < bytes.size(); offset += 64U) {
-    std::array<std::uint32_t, 64> words{};
-    for (std::size_t index = 0; index < 16U; ++index) {
-      const auto base = offset + index * 4U;
-      words[index]    = (static_cast<std::uint32_t>(bytes[base]) << 24U) | (static_cast<std::uint32_t>(bytes[base + 1U]) << 16U) |
-                        (static_cast<std::uint32_t>(bytes[base + 2U]) << 8U) | static_cast<std::uint32_t>(bytes[base + 3U]);
-    }
-    for (std::size_t index = 16; index < words.size(); ++index) {
-      const auto s0 = std::rotr(words[index - 15U], 7) ^ std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
-      const auto s1 = std::rotr(words[index - 2U], 17) ^ std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
-      words[index]  = words[index - 16U] + s0 + words[index - 7U] + s1;
-    }
-    auto [a, b, c, d, e, f, g, h] = state;
-    for (std::size_t index = 0; index < words.size(); ++index) {
-      const auto temporary1 = h + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) + ((e & f) ^ ((~e) & g)) +
-                              sha256_constants[index] + words[index];
-      const auto temporary2 = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
-      h                     = g;
-      g                     = f;
-      f                     = e;
-      e                     = d + temporary1;
-      d                     = c;
-      c                     = b;
-      b                     = a;
-      a                     = temporary1 + temporary2;
-    }
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-    state[5] += f;
-    state[6] += g;
-    state[7] += h;
-  }
-  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}", state[0], state[1], state[2], state[3], state[4],
-                     state[5], state[6], state[7]);
-}
-
 auto canonical_component(std::string_view value) -> std::string {
   return std::format("{}:{}", value.size(), value);
 }
 
 auto nested_refresh_request_id(std::string_view request_id) -> std::string {
-  const auto digest = sha256(std::string("models.refresh:") + std::string(request_id));
+  const auto digest = crypto::sha256_hex(std::string("models.refresh:") + std::string(request_id));
   return std::string(request_id.substr(0, 14)) + "7" + digest.substr(0, 3) + "-8" + digest.substr(3, 3) + "-" +
          digest.substr(6, 12);
 }
 
 auto nested_control_request_id(std::string_view request_id, std::string_view command_key) -> std::string {
-  const auto digest = sha256(std::string(command_key) + ":" + std::string(request_id));
+  const auto digest = crypto::sha256_hex(std::string(command_key) + ":" + std::string(request_id));
   return std::string(request_id.substr(0, 14)) + "7" + digest.substr(0, 3) + "-8" + digest.substr(3, 3) + "-" +
          digest.substr(6, 12);
 }
@@ -830,16 +771,16 @@ auto console_engine::create(const console_principal& principal, const create_con
   auto database = open_database(_database_path);
   if (!database)
     return std::unexpected(std::move(database.error()));
-  static identity::uuid_v7_source identifiers;
-  const auto                      now = _clock();
-  const auto canonical = std::string(request.title_ ? "1" : "0") + canonical_component(request.title_.value_or(""));
+  static crypto::uuid_v7_source identifiers;
+  const auto                    now = _clock();
+  const auto canonical              = std::string(request.title_ ? "1" : "0") + canonical_component(request.title_.value_or(""));
   store::console_repository repository(*database);
   const auto                ledger        = store::rpc_request_identity{.principal_      = principal.id_,
                                                                         .request_id_     = request.request_id_,
                                                                         .api_version_    = "centurion.v1",
                                                                         .service_        = "centurion.v1.ConsoleService",
                                                                         .method_         = "CreateConsoleSession",
-                                                                        .request_sha256_ = sha256(canonical)};
+                                                                        .request_sha256_ = crypto::sha256_hex(canonical)};
   const auto                durable_error = [&](console_error failure) -> std::expected<console_session_value, console_error> {
     const auto stable_code = stable_failure_code(failure.code());
     if (!stable_code)
@@ -930,12 +871,13 @@ auto console_engine::close(const console_principal& principal, const close_conso
     return std::unexpected(std::move(database.error()));
   const auto                now = _clock();
   store::console_repository repository(*database);
-  const auto ledger = store::rpc_request_identity{.principal_      = principal.id_,
-                                                  .request_id_     = request.request_id_,
-                                                  .api_version_    = "centurion.v1",
-                                                  .service_        = "centurion.v1.ConsoleService",
-                                                  .method_         = "CloseConsoleSession",
-                                                  .request_sha256_ = sha256(canonical_component(request.console_session_id_))};
+  const auto                ledger =
+      store::rpc_request_identity{.principal_      = principal.id_,
+                                  .request_id_     = request.request_id_,
+                                  .api_version_    = "centurion.v1",
+                                  .service_        = "centurion.v1.ConsoleService",
+                                  .method_         = "CloseConsoleSession",
+                                  .request_sha256_ = crypto::sha256_hex(canonical_component(request.console_session_id_))};
   const auto durable_error = [&](console_error failure) -> std::expected<console_session_value, console_error> {
     const auto stable_code = stable_failure_code(failure.code());
     if (!stable_code)
@@ -985,7 +927,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                                     .api_version_    = "centurion.v1",
                                                                     .service_        = "centurion.v1.ConsoleService",
                                                                     .method_         = "SubmitConsoleInput",
-                                                                    .request_sha256_ = sha256(canonical)};
+                                                                    .request_sha256_ = crypto::sha256_hex(canonical)};
   store::console_repository consoles(*database);
   const auto turn_result = [&](const store::console_turn& turn) -> std::expected<submit_console_result, console_error> {
     auto input = consoles.entry(principal.id_, turn.console_session_id_, turn.input_entry_id_);
@@ -1055,7 +997,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                  .run_links_    = {}};
   }
 
-  static identity::uuid_v7_source identifiers;
+  static crypto::uuid_v7_source identifiers;
   if (request.input_.front() == '/') {
     auto parsed = parse_daemon_command(request.input_);
     if (!parsed)
@@ -1182,7 +1124,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
 
     if (command.key_ == "models.refresh") {
       const auto operation_id = nested_refresh_request_id(request.request_id_);
-      auto       refreshed    = refresh_models(principal, operation_id, sha256("centurion.v1/models.refresh"));
+      auto       refreshed    = refresh_models(principal, operation_id, crypto::sha256_hex("centurion.v1/models.refresh"));
       if (!refreshed)
         return durable_error(std::move(refreshed.error()));
       return admit_transcript(
@@ -1547,9 +1489,9 @@ auto console_engine::prepare_agent_run_context(const console_principal&         
   if (!database) {
     return std::unexpected(std::move(database.error()));
   }
-  static identity::uuid_v7_source identifiers;
-  store::console_repository       repository(*database);
-  auto                            prepared = repository.prepare_agent_context({
+  static crypto::uuid_v7_source identifiers;
+  store::console_repository     repository(*database);
+  auto                          prepared = repository.prepare_agent_context({
       .snapshot_id_ = identifiers(),
       .context_kind_ =
           request.workflow_context_ ? store::agent_context_kind::workflow_run : store::agent_context_kind::interactive_turn,
@@ -1700,10 +1642,10 @@ auto console_engine::reconcile() -> std::expected<void, console_error> {
   auto database = open_database(_database_path);
   if (!database)
     return std::unexpected(std::move(database.error()));
-  static identity::uuid_v7_source identifiers;
-  const auto                      reconciled_at = _clock();
-  store::console_repository       repository(*database);
-  auto                            reconciled = repository.reconcile(
+  static crypto::uuid_v7_source identifiers;
+  const auto                    reconciled_at = _clock();
+  store::console_repository     repository(*database);
+  auto                          reconciled = repository.reconcile(
       reconciled_at, [&](const store::console_turn& turn, store::console_turn_status status, store::timestamp committed_at) {
         return store::new_console_entry{
             .id_                 = identifiers(),

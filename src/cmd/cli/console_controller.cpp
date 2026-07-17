@@ -5,7 +5,7 @@ module;
 module centurion.cli.console_controller;
 
 import centurion.cli.local_controls;
-import centurion.identity;
+import centurion.crypto;
 import std;
 
 namespace centurion::cli {
@@ -41,7 +41,7 @@ constexpr console_reconnect_policy submit_reconnect_policy{
 };
 
 auto default_request_source() -> std::function<std::string()> {
-  auto source = std::make_shared<identity::uuid_v7_source>();
+  auto source = std::make_shared<crypto::uuid_v7_source>();
   return [source] { return (*source)(); };
 }
 

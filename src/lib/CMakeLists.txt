@@ -1,5 +1,6 @@
 # Reusable Centurion libraries, ordered by their target dependencies.
 add_subdirectory(async)
+add_subdirectory(crypto)
 add_subdirectory(protocol)
 add_subdirectory(config)
 add_subdirectory(identity)

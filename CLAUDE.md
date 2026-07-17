@@ -95,8 +95,11 @@ dependencies.
 
 Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON),
 **SQLite 3.53.3** (durable store), **Catch2 3.15.0** (testing), **Abseil
-20250512.1** (Protocol Buffers support), and **Protocol Buffers 35.1** (service
-contracts and C++ generation).
+20250512.1** (Protocol Buffers support), **Protocol Buffers 35.1** (service
+contracts and C++ generation), **Botan 3.12.0** (cryptographic primitives,
+consumed only via `centurion::crypto`; minimized amalgamation generated at
+configure time by upstream `configure.py` — see ADR-0024), and **uuidv7-h
+0.1.6** (UUIDv7 generation, also wrapped by `centurion::crypto`).
 
 ## Build
 

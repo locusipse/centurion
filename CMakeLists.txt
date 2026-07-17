@@ -230,6 +230,8 @@ include("${_cpm_file}")
 #   * Catch2   3.15.0      — testing       (https://github.com/catchorg/Catch2)
 #   * Abseil   20250512.1 — Protobuf support (https://github.com/abseil/abseil-cpp)
 #   * Protobuf 35.1       — service contracts (https://github.com/protocolbuffers/protobuf)
+#   * Botan    3.12.0     — cryptographic primitives (https://botan.randombit.net)
+#   * uuidv7-h 0.1.6      — UUIDv7 generation (https://github.com/LiosK/uuidv7-h)
 include(cmake/dependencies.cmake)
 
 # ------------------------------------------------------------------------------

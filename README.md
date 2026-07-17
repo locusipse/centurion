@@ -686,6 +686,15 @@ needed once vendored.
 | [Catch2](https://github.com/catchorg/Catch2)           | 3.15.0     | Testing          |
 | [Abseil](https://github.com/abseil/abseil-cpp)         | 20250512.1 | Protobuf support |
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
+| [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
+| [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
+
+Botan is vendored as its pristine release archive; a minimized amalgamation
+(SHA-256/384, base64, hex, system CSPRNG only) is generated from it at
+configure time by upstream's `configure.py` (Python 3, already required by the
+toolchain) and compiled as a static library. Both libraries are consumed
+exclusively through the `centurion::crypto` module — no other target may use
+them directly (ADR-0024).
 
 Declarations live in [`cmake/dependencies.cmake`](cmake/dependencies.cmake). To
 add one, append a `CPMAddPackage(NAME ... URL ... URL_HASH SHA256=...)` block,

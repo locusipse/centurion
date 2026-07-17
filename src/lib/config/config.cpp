@@ -4,35 +4,19 @@ module;
 
 module centurion.config;
 
+import centurion.crypto;
 import std;
 
 namespace centurion::config {
 namespace {
 
-/**
- * @brief Generate a fresh cryptographically-sourced bearer token.
- * @return 64 lowercase hex characters (256 bits of entropy from `std::random_device`).
- */
-auto generate_token() -> std::string {
-  std::random_device device;
-  std::string        token;
-  token.reserve(64U);
-  for (int word_index = 0; word_index < 4; ++word_index) {
-    const auto high = static_cast<std::uint64_t>(device());
-    const auto low  = static_cast<std::uint64_t>(device());
-    const auto word = (high << 32) | low;
-    token += std::format("{:016x}", word);
-  }
-  return token;
-}
-
-/** @brief Number of hex characters `generate_token()` produces and `ensure_bearer_token` requires on read. */
+/** @brief Number of hex characters `crypto::random_hex_token()` produces and `ensure_bearer_token` requires on read. */
 constexpr std::size_t token_length = 64;
 
 /**
  * @brief Check that @p token is exactly `token_length` lowercase hex characters.
  * @param token Candidate token text (already trimmed of trailing newlines).
- * @return True when the format matches what `generate_token()` produces.
+ * @return True when the format matches what `crypto::random_hex_token()` produces.
  */
 auto is_valid_token_format(std::string_view token) -> bool {
   if (token.size() != token_length) {
@@ -240,7 +224,7 @@ auto ensure_bearer_token(const paths& layout) -> std::expected<std::string, erro
     return token;
   }
 
-  auto          token = generate_token();
+  auto          token = crypto::random_hex_token();
   std::ofstream stream(layout.token_, std::ios::binary | std::ios::trunc);
   if (!stream) {
     return std::unexpected(error(error_code::io, std::format("failed to create token file {}", layout.token_.string())));

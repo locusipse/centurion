@@ -16,20 +16,4 @@ export constexpr std::string_view interactive_chat_workflow_v2_definition_id = "
 /** @brief Stable definition-version identifier of builtin console-bound workflow `agent.run` version 1. */
 export constexpr std::string_view workflow_agent_run_definition_id = "00000000-0000-7000-8000-0000000000c2";
 
-/** @brief Thread-safe generator of canonical UUIDv7 identifiers. */
-export class uuid_v7_source {
-  std::mutex      _mutex;
-  std::mt19937_64 _random;
-
-public:
-  /** @brief Seed the generator from `std::random_device`. */
-  uuid_v7_source();
-
-  /**
-   * @brief Generate one fresh UUIDv7 identifier.
-   * @return Lowercase hyphenated UUID text.
-   */
-  auto operator()() -> std::string;
-};
-
 } // namespace centurion::identity

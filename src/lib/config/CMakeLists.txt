@@ -13,4 +13,4 @@ set_target_properties(centurion_config PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(
   centurion_config
-  PRIVATE centurion::options centurion::warnings simdjson::simdjson)
+  PRIVATE centurion::crypto centurion::options centurion::warnings simdjson::simdjson)

@@ -4,182 +4,11 @@ module;
 
 module centurion.store;
 
+import centurion.crypto;
 import std;
 
 namespace centurion::store {
 namespace {
-
-constexpr std::array<std::uint64_t, 80> sha512_round_constants{
-    0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL, 0x3956c25bf348b538ULL,
-    0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL, 0xd807aa98a3030242ULL, 0x12835b0145706fbeULL,
-    0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL, 0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL,
-    0xc19bf174cf692694ULL, 0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
-    0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL, 0x983e5152ee66dfabULL,
-    0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL, 0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL,
-    0x06ca6351e003826fULL, 0x142929670a0e6e70ULL, 0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL,
-    0x53380d139d95b3dfULL, 0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
-    0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL, 0xd192e819d6ef5218ULL,
-    0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL, 0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL,
-    0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL, 0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL,
-    0x682e6ff3d6b2b8a3ULL, 0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
-    0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL, 0xca273eceea26619cULL,
-    0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL, 0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL,
-    0x113f9804bef90daeULL, 0x1b710b35131c471bULL, 0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL,
-    0x431d67c49c100d4cULL, 0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL,
-};
-
-constexpr auto rotate_right(std::uint64_t value, unsigned count) noexcept -> std::uint64_t {
-  return (value >> count) | (value << (64U - count));
-}
-
-auto sha384(std::string_view message) -> std::array<std::byte, 48> {
-  std::vector<std::byte> padded;
-  padded.reserve(message.size() + 256);
-  for (const auto character : message) {
-    padded.push_back(static_cast<std::byte>(static_cast<unsigned char>(character)));
-  }
-  padded.push_back(std::byte{0x80});
-  while ((padded.size() % 128U) != 112U) {
-    padded.push_back(std::byte{0});
-  }
-
-  for (unsigned index = 0; index < 8U; ++index) {
-    padded.push_back(std::byte{0});
-  }
-  const auto bit_length = static_cast<std::uint64_t>(message.size()) * 8ULL;
-  for (unsigned index = 0; index < 8U; ++index) {
-    const auto shift = 56U - (index * 8U);
-    padded.push_back(static_cast<std::byte>((bit_length >> shift) & 0xffULL));
-  }
-
-  std::array<std::uint64_t, 8> state{
-      0xcbbb9d5dc1059ed8ULL, 0x629a292a367cd507ULL, 0x9159015a3070dd17ULL, 0x152fecd8f70e5939ULL,
-      0x67332667ffc00b31ULL, 0x8eb44a8768581511ULL, 0xdb0c2e0d64f98fa7ULL, 0x47b5481dbefa4fa4ULL,
-  };
-
-  for (std::size_t block = 0; block < padded.size(); block += 128U) {
-    std::array<std::uint64_t, 80> words{};
-    for (std::size_t index = 0; index < 16U; ++index) {
-      std::uint64_t word = 0;
-      for (std::size_t byte = 0; byte < 8U; ++byte) {
-        word = (word << 8U) | std::to_integer<std::uint64_t>(padded[block + (index * 8U) + byte]);
-      }
-      words[index] = word;
-    }
-    for (std::size_t index = 16; index < words.size(); ++index) {
-      const auto value_15 = words[index - 15U];
-      const auto value_2  = words[index - 2U];
-      const auto sigma_0  = rotate_right(value_15, 1U) ^ rotate_right(value_15, 8U) ^ (value_15 >> 7U);
-      const auto sigma_1  = rotate_right(value_2, 19U) ^ rotate_right(value_2, 61U) ^ (value_2 >> 6U);
-      words[index]        = words[index - 16U] + sigma_0 + words[index - 7U] + sigma_1;
-    }
-
-    auto a = state[0];
-    auto b = state[1];
-    auto c = state[2];
-    auto d = state[3];
-    auto e = state[4];
-    auto f = state[5];
-    auto g = state[6];
-    auto h = state[7];
-
-    for (std::size_t index = 0; index < words.size(); ++index) {
-      const auto sum_1       = rotate_right(e, 14U) ^ rotate_right(e, 18U) ^ rotate_right(e, 41U);
-      const auto choose      = (e & f) ^ ((~e) & g);
-      const auto temporary_1 = h + sum_1 + choose + sha512_round_constants[index] + words[index];
-      const auto sum_0       = rotate_right(a, 28U) ^ rotate_right(a, 34U) ^ rotate_right(a, 39U);
-      const auto majority    = (a & b) ^ (a & c) ^ (b & c);
-      const auto temporary_2 = sum_0 + majority;
-      h                      = g;
-      g                      = f;
-      f                      = e;
-      e                      = d + temporary_1;
-      d                      = c;
-      c                      = b;
-      b                      = a;
-      a                      = temporary_1 + temporary_2;
-    }
-
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-    state[5] += f;
-    state[6] += g;
-    state[7] += h;
-  }
-
-  std::array<std::byte, 48> digest{};
-  for (std::size_t word = 0; word < 6U; ++word) {
-    for (std::size_t byte = 0; byte < 8U; ++byte) {
-      const auto shift           = static_cast<unsigned>(56U - (byte * 8U));
-      digest[(word * 8U) + byte] = static_cast<std::byte>((state[word] >> shift) & 0xffULL);
-    }
-  }
-  return digest;
-}
-
-constexpr auto sha256_constants = std::array{
-    0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-    0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-    0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-    0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-    0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-    0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-    0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-    0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U,
-};
-
-auto sha256(std::string_view input) -> std::string {
-  std::vector<std::uint8_t> bytes(input.begin(), input.end());
-  const auto                bit_length = static_cast<std::uint64_t>(bytes.size()) * 8U;
-  bytes.push_back(0x80U);
-  while ((bytes.size() % 64U) != 56U) {
-    bytes.push_back(0U);
-  }
-  for (auto shift = 56; shift >= 0; shift -= 8) {
-    bytes.push_back(static_cast<std::uint8_t>(bit_length >> shift));
-  }
-  std::array state{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
-  for (std::size_t offset = 0; offset < bytes.size(); offset += 64U) {
-    std::array<std::uint32_t, 64> words{};
-    for (std::size_t index = 0; index < 16U; ++index) {
-      const auto base = offset + index * 4U;
-      words[index]    = (static_cast<std::uint32_t>(bytes[base]) << 24U) | (static_cast<std::uint32_t>(bytes[base + 1U]) << 16U) |
-                        (static_cast<std::uint32_t>(bytes[base + 2U]) << 8U) | static_cast<std::uint32_t>(bytes[base + 3U]);
-    }
-    for (std::size_t index = 16; index < words.size(); ++index) {
-      const auto sigma_0 = std::rotr(words[index - 15U], 7) ^ std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
-      const auto sigma_1 = std::rotr(words[index - 2U], 17) ^ std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
-      words[index]       = words[index - 16U] + sigma_0 + words[index - 7U] + sigma_1;
-    }
-    auto [a, b, c, d, e, f, g, h] = state;
-    for (std::size_t index = 0; index < words.size(); ++index) {
-      const auto temporary_1 = h + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) + ((e & f) ^ ((~e) & g)) +
-                               sha256_constants[index] + words[index];
-      const auto temporary_2 = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
-      h                      = g;
-      g                      = f;
-      f                      = e;
-      e                      = d + temporary_1;
-      d                      = c;
-      c                      = b;
-      b                      = a;
-      a                      = temporary_1 + temporary_2;
-    }
-    state[0] += a;
-    state[1] += b;
-    state[2] += c;
-    state[3] += d;
-    state[4] += e;
-    state[5] += f;
-    state[6] += g;
-    state[7] += h;
-  }
-  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}", state[0], state[1], state[2], state[3], state[4],
-                     state[5], state[6], state[7]);
-}
 
 struct loaded_migration {
   std::int64_t              version;
@@ -1548,7 +1377,7 @@ auto migrator::load(std::filesystem::path source) -> std::expected<migrator, err
 
     auto sqlx_description = pair.description;
     std::ranges::replace(sqlx_description, '_', ' ');
-    const auto checksum = sha384(*up_sql);
+    const auto checksum = crypto::sha384(*up_sql);
     implementation->migrations.push_back(loaded_migration{
         .version     = version,
         .description = std::move(sqlx_description),
@@ -5004,7 +4833,7 @@ WHERE agent_sessions.id = ?1
       .created_at_             = snapshot.created_at_,
   };
   const auto expected_digest =
-      sha256(snapshot_manifest(durable_request, compiled_workspace_read_file_definition(snapshot.created_at_)));
+      crypto::sha256_hex(snapshot_manifest(durable_request, compiled_workspace_read_file_definition(snapshot.created_at_)));
   if (snapshot.snapshot_sha256_ != expected_digest)
     return std::unexpected(error(error_code::invalid_data, "agent tool snapshot digest is invalid"));
   return std::optional<agent_tool_snapshot>{std::move(snapshot)};
@@ -5035,7 +4864,7 @@ FROM tool_definitions WHERE id = ?1
 
 auto freeze_tool_snapshot_row(sqlite3* connection, const new_agent_tool_snapshot& request, const tool_definition& compiled)
     -> std::expected<agent_tool_snapshot, error> {
-  const auto digest   = sha256(snapshot_manifest(request, compiled));
+  const auto digest   = crypto::sha256_hex(snapshot_manifest(request, compiled));
   auto       existing = read_agent_tool_snapshot(connection, "session_id", request.session_id_);
   if (!existing)
     return std::unexpected(std::move(existing.error()));
@@ -5160,7 +4989,8 @@ auto tool_registry_repository::reconcile(const tool_definition& compiled) -> std
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot reconcile tool registry on a closed database"));
   const auto expected = compiled_workspace_read_file_definition(compiled.created_at_);
-  if (!same_tool_definition(compiled, expected) || compiled.definition_sha256_ != sha256(tool_definition_manifest(compiled)))
+  if (!same_tool_definition(compiled, expected) ||
+      compiled.definition_sha256_ != crypto::sha256_hex(tool_definition_manifest(compiled)))
     return std::unexpected(error(error_code::invalid_data, "compiled workspace read definition is invalid"));
   auto*              connection = _database->_impl->connection;
   writer_transaction transaction(connection);
@@ -5673,7 +5503,7 @@ WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
   auto arguments = canonical_workspace_read_arguments(request.arguments_, *limits);
   if (!arguments)
     return std::unexpected(std::move(arguments.error()));
-  const auto arguments_digest = sha256(*arguments);
+  const auto arguments_digest = crypto::sha256_hex(*arguments);
 
   auto existing = read_tool_call(connection, "session_id = ?1 AND call_key = ?2", request.session_id_, request.call_key_);
   if (!existing)
@@ -5947,7 +5777,7 @@ WHERE id = ?4 AND status = 'tool_dispatched' AND generation = ?5
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
-  const auto digest = sha256(result_json);
+  const auto digest = crypto::sha256_hex(result_json);
   if (auto bound = bind_text(connection, call.get(), 1, result_json, "bind canonical tool result"); !bound)
     return std::unexpected(std::move(bound.error()));
   if (auto bound = bind_text(connection, call.get(), 2, digest, "bind canonical tool result digest"); !bound)
@@ -7606,7 +7436,7 @@ auto validate_interaction_spec(sqlite3* connection, const interaction& value) ->
   if (value.interaction_version_ != 1U || value.status_ != interaction_status::pending || value.command_key_.empty() ||
       value.command_key_.size() > 256U || value.prompt_.empty() || value.prompt_.size() > 16U * 1024U ||
       value.spec_json_.empty() || value.spec_json_.size() > 64U * 1024U || !valid_utf8(value.command_key_) ||
-      !valid_utf8(value.prompt_) || !valid_utf8(value.spec_json_) || value.spec_sha256_ != sha256(value.spec_json_) ||
+      !valid_utf8(value.prompt_) || !valid_utf8(value.spec_json_) || value.spec_sha256_ != crypto::sha256_hex(value.spec_json_) ||
       value.response_json_ || value.response_sha256_ || value.terminal_event_sequence_ || value.resolved_at_) {
     return std::unexpected(error(error_code::invalid_data, "interaction specification is invalid or exceeds its bounds"));
   }
@@ -7793,7 +7623,7 @@ WHERE interactions.id = ?1 AND EXISTS (
 auto validate_interaction_answer(sqlite3* connection, const interaction& value, std::string_view response_json,
                                  std::string_view response_sha256) -> std::expected<void, error> {
   if (response_json.empty() || response_json.size() > 16U * 1024U || !valid_utf8(response_json) ||
-      response_sha256 != sha256(response_json))
+      response_sha256 != crypto::sha256_hex(response_json))
     return std::unexpected(error(error_code::invalid_data, "interaction answer is invalid or exceeds its bounds"));
   statement query;
   if (auto prepared = query.prepare(connection, "SELECT json_type(?1), json_extract(?1, '$')"); !prepared)
@@ -9597,7 +9427,7 @@ auto console_repository::commit_activity_response(const console_response_activit
       request.agent_activity_id_.empty() || request.model_effect_id_.empty() || request.agent_result_json_.empty()) {
     return std::unexpected(error(error_code::invalid_data, "console response activity proof is invalid"));
   }
-  const auto         accepted_content_sha256 = sha256(request.response_.response_.content_json_);
+  const auto         accepted_content_sha256 = crypto::sha256_hex(request.response_.response_.content_json_);
   auto*              connection              = _database->_impl->connection;
   writer_transaction transaction(connection);
   if (auto begun = transaction.begin("begin console response activity commitment"); !begun) {
@@ -10343,7 +10173,7 @@ WHERE activities.id = ?1
     auto rendered = required_text(source.get(), 1, "activities.input_json.context");
     if (!digest || !rendered || snapshot.workflow_input_sha256_ != std::optional<std::string>(*digest) ||
         rendered->size() != snapshot.selected_bytes_ || estimated_context_tokens(rendered->size()) != snapshot.selected_tokens_ ||
-        sha256(context_snapshot_manifest(snapshot)) != snapshot.snapshot_sha256_)
+        crypto::sha256_hex(context_snapshot_manifest(snapshot)) != snapshot.snapshot_sha256_)
       return std::unexpected(error(error_code::conflict, "workflow agent context snapshot verification failed"));
     return prepared_agent_context{.snapshot_ = snapshot, .entries_ = {}, .rendered_context_json_ = std::move(*rendered)};
   }
@@ -10358,14 +10188,14 @@ WHERE activities.id = ?1
       return std::unexpected(std::move(entry.error()));
     }
     if (!*entry || (**entry).console_session_id_ != snapshot.console_session_id_ || (**entry).sequence_ != reference.sequence_ ||
-        (**entry).kind_ != reference.kind_ || sha256((**entry).content_json_) != reference.content_sha256_) {
+        (**entry).kind_ != reference.kind_ || crypto::sha256_hex((**entry).content_json_) != reference.content_sha256_) {
       return std::unexpected(error(error_code::conflict, "authoritative console context entry is missing or changed"));
     }
     entries.push_back(std::move(**entry));
   }
   const auto rendered = render_context(entries);
   if (rendered.size() != snapshot.selected_bytes_ || estimated_context_tokens(rendered.size()) != snapshot.selected_tokens_ ||
-      sha256(context_snapshot_manifest(snapshot)) != snapshot.snapshot_sha256_) {
+      crypto::sha256_hex(context_snapshot_manifest(snapshot)) != snapshot.snapshot_sha256_) {
     return std::unexpected(error(error_code::conflict, "agent context snapshot verification failed"));
   }
   return prepared_agent_context{.snapshot_ = snapshot, .entries_ = std::move(entries), .rendered_context_json_ = rendered};
@@ -10471,7 +10301,7 @@ WHERE activities.id = ?1
         .created_at_            = request.created_at_,
         .entries_               = {},
     };
-    snapshot.snapshot_sha256_ = sha256(context_snapshot_manifest(snapshot));
+    snapshot.snapshot_sha256_ = crypto::sha256_hex(context_snapshot_manifest(snapshot));
     writer_transaction transaction(connection);
     if (auto begun = transaction.begin("begin workflow agent context snapshot"); !begun)
       return std::unexpected(std::move(begun.error()));
@@ -10651,10 +10481,10 @@ ORDER BY sequence DESC
         .entry_id_       = entry.id_,
         .sequence_       = entry.sequence_,
         .kind_           = entry.kind_,
-        .content_sha256_ = sha256(entry.content_json_),
+        .content_sha256_ = crypto::sha256_hex(entry.content_json_),
     });
   }
-  snapshot.snapshot_sha256_ = sha256(context_snapshot_manifest(snapshot));
+  snapshot.snapshot_sha256_ = crypto::sha256_hex(context_snapshot_manifest(snapshot));
 
   writer_transaction transaction(connection);
   if (auto begun = transaction.begin("begin agent context snapshot"); !begun) {
@@ -11976,7 +11806,7 @@ WHERE attempts.id = ?2 AND json_valid(?1)
         *cited_activity != *activity_id || *cited_attempt != effect.attempt_id_ || *cited_effect != effect.id_ ||
         !effect.content_sha256_ || *cited_digest != *effect.content_sha256_ || *cited_status != "response_complete" ||
         sqlite3_column_int(proof.get(), 9) != 1 || *content_type != "object" ||
-        sha256(*canonical_content) != *effect.content_sha256_)
+        crypto::sha256_hex(*canonical_content) != *effect.content_sha256_)
       return std::unexpected(
           error(error_code::conflict, "agent result checkpoint conflicts with session, attempt, effect, or content digest"));
   }

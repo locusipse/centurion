@@ -19,6 +19,7 @@
 #include <utility>
 
 import centurion.config;
+import centurion.crypto;
 import centurion.identity;
 
 // Plain (non-module) translation unit: it may freely `import` project modules
@@ -92,7 +93,7 @@ auto classify_wire_error(::centurion::v1::ErrorCode code) noexcept -> ingress_er
 
 /** @brief Generate a fresh UUIDv7 request id through the shared identity contract. */
 auto generate_request_id() -> std::string {
-  static identity::uuid_v7_source identifiers;
+  static crypto::uuid_v7_source identifiers;
   return identifiers();
 }
 

@@ -7,6 +7,7 @@ module;
 
 module centurion.daemon.workspace_read;
 
+import centurion.crypto;
 import std;
 
 namespace centurion::daemon {
@@ -47,62 +48,6 @@ public:
     return std::exchange(_value, -1);
   }
 };
-
-constexpr auto sha256_constants =
-    std::array{0x428a2f98U, 0x71374491U, 0xb5c0fbcfU, 0xe9b5dba5U, 0x3956c25bU, 0x59f111f1U, 0x923f82a4U, 0xab1c5ed5U,
-               0xd807aa98U, 0x12835b01U, 0x243185beU, 0x550c7dc3U, 0x72be5d74U, 0x80deb1feU, 0x9bdc06a7U, 0xc19bf174U,
-               0xe49b69c1U, 0xefbe4786U, 0x0fc19dc6U, 0x240ca1ccU, 0x2de92c6fU, 0x4a7484aaU, 0x5cb0a9dcU, 0x76f988daU,
-               0x983e5152U, 0xa831c66dU, 0xb00327c8U, 0xbf597fc7U, 0xc6e00bf3U, 0xd5a79147U, 0x06ca6351U, 0x14292967U,
-               0x27b70a85U, 0x2e1b2138U, 0x4d2c6dfcU, 0x53380d13U, 0x650a7354U, 0x766a0abbU, 0x81c2c92eU, 0x92722c85U,
-               0xa2bfe8a1U, 0xa81a664bU, 0xc24b8b70U, 0xc76c51a3U, 0xd192e819U, 0xd6990624U, 0xf40e3585U, 0x106aa070U,
-               0x19a4c116U, 0x1e376c08U, 0x2748774cU, 0x34b0bcb5U, 0x391c0cb3U, 0x4ed8aa4aU, 0x5b9cca4fU, 0x682e6ff3U,
-               0x748f82eeU, 0x78a5636fU, 0x84c87814U, 0x8cc70208U, 0x90befffaU, 0xa4506cebU, 0xbef9a3f7U, 0xc67178f2U};
-
-auto sha256(std::string_view input) -> std::string {
-  auto       bytes     = std::vector<std::uint8_t>(input.begin(), input.end());
-  const auto bit_count = static_cast<std::uint64_t>(bytes.size()) * 8U;
-  bytes.push_back(0x80U);
-  while (bytes.size() % 64U != 56U)
-    bytes.push_back(0U);
-  for (int shift = 56; shift >= 0; shift -= 8)
-    bytes.push_back(static_cast<std::uint8_t>(bit_count >> shift));
-  auto hash = std::array{0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU, 0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U};
-  for (std::size_t block = 0; block < bytes.size(); block += 64U) {
-    std::array<std::uint32_t, 64> words{};
-    for (std::size_t index = 0; index < 16U; ++index) {
-      const auto offset = block + index * 4U;
-      words[index]      = (static_cast<std::uint32_t>(bytes[offset]) << 24U) |
-                          (static_cast<std::uint32_t>(bytes[offset + 1U]) << 16U) |
-                          (static_cast<std::uint32_t>(bytes[offset + 2U]) << 8U) | bytes[offset + 3U];
-    }
-    for (std::size_t index = 16U; index < words.size(); ++index) {
-      const auto sigma0 = std::rotr(words[index - 15U], 7) ^ std::rotr(words[index - 15U], 18) ^ (words[index - 15U] >> 3U);
-      const auto sigma1 = std::rotr(words[index - 2U], 17) ^ std::rotr(words[index - 2U], 19) ^ (words[index - 2U] >> 10U);
-      words[index]      = words[index - 16U] + sigma0 + words[index - 7U] + sigma1;
-    }
-    auto [a, b, c, d, e, f, g, h] = hash;
-    for (std::size_t index = 0; index < words.size(); ++index) {
-      const auto sum1       = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
-      const auto choose     = (e & f) ^ (~e & g);
-      const auto temporary1 = h + sum1 + choose + sha256_constants[index] + words[index];
-      const auto sum0       = std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22);
-      const auto majority   = (a & b) ^ (a & c) ^ (b & c);
-      const auto temporary2 = sum0 + majority;
-      h                     = g;
-      g                     = f;
-      f                     = e;
-      e                     = d + temporary1;
-      d                     = c;
-      c                     = b;
-      b                     = a;
-      a                     = temporary1 + temporary2;
-    }
-    for (std::size_t index = 0; index < hash.size(); ++index)
-      hash[index] += std::array{a, b, c, d, e, f, g, h}[index];
-  }
-  return std::format("{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}{:08x}", hash[0], hash[1], hash[2], hash[3], hash[4], hash[5],
-                     hash[6], hash[7]);
-}
 
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
@@ -212,23 +157,6 @@ auto classify_open_failure(int parent, const std::string& component, int failure
       return workspace_read_failure_class::not_regular;
   }
   return workspace_read_failure_class::io_failure;
-}
-
-auto base64(std::string_view bytes) -> std::string {
-  constexpr auto alphabet = std::string_view{"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"};
-  std::string    result;
-  result.reserve(((bytes.size() + 2U) / 3U) * 4U);
-  for (std::size_t index = 0; index < bytes.size(); index += 3U) {
-    const auto first  = static_cast<unsigned char>(bytes[index]);
-    const auto second = index + 1U < bytes.size() ? static_cast<unsigned char>(bytes[index + 1U]) : 0U;
-    const auto third  = index + 2U < bytes.size() ? static_cast<unsigned char>(bytes[index + 2U]) : 0U;
-    const auto value  = (static_cast<std::uint32_t>(first) << 16U) | (static_cast<std::uint32_t>(second) << 8U) | third;
-    result.push_back(alphabet[(value >> 18U) & 0x3fU]);
-    result.push_back(alphabet[(value >> 12U) & 0x3fU]);
-    result.push_back(index + 1U < bytes.size() ? alphabet[(value >> 6U) & 0x3fU] : '=');
-    result.push_back(index + 2U < bytes.size() ? alphabet[value & 0x3fU] : '=');
-  }
-  return result;
 }
 
 auto json_string(std::string_view value) -> std::string {
@@ -389,7 +317,7 @@ class workspace_read_execution_state : public std::enable_shared_from_this<works
         .attempt_id_      = _request.attempt_id_,
         .workspace_id_    = _request.workspace_id_,
         .generation_      = _request.generation_,
-        .path_sha256_     = sha256(_request.read_.path_),
+        .path_sha256_     = crypto::sha256_hex(_request.read_.path_),
         .status_          = status,
         .failure_         = result && result->failure_ ? std::optional{result->failure_->classification_} : std::nullopt,
         .byte_count_      = result && result->result_ ? std::optional{result->result_->actual_length_} : std::nullopt,
@@ -922,8 +850,8 @@ auto workspace_file_reader::read(const workspace_read_request& request, const st
       .actual_length_    = static_cast<std::uint64_t>(raw.size()),
       .truncated_        = !request.length_ && remaining > target,
       .content_encoding_ = content_is_utf8 ? workspace_read_content_encoding::utf8 : workspace_read_content_encoding::base64,
-      .content_          = content_is_utf8 ? raw : base64(raw),
-      .sha256_           = sha256(raw),
+      .content_          = content_is_utf8 ? raw : crypto::base64_encode(raw),
+      .sha256_           = crypto::sha256_hex(raw),
       .canonical_json_   = {},
   };
   result.canonical_json_ = canonical_result_json(result);

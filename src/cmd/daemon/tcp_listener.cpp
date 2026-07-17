@@ -32,6 +32,7 @@
 #include <vector>
 
 import centurion.async;
+import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 
@@ -127,17 +128,6 @@ auto encode_stream_message(const Message& message) -> std::optional<std::string>
   return encode_frame(frame_message, payload);
 }
 
-auto constant_time_equal(std::string_view left, std::string_view right) noexcept -> bool {
-  if (left.size() != right.size()) {
-    return false;
-  }
-  unsigned char accumulator = 0;
-  for (std::size_t index = 0; index < left.size(); ++index) {
-    accumulator |= static_cast<unsigned char>(left[index]) ^ static_cast<unsigned char>(right[index]);
-  }
-  return accumulator == 0;
-}
-
 auto is_valid_token_format(std::string_view token) -> bool {
   if (token.size() != token_prefix_size) {
     return false;
@@ -150,7 +140,7 @@ auto authenticate_frame(std::string_view expected_token, std::string_view payloa
   if (payload.size() < token_prefix_size) {
     return std::unexpected(error(error_code::invalid_argument, "missing or truncated bearer token"));
   }
-  if (!constant_time_equal(payload.substr(0, token_prefix_size), expected_token)) {
+  if (!crypto::constant_time_equal(payload.substr(0, token_prefix_size), expected_token)) {
     return std::unexpected(error(error_code::invalid_argument, "invalid bearer token"));
   }
   return payload.substr(token_prefix_size);

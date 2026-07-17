@@ -31,6 +31,7 @@ target_link_libraries(
   PRIVATE centurion_protocol_generated
           centurion::async
           centurion::config
+          centurion::crypto
           centurion::identity
           centurion::options
           centurion::warnings

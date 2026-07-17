@@ -37,6 +37,7 @@ add_subdirectory(architecture)
 add_subdirectory(protocol)
 
 add_subdirectory(config)
+add_subdirectory(crypto)
 add_subdirectory(store)
 add_subdirectory(async)
 add_subdirectory(http)

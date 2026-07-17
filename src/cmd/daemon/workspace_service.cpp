@@ -12,7 +12,7 @@
 #include <system_error>
 #include <utility>
 
-import centurion.identity;
+import centurion.crypto;
 import centurion.store;
 
 namespace centurion::service {
@@ -348,7 +348,7 @@ auto workspace_service::register_workspace(const ::centurion::v1::RegisterWorksp
     return fail(typed_error(error_code::invalid_argument, "workspace mount mode is invalid",
                             ::centurion::v1::WORKSPACE_FAILURE_REASON_INVALID_ROOT));
 
-  static identity::uuid_v7_source identifiers;
+  static crypto::uuid_v7_source identifiers;
   const auto workspace_id = request.has_requested_workspace_id() ? request.requested_workspace_id() : identifiers();
   if (!is_uuid_v7(workspace_id) || (registration.mode() == ::centurion::v1::WORKSPACE_REGISTRATION_MODE_INSTALLED_STACK &&
                                     !request.has_requested_workspace_id()))
