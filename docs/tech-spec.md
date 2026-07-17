@@ -42,6 +42,18 @@ command key, and never manufactures a
 or grant revocation/expiry, workspace removal, or revision drift therefore
 freezes an empty tool snapshot through the same admission path. Non-builtin
 lookalikes and bare `StartRun` runs cannot create workflow context.
+[ADR-0022](adr/0022-versioned-builtin-workflow-evolution.md) keeps the shipped
+zero-tool `interactive.chat.turn` version 1 immutable and adds version 2 under a
+distinct stable definition ID with ADR-0020's read-tool policy. Startup verifies
+both exact contracts, new turns select version 2, and recovery continues to
+load each run's recorded definition ID without retroactive authority changes.
+The `agent.run` parser derives its compatibility contract through the durable
+activity-to-run-to-definition lineage before reading input fields. Version-1
+chat input may omit its originally absent `max_duration_ms` field, in which
+case the frozen definition supplies 120 seconds. Tool-snapshot admission
+independently re-verifies that same owning definition and policy inside its
+transaction, so version 1 freezes and renders no tools despite a selected
+workspace; input JSON cannot spoof version 2 authority.
 The daemon now owns the synchronous filesystem executor primitive: it
 normalizes canonical relative paths, traverses from a retained root descriptor
 with no-follow handle-relative opens, validates regular files, applies frozen
@@ -1184,8 +1196,10 @@ and log queries concurrently.
 The daemon uses the built-in `centurion.store` migration runner at startup. It
 accepts paired sequential SQLx filenames, stores SQLx-compatible SHA-384
 checksums and metadata in `_sqlx_migrations`, and applies or reverts each script
-atomically. SQLx CLI remains interoperable for deployment-time inspection,
-application, and rollback.
+atomically. Before either direction commits, it requires a clean
+`foreign_key_check` result and only then clears SQLite's transient deferred-drop
+counter, as fixed by ADR-0023. SQLx CLI remains interoperable for deployment-time
+inspection, application, and rollback.
 
 The scheduler claims work using atomic conditional updates and expiring leases.
 The first release is single-daemon, but activity records include ownership and

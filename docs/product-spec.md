@@ -5,7 +5,7 @@
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
 in [roadmap.md](roadmap.md). As of 2026-07-16 the durable kernel, authenticated
-loopback run and console services, one bounded zero-tool interactive-chat turn,
+loopback run and console services, versioned bounded interactive-chat turns,
 and daemon-backed `centurion repl` and `centurion tui` clients are implemented.
 The clients share one durable console contract and never execute workflows or
 models locally. General tools, skills, typed context/capsules, multi-turn tool
@@ -44,6 +44,16 @@ restart/reconnect continuation reuse, retained result bytes, and unchanged
 workflow/run inspection. The credential-free final release matrix is green.
 Configuration parsing and any stronger launcher provenance remain
 unimplemented; health does not advertise the read-tool capability.
+
+[ADR-0022](adr/0022-versioned-builtin-workflow-evolution.md) preserves the
+shipped zero-tool `interactive.chat.turn` version 1 as an exact replay contract
+and assigns the read-tool policy to version 2 under a distinct stable definition
+ID. Startup verifies both definitions, existing runs retain their recorded
+version, and only newly admitted interactive turns select version 2. Agent
+input compatibility and tool presentation are selected from that durable
+owning definition, never a caller-supplied version field. Original version-1
+inputs that predate the duration field recover with the frozen 120-second
+default and remain zero-tool even when their console has a selected workspace.
 
 ## Product summary
 

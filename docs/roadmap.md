@@ -16,7 +16,8 @@ the read capability.
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus
 generated C++ integration and compatibility fixtures have landed. The accepted
-contract does not change the current zero-tool runtime: the reversible canonical
+contract preserves the shipped zero-tool version-1 runtime while version 2
+admits the bounded read-tool path: the reversible canonical
 workspace/tool schema, typed workspace repository, and daemon register,
 unregister, list, show, and explicit-selection service have landed. Mutations
 use durable request replay, bounded safe projections, active selection/turn
@@ -279,8 +280,8 @@ capability without submitting an intent.
 
 Conversational submission is enabled only when a configured CLIProxyAPI catalog
 contains at least one explicitly capability-qualified streaming chat route for
-the frozen version-1 zero-tool profile. A non-empty raw model catalog remains
-insufficient.
+the frozen version-2 read-tool profile. A non-empty raw model catalog remains
+insufficient. Existing version-1 runs remain frozen to their zero-tool profile.
 The daemon now executes a fail-closed prerequisite gate and reports independent
 readiness for deterministic Lua activities, durable model routing, agent
 sessions, prompt compilation, the bounded model/tool loop, the built-in chat
@@ -314,8 +315,8 @@ responses therefore degrade only chat readiness; daemon startup, console
 inspection, and explicit commands continue serving. ADR-0015 checkpoints an
 exact result atomically with the completed model effect; a dispatched attempt
 lost before a terminal effect becomes ambiguous and is never blindly replayed.
-The daemon also registers immutable builtin
-definition `interactive.chat.turn` version 1 under stable definition ID
+The daemon also retains immutable builtin definition `interactive.chat.turn`
+version 1 under stable definition ID
 `00000000-0000-7000-8000-0000000000c1`. Its frozen `lua-5.5-v1` source
 (`aed198afc277af8a442d4a8164912fec2be234a6b899e0216793178c250aa66a`)
 emits explicit `interactive.chat.turn.agent`/`agent.run` and
@@ -323,7 +324,14 @@ emits explicit `interactive.chat.turn.agent`/`agent.run` and
 The definition manifest freezes those capabilities, the
 `interactive.chat.default` model profile, an empty tool-capability set, and
 ceilings of 8,192 model tokens, zero tool calls, three model attempts, and 120
-seconds. Startup verifies the exact persisted version. Health advertises chat,
+seconds. Accepted ADR-0022 adds version 2 under stable definition ID
+`00000000-0000-7000-8000-0000000000c3`, retaining the same Lua commands while
+freezing the read capability and eight-tool-call ceiling. Startup verifies both
+exact persisted versions, new turns select version 2, and existing runs replay
+their stored definition ID. Recovery derives parsing and tool admission from
+that durable ownership: the shipped version-1 input without a duration field
+uses its frozen 120-second default and receives an empty snapshot even under a
+selected workspace, while version 2 retains the current read tool. Health advertises chat,
 routing, agent-session, and model-loop readiness only while qualified route
 evidence and executable activity registrations exist; otherwise ordinary text
 returns structured `UNAVAILABLE` before transcript, turn, or workflow-run

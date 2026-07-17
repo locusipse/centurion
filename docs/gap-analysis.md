@@ -172,6 +172,10 @@ closing them:
   checkpointed result and never promotes partial output. This slice is governed
   by [ADR-0014](adr/0014-redacted-chat-agent-lineage-ledger.md) and
   [ADR-0015](adr/0015-agent-result-checkpoint-and-ambiguous-model-recovery.md).
+  [ADR-0022](adr/0022-versioned-builtin-workflow-evolution.md) preserves that
+  version-1 contract for replay and assigns new interactive turns to exact
+  version 2 with ADR-0020's bounded read-tool policy; startup fails closed on a
+  mismatch in either immutable definition.
   [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md)
   additionally closes the design decision for trusted route qualification:
   SQLite owns Centurion-seeded capability metadata and qualified generations,

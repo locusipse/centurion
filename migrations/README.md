@@ -161,5 +161,8 @@ auxiliary guards and restores the exact 0012 schema.
 console-linked workflow context without weakening interactive lineage. Workflow
 rows have no turn or entry children; they freeze the exact `agent.run` activity
 input digest and require the owning run's authenticated `workflow_command`
-console link. Its downgrade is deliberately refused while workflow-context rows
-exist, avoiding silent loss of the new authority source.
+console link. The checked runner validates the completed foreign-key graph and
+clears SQLite's transient deferred-drop counter before committing its table
+rebuild, preserving preexisting agent sessions and their descendants across
+upgrade and downgrade. Its downgrade is deliberately refused while
+workflow-context rows exist, avoiding silent loss of the new authority source.

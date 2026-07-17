@@ -1,5 +1,6 @@
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import centurion.store;
 import std;
@@ -53,6 +54,19 @@ auto open_database(const std::filesystem::path& path, bool create = true) -> cen
   INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
   REQUIRE(connection.has_value());
   return std::move(*connection);
+}
+
+auto query_text(const std::filesystem::path& path, std::string_view sql) -> std::string {
+  sqlite3* connection = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto* value  = sqlite3_column_text(statement, 0);
+  const auto  result = std::string(value == nullptr ? "" : reinterpret_cast<const char*>(value));
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return result;
 }
 
 auto verify_sqlx_database(const std::filesystem::path& database_path, const std::filesystem::path& migrations_path) -> int {
@@ -255,6 +269,41 @@ TEST_CASE("a failed migration rolls back schema and metadata atomically", "[stor
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
   CHECK(*applied == 1U);
+}
+
+TEST_CASE("migration finalization rejects a real deferred foreign-key violation", "[store][migration][foreign-key]") {
+  using centurion::store::error_code;
+
+  temporary_directory workspace("migration-foreign-key-guard");
+  const auto          source        = workspace.path() / "migrations";
+  const auto          database_path = workspace.path() / "centurion.db";
+  std::filesystem::create_directories(source);
+  write_file(source / "0001_parent_child.up.sql", "create table parents (id integer primary key);\n"
+                                                  "create table children (id integer primary key, parent_id integer not null "
+                                                  "references parents (id));\n"
+                                                  "insert into parents values (1);\n"
+                                                  "insert into children values (1, 1);\n");
+  write_file(source / "0001_parent_child.down.sql", "drop table children;\ndrop table parents;\n");
+  write_file(source / "0002_invalid_parent_rebuild.up.sql", "pragma defer_foreign_keys = on;\n"
+                                                            "drop table parents;\n"
+                                                            "create table parents (id integer primary key);\n");
+  write_file(source / "0002_invalid_parent_rebuild.down.sql", "select 1;\n");
+
+  auto migrations = load_migrations(source);
+  auto connection = open_database(database_path);
+  auto failed     = migrations.run(connection);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == error_code::invalid_migration);
+  auto status = migrations.status(connection);
+  REQUIRE(status.has_value());
+  REQUIRE(status->size() == 2U);
+  CHECK((*status)[0].applied_);
+  CHECK_FALSE((*status)[1].applied_);
+  CHECK(query_text(database_path, "select count(*) from parents where id = 1") == "1");
+  CHECK(query_text(database_path, "select count(*) from children where id = 1 and parent_id = 1") == "1");
+  CHECK(query_text(database_path, "select count(*) from pragma_foreign_key_check") == "0");
+  CHECK(query_text(database_path, "select group_concat(version, ',') from _sqlx_migrations order by version") == "1");
+  CHECK(query_text(database_path, "select count(*) from _sqlx_migrations where version = 2") == "0");
 }
 
 auto main(int argc, char** argv) -> int {

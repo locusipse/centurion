@@ -69,6 +69,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0019 — Durable workflow interactions](0019-durable-workflow-interactions.md) (accepted)
 - [0020 — Durable read-only workspace tool boundary](0020-durable-read-only-workspace-tool-boundary.md) (accepted)
 - [0021 — Console-bound workflow agent context](0021-console-bound-workflow-agent-context.md) (accepted)
+- [0022 — Versioned builtin workflow evolution](0022-versioned-builtin-workflow-evolution.md) (accepted)
+- [0023 — Checked deferred foreign-key rebuilds](0023-checked-deferred-foreign-key-rebuilds.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -109,6 +111,16 @@ Workflow-started parity for the first read tool is fixed by
 linked from an owned console may derive that console's selection, and its
 workflow context references immutable activity input rather than fabricating a
 chat turn.
+
+Append-only evolution of shipped builtin workflow definitions is fixed by
+[ADR-0022](0022-versioned-builtin-workflow-evolution.md): interactive-chat
+version 1 remains an exact zero-tool replay contract, version 2 carries the
+accepted read-tool policy for new turns, and startup verifies both.
+
+Transactional table rebuilds with populated foreign-key children are fixed by
+[ADR-0023](0023-checked-deferred-foreign-key-rebuilds.md): the migration runner
+validates the final graph before clearing SQLite's transient deferred-drop
+counter, while preserving published migration bytes and checksums.
 
 ## Retroactive backlog
 

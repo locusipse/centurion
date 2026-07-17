@@ -96,14 +96,16 @@ insert into workflow_definitions (
   id, name, version, source, source_sha256, lua_version, engine_version,
   capabilities_json, default_policy_json, origin, created_at
 ) values (
-  '019b0000-0000-7000-8000-000000000100', 'tool.snapshot.fixture', 1, 'return workflow.complete({})',
-  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '5.5', '1', '{}', '{}', 'builtin', 100
+  '00000000-0000-7000-8000-0000000000c3', 'interactive.chat.turn', 2, 'return workflow.complete({})',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '5.5', '1', '{}',
+  '{"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]}',
+  'builtin', 100
 );
 insert into workflow_runs (
   id, definition_id, root_run_id, status, input_json, policy_snapshot_json,
   budget_snapshot_json, auto_resume, created_at, updated_at
 ) values (
-  '019b0000-0000-7000-8000-000000000110', '019b0000-0000-7000-8000-000000000100',
+  '019b0000-0000-7000-8000-000000000110', '00000000-0000-7000-8000-0000000000c3',
   '019b0000-0000-7000-8000-000000000110', 'runnable', '{}', '{}', '{}', 1, 101, 101
 );
 insert into activities (

@@ -305,11 +305,21 @@ TEST_CASE("builtin interactive chat workflow registration is exact and restart-s
     REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time()).has_value());
     REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time(1)).has_value());
 
+    auto retained = repository.definition(centurion::store::interactive_chat_workflow_v1_definition_id);
+    REQUIRE(retained.has_value());
+    REQUIRE(retained->has_value());
+    CHECK((**retained).name_ == centurion::store::interactive_chat_workflow_name);
+    CHECK((**retained).version_ == centurion::store::interactive_chat_workflow_v1_version);
+    CHECK((**retained).source_ == centurion::store::interactive_chat_workflow_source);
+    CHECK((**retained).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
+    CHECK((**retained).default_policy_json_ == centurion::store::interactive_chat_workflow_v1_default_policy);
+    CHECK((**retained).created_at_ == test_time());
+
     auto definition = repository.definition(centurion::store::interactive_chat_workflow_definition_id);
     REQUIRE(definition.has_value());
     REQUIRE(definition->has_value());
     CHECK((**definition).name_ == centurion::store::interactive_chat_workflow_name);
-    CHECK((**definition).version_ == 1U);
+    CHECK((**definition).version_ == centurion::store::interactive_chat_workflow_version);
     CHECK((**definition).source_ == centurion::store::interactive_chat_workflow_source);
     CHECK((**definition).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
     CHECK((**definition).lua_version_ == "5.5");
@@ -339,10 +349,36 @@ TEST_CASE("builtin interactive chat workflow refuses a conflicting frozen source
   centurion::store::workflow_repository repository(connection);
   auto conflicting                   = sample_definition(std::string(centurion::store::interactive_chat_workflow_definition_id));
   conflicting.name_                  = std::string(centurion::store::interactive_chat_workflow_name);
+  conflicting.version_               = centurion::store::interactive_chat_workflow_version;
   conflicting.source_                = "workflow.complete({})";
   conflicting.source_sha256_         = std::string(64, 'b');
   conflicting.engine_version_        = "lua-5.5-v1";
   conflicting.origin_                = centurion::store::workflow_origin::builtin;
+  conflicting.created_by_session_id_ = std::nullopt;
+  REQUIRE(repository.insert_definition(conflicting).has_value());
+
+  auto rejected = centurion::store::ensure_interactive_chat_workflow_definition(repository, test_time(1));
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::conflict);
+}
+
+TEST_CASE("builtin interactive chat workflow refuses a conflicting retained version 1 contract",
+          "[store][workflow][chat][immutable][compatibility]") {
+  using centurion::store::error_code;
+
+  repository_workspace workspace("interactive-chat-v1-conflict");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  auto conflicting                 = sample_definition(std::string(centurion::store::interactive_chat_workflow_v1_definition_id));
+  conflicting.name_                = std::string(centurion::store::interactive_chat_workflow_name);
+  conflicting.version_             = centurion::store::interactive_chat_workflow_v1_version;
+  conflicting.source_              = std::string(centurion::store::interactive_chat_workflow_source);
+  conflicting.source_sha256_       = std::string(centurion::store::interactive_chat_workflow_source_sha256);
+  conflicting.engine_version_      = "lua-5.5-v1";
+  conflicting.capabilities_json_   = std::string(centurion::store::interactive_chat_workflow_capabilities);
+  conflicting.default_policy_json_ = R"json({"max_tool_calls":8})json";
+  conflicting.origin_              = centurion::store::workflow_origin::builtin;
   conflicting.created_by_session_id_ = std::nullopt;
   REQUIRE(repository.insert_definition(conflicting).has_value());
 

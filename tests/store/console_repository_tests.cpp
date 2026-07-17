@@ -93,17 +93,20 @@ public:
   }
 };
 
-auto definition() -> centurion::store::workflow_definition {
+auto definition(bool retained_v1 = false) -> centurion::store::workflow_definition {
   return centurion::store::workflow_definition{
-      .id_                    = "01990000-0000-7000-8000-000000000001",
-      .name_                  = "interactive.chat.turn",
-      .version_               = 1,
-      .source_                = "return workflow.complete({ ok = true })\n",
-      .source_sha256_         = std::string(64, 'a'),
+      .id_                    = std::string(retained_v1 ? centurion::store::interactive_chat_workflow_v1_definition_id
+                                                        : centurion::store::interactive_chat_workflow_definition_id),
+      .name_                  = std::string(centurion::store::interactive_chat_workflow_name),
+      .version_               = retained_v1 ? centurion::store::interactive_chat_workflow_v1_version
+                                            : centurion::store::interactive_chat_workflow_version,
+      .source_                = std::string(centurion::store::interactive_chat_workflow_source),
+      .source_sha256_         = std::string(centurion::store::interactive_chat_workflow_source_sha256),
       .lua_version_           = "5.5",
-      .engine_version_        = "1",
-      .capabilities_json_     = "{}",
-      .default_policy_json_   = "{}",
+      .engine_version_        = "lua-durable-v1",
+      .capabilities_json_     = std::string(centurion::store::interactive_chat_workflow_capabilities),
+      .default_policy_json_   = std::string(retained_v1 ? centurion::store::interactive_chat_workflow_v1_default_policy
+                                                        : centurion::store::interactive_chat_workflow_default_policy),
       .origin_                = centurion::store::workflow_origin::builtin,
       .created_by_session_id_ = std::nullopt,
       .created_at_            = at(),
@@ -121,11 +124,12 @@ auto identity(std::string request_id, char hash = 'a') -> centurion::store::rpc_
   };
 }
 
-auto run(std::string id, std::string event_id, std::string correlation_id, std::int64_t offset)
+auto run(std::string id, std::string event_id, std::string correlation_id, std::int64_t offset, bool retained_v1 = false)
     -> centurion::store::new_workflow_run {
   return centurion::store::new_workflow_run{
       .id_                    = std::move(id),
-      .definition_id_         = "01990000-0000-7000-8000-000000000001",
+      .definition_id_         = std::string(retained_v1 ? centurion::store::interactive_chat_workflow_v1_definition_id
+                                                        : centurion::store::interactive_chat_workflow_definition_id),
       .parent_run_id_         = std::nullopt,
       .root_run_id_           = std::nullopt,
       .continued_from_run_id_ = std::nullopt,
@@ -143,7 +147,7 @@ auto run(std::string id, std::string event_id, std::string correlation_id, std::
 }
 
 auto admission(std::string entry_id, std::string turn_id, std::string run_id, std::string event_id, std::string correlation_id,
-               std::int64_t offset) -> centurion::store::console_turn_admission {
+               std::int64_t offset, bool retained_v1 = false) -> centurion::store::console_turn_admission {
   return centurion::store::console_turn_admission{
       .principal_ = "principal:alice",
       .input_entry_ =
@@ -158,7 +162,7 @@ auto admission(std::string entry_id, std::string turn_id, std::string run_id, st
       .turn_id_                    = std::move(turn_id),
       .response_commit_key_        = std::format("response:{}", offset),
       .terminal_notice_commit_key_ = std::format("notice:{}", offset),
-      .run_                        = run(std::move(run_id), std::move(event_id), std::move(correlation_id), offset),
+      .run_                        = run(std::move(run_id), std::move(event_id), std::move(correlation_id), offset, retained_v1),
   };
 }
 
@@ -413,16 +417,16 @@ auto context_request(std::size_t maximum_entries) -> centurion::store::prepare_a
   };
 }
 
-auto seed_context_snapshot(const std::filesystem::path& path) -> void {
+auto seed_context_snapshot(const std::filesystem::path& path, bool retained_v1 = false) -> void {
   auto                                  database = open_and_migrate(path);
   centurion::store::workflow_repository workflows(database);
   centurion::store::activity_repository activities(database);
   centurion::store::console_repository  repository(database);
-  REQUIRE(workflows.insert_definition(definition()).has_value());
+  REQUIRE(workflows.insert_definition(definition(retained_v1)).has_value());
   create_session(repository);
   auto admitted = admission("01990000-0000-7000-8000-000000000030", "01990000-0000-7000-8000-000000000040",
                             "01990000-0000-7000-8000-000000000050", "01990000-0000-7000-8000-000000000051",
-                            "01990000-0000-7000-8000-000000000052", 10);
+                            "01990000-0000-7000-8000-000000000052", 10, retained_v1);
   REQUIRE(repository.admit_turn(admitted, identity("01990000-0000-7000-8000-000000000090")).has_value());
   schedule_agent_activity(workflows, activities, admitted.run_.id_);
   REQUIRE(repository.prepare_agent_context(context_request()).has_value());
@@ -526,6 +530,25 @@ TEST_CASE("workflow-owned interactive agent admission freezes the selected exact
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
   CHECK(table_rows(test.database_path(), "agent_sessions") == 1);
   CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 1);
+}
+
+TEST_CASE("retained chat version 1 freezes no tools despite selected workspace authority",
+          "[store][console][agent][tool-admission][compatibility]") {
+  workspace test;
+  seed_context_snapshot(test.database_path(), true);
+  auto                                       database = open_and_migrate(test.database_path());
+  centurion::store::tool_registry_repository tools(database);
+  centurion::store::workspace_repository     workspaces(database);
+  centurion::store::console_repository       repository(database);
+  REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(at(24))).has_value());
+  REQUIRE(workspaces.register_root(workspace_registration()).has_value());
+  select_agent_workspace(test.database_path());
+
+  auto admitted = repository.admit_agent_session(agent_admission_request());
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  CHECK_FALSE(admitted->tool_snapshot_.authority_.has_value());
+  CHECK(admitted->tool_snapshot_.entries_.empty());
 }
 
 TEST_CASE("agent admission freezes no tools without selection and fails closed on stale authority or limits",

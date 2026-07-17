@@ -288,6 +288,110 @@ insert into console_entries (
   CHECK(*reapplied == 10U);
 }
 
+TEST_CASE("workflow context migration preserves populated agent lineage across upgrade and downgrade",
+          "[store][console][migration][upgrade][agent-context]") {
+  schema_workspace workspace("workflow-context-populated-upgrade");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 14);
+
+  {
+    raw_database raw(workspace.database_path());
+    REQUIRE(raw.execute(seed_workflows) == SQLITE_OK);
+    REQUIRE(raw.execute(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000000b00', 'centurion:test:upgrade', 'open', 200, 200);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('01980000-0000-7000-8000-000000000b01', '01980000-0000-7000-8000-000000000b00', 1,
+        'user_input', '{"text":"preserve me"}', 201);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('01980000-0000-7000-8000-000000000b00', '01980000-0000-7000-8000-000000000010',
+        '01980000-0000-7000-8000-000000000b01', 'chat_turn', 202);
+insert into console_turns (id, console_session_id, input_entry_id, run_id, response_commit_key,
+                           terminal_notice_commit_key, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000000b02', '01980000-0000-7000-8000-000000000b00',
+        '01980000-0000-7000-8000-000000000b01', '01980000-0000-7000-8000-000000000010',
+        'response:b02', 'notice:b02', 'accepted', 202, 202);
+insert into activities (id, run_id, command_key, activity_type, effect_class,
+                        reconciliation_policy_json, late_result_policy_json, status, input_json,
+                        input_sha256, retry_policy_json, created_at)
+values ('01980000-0000-7000-8000-000000000b03', '01980000-0000-7000-8000-000000000010',
+        'interactive.chat.turn.agent', 'agent.run', 'reconcilable', '{}', '{}', 'running', '{}',
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 203);
+insert into agent_context_snapshots (
+  id, console_session_id, turn_id, run_id, activity_id, model_profile,
+  compiler_name, compiler_version, tokenizer_version, maximum_entries,
+  maximum_bytes, maximum_tokens, selected_entry_count, selected_bytes,
+  selected_tokens, truncated, snapshot_sha256, created_at
+) values (
+  '01980000-0000-7000-8000-000000000b04', '01980000-0000-7000-8000-000000000b00',
+  '01980000-0000-7000-8000-000000000b02', '01980000-0000-7000-8000-000000000010',
+  '01980000-0000-7000-8000-000000000b03', 'interactive.chat.default',
+  'compiler', '1', '1', 1, 1024, 256, 1, 16, 4, 0,
+  'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 204
+);
+insert into agent_context_snapshot_entries (
+  snapshot_id, ordinal, entry_id, sequence, kind, content_sha256
+) values (
+  '01980000-0000-7000-8000-000000000b04', 1, '01980000-0000-7000-8000-000000000b01', 1,
+  'user_input', 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+);
+insert into agent_sessions (
+  id, run_id, activity_id, context_snapshot_id, model_profile, status,
+  maximum_model_attempts, maximum_model_tokens, started_at
+) values (
+  '01980000-0000-7000-8000-000000000b05', '01980000-0000-7000-8000-000000000010',
+  '01980000-0000-7000-8000-000000000b03', '01980000-0000-7000-8000-000000000b04',
+  'interactive.chat.default', 'running', 2, 2048, 205
+);
+insert into model_attempts (
+  id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason, status, started_at
+) values (
+  '01980000-0000-7000-8000-000000000b06', '01980000-0000-7000-8000-000000000b05', 1,
+  'provider-a', 'model-a', 'adapter-v1', 'initial', 'running', 206
+);
+)sql") == SQLITE_OK);
+    CHECK(raw.scalar("select count(*) from pragma_foreign_key_check;") == 0);
+  }
+
+  auto upgraded = migrations.run(connection);
+  INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
+  REQUIRE(upgraded.has_value());
+  REQUIRE(*upgraded == 1U);
+  {
+    raw_database raw(workspace.database_path());
+    CHECK(raw.scalar("select count(*) from agent_context_snapshots where context_kind = 'interactive_turn';") == 1);
+    CHECK(raw.scalar("select count(*) from agent_context_snapshot_entries;") == 1);
+    CHECK(raw.scalar("select count(*) from agent_sessions;") == 1);
+    CHECK(raw.scalar("select count(*) from model_attempts;") == 1);
+    CHECK(raw.scalar("select count(*) from pragma_foreign_key_check;") == 0);
+  }
+
+  auto downgraded = migrations.revert(connection);
+  INFO((downgraded.has_value() ? std::string_view{} : downgraded.error().message()));
+  REQUIRE(downgraded.has_value());
+  REQUIRE(downgraded->has_value());
+  REQUIRE(**downgraded == 14);
+  {
+    raw_database raw(workspace.database_path());
+    CHECK(raw.scalar("select count(*) from pragma_table_info('agent_context_snapshots') where name = 'context_kind';") == 0);
+    CHECK(raw.scalar("select count(*) from agent_context_snapshots;") == 1);
+    CHECK(raw.scalar("select count(*) from agent_context_snapshot_entries;") == 1);
+    CHECK(raw.scalar("select count(*) from agent_sessions;") == 1);
+    CHECK(raw.scalar("select count(*) from model_attempts;") == 1);
+    CHECK(raw.scalar("select count(*) from pragma_foreign_key_check;") == 0);
+  }
+
+  auto reapplied = migrations.run(connection);
+  INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
+  REQUIRE(reapplied.has_value());
+  CHECK(*reapplied == 1U);
+}
+
 TEST_CASE(
     "workflow context rejects non-builtin and bare StartRun lineage and admits only the exact console-owned builtin activity",
     "[store][console][schema][workflow][agent-context][lineage]") {

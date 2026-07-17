@@ -178,6 +178,10 @@ Up migrations apply in ascending order. Revert applies the matching down file
 for the latest applied version. Startup or explicit deployment migration fails
 on a checksum mismatch, missing applied file, missing pair, failed prior
 migration, or sequence gap.
+Each apply and revert transaction also requires a clean final
+`pragma_foreign_key_check` result before the runner clears SQLite's transient
+deferred table-drop counter and commits. Foreign keys remain enabled throughout,
+and any real violation rolls back schema, data, and migration metadata together.
 
 ### Workflow definitions
 
@@ -739,8 +743,13 @@ audit, not stale readiness.
 Unique `(generation_id, provider, model)` and `(generation_id, ordinal)` make
 the set deterministic. `interactive.chat.default` orders qualified exact
 `openai/gpt-5.4-mini` first, then registry priority, provider, and model. Tool
-capability does not grant per-turn authority; the initial profile separately
-freezes an empty tool set and zero tool-call budget.
+capability does not grant per-turn authority. `interactive.chat.turn` version 1
+freezes an empty tool set and zero tool-call budget, while version 2 may freeze
+only ADR-0020's exact selected read-tool snapshot within its eight-call ceiling.
+Runtime compatibility is derived from the activity's owning run and immutable
+definition row. The original version-1 activity shape without
+`budget.max_duration_ms` uses its frozen 120-second default; no input field can
+select a newer definition contract.
 
 ### Agent sessions
 
@@ -782,6 +791,14 @@ authorized tool-capability list, and zero tool-call ceiling before admission.
 Recovery therefore continues the recorded candidate order rather than
 re-reading a changed provider catalog. The concrete chosen route remains in
 `model_attempts` as execution evidence.
+
+Version 2 uses distinct definition ID
+`00000000-0000-7000-8000-0000000000c3`, retains the same Lua command sequence,
+and freezes `filesystem.workspace.read` with an eight-call ceiling before
+admission. Version 1 remains under ID
+`00000000-0000-7000-8000-0000000000c1`; existing runs retain that definition
+and cannot acquire version-2 authority during replay. Startup verifies both
+exact immutable definition rows and fails closed on either mismatch.
 
 #### `model_attempts`
 
@@ -1033,7 +1050,8 @@ eligible session receives exactly `workspace.read_file.v1`; a session without
 the selected grant receives an empty snapshot. Interactive and workflow-started
 agents use the same daemon-owned admission transaction: it resolves authority
 from the immutable context snapshot's console, verifies the authenticated owner
-and current active selection/grant revisions, and creates the logical session
+and current active selection/grant revisions, re-verifies the owning run's
+immutable definition and policy, and creates the logical session
 and tool snapshot atomically. Interactive admission preserves its fail-closed
 conflict on stale or mismatched selected authority. Workflow admission instead
 freezes an empty immutable snapshot when a formerly selected authority was
@@ -1047,6 +1065,8 @@ child and restricts a tool-bearing snapshot to the exact ordinal-one compiled
 read definition beneath complete active authority, without changing the applied
 0011 migration. Typed reads recompute the canonical aggregate digest and reject
 any empty/exact shape, definition, principal lineage, or digest mismatch.
+Retained `interactive.chat.turn` version 1 always takes the empty-snapshot path,
+even when its console currently has valid selected workspace authority.
 
 #### `agent_tool_snapshot_entries`
 

@@ -440,12 +440,36 @@ auto update_execution_time(sqlite3* connection, std::int64_t version, std::chron
   return {};
 }
 
+auto finalize_migration_foreign_keys(sqlite3* connection, std::string_view context) -> std::expected<void, error> {
+  statement check;
+  if (auto prepared = check.prepare(connection, "PRAGMA foreign_key_check"); !prepared) {
+    return prepared;
+  }
+  const auto result = sqlite3_step(check.get());
+  if (result == SQLITE_ROW) {
+    const auto* table  = reinterpret_cast<const char*>(sqlite3_column_text(check.get(), 0));
+    const auto* parent = reinterpret_cast<const char*>(sqlite3_column_text(check.get(), 2));
+    return std::unexpected(error(error_code::invalid_migration,
+                                 std::format("{} leaves an invalid foreign key from {} to {}", context,
+                                             table == nullptr ? "<unknown>" : table, parent == nullptr ? "<unknown>" : parent)));
+  }
+  if (result != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, std::format("validate foreign keys after {}", context)));
+  }
+  return execute_sql(connection, "PRAGMA defer_foreign_keys = OFF",
+                     std::format("clear transient deferred foreign keys after {}", context));
+}
+
 auto apply_one(sqlite3* connection, const loaded_migration& migration) -> std::expected<void, error> {
   const auto started = std::chrono::steady_clock::now();
   if (auto result = execute_sql(connection, "BEGIN IMMEDIATE", "begin migration transaction"); !result) {
     return result;
   }
   if (auto result = execute_sql(connection, migration.up_sql, std::format("execute migration {}", migration.version)); !result) {
+    rollback(connection);
+    return result;
+  }
+  if (auto result = finalize_migration_foreign_keys(connection, std::format("migration {}", migration.version)); !result) {
     rollback(connection);
     return result;
   }
@@ -466,6 +490,10 @@ auto revert_one(sqlite3* connection, const loaded_migration& migration) -> std::
     return result;
   }
   if (auto result = execute_sql(connection, migration.down_sql, std::format("revert migration {}", migration.version)); !result) {
+    rollback(connection);
+    return result;
+  }
+  if (auto result = finalize_migration_foreign_keys(connection, std::format("migration {} revert", migration.version)); !result) {
     rollback(connection);
     return result;
   }
@@ -11657,9 +11685,12 @@ SELECT contexts.console_session_id,
        selection.workspace_grant_id, selection.grant_revision,
        workspaces.revision, workspaces.status,
        grants.workspace_id, grants.principal, grants.revision, grants.status, grants.expires_at,
-       contexts.context_kind
+       contexts.context_kind,
+       runs.definition_id, definitions.name, definitions.version, definitions.default_policy_json
 FROM agent_context_snapshots contexts
 INNER JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
+INNER JOIN workflow_runs runs ON runs.id = contexts.run_id
+INNER JOIN workflow_definitions definitions ON definitions.id = runs.definition_id
 LEFT JOIN console_session_workspaces selection
   ON selection.console_session_id = contexts.console_session_id AND selection.released_at IS NULL
 LEFT JOIN workspaces ON workspaces.id = selection.workspace_id
@@ -11677,6 +11708,26 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   if (sqlite3_step(authority.get()) != SQLITE_ROW)
     return std::unexpected(error(error_code::not_found, "agent tool admission context owner was not found"));
 
+  auto definition_id     = required_text(authority.get(), 13, "workflow_runs.definition_id");
+  auto definition_name   = required_text(authority.get(), 14, "workflow_definitions.name");
+  auto definition_policy = required_text(authority.get(), 16, "workflow_definitions.default_policy_json");
+  if (!definition_id || !definition_name || !definition_policy)
+    return std::unexpected(error(error_code::conflict, "agent tool admission definition ownership is incomplete"));
+  const auto definition_version = sqlite3_column_int64(authority.get(), 15);
+  const auto retained_zero_tool = *definition_id == interactive_chat_workflow_v1_definition_id &&
+                                  *definition_name == interactive_chat_workflow_name &&
+                                  definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v1_version) &&
+                                  *definition_policy == interactive_chat_workflow_v1_default_policy;
+  const auto read_tool_policy =
+      (*definition_id == interactive_chat_workflow_definition_id && *definition_name == interactive_chat_workflow_name &&
+       definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_version) &&
+       *definition_policy == interactive_chat_workflow_default_policy) ||
+      (*definition_id == workflow_agent_run_definition_id && *definition_name == workflow_agent_run_name &&
+       definition_version == static_cast<sqlite3_int64>(workflow_agent_run_version) &&
+       *definition_policy == workflow_agent_run_default_policy);
+  if (!retained_zero_tool && !read_tool_policy)
+    return std::unexpected(error(error_code::conflict, "agent tool admission definition policy is not executable"));
+
   auto compiled = reconciled_workspace_read_definition(connection, request.session_.started_at_);
   if (!compiled)
     return std::unexpected(std::move(compiled.error()));
@@ -11687,6 +11738,8 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
       return std::unexpected(std::move(existing_snapshot.error()));
     if (!*existing_snapshot)
       return std::unexpected(error(error_code::conflict, "existing agent session has no immutable tool snapshot"));
+    if (retained_zero_tool && ((**existing_snapshot).authority_ || !(**existing_snapshot).entries_.empty()))
+      return std::unexpected(error(error_code::conflict, "retained zero-tool definition has a tool-bearing snapshot"));
     const new_agent_tool_snapshot replay{
         .id_                     = request.tool_snapshot_id_,
         .session_id_             = session->id_,
@@ -11704,7 +11757,7 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   }
 
   std::optional<tool_snapshot_authority> frozen_authority;
-  if (sqlite3_column_type(authority.get(), 1) != SQLITE_NULL) {
+  if (read_tool_policy && sqlite3_column_type(authority.get(), 1) != SQLITE_NULL) {
     auto context_kind       = required_text(authority.get(), 12, "agent_context_snapshots.context_kind");
     auto workspace_id       = required_text(authority.get(), 1, "console_session_workspaces.workspace_id");
     auto workspace_status   = required_text(authority.get(), 6, "workspaces.status");
@@ -12135,7 +12188,11 @@ auto console_repository::inspect_agent_execution(std::string_view activity_id) c
   auto*     connection = _database->_impl->connection;
   statement activity;
   if (auto prepared = activity.prepare(connection, R"sql(
-SELECT result_json FROM activities WHERE id = ?1 AND activity_type = 'agent.run'
+SELECT activities.result_json, definitions.id, definitions.version, definitions.default_policy_json
+FROM activities
+INNER JOIN workflow_runs runs ON runs.id = activities.run_id
+INNER JOIN workflow_definitions definitions ON definitions.id = runs.definition_id
+WHERE activities.id = ?1 AND activities.activity_type = 'agent.run'
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -12146,10 +12203,20 @@ SELECT result_json FROM activities WHERE id = ?1 AND activity_type = 'agent.run'
     return std::nullopt;
   if (activity_step != SQLITE_ROW)
     return std::unexpected(sqlite_error(connection, "read agent execution activity"));
-  agent_execution_state result{.activity_result_json_  = optional_text(activity.get(), 0),
-                               .session_               = std::nullopt,
-                               .model_attempts_        = {},
-                               .consumed_model_tokens_ = 0U};
+  auto definition_id     = required_text(activity.get(), 1, "workflow_definitions.id");
+  auto definition_policy = required_text(activity.get(), 3, "workflow_definitions.default_policy_json");
+  if (!definition_id || !definition_policy)
+    return std::unexpected(definition_id ? std::move(definition_policy.error()) : std::move(definition_id.error()));
+  const auto definition_version = sqlite3_column_int64(activity.get(), 2);
+  if (definition_version < 0)
+    return std::unexpected(error(error_code::invalid_data, "workflow definition version is negative"));
+  agent_execution_state result{.workflow_definition_id_      = std::move(*definition_id),
+                               .workflow_definition_version_ = static_cast<std::uint64_t>(definition_version),
+                               .workflow_policy_json_        = std::move(*definition_policy),
+                               .activity_result_json_        = optional_text(activity.get(), 0),
+                               .session_                     = std::nullopt,
+                               .model_attempts_              = {},
+                               .consumed_model_tokens_       = 0U};
   auto                  session = select_agent_session(connection, "activity_id", activity_id);
   if (!session)
     return std::unexpected(std::move(session.error()));
@@ -12434,35 +12501,59 @@ auto ensure_builtin_workflow_definition(workflow_repository& workflows, timestam
 
 auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows, timestamp created_at)
     -> std::expected<void, error> {
-  const workflow_definition expected{
-      .id_                    = std::string(interactive_chat_workflow_definition_id),
-      .name_                  = std::string(interactive_chat_workflow_name),
-      .version_               = interactive_chat_workflow_version,
-      .source_                = std::string(interactive_chat_workflow_source),
-      .source_sha256_         = std::string(interactive_chat_workflow_source_sha256),
-      .lua_version_           = "5.5",
-      .engine_version_        = "lua-5.5-v1",
-      .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
-      .default_policy_json_   = std::string(interactive_chat_workflow_default_policy),
-      .origin_                = workflow_origin::builtin,
-      .created_by_session_id_ = std::nullopt,
-      .created_at_            = created_at,
+  const std::array expected_definitions{
+      workflow_definition{
+          .id_                    = std::string(interactive_chat_workflow_v1_definition_id),
+          .name_                  = std::string(interactive_chat_workflow_name),
+          .version_               = interactive_chat_workflow_v1_version,
+          .source_                = std::string(interactive_chat_workflow_source),
+          .source_sha256_         = std::string(interactive_chat_workflow_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
+          .default_policy_json_   = std::string(interactive_chat_workflow_v1_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
+      workflow_definition{
+          .id_                    = std::string(interactive_chat_workflow_definition_id),
+          .name_                  = std::string(interactive_chat_workflow_name),
+          .version_               = interactive_chat_workflow_version,
+          .source_                = std::string(interactive_chat_workflow_source),
+          .source_sha256_         = std::string(interactive_chat_workflow_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
+          .default_policy_json_   = std::string(interactive_chat_workflow_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
   };
-  auto existing = workflows.definition(interactive_chat_workflow_definition_id);
-  if (!existing) {
-    return std::unexpected(std::move(existing.error()));
-  }
-  if (!*existing) {
-    return workflows.insert_definition(expected);
-  }
-  const auto& frozen = **existing;
-  if (frozen.id_ != expected.id_ || frozen.name_ != expected.name_ || frozen.version_ != expected.version_ ||
-      frozen.source_ != expected.source_ || frozen.source_sha256_ != expected.source_sha256_ ||
-      frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
-      frozen.capabilities_json_ != expected.capabilities_json_ || frozen.default_policy_json_ != expected.default_policy_json_ ||
-      frozen.origin_ != expected.origin_ || frozen.created_by_session_id_) {
-    return std::unexpected(
-        error(error_code::conflict, "builtin interactive.chat.turn version 1 does not match its frozen definition contract"));
+  for (const auto& expected : expected_definitions) {
+    auto existing = workflows.definition(expected.id_);
+    if (!existing) {
+      return std::unexpected(std::move(existing.error()));
+    }
+    if (!*existing) {
+      if (auto inserted = workflows.insert_definition(expected); !inserted) {
+        return inserted;
+      }
+      continue;
+    }
+    const auto& frozen = **existing;
+    if (frozen.id_ != expected.id_ || frozen.name_ != expected.name_ || frozen.version_ != expected.version_ ||
+        frozen.source_ != expected.source_ || frozen.source_sha256_ != expected.source_sha256_ ||
+        frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
+        frozen.capabilities_json_ != expected.capabilities_json_ ||
+        frozen.default_policy_json_ != expected.default_policy_json_ || frozen.origin_ != expected.origin_ ||
+        frozen.created_by_session_id_) {
+      return std::unexpected(
+          error(error_code::conflict,
+                std::format("builtin interactive.chat.turn version {} does not match its frozen definition contract",
+                            expected.version_)));
+    }
   }
   return {};
 }

@@ -1671,10 +1671,13 @@ export struct inspected_model_attempt {
 
 /** @brief Generic durable execution projection for an `agent.run` activity. */
 export struct agent_execution_state {
-  std::optional<std::string>           activity_result_json_;    /**< Exact terminal activity checkpoint, when present. */
-  std::optional<agent_session>         session_;                 /**< Logical model lifecycle, when admitted. */
-  std::vector<inspected_model_attempt> model_attempts_;          /**< Concrete attempts in exact order. */
-  std::size_t                          consumed_model_tokens_{}; /**< Aggregated input plus output tokens. */
+  std::string                          workflow_definition_id_;      /**< Immutable definition owning the activity's run. */
+  std::uint64_t                        workflow_definition_version_; /**< Immutable owning definition version. */
+  std::string                          workflow_policy_json_;        /**< Frozen policy of the owning definition. */
+  std::optional<std::string>           activity_result_json_;        /**< Exact terminal activity checkpoint, when present. */
+  std::optional<agent_session>         session_;                     /**< Logical model lifecycle, when admitted. */
+  std::vector<inspected_model_attempt> model_attempts_;              /**< Concrete attempts in exact order. */
+  std::size_t                          consumed_model_tokens_{};     /**< Aggregated input plus output tokens. */
 };
 
 /** @brief Authorized durable terminal transcript outcome for a chat turn. */
@@ -1966,12 +1969,20 @@ export constexpr std::string_view builtin_workflow_definition_engine_version = "
 export auto ensure_builtin_workflow_definition(workflow_repository& workflows, timestamp created_at)
     -> std::expected<void, error>;
 
-/** @brief Stable definition-version identity of builtin `interactive.chat.turn` version 1. */
-export constexpr std::string_view interactive_chat_workflow_definition_id = identity::interactive_chat_workflow_definition_id;
+/** @brief Stable identity of the retained zero-tool builtin chat workflow version 1. */
+export constexpr std::string_view interactive_chat_workflow_v1_definition_id =
+    identity::interactive_chat_workflow_v1_definition_id;
+/** @brief Frozen retained version of the zero-tool builtin chat workflow. */
+export constexpr std::uint64_t interactive_chat_workflow_v1_version = 1;
+/** @brief Frozen zero-tool defaults retained for builtin chat workflow version 1. */
+export constexpr std::string_view interactive_chat_workflow_v1_default_policy =
+    R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0},"model_profile":"interactive.chat.default","tool_capabilities":[]})json";
+/** @brief Stable identity selected for new builtin chat workflow version 2 runs. */
+export constexpr std::string_view interactive_chat_workflow_definition_id = identity::interactive_chat_workflow_v2_definition_id;
 /** @brief Stable workflow lookup key shared by every chat-turn version. */
 export constexpr std::string_view interactive_chat_workflow_name = "interactive.chat.turn";
-/** @brief Frozen first version of the builtin chat workflow. */
-export constexpr std::uint64_t interactive_chat_workflow_version = 1;
+/** @brief Frozen version selected for new builtin chat workflow runs. */
+export constexpr std::uint64_t interactive_chat_workflow_version = 2;
 /** @brief Stable command key for the chat workflow's durable agent activity. */
 export constexpr std::string_view interactive_chat_agent_command_key = "interactive.chat.turn.agent";
 /** @brief Registered activity type required for the chat workflow's durable agent step. */
@@ -1980,7 +1991,7 @@ export constexpr std::string_view interactive_chat_agent_activity_type = "agent.
 export constexpr std::string_view interactive_chat_response_command_key = "interactive.chat.turn.response";
 /** @brief Registered activity type required to commit one console response. */
 export constexpr std::string_view interactive_chat_response_activity_type = "console.response.commit";
-/** @brief Exact deterministic Lua source frozen for `interactive.chat.turn` version 1. */
+/** @brief Exact deterministic Lua source shared by frozen `interactive.chat.turn` versions 1 and 2. */
 export constexpr std::string_view interactive_chat_workflow_source = "local input = workflow.input()\n"
                                                                      "local agent_result = workflow.activity(\n"
                                                                      "  \"interactive.chat.turn.agent\",\n"
@@ -1996,15 +2007,15 @@ export constexpr std::string_view interactive_chat_workflow_source = "local inpu
 /** @brief SHA-256 of `interactive_chat_workflow_source`. */
 export constexpr std::string_view interactive_chat_workflow_source_sha256 =
     "aed198afc277af8a442d4a8164912fec2be234a6b899e0216793178c250aa66a";
-/** @brief Frozen host capabilities used to validate and audit chat workflow version 1. */
+/** @brief Frozen host capabilities used to validate and audit chat workflow versions 1 and 2. */
 export constexpr std::string_view interactive_chat_workflow_capabilities =
     R"json({"activities":[{"activity_type":"agent.run","command_key":"interactive.chat.turn.agent"},{"activity_type":"console.response.commit","command_key":"interactive.chat.turn.response"}],"host_api":"durable_v1"})json";
-/** @brief Definition defaults frozen below operator ceilings for each chat turn. */
+/** @brief Version-2 defaults frozen below operator ceilings for each new chat turn. */
 export constexpr std::string_view interactive_chat_workflow_default_policy =
     R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
 
 /**
- * @brief Idempotently register and verify builtin `interactive.chat.turn` version 1.
+ * @brief Idempotently register and verify builtin `interactive.chat.turn` versions 1 and 2.
  * @param workflows Repository containing immutable workflow definitions.
  * @param created_at Creation time used only on first registration.
  * @return Success when the exact frozen version exists, or a conflict/store error.
