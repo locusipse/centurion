@@ -1,6 +1,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.daemon.model_qualification;
+import centurion.daemon.model_compatibility_contract;
+import centurion.daemon.reviewed_model_manifest;
 import centurion.store;
 import std;
 
@@ -47,6 +49,257 @@ auto context(std::string suffix = "1") -> centurion::daemon::model_qualification
 }
 
 } // namespace
+
+TEST_CASE("reviewed manifest freezes all exact discoveries without inferred trust", "[daemon][model][manifest][exact-identity]") {
+  using centurion::daemon::reviewed_capability_fact;
+  using centurion::daemon::reviewed_model_classification;
+  using centurion::daemon::reviewed_model_manifest;
+  using centurion::daemon::reviewed_model_manifest_provenance;
+  using centurion::daemon::reviewed_model_modality;
+
+  REQUIRE(reviewed_model_manifest.size() == 34U);
+  const auto provider_count = [](std::string_view provider) {
+    return std::ranges::count(reviewed_model_manifest, provider, &centurion::daemon::reviewed_model_manifest_entry::provider_);
+  };
+  CHECK(provider_count("openai") == 10);
+  CHECK(provider_count("anthropic") == 13);
+  CHECK(provider_count("antigravity") == 11);
+
+  std::set<std::pair<std::string_view, std::string_view>> identities;
+  for (const auto& entry : reviewed_model_manifest) {
+    CAPTURE(entry.provider_, entry.model_);
+    CHECK_FALSE(entry.provider_.contains('*'));
+    CHECK_FALSE(entry.model_.contains('*'));
+    CHECK(identities.emplace(entry.provider_, entry.model_).second);
+    CHECK(entry.provenance_ == reviewed_model_manifest_provenance);
+    CHECK(entry.classification_ != reviewed_model_classification::retired);
+    CHECK_FALSE(entry.family_.empty());
+    CHECK(entry.priority_ > 0U);
+    CHECK(entry.entry_version_ == 1U);
+    CHECK(entry.registry_generation_ == centurion::daemon::reviewed_model_registry_generation);
+    if (entry.classification_ == reviewed_model_classification::inventory_only) {
+      CHECK(entry.adapter_profile_.empty());
+      CHECK(entry.modality_ == reviewed_model_modality::text_chat);
+      CHECK(entry.reason_ == "compatibility_fixtures_pending");
+      CHECK(entry.streaming_ == reviewed_capability_fact::not_reviewed);
+      CHECK(entry.tool_calls_ == reviewed_capability_fact::not_reviewed);
+      CHECK(entry.structured_output_ == reviewed_capability_fact::not_reviewed);
+      CHECK(entry.context_limit_ == 0U);
+      CHECK(entry.output_limit_ == 0U);
+    } else if (entry.classification_ == reviewed_model_classification::supported) {
+      CHECK(entry.modality_ == reviewed_model_modality::text_chat);
+      CHECK_FALSE(entry.adapter_profile_.empty());
+      CHECK(entry.reason_ == "compatibility_contract_passed");
+      CHECK(entry.streaming_ == reviewed_capability_fact::supported);
+      CHECK(entry.tool_calls_ == reviewed_capability_fact::supported);
+      CHECK(entry.structured_output_ == reviewed_capability_fact::supported);
+      CHECK(entry.context_limit_ == 128U * 1024U);
+      CHECK(entry.output_limit_ == 8U * 1024U);
+    }
+  }
+  CHECK(identities.size() == reviewed_model_manifest.size());
+
+  auto supported =
+      reviewed_model_manifest |
+      std::views::filter([](const auto& entry) { return entry.classification_ == reviewed_model_classification::supported; }) |
+      std::ranges::to<std::vector>();
+  std::ranges::sort(supported, {}, &centurion::daemon::reviewed_model_manifest_entry::priority_);
+  REQUIRE(supported.size() == 5U);
+  CHECK(supported[0].model_ == "gpt-5.4-mini");
+  CHECK(supported[1].model_ == "gpt-5.4");
+}
+
+TEST_CASE("supported manifest identities pass the complete credential-free release contract",
+          "[daemon][model][compatibility][release-gate]") {
+  using centurion::daemon::compatibility_release_gate;
+  using centurion::daemon::execute_compatibility_fixture;
+  using centurion::daemon::model_can_be_supported;
+  using centurion::daemon::model_compatibility_fixtures;
+  using centurion::daemon::reviewed_model_manifest;
+
+  CHECK(compatibility_release_gate(reviewed_model_manifest, model_compatibility_fixtures).has_value());
+  for (const auto& fixture : model_compatibility_fixtures) {
+    CAPTURE(fixture.provider_, fixture.model_, fixture.fixture_set_);
+    const auto entry = std::ranges::find_if(reviewed_model_manifest, [&](const auto& candidate) {
+      return candidate.provider_ == fixture.provider_ && candidate.model_ == fixture.model_;
+    });
+    REQUIRE(entry != reviewed_model_manifest.end());
+    const auto observed = execute_compatibility_fixture(*entry, fixture);
+    CHECK(observed.request_encoding_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(observed.streaming_completion_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(observed.tool_calls_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(observed.structured_output_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(observed.limits_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(observed.failure_classification_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(observed.reported_identity_ == centurion::daemon::compatibility_fixture_result::passed);
+    CHECK(model_can_be_supported(*entry, fixture));
+  }
+}
+
+TEST_CASE("support fails closed when any exact fixture evidence is missing or failed",
+          "[daemon][model][compatibility][evidence][error]") {
+  using centurion::daemon::compatibility_release_error;
+  using centurion::daemon::compatibility_release_gate;
+  using centurion::daemon::model_can_be_supported;
+  using centurion::daemon::model_compatibility_fixtures;
+  using centurion::daemon::reviewed_model_manifest;
+
+  auto missing                                     = model_compatibility_fixtures;
+  missing.front().corpus_.structured_fragment_one_ = {};
+  CHECK_FALSE(model_can_be_supported(reviewed_model_manifest[3], missing.front()));
+  auto missing_result = compatibility_release_gate(reviewed_model_manifest, missing);
+  REQUIRE_FALSE(missing_result.has_value());
+  CHECK(missing_result.error() == compatibility_release_error::incomplete_evidence);
+
+  auto failed                               = model_compatibility_fixtures;
+  failed.back().corpus_.expected_tool_path_ = "different/path";
+  auto failed_result                        = compatibility_release_gate(reviewed_model_manifest, failed);
+  REQUIRE_FALSE(failed_result.has_value());
+  CHECK(failed_result.error() == compatibility_release_error::incomplete_evidence);
+
+  auto absent                 = model_compatibility_fixtures;
+  absent.front().fixture_set_ = {};
+  auto absent_result          = compatibility_release_gate(reviewed_model_manifest, absent);
+  REQUIRE_FALSE(absent_result.has_value());
+  CHECK(absent_result.error() == compatibility_release_error::incomplete_evidence);
+
+  auto wrong_outcome                              = model_compatibility_fixtures;
+  wrong_outcome.front().corpus_.expected_content_ = "goodbye";
+  auto wrong_result                               = compatibility_release_gate(reviewed_model_manifest, wrong_outcome);
+  REQUIRE_FALSE(wrong_result.has_value());
+  CHECK(wrong_result.error() == compatibility_release_error::incomplete_evidence);
+}
+
+TEST_CASE("reported identities accept exact or enumerated immutable forms and reject every inferred alias",
+          "[daemon][model][compatibility][identity][security-gate]") {
+  using centurion::daemon::compatibility_release_error;
+  using centurion::daemon::compatibility_release_gate;
+  using centurion::daemon::match_reported_identity;
+  using centurion::daemon::model_compatibility_fixtures;
+  using centurion::daemon::reported_identity_match;
+  using centurion::daemon::reviewed_model_manifest;
+
+  auto fixture = model_compatibility_fixtures.front();
+  CHECK(match_reported_identity(fixture, fixture.model_) == reported_identity_match::exact);
+  CHECK(match_reported_identity(fixture, "gpt-5.4") == reported_identity_match::mismatch);
+  CHECK(match_reported_identity(fixture, "gpt-5") == reported_identity_match::mismatch);
+  CHECK(match_reported_identity(fixture, "gpt-5.4-mini-latest") == reported_identity_match::mismatch);
+
+  fixture.immutable_response_identities_[0]  = "gpt-5.4-mini-2026-07-17";
+  fixture.immutable_response_identity_count_ = 1U;
+  CHECK(match_reported_identity(fixture, "gpt-5.4-mini-2026-07-17") == reported_identity_match::immutable_alias);
+  CHECK(fixture.model_ == "gpt-5.4-mini");
+
+  auto invalid                                       = model_compatibility_fixtures;
+  invalid.front().immutable_response_identities_[0]  = invalid.front().model_;
+  invalid.front().immutable_response_identity_count_ = 1U;
+  auto invalid_result                                = compatibility_release_gate(reviewed_model_manifest, invalid);
+  REQUIRE_FALSE(invalid_result.has_value());
+  CHECK(invalid_result.error() == compatibility_release_error::invalid_identity_rule);
+
+  auto mismatched           = model_compatibility_fixtures;
+  mismatched.front().model_ = "gpt-5.4-mini-unreviewed";
+  CHECK(match_reported_identity(mismatched.front(), "gpt-5.4-mini") == reported_identity_match::mismatch);
+
+  auto raw_mismatch                                                                  = model_compatibility_fixtures;
+  raw_mismatch.front().corpus_.reported_identity_observations_[0].reported_identity_ = "gpt-5.4-mini-unreviewed";
+  auto raw_mismatch_result = compatibility_release_gate(reviewed_model_manifest, raw_mismatch);
+  REQUIRE_FALSE(raw_mismatch_result.has_value());
+  CHECK(raw_mismatch_result.error() == compatibility_release_error::incomplete_evidence);
+
+  auto expected_disagreement                                                               = model_compatibility_fixtures;
+  expected_disagreement.front().corpus_.reported_identity_observations_[0].expected_match_ = reported_identity_match::mismatch;
+  auto expected_disagreement_result = compatibility_release_gate(reviewed_model_manifest, expected_disagreement);
+  REQUIRE_FALSE(expected_disagreement_result.has_value());
+  CHECK(expected_disagreement_result.error() == compatibility_release_error::incomplete_evidence);
+
+  auto unproven_alias                                  = model_compatibility_fixtures;
+  unproven_alias[3].immutable_response_identities_[0]  = "claude-opus-4-6-2026-07-17";
+  unproven_alias[3].immutable_response_identity_count_ = 1U;
+  auto unproven_alias_result                           = compatibility_release_gate(reviewed_model_manifest, unproven_alias);
+  REQUIRE_FALSE(unproven_alias_result.has_value());
+  CHECK(unproven_alias_result.error() == compatibility_release_error::invalid_identity_rule);
+}
+
+TEST_CASE("manifest gate rejects incomplete reviewed facts and nondeterministic Auto priority",
+          "[daemon][model][manifest][facts][priority][error]") {
+  using centurion::daemon::compatibility_release_error;
+  using centurion::daemon::compatibility_release_gate;
+  using centurion::daemon::model_compatibility_fixtures;
+  using centurion::daemon::reviewed_model_manifest;
+
+  auto incomplete        = reviewed_model_manifest;
+  incomplete[3].family_  = {};
+  auto incomplete_result = compatibility_release_gate(incomplete, model_compatibility_fixtures);
+  REQUIRE_FALSE(incomplete_result.has_value());
+  CHECK(incomplete_result.error() == compatibility_release_error::incomplete_manifest_facts);
+
+  auto duplicate_priority         = reviewed_model_manifest;
+  duplicate_priority[2].priority_ = duplicate_priority[3].priority_;
+  auto duplicate_result           = compatibility_release_gate(duplicate_priority, model_compatibility_fixtures);
+  REQUIRE_FALSE(duplicate_result.has_value());
+  CHECK(duplicate_result.error() == compatibility_release_error::invalid_priority_order);
+}
+
+TEST_CASE("release gate requires additional OpenAI and exact Anthropic and Antigravity coverage",
+          "[daemon][model][compatibility][provider-coverage][error]") {
+  using centurion::daemon::compatibility_release_error;
+  using centurion::daemon::compatibility_release_gate;
+  using centurion::daemon::model_compatibility_fixtures;
+  using centurion::daemon::reviewed_model_manifest;
+
+  auto       manifest = reviewed_model_manifest;
+  std::array without_additional_openai{model_compatibility_fixtures[0], model_compatibility_fixtures[1],
+                                       model_compatibility_fixtures[3], model_compatibility_fixtures[4]};
+  manifest[4].classification_ = centurion::daemon::reviewed_model_classification::inventory_only;
+  auto openai_result          = compatibility_release_gate(manifest, without_additional_openai);
+  REQUIRE_FALSE(openai_result.has_value());
+  CHECK(openai_result.error() == compatibility_release_error::insufficient_openai_coverage);
+
+  manifest                     = reviewed_model_manifest;
+  manifest[17].classification_ = centurion::daemon::reviewed_model_classification::inventory_only;
+  std::array without_anthropic{model_compatibility_fixtures[0], model_compatibility_fixtures[1], model_compatibility_fixtures[2],
+                               model_compatibility_fixtures[4]};
+  auto       anthropic_result = compatibility_release_gate(manifest, without_anthropic);
+  REQUIRE_FALSE(anthropic_result.has_value());
+  CHECK(anthropic_result.error() == compatibility_release_error::missing_anthropic_route);
+
+  manifest                     = reviewed_model_manifest;
+  manifest[25].classification_ = centurion::daemon::reviewed_model_classification::inventory_only;
+  std::array without_antigravity{model_compatibility_fixtures[0], model_compatibility_fixtures[1],
+                                 model_compatibility_fixtures[2], model_compatibility_fixtures[3]};
+  auto       antigravity_result = compatibility_release_gate(manifest, without_antigravity);
+  REQUIRE_FALSE(antigravity_result.has_value());
+  CHECK(antigravity_result.error() == compatibility_release_error::missing_antigravity_route);
+}
+
+TEST_CASE("reviewed manifest classifies only the three exact image identities as unsupported",
+          "[daemon][model][manifest][image][unsupported]") {
+  using centurion::daemon::reviewed_capability_fact;
+  using centurion::daemon::reviewed_model_classification;
+  using centurion::daemon::reviewed_model_manifest;
+  using centurion::daemon::reviewed_model_modality;
+
+  const std::set<std::pair<std::string_view, std::string_view>> expected_images{
+      {"openai", "gpt-image-2"},
+      {"openai", "gpt-image-1.5"},
+      {"antigravity", "gemini-3.1-flash-image"},
+  };
+  std::set<std::pair<std::string_view, std::string_view>> actual_images;
+  for (const auto& entry : reviewed_model_manifest) {
+    if (entry.modality_ != reviewed_model_modality::image)
+      continue;
+    actual_images.emplace(entry.provider_, entry.model_);
+    CHECK(entry.classification_ == reviewed_model_classification::unsupported);
+    CHECK(entry.reason_ == "unsupported_image_modality");
+    CHECK(entry.streaming_ == reviewed_capability_fact::unsupported);
+    CHECK(entry.tool_calls_ == reviewed_capability_fact::unsupported);
+    CHECK(entry.structured_output_ == reviewed_capability_fact::unsupported);
+    CHECK(entry.context_limit_ == 0U);
+    CHECK(entry.output_limit_ == 0U);
+  }
+  CHECK(actual_images == expected_images);
+}
 
 TEST_CASE("compiled model seeds reconcile idempotently with exact preferred and fallback identities",
           "[daemon][model][registry][seed]") {

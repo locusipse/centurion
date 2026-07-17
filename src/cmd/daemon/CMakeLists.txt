@@ -10,7 +10,7 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 target_sources(
   centurion_daemon_service
   PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp interaction_console_bridge.cpp interaction_service.cpp model_qualification.cpp model_refresh.cpp model_tool_protocol.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES model_qualification.cppm model_refresh.cppm model_tool_protocol.cppm workspace_read.cppm
+  PUBLIC FILE_SET CXX_MODULES FILES model_compatibility_contract.cppm model_qualification.cppm model_refresh.cppm model_tool_protocol.cppm reviewed_model_manifest.cppm workspace_read.cppm
   PUBLIC FILE_SET
          HEADERS
          BASE_DIRS
