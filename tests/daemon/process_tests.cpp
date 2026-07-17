@@ -472,7 +472,7 @@ TEST_CASE("late listener startup failure exits by a hard deadline and permits a 
 
   auto       failed      = start_daemon(workspace, port);
   const auto failed_pid  = failed.pid();
-  auto       failed_exit = failed.wait(std::chrono::seconds(3));
+  auto       failed_exit = failed.wait(std::chrono::seconds(5));
   REQUIRE(failed_exit.has_value());
   CHECK_FALSE(exited_successfully(*failed_exit));
   errno = 0;

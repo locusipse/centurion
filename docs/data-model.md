@@ -33,8 +33,10 @@ schedules) are design only.
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
 schema and typed workspace and tool-call repositories have landed. The daemon
 workspace service uses `rpc_requests` to retain exact bounded mutation responses and stable
-failures for principal-scoped replay; compiled registry reconciliation,
-tool execution and the model/tool loop remain later slices.
+failures for principal-scoped replay. Compiled registry reconciliation,
+daemon-owned read execution, canonical call/result persistence, and the bounded
+sequential model/tool loop have also landed; configuration parsing and broader
+tool classes remain later slices.
 
 ## Scope
 
@@ -474,7 +476,9 @@ schema does not infer run state asynchronously.
 | Column | Meaning |
 |---|---|
 | `id` | Canonical UUIDv7 snapshot identifier |
-| `console_session_id`, `turn_id`, `run_id`, `activity_id` | Authorized console-to-`agent.run` lineage; activity is unique |
+| `context_kind` | `interactive_turn` or console-linked `workflow_run` |
+| `console_session_id`, `turn_id`, `run_id`, `activity_id` | Authorized console-to-`agent.run` lineage; turn is present only for interactive context and activity is unique |
+| `workflow_input_sha256` | Exact authoritative activity-input digest for workflow context; null for interactive context |
 | `model_profile` | Frozen logical model-routing profile |
 | `compiler_name`, `compiler_version`, `tokenizer_version` | Frozen deterministic compiler and estimator contract |
 | `maximum_entries`, `maximum_bytes`, `maximum_tokens` | Per-turn selection ceilings |
@@ -483,14 +487,23 @@ schema does not infer run state asynchronously.
 | `snapshot_sha256` | SHA-256 of the canonical metadata and ordered authority-reference manifest |
 | `created_at` | First successful compilation time |
 
-One immutable row is recorded per durable `agent.run` activity. Invocation-time
+One immutable row is recorded per durable `agent.run` activity. Interactive
 authorization proves that the principal owns `console_session_id`, that
 `turn_id` belongs to it, and that `activity_id` is the frozen chat agent command
-for the turn's `run_id`. The compiler selects a contiguous newest suffix of
+for the turn's `run_id`. The interactive compiler selects a contiguous newest suffix of
 committed `user_input` and `assistant_output` entries no later than the turn's
 input, always includes that current input, and renders the result in increasing
 session sequence. Byte limits count the exact canonical rendered JSON and the
 version-1 token estimate is `ceil(bytes / 4)`.
+
+Workflow context instead requires an exact `workflow_command` run link whose
+source is a same-session `command_request`, the authenticated console owner,
+and the reserved builtin definition identity, version, exact Lua source bytes,
+source digest, plus `workflow.agent.run` activity on that linked run. It freezes
+the activity input's SHA-256 and canonical `context` array, has no turn or
+snapshot-entry children, and re-verifies the definition, source, input, and
+lowered limits on every replay. A stored official source digest paired with
+different Lua bytes is not authoritative.
 
 #### `agent_context_snapshot_entries`
 
@@ -1021,7 +1034,10 @@ the selected grant receives an empty snapshot. Interactive and workflow-started
 agents use the same daemon-owned admission transaction: it resolves authority
 from the immutable context snapshot's console, verifies the authenticated owner
 and current active selection/grant revisions, and creates the logical session
-and tool snapshot atomically. Stale or mismatched authority rolls both back;
+and tool snapshot atomically. Interactive admission preserves its fail-closed
+conflict on stale or mismatched selected authority. Workflow admission instead
+freezes an empty immutable snapshot when a formerly selected authority was
+released, revoked, expired, removed, or revision-drifted before admission;
 later workspace changes cannot mutate an admitted snapshot. The registry exposes
 snapshots read-only; no public repository API can attach caller-supplied grant
 identity to an existing session. The insertion trigger independently requires
@@ -1152,7 +1168,9 @@ Selection never derives from cwd and cannot change while a console turn is
 active. Insert/update triggers re-prove the console owner, active workspace and
 grant, exact revisions, and unexpired grant. Removal rejects before registry or
 mount mutation while an active selection depends on the workspace; releasing
-that selection is itself fenced by an active turn.
+that selection is itself fenced by an active turn. Closing an idle console
+releases its current selection atomically with the session close so a completed
+interactive lifecycle cannot permanently fence workspace removal.
 
 #### `artifacts`
 

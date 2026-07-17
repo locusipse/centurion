@@ -7,8 +7,11 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
-Walking skeleton 3's M1-M4 foundations have landed; M5 durable provider/tool-loop
-wiring and model continuation remain, so the read capability is not advertised.
+Walking skeleton 3's M1-M4 foundations and its provider codec plus bounded
+sequential M5 loop, restart-boundary fault coverage, and isolated host-native
+plus installed end-to-end proof have landed. The credential-free final release
+matrix is green; configuration parsing remains, so health does not advertise
+the read capability.
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus
@@ -31,8 +34,7 @@ recreation/readiness, pre-mutation removal fencing, and bounded compensation.
 The daemon now owns a synchronous read primitive that normalizes canonical
 relative paths, traverses beneath a retained root descriptor without following
 symlinks, validates regular files, and returns bounded canonical UTF-8/base64
-results with raw-byte SHA-256 digests. It does not yet dispatch that primitive
-through the durable tool/model loop. Daemon-owned read execution now uses the
+results with raw-byte SHA-256 digests. Daemon-owned read execution now uses the
 bounded blocking pool with structured cancellation, attempt/generation fencing,
 and path/content-redacted telemetry; cancellation or supersession discards late
 filesystem outcomes. A new client process also
@@ -45,8 +47,20 @@ current owner grant, revisions, definition hash, and bounded limits. Typed
 logical tool-call/attempt persistence now binds
 exact snapshot, definition, workspace, grant, model-attempt, canonical argument,
 generation, dispatch, terminal-result, and forward-retention lineage. Tool
-provider rendering, durable execution/recovery wiring, and model continuation
-remain unimplemented; the current provider request remains zero-tool.
+schema rendering, complete single-call stream validation, canonical argument
+normalization, and provider-neutral accepted-call/result continuation rendering
+have landed as daemon-owned codec seams. The daemon loop now renders the exact
+eligible snapshot, admits and generation-fences one call at a time, dispatches
+through the bounded reader, commits one terminal result, reconstructs durable
+continuation, enforces frozen budgets, and reuses an already-terminal result
+without another read. A real process-loss/reopened-SQLite matrix proves replay
+before admission, accepted/pending resumption, fail-closed ambiguous dispatch,
+and byte-exact terminal-result continuation with zero repeated reads. The
+isolated installed E2E now proves launcher-owned mapping add/remove, workspace
+selection/status, grounded continuation, disconnect/restart reuse, read-only
+model authority, retention, and unchanged workflow/run operations. Final
+release validation is complete; configuration parsing remains, and health
+still advertises no filesystem capability.
 Those implementation slices remain ordered below.
 
 The daemon-owned interactive-console feature has completed its contract and
@@ -318,6 +332,19 @@ recovered post-dispatch ambiguity continuously converge the console turn and
 one durable notice, releasing later-turn admission without a daemon restart.
 The unrelated `builtin.fake-echo` workflow is never a chat fallback. Slash
 commands and console inspection remain available when chat is disabled.
+
+The daemon also seeds accepted ADR-0021's distinct
+`builtin.workflow-agent`/`workflow.agent.run` path. Console command admission
+replaces its prompt-only public input with daemon-owned owner/session/routing,
+one-read capability, and 2-attempt/4,096-token/1-tool/60-second ceilings. Its
+context snapshot is sourced from the exact durable activity input and linked
+workflow run under the exact builtin version and command key, not a synthetic
+chat turn. Host-native coverage proves one grounded read/continuation, rejects
+non-builtin and bare-start lineage, and separately proves selection release,
+grant revocation/expiry, workspace removal, and revision drift each freeze an
+empty tool snapshot with no tool call, attempt, or filesystem read; the
+installed-stack E2E proves the same grounded workflow path
+through the shipped CLI, daemon, provider, bind mapping, and database.
 
 Implementation has satisfied the Phase 1 core exit gate and is now building
 the Phase 2 durable scheduler walking skeleton. The repository has versioned
@@ -629,8 +656,9 @@ path.
    continuation without repeated execution. ADR-0020 and the additive wire
    schema, stack/daemon/client foundations, durable call ledger, and synchronous
    filesystem primitive and its bounded, cancellation-aware blocking-pool
-   runtime have landed; durable dispatch/recovery, model-loop continuation, and
-   end-to-end implementation remain.
+   runtime, provider codec, bounded durable model/tool loop, and real-DB restart
+   boundary recovery proof and isolated host-native/installed end-to-end
+   scenarios and the credential-free final release matrix have landed.
 4. **Sequential coding loop:** coder → deterministic gates → independent reviewer
    → bounded terminal verdict.
 5. **Remote control plane:** authenticated TLS client → registered remote

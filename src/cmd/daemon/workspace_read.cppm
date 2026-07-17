@@ -35,6 +35,16 @@ export struct workspace_read_request {
   std::optional<std::uint64_t> length_;   /**< Optional requested byte count. */
 };
 
+/**
+ * @brief Normalize provider-supplied workspace-read arguments without opening a filesystem root.
+ * @param request Untrusted relative path and optional byte range.
+ * @param limits Frozen durable tool limits for the owning agent session.
+ * @return Canonical arguments ready for durable admission, or a stable redacted failure.
+ */
+export auto normalize_workspace_read_request(const workspace_read_request&            request,
+                                             const store::workspace_read_tool_limits& limits)
+    -> std::expected<store::workspace_read_arguments, workspace_read_failure>;
+
 /** @brief Canonical bounded result of one handle-relative regular-file read. */
 export struct workspace_read_result {
   std::string                     normalized_path_;  /**< Canonical relative path used for handle-relative opening. */

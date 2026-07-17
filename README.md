@@ -330,8 +330,9 @@ snapshot may expose only `workspace.read_file.v1` with
 implemented. The daemon reconciles that one compiled definition and atomically
 admits each workflow-owned agent session with either an immutable bounded read-tool
 snapshot or an empty snapshot according to its selected owner grant. Provider tool
-rendering and the file-reader/model-tool runtime remain unimplemented, so health
-does not advertise a read tool. Direct
+rendering, the bounded file-reader/model-tool runtime, durable restart reuse, and
+isolated host-native/installed end-to-end coverage are implemented. Health still
+does not advertise a read tool until the remaining configuration gate passes. Direct
 CLI installed-stack mutations fail with guidance to use
 `centurion-stack workspace add/remove`. See
 [ADR-0020](docs/adr/0020-durable-read-only-workspace-tool-boundary.md).

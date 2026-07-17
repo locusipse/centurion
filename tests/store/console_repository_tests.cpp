@@ -399,6 +399,7 @@ auto seed_completed_agent_and_claim_response(centurion::store::workflow_reposito
 auto context_request(std::size_t maximum_entries) -> centurion::store::prepare_agent_context_request {
   return centurion::store::prepare_agent_context_request{
       .snapshot_id_        = "01990000-0000-7000-8000-000000000080",
+      .context_kind_       = centurion::store::agent_context_kind::interactive_turn,
       .principal_          = "principal:alice",
       .console_session_id_ = "01990000-0000-7000-8000-000000000010",
       .turn_id_            = "01990000-0000-7000-8000-000000000040",

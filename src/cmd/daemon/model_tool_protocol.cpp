@@ -1,0 +1,339 @@
+module;
+
+#include <simdjson.h>
+
+module centurion.daemon.model_tool_protocol;
+
+import centurion.daemon.workspace_read;
+import centurion.model.openai_chat;
+import centurion.store;
+import std;
+
+namespace centurion::daemon {
+namespace {
+
+auto json_string(std::string_view value) -> std::string {
+  constexpr std::array digits{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+  std::string          result;
+  result.reserve(value.size() + 2U);
+  result.push_back('"');
+  for (const auto character : value) {
+    const auto byte = static_cast<unsigned char>(character);
+    switch (character) {
+    case '"':
+      result += "\\\"";
+      break;
+    case '\\':
+      result += "\\\\";
+      break;
+    case '\b':
+      result += "\\b";
+      break;
+    case '\f':
+      result += "\\f";
+      break;
+    case '\n':
+      result += "\\n";
+      break;
+    case '\r':
+      result += "\\r";
+      break;
+    case '\t':
+      result += "\\t";
+      break;
+    default:
+      if (byte < 0x20U) {
+        result += "\\u00";
+        result.push_back(digits[byte >> 4U]);
+        result.push_back(digits[byte & 0x0fU]);
+      } else {
+        result.push_back(character);
+      }
+    }
+  }
+  result.push_back('"');
+  return result;
+}
+
+auto valid_limits(const store::workspace_read_tool_limits& limits, const store::workspace_read_tool_limits& ceiling) -> bool {
+  return limits.maximum_path_bytes_ > 0U && limits.maximum_path_bytes_ <= ceiling.maximum_path_bytes_ &&
+         limits.maximum_read_bytes_ > 0U && limits.maximum_read_bytes_ <= ceiling.maximum_read_bytes_ &&
+         limits.maximum_result_bytes_ > 0U && limits.maximum_result_bytes_ <= ceiling.maximum_result_bytes_ &&
+         limits.maximum_sequential_calls_per_turn_ > 0U &&
+         limits.maximum_sequential_calls_per_turn_ <= ceiling.maximum_sequential_calls_per_turn_ &&
+         limits.maximum_continuations_per_turn_ > 0U &&
+         limits.maximum_continuations_per_turn_ <= ceiling.maximum_continuations_per_turn_ &&
+         limits.read_deadline_ > std::chrono::milliseconds::zero() && limits.read_deadline_ <= ceiling.read_deadline_ &&
+         limits.blocking_queue_admission_ > std::chrono::milliseconds::zero() &&
+         limits.blocking_queue_admission_ <= ceiling.blocking_queue_admission_;
+}
+
+auto valid_definition(const store::tool_definition& definition) -> bool {
+  const auto compiled = store::compiled_workspace_read_file_definition(definition.created_at_);
+  return definition.id_ == compiled.id_ && definition.name_ == compiled.name_ && definition.version_ == compiled.version_ &&
+         definition.effect_class_ == compiled.effect_class_ && definition.capability_ == compiled.capability_ &&
+         definition.arguments_schema_json_ == compiled.arguments_schema_json_ &&
+         definition.result_schema_json_ == compiled.result_schema_json_ &&
+         definition.implementation_version_ == compiled.implementation_version_ &&
+         definition.definition_sha256_ == compiled.definition_sha256_ && definition.limits_ == compiled.limits_;
+}
+
+auto valid_snapshot(const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition) -> bool {
+  if (!valid_definition(definition) || !valid_limits(snapshot.limits_, definition.limits_))
+    return false;
+  if (snapshot.entries_.empty())
+    return !snapshot.authority_.has_value();
+  return snapshot.authority_.has_value() && snapshot.entries_.size() == 1U && snapshot.entries_[0].ordinal_ == 1U &&
+         snapshot.entries_[0].tool_definition_id_ == definition.id_ &&
+         snapshot.entries_[0].definition_sha256_ == definition.definition_sha256_;
+}
+
+auto parse_arguments(std::string_view value, const store::workspace_read_tool_limits& limits)
+    -> std::expected<std::pair<store::workspace_read_arguments, std::string>, model_tool_protocol_error> {
+  if (value.empty() || value.size() > limits.maximum_path_bytes_ + 128U)
+    return std::unexpected(model_tool_protocol_error::invalid_arguments);
+  simdjson::dom::parser  parser;
+  simdjson::dom::element document;
+  if (parser.parse(value).get(document) || !document.is_object())
+    return std::unexpected(model_tool_protocol_error::invalid_arguments);
+  std::optional<std::string>   path;
+  std::uint64_t                offset{};
+  std::optional<std::uint64_t> length;
+  bool                         saw_offset{};
+  bool                         saw_length{};
+  for (const auto field : simdjson::dom::object(document)) {
+    const std::string_view key = field.key;
+    if (key == "path") {
+      std::string_view parsed;
+      if (path || field.value.get(parsed))
+        return std::unexpected(model_tool_protocol_error::invalid_arguments);
+      path = std::string(parsed);
+    } else if (key == "offset") {
+      if (saw_offset || field.value.get(offset))
+        return std::unexpected(model_tool_protocol_error::invalid_arguments);
+      saw_offset = true;
+    } else if (key == "length") {
+      std::uint64_t parsed{};
+      if (saw_length || field.value.get(parsed))
+        return std::unexpected(model_tool_protocol_error::invalid_arguments);
+      saw_length = true;
+      length     = parsed;
+    } else {
+      return std::unexpected(model_tool_protocol_error::invalid_arguments);
+    }
+  }
+  if (!path)
+    return std::unexpected(model_tool_protocol_error::invalid_arguments);
+  auto normalized = normalize_workspace_read_request(
+      workspace_read_request{.path_ = std::move(*path), .offset_ = offset, .length_ = length}, limits);
+  if (!normalized)
+    return std::unexpected(model_tool_protocol_error::invalid_arguments);
+  const auto canonical = normalized->length_ ? std::format("{{\"length\":{},\"offset\":{},\"path\":{}}}", *normalized->length_,
+                                                           normalized->offset_, json_string(normalized->normalized_path_))
+                                             : std::format("{{\"offset\":{},\"path\":{}}}", normalized->offset_,
+                                                           json_string(normalized->normalized_path_));
+  return std::pair{std::move(*normalized), canonical};
+}
+
+auto valid_json(std::string_view value, std::uint64_t maximum_bytes) -> bool {
+  if (value.empty() || value.size() > maximum_bytes)
+    return false;
+  simdjson::dom::parser  parser;
+  simdjson::dom::element document;
+  return !parser.parse(value).get(document);
+}
+
+auto append_context(std::string& messages, std::string_view context_json, bool& first) -> bool {
+  simdjson::dom::parser  parser;
+  simdjson::dom::element context;
+  if (parser.parse(context_json).get(context) || !context.is_array())
+    return false;
+  for (const auto item : simdjson::dom::array(context)) {
+    std::string_view       role;
+    simdjson::dom::element content;
+    std::string_view       text;
+    if (!item.is_object() || item["role"].get(role) || item["content"].get(content) || !content.is_object() ||
+        content["text"].get(text) || (role != "user" && role != "assistant"))
+      return false;
+    if (!first)
+      messages.push_back(',');
+    first = false;
+    messages += std::format("{{\"content\":{},\"role\":{}}}", json_string(text), json_string(role));
+  }
+  return true;
+}
+
+auto append_continuation(std::string& messages, std::span<const model_tool_continuation_message> continuation,
+                         const store::agent_tool_snapshot& snapshot, bool& first) -> bool {
+  if (continuation.empty())
+    return true;
+  if (snapshot.entries_.empty() || continuation.size() % 2U != 0U ||
+      continuation.size() / 2U > snapshot.limits_.maximum_continuations_per_turn_)
+    return false;
+  for (std::size_t index = 0; index < continuation.size(); index += 2U) {
+    const auto& assistant = continuation[index];
+    const auto& result    = continuation[index + 1U];
+    auto        arguments = parse_arguments(assistant.canonical_payload_json_, snapshot.limits_);
+    if (assistant.role_ != model_tool_continuation_message::role::assistant_tool_call ||
+        result.role_ != model_tool_continuation_message::role::tool_result || assistant.call_id_.empty() ||
+        assistant.call_id_ != result.call_id_ || assistant.tool_name_ != store::workspace_read_file_tool_name ||
+        assistant.tool_name_ != result.tool_name_ || !arguments || arguments->second != assistant.canonical_payload_json_ ||
+        !valid_json(result.canonical_payload_json_, snapshot.limits_.maximum_result_bytes_))
+      return false;
+    if (!first)
+      messages.push_back(',');
+    first = false;
+    messages += std::format(
+        "{{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{{\"function\":{{\"arguments\":{},\"name\":{}}},"
+        "\"id\":{},\"type\":\"function\"}}]}}",
+        json_string(assistant.canonical_payload_json_), json_string(assistant.tool_name_), json_string(assistant.call_id_));
+    messages += std::format(",{{\"content\":{},\"role\":\"tool\",\"tool_call_id\":{}}}",
+                            json_string(result.canonical_payload_json_), json_string(result.call_id_));
+  }
+  return true;
+}
+
+auto render_request(std::string_view model_name, std::string_view context_json, const store::agent_tool_snapshot* snapshot,
+                    const store::tool_definition* definition, std::span<const model_tool_continuation_message> continuation)
+    -> std::expected<std::string, model_tool_protocol_error> {
+  if (model_name.empty())
+    return std::unexpected(model_tool_protocol_error::invalid_context);
+  if ((snapshot == nullptr) != (definition == nullptr) || (snapshot && definition && !valid_snapshot(*snapshot, *definition)))
+    return std::unexpected(model_tool_protocol_error::invalid_snapshot);
+  std::string messages{"["};
+  bool        first = true;
+  if (!append_context(messages, context_json, first))
+    return std::unexpected(model_tool_protocol_error::invalid_context);
+  if (snapshot && !append_continuation(messages, continuation, *snapshot, first))
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  if (!snapshot && !continuation.empty())
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  messages.push_back(']');
+  std::string tools{"[]"};
+  if (snapshot && !snapshot->entries_.empty()) {
+    tools = std::format("[{{\"function\":{{\"name\":{},\"parameters\":{}}},\"type\":\"function\"}}]",
+                        json_string(definition->name_), definition->arguments_schema_json_);
+  }
+  return std::format(
+      "{{\"messages\":{},\"model\":{},\"stream\":true,\"stream_options\":{{\"include_usage\":true}},\"tools\":{}}}", messages,
+      json_string(model_name), tools);
+}
+
+} // namespace
+
+auto model_tool_protocol_error_name(model_tool_protocol_error value) noexcept -> std::string_view {
+  switch (value) {
+  case model_tool_protocol_error::invalid_context:
+    return "invalid_context";
+  case model_tool_protocol_error::invalid_snapshot:
+    return "invalid_snapshot";
+  case model_tool_protocol_error::unauthorized_tool_call:
+    return "unauthorized_tool_call";
+  case model_tool_protocol_error::unknown_tool:
+    return "unknown_tool";
+  case model_tool_protocol_error::multiple_tool_calls:
+    return "multiple_tool_calls";
+  case model_tool_protocol_error::mixed_terminal_output:
+    return "mixed_terminal_output";
+  case model_tool_protocol_error::invalid_arguments:
+    return "invalid_arguments";
+  case model_tool_protocol_error::invalid_continuation:
+    return "invalid_continuation";
+  }
+  std::unreachable();
+}
+
+auto render_openai_chat_request(std::string_view model_name, std::string_view context_json)
+    -> std::expected<std::string, model_tool_protocol_error> {
+  return render_request(model_name, context_json, nullptr, nullptr, {});
+}
+
+auto render_openai_chat_request(std::string_view model_name, std::string_view context_json,
+                                const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition,
+                                std::span<const model_tool_continuation_message> continuation)
+    -> std::expected<std::string, model_tool_protocol_error> {
+  return render_request(model_name, context_json, &snapshot, &definition, continuation);
+}
+
+auto normalize_openai_model_response(const model::openai_chat::response& response, const store::agent_tool_snapshot& snapshot,
+                                     const store::tool_definition& definition)
+    -> std::expected<normalized_model_response, model_tool_protocol_error> {
+  if (!valid_snapshot(snapshot, definition))
+    return std::unexpected(model_tool_protocol_error::invalid_snapshot);
+  normalized_model_response result{
+      .provider_request_id_ = response.provider_request_id_,
+      .model_               = response.model_,
+      .content_             = response.content_,
+      .finish_reason_       = response.finish_reason_,
+      .usage_               = response.usage_,
+      .tool_call_           = std::nullopt,
+  };
+  if (response.tool_calls_.empty()) {
+    if (response.finish_reason_ == model::openai_chat::finish_reason::tool_calls)
+      return std::unexpected(model_tool_protocol_error::mixed_terminal_output);
+    return result;
+  }
+  if (response.finish_reason_ != model::openai_chat::finish_reason::tool_calls)
+    return std::unexpected(model_tool_protocol_error::mixed_terminal_output);
+  if (snapshot.entries_.empty())
+    return std::unexpected(model_tool_protocol_error::unauthorized_tool_call);
+  if (response.tool_calls_.size() != 1U)
+    return std::unexpected(model_tool_protocol_error::multiple_tool_calls);
+  if (!response.content_.empty())
+    return std::unexpected(model_tool_protocol_error::mixed_terminal_output);
+  const auto& call = response.tool_calls_.front();
+  if (call.index_ != 0U)
+    return std::unexpected(model_tool_protocol_error::multiple_tool_calls);
+  if (call.id_.empty())
+    return std::unexpected(model_tool_protocol_error::invalid_arguments);
+  if (call.name_ != definition.name_)
+    return std::unexpected(model_tool_protocol_error::unknown_tool);
+  auto arguments = parse_arguments(call.arguments_json_, snapshot.limits_);
+  if (!arguments)
+    return std::unexpected(arguments.error());
+  result.tool_call_ = accepted_model_tool_call{
+      .provider_call_id_         = call.id_,
+      .tool_name_                = call.name_,
+      .arguments_                = std::move(arguments->first),
+      .canonical_arguments_json_ = std::move(arguments->second),
+  };
+  return result;
+}
+
+auto model_tool_continuation(const store::agent_tool_snapshot& snapshot, const store::tool_call& call)
+    -> std::expected<std::array<model_tool_continuation_message, 2>, model_tool_protocol_error> {
+  if (!snapshot.authority_ || snapshot.entries_.size() != 1U || snapshot.entries_[0].ordinal_ != 1U ||
+      snapshot.entries_[0].tool_definition_id_ != store::workspace_read_file_definition_id ||
+      snapshot.entries_[0].definition_sha256_ != store::workspace_read_file_definition_sha256 ||
+      call.tool_snapshot_id_ != snapshot.id_ || call.tool_definition_id_ != snapshot.entries_[0].tool_definition_id_ ||
+      call.tool_name_ != store::workspace_read_file_tool_name || call.workspace_id_ != snapshot.authority_->workspace_id_ ||
+      call.workspace_revision_ != snapshot.authority_->workspace_revision_ ||
+      call.workspace_grant_id_ != snapshot.authority_->workspace_grant_id_ ||
+      call.grant_revision_ != snapshot.authority_->grant_revision_)
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  auto arguments = parse_arguments(call.arguments_json_, snapshot.limits_);
+  if (!arguments || arguments->second != call.arguments_json_)
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  const std::string* terminal{};
+  if (call.status_ == store::tool_call_status::succeeded && call.result_json_ && !call.error_json_)
+    terminal = std::addressof(*call.result_json_);
+  else if (call.status_ == store::tool_call_status::failed && call.error_json_ && !call.result_json_)
+    terminal = std::addressof(*call.error_json_);
+  if (!terminal || !valid_json(*terminal, snapshot.limits_.maximum_result_bytes_))
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  const auto call_id = call.provider_call_id_.value_or(call.id_);
+  if (call_id.empty())
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  return std::array{
+      model_tool_continuation_message{.role_                   = model_tool_continuation_message::role::assistant_tool_call,
+                                      .call_id_                = call_id,
+                                      .tool_name_              = call.tool_name_,
+                                      .canonical_payload_json_ = call.arguments_json_},
+      model_tool_continuation_message{.role_                   = model_tool_continuation_message::role::tool_result,
+                                      .call_id_                = call_id,
+                                      .tool_name_              = call.tool_name_,
+                                      .canonical_payload_json_ = *terminal},
+  };
+}
+
+} // namespace centurion::daemon

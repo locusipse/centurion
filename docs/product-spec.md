@@ -28,9 +28,22 @@ registered root handle, rejects symlink traversal and non-regular targets, and
 returns byte- and result-bounded canonical UTF-8/base64 results with raw-byte
 SHA-256 digests. Daemon-owned blocking-pool dispatch, cancellation, generation
 fencing, and redacted telemetry are also implemented. Provider tool rendering,
-durable model/tool-loop invocation and recovery, remaining M5 runtime work, and
-any launcher provenance stronger than the currently documented
-installed-release checks remain unimplemented; the read tool is not advertised.
+single-call stream validation, bounded canonical argument normalization, and
+provider-neutral accepted-call/result continuation rendering are implemented as
+daemon-owned codec seams. The bounded sequential daemon loop now admits one
+logical call at a time, dispatches it through the fenced read runtime, commits
+one exact terminal result, reconstructs continuation from durable history, and
+enforces frozen model/tool budgets. Terminal completed calls are reused without
+another filesystem dispatch. Real process-loss tests now reopen SQLite at every
+admission, dispatch, result-commit, and continuation boundary: accepted and
+pending calls resume, ambiguous dispatched calls fail closed, and terminal
+results continue byte-for-byte without another filesystem read. Isolated
+host-native and installed-distribution scenarios now prove a grounded answer,
+exact read/write Compose mapping lifecycle, read-only model authority,
+restart/reconnect continuation reuse, retained result bytes, and unchanged
+workflow/run inspection. The credential-free final release matrix is green.
+Configuration parsing and any stronger launcher provenance remain
+unimplemented; health does not advertise the read-tool capability.
 
 ## Product summary
 

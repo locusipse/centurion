@@ -18,6 +18,7 @@ import centurion.config;
 import centurion.daemon.error;
 import centurion.daemon.model_qualification;
 import centurion.daemon.model_refresh;
+import centurion.daemon.model_tool_protocol;
 import centurion.daemon.workspace_read;
 import centurion.http;
 import centurion.http.sse;
@@ -36,12 +37,14 @@ namespace {
 struct chat_activity_input {
   std::string                            principal_;
   std::string                            console_session_id_;
-  std::string                            turn_id_;
+  store::agent_context_kind              context_kind_{store::agent_context_kind::interactive_turn};
+  std::optional<std::string>             turn_id_;
   std::string                            model_profile_;
-  std::string                            response_commit_key_;
+  std::optional<std::string>             response_commit_key_;
   std::size_t                            maximum_attempts_{};
   std::size_t                            maximum_tokens_{};
   std::size_t                            maximum_tool_calls_{};
+  std::chrono::milliseconds              maximum_duration_{};
   std::vector<service::chat_model_route> routes_;
 };
 
@@ -247,6 +250,7 @@ auto parse_chat_activity_input(std::string_view json) -> std::expected<chat_acti
   std::string_view       principal;
   std::string_view       session;
   std::string_view       turn;
+  std::string_view       context_kind;
   std::string_view       profile;
   std::string_view       response_key;
   simdjson::dom::element budget;
@@ -255,17 +259,35 @@ auto parse_chat_activity_input(std::string_view json) -> std::expected<chat_acti
   std::uint64_t          attempts{};
   std::uint64_t          tokens{};
   std::uint64_t          tools{};
-  if (document["schema_version"].get(version) || version != 1U || document["principal"].get(principal) ||
-      document["console_session_id"].get(session) || document["turn_id"].get(turn) || document["model_profile"].get(profile) ||
-      document["response_commit_key"].get(response_key) || document["budget"].get(budget) || !budget.is_object() ||
-      document["routing_snapshot"].get(routing_snapshot) || !routing_snapshot.is_array() ||
+  std::uint64_t          duration{};
+  const auto             kind_error       = document["context_kind"].get(context_kind);
+  const auto             turn_error       = document["turn_id"].get(turn);
+  const auto             response_error   = document["response_commit_key"].get(response_key);
+  const auto             workflow_context = !kind_error && context_kind == "workflow_run";
+  if ((kind_error && kind_error != simdjson::NO_SUCH_FIELD) || (!kind_error && !workflow_context) ||
+      document["schema_version"].get(version) || version != 1U || document["principal"].get(principal) ||
+      document["console_session_id"].get(session) || document["model_profile"].get(profile) || document["budget"].get(budget) ||
+      !budget.is_object() || document["routing_snapshot"].get(routing_snapshot) || !routing_snapshot.is_array() ||
       document["tool_capabilities"].get(tool_capabilities) || !tool_capabilities.is_array() ||
       budget["max_model_attempts"].get(attempts) || budget["max_model_tokens"].get(tokens) ||
-      budget["max_tool_calls"].get(tools) || principal.empty() || session.empty() || turn.empty() ||
-      profile != "interactive.chat.default" || response_key.empty() || attempts == 0U || attempts > 3U || tokens == 0U ||
-      tokens > 8192U || tools != 0U ||
-      simdjson::dom::array(tool_capabilities).begin() != simdjson::dom::array(tool_capabilities).end())
-    return std::unexpected("agent.run input violates the frozen interactive chat contract");
+      budget["max_tool_calls"].get(tools) || budget["max_duration_ms"].get(duration) || principal.empty() || session.empty() ||
+      profile != "interactive.chat.default" || attempts == 0U || attempts > 3U || tokens == 0U || tokens > 8192U ||
+      tools > store::workspace_read_tool_limits{}.maximum_sequential_calls_per_turn_ || duration == 0U || duration > 120000U ||
+      (!workflow_context && (turn_error || response_error || turn.empty() || response_key.empty())) ||
+      (workflow_context &&
+       (!turn_error || turn_error != simdjson::NO_SUCH_FIELD || !response_error || response_error != simdjson::NO_SUCH_FIELD)))
+    return std::unexpected("agent.run input violates the frozen daemon-owned contract");
+  const auto capabilities = simdjson::dom::array(tool_capabilities);
+  if (tools == 0U) {
+    if (capabilities.begin() != capabilities.end())
+      return std::unexpected("zero-tool agent.run input cannot grant a tool capability");
+  } else {
+    auto             iterator = capabilities.begin();
+    std::string_view capability;
+    if (iterator == capabilities.end() || (*iterator).get(capability) || capability != store::workspace_read_file_capability ||
+        ++iterator != capabilities.end())
+      return std::unexpected("tool-enabled agent.run input must grant only filesystem.workspace.read");
+  }
   std::vector<service::chat_model_route> routes;
   for (const auto route : simdjson::dom::array(routing_snapshot)) {
     std::string_view provider;
@@ -306,37 +328,33 @@ auto parse_chat_activity_input(std::string_view json) -> std::expected<chat_acti
   }
   return chat_activity_input{.principal_           = std::string(principal),
                              .console_session_id_  = std::string(session),
-                             .turn_id_             = std::string(turn),
+                             .context_kind_        = workflow_context ? store::agent_context_kind::workflow_run
+                                                                      : store::agent_context_kind::interactive_turn,
+                             .turn_id_             = workflow_context ? std::nullopt : std::optional<std::string>(turn),
                              .model_profile_       = std::string(profile),
-                             .response_commit_key_ = std::string(response_key),
+                             .response_commit_key_ = workflow_context ? std::nullopt : std::optional<std::string>(response_key),
                              .maximum_attempts_    = static_cast<std::size_t>(attempts),
                              .maximum_tokens_      = static_cast<std::size_t>(tokens),
                              .maximum_tool_calls_  = static_cast<std::size_t>(tools),
+                             .maximum_duration_    = std::chrono::milliseconds(duration),
                              .routes_              = std::move(routes)};
 }
 
-auto model_request_body(std::string_view model_name, std::string_view context_json) -> std::expected<std::string, std::string> {
+auto parse_durable_workspace_read(std::string_view json) -> std::expected<workspace_read_request, std::string> {
   simdjson::dom::parser  parser;
-  simdjson::dom::element context;
-  if (parser.parse(context_json).get(context) || !context.is_array())
-    return std::unexpected("compiled agent context is invalid");
-  std::string messages{"["};
-  bool        first = true;
-  for (const auto item : simdjson::dom::array(context)) {
-    std::string_view       role;
-    simdjson::dom::element content;
-    std::string_view       text;
-    if (!item.is_object() || item["role"].get(role) || item["content"].get(content) || !content.is_object() ||
-        content["text"].get(text) || (role != "user" && role != "assistant"))
-      return std::unexpected("compiled console context contains an unsupported message shape");
-    if (!first)
-      messages.push_back(',');
-    first = false;
-    messages += std::format(R"json({{"content":{},"role":{}}})json", json_string(text), json_string(role));
-  }
-  messages.push_back(']');
-  return std::format(R"json({{"messages":{},"model":{},"stream":true,"stream_options":{{"include_usage":true}},"tools":[]}})json",
-                     messages, json_string(model_name));
+  simdjson::dom::element document;
+  std::string_view       path;
+  std::uint64_t          offset{};
+  if (parser.parse(json).get(document) || !document.is_object() || document["path"].get(path) || document["offset"].get(offset))
+    return std::unexpected("durable_tool_arguments_invalid");
+  std::optional<std::uint64_t> length;
+  std::uint64_t                parsed_length{};
+  const auto                   length_status = document["length"].get(parsed_length);
+  if (!length_status)
+    length = parsed_length;
+  else if (length_status != simdjson::NO_SUCH_FIELD)
+    return std::unexpected("durable_tool_arguments_invalid");
+  return workspace_read_request{.path_ = std::string(path), .offset_ = offset, .length_ = length};
 }
 
 auto reported_model_matches_route(std::string_view requested, std::string_view reported) noexcept -> bool {
@@ -360,7 +378,8 @@ auto reported_model_matches_route(std::string_view requested, std::string_view r
 }
 
 auto fetch_model(http::client& client, std::string url, std::optional<std::string> api_key, std::string request_id,
-                 std::string body, std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
+                 std::string body, std::chrono::milliseconds timeout,
+                 std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
   std::vector<http::header> headers{{.name_ = "Content-Type", .value_ = "application/json"},
                                     {.name_ = "X-Request-ID", .value_ = std::move(request_id)}};
   if (api_key && !api_key->empty())
@@ -370,7 +389,7 @@ auto fetch_model(http::client& client, std::string url, std::optional<std::strin
        .url_                = std::format("{}/chat/completions", url.ends_with('/') ? url.substr(0, url.size() - 1U) : url),
        .headers_            = std::move(headers),
        .body_               = std::move(body),
-       .timeout_            = std::chrono::seconds(30),
+       .timeout_            = timeout,
        .max_response_bytes_ = 4U * 1024U * 1024U,
        .max_header_bytes_   = 64U * 1024U});
 }
@@ -626,18 +645,30 @@ auto omit_model_child_outcome() -> async::task<void> {
 
 auto execute_agent_run(activity::activity_context context, const std::filesystem::path& database_path,
                        service::console_engine& consoles, http::client* client, async::io_executor* io_executor,
-                       std::optional<std::string> base_url, std::optional<std::string> api_key, engine_model_child_fault fault,
+                       workspace_read_runtime* workspace_reads, std::optional<std::string> base_url,
+                       std::optional<std::string> api_key, engine_model_child_fault fault, const tool_turn_fault_hook& tool_fault,
+                       const agent_turn_clock& configured_clock, const store::workspace_read_tool_limits& configured_tool_limits,
                        identity::uuid_v7_source& identifiers) -> async::task<activity::execution_result> {
   co_await async::reschedule();
   const auto cancellation = context.cancellation_;
   auto       input        = parse_chat_activity_input(context.claim_.activity_.input_json_);
   if (!input)
     co_return agent_failure("invalid_agent_input", input.error());
+  const auto monotonic_now      = configured_clock ? configured_clock : [] { return std::chrono::steady_clock::now(); };
+  const auto loop_deadline      = monotonic_now() + input->maximum_duration_;
+  const auto duration_exceeded  = [&] { return monotonic_now() >= loop_deadline; };
+  const auto remaining_duration = [&]() -> std::optional<std::chrono::milliseconds> {
+    const auto now = monotonic_now();
+    if (now >= loop_deadline)
+      return std::nullopt;
+    return std::chrono::ceil<std::chrono::milliseconds>(loop_deadline - now);
+  };
   const auto& routes = input->routes_;
 
   auto prepared = consoles.prepare_agent_run_context(
       {.id_ = input->principal_},
       {.console_session_id_ = input->console_session_id_,
+       .workflow_context_   = input->context_kind_ == store::agent_context_kind::workflow_run,
        .turn_id_            = input->turn_id_,
        .activity_id_        = context.claim_.activity_.id_,
        .model_profile_      = input->model_profile_,
@@ -648,20 +679,28 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   auto database = store::database::open({.path_ = database_path});
   if (!database)
     co_return agent_failure("store_unavailable", std::string(database.error().message()));
-  store::console_repository repository(*database);
-  auto                      lineage = repository.inspect_chat_lineage(input->principal_, input->turn_id_);
-  if (!lineage || !*lineage)
+  store::console_repository       repository(*database);
+  store::tool_registry_repository tools(*database);
+  auto                            definition = tools.definition(store::workspace_read_file_definition_id);
+  if (!definition || !*definition)
+    co_return agent_failure("tool_definition_unavailable", definition ? "compiled workspace-read definition is unavailable"
+                                                                      : std::string(definition.error().message()));
+  auto execution = repository.inspect_agent_execution(context.claim_.activity_.id_);
+  if (!execution || !*execution)
     co_return agent_failure("lineage_unavailable",
-                            lineage ? "chat lineage is unavailable" : std::string(lineage.error().message()));
+                            execution ? "agent execution lineage is unavailable" : std::string(execution.error().message()));
 
-  store::agent_session session;
-  if ((**lineage).agent_session_) {
-    session = *(**lineage).agent_session_;
-    store::tool_registry_repository tools(*database);
-    auto                            snapshot = tools.snapshot_for_session(session.id_);
-    if (!snapshot || !*snapshot)
-      co_return agent_failure("tool_snapshot_unavailable", snapshot ? "agent session has no immutable tool snapshot"
-                                                                    : std::string(snapshot.error().message()));
+  store::agent_session       session;
+  store::agent_tool_snapshot snapshot;
+  if ((**execution).session_) {
+    session = *(**execution).session_;
+    if (session.context_snapshot_id_ != prepared->snapshot_id_)
+      co_return agent_failure("context_snapshot_lineage_changed");
+    auto loaded = tools.snapshot_for_session(session.id_);
+    if (!loaded || !*loaded)
+      co_return agent_failure("tool_snapshot_unavailable",
+                              loaded ? "agent session has no immutable tool snapshot" : std::string(loaded.error().message()));
+    snapshot = std::move(**loaded);
   } else {
     const auto admitted_at = utc_now();
     auto       admitted    = repository.admit_agent_session({
@@ -674,17 +713,18 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                               .started_at_             = admitted_at},
         .principal_        = input->principal_,
         .tool_snapshot_id_ = identifiers(),
-        .tool_limits_      = {},
+        .tool_limits_      = configured_tool_limits,
     });
     if (!admitted)
       co_return agent_failure("agent_tool_admission_failed", std::string(admitted.error().message()));
-    session = std::move(admitted->session_);
-    lineage = repository.inspect_chat_lineage(input->principal_, input->turn_id_);
-    if (!lineage || !*lineage)
+    session   = std::move(admitted->session_);
+    snapshot  = std::move(admitted->tool_snapshot_);
+    execution = repository.inspect_agent_execution(context.claim_.activity_.id_);
+    if (!execution || !*execution)
       co_return agent_failure("lineage_unavailable", "agent session lineage cannot be reloaded");
   }
 
-  auto exact_checkpoint = [&]() -> std::optional<std::string> { return (**lineage).agent_activity_.result_json_; };
+  auto exact_checkpoint = [&]() -> std::optional<std::string> { return (**execution).activity_result_json_; };
   if (session.status_ == store::agent_session_status::completed) {
     if (auto checkpoint = exact_checkpoint())
       co_return activity::execution_result{.status_        = activity::execution_status::succeeded,
@@ -698,7 +738,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (session.status_ == store::agent_session_status::failed || session.status_ == store::agent_session_status::cancelled)
     co_return agent_failure(session.terminal_code_.value_or("agent_session_terminal"));
 
-  auto attempts = (**lineage).model_attempts_;
+  auto attempts = (**execution).model_attempts_;
   if (!attempts.empty() && attempts.back().attempt_.status_ == store::model_attempt_status::running) {
     const auto& running   = attempts.back().attempt_;
     const auto  now       = utc_now();
@@ -747,6 +787,194 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                          .retry_after_   = std::nullopt};
   }
 
+  store::tool_call_repository tool_calls(*database);
+  auto                        loaded_calls = tool_calls.for_session(session.id_);
+  if (!loaded_calls)
+    co_return agent_failure("tool_history_unavailable", std::string(loaded_calls.error().message()));
+  auto       durable_calls   = std::move(*loaded_calls);
+  const auto tool_error_json = [](std::string_view classification) {
+    return std::format("{{\"error\":{{\"class\":{}}}}}", json_string(classification));
+  };
+  auto dispatch_tool = [&](store::tool_call call) -> async::task<std::expected<store::tool_call, std::string>> {
+    if (call.status_ == store::tool_call_status::succeeded || call.status_ == store::tool_call_status::failed)
+      co_return call;
+    if (call.status_ == store::tool_call_status::dispatched)
+      co_return std::unexpected(std::string{"ambiguous_tool_dispatch"});
+    if (cancellation.stop_requested()) {
+      auto failed = tool_calls.fail(call.id_, std::nullopt, call.generation_, tool_error_json("cancelled"),
+                                    store::tool_call_attempt_outcome::cancelled, "cancelled", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    if (duration_exceeded()) {
+      auto failed = tool_calls.fail(call.id_, std::nullopt, call.generation_, tool_error_json("agent_duration_budget_exceeded"),
+                                    store::tool_call_attempt_outcome::failed, "agent_duration_budget_exceeded", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    if (call.status_ == store::tool_call_status::accepted) {
+      auto pending = tool_calls.mark_pending(call.id_, call.generation_);
+      if (!pending)
+        co_return std::unexpected(std::string(pending.error().message()));
+      call = std::move(*pending);
+      if (tool_fault)
+        tool_fault(tool_turn_fault_point::after_pending_transition);
+    }
+    if (cancellation.stop_requested()) {
+      auto failed = tool_calls.fail(call.id_, std::nullopt, call.generation_, tool_error_json("cancelled"),
+                                    store::tool_call_attempt_outcome::cancelled, "cancelled", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    if (duration_exceeded()) {
+      auto failed = tool_calls.fail(call.id_, std::nullopt, call.generation_, tool_error_json("agent_duration_budget_exceeded"),
+                                    store::tool_call_attempt_outcome::failed, "agent_duration_budget_exceeded", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    if (!workspace_reads)
+      co_return std::unexpected(std::string{"workspace_read_runtime_unavailable"});
+    const auto attempt_id = identifiers();
+    auto       attempt    = tool_calls.record_dispatch({.id_                     = attempt_id,
+                                                        .tool_call_id_           = call.id_,
+                                                        .expected_generation_    = call.generation_,
+                                                        .worker_id_              = "centuriond-workspace-read",
+                                                        .evidence_json_          = "{}",
+                                                        .dispatch_evidence_json_ = "{}",
+                                                        .started_at_             = utc_now()});
+    if (!attempt && attempt.error().code() == store::error_code::invalid_state) {
+      auto failed = tool_calls.fail(call.id_, std::nullopt, call.generation_, tool_error_json("workspace_authority_changed"),
+                                    store::tool_call_attempt_outcome::failed, "workspace_authority_changed", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    if (!attempt)
+      co_return std::unexpected(std::string(attempt.error().message()));
+    if (tool_fault)
+      tool_fault(tool_turn_fault_point::after_dispatch_transition);
+    if (cancellation.stop_requested()) {
+      auto fenced = tool_calls.fence_generation(call.id_, call.generation_, utc_now());
+      if (!fenced)
+        co_return std::unexpected(std::string(fenced.error().message()));
+      auto failed = tool_calls.fail(call.id_, std::nullopt, fenced->generation_, tool_error_json("cancelled"),
+                                    store::tool_call_attempt_outcome::cancelled, "cancelled", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    if (duration_exceeded()) {
+      auto failed = tool_calls.fail(call.id_, attempt_id, call.generation_, tool_error_json("agent_duration_budget_exceeded"),
+                                    store::tool_call_attempt_outcome::failed, "agent_duration_budget_exceeded", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    store::workspace_repository workspaces(*database);
+    auto                        authorized = workspaces.get(input->principal_, call.workspace_id_);
+    if (!authorized || !*authorized || (**authorized).revision_ != call.workspace_revision_ ||
+        (**authorized).status_ != store::workspace_status::active) {
+      auto failed = tool_calls.fail(call.id_, attempt_id, call.generation_, tool_error_json("workspace_unavailable"),
+                                    store::tool_call_attempt_outcome::failed, "workspace_unavailable", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    auto reader = workspace_file_reader::open_root((**authorized).canonical_daemon_path_);
+    if (!reader) {
+      const auto classification = workspace_read_failure_name(reader.error().classification_);
+      auto       failed         = tool_calls.fail(call.id_, attempt_id, call.generation_, tool_error_json(classification),
+                                                  store::tool_call_attempt_outcome::failed, classification, utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    auto read = parse_durable_workspace_read(call.arguments_json_);
+    if (!read)
+      co_return std::unexpected(read.error());
+    const auto remaining = remaining_duration();
+    if (!remaining) {
+      auto failed = tool_calls.fail(call.id_, attempt_id, call.generation_, tool_error_json("agent_duration_budget_exceeded"),
+                                    store::tool_call_attempt_outcome::failed, "agent_duration_budget_exceeded", utc_now());
+      if (!failed)
+        co_return std::unexpected(std::string(failed.error().message()));
+      co_return *failed;
+    }
+    auto read_limits           = snapshot.limits_;
+    read_limits.read_deadline_ = std::min(read_limits.read_deadline_, *remaining);
+    auto fence                 = std::make_shared<workspace_read_fence>(attempt_id, call.generation_);
+    auto result = co_await workspace_reads->execute({.logical_call_id_ = call.id_,
+                                                     .attempt_id_      = attempt_id,
+                                                     .workspace_id_    = call.workspace_id_,
+                                                     .generation_      = call.generation_,
+                                                     .reader_ = std::make_shared<const workspace_file_reader>(std::move(*reader)),
+                                                     .read_   = std::move(*read),
+                                                     .limits_ = read_limits,
+                                                     .fence_  = std::move(fence)});
+    if (tool_fault)
+      tool_fault(tool_turn_fault_point::after_filesystem_result_received);
+    if (cancellation.stop_requested() && result.status_ == workspace_read_execution_status::succeeded)
+      result.status_ = workspace_read_execution_status::cancelled;
+    else if (duration_exceeded() && result.status_ == workspace_read_execution_status::succeeded)
+      result.status_ = workspace_read_execution_status::deadline_exceeded;
+    if (result.status_ == workspace_read_execution_status::succeeded && result.result_) {
+      auto succeeded = tool_calls.succeed(call.id_, attempt_id, call.generation_, result.result_->canonical_json_, utc_now());
+      if (!succeeded)
+        co_return std::unexpected(std::string(succeeded.error().message()));
+      if (tool_fault)
+        tool_fault(tool_turn_fault_point::after_terminal_result_commit);
+      co_return *succeeded;
+    }
+    std::string_view classification = "workspace_read_failed";
+    auto             outcome        = store::tool_call_attempt_outcome::failed;
+    if (result.failure_)
+      classification = workspace_read_failure_name(result.failure_->classification_);
+    else if (result.status_ == workspace_read_execution_status::cancelled) {
+      classification = "cancelled";
+      outcome        = store::tool_call_attempt_outcome::cancelled;
+    } else if (result.status_ == workspace_read_execution_status::deadline_exceeded)
+      classification = "deadline_exceeded";
+    else if (result.status_ == workspace_read_execution_status::saturated)
+      classification = "blocking_queue_saturated";
+    else if (result.status_ == workspace_read_execution_status::stopped)
+      classification = "blocking_executor_stopped";
+    else if (result.status_ == workspace_read_execution_status::stale) {
+      classification = "stale_generation";
+      outcome        = store::tool_call_attempt_outcome::ambiguous;
+    }
+    std::optional<std::string_view> terminal_attempt    = attempt_id;
+    auto                            terminal_generation = call.generation_;
+    if (result.status_ == workspace_read_execution_status::cancelled ||
+        result.status_ == workspace_read_execution_status::stale) {
+      auto fenced = tool_calls.fence_generation(call.id_, call.generation_, utc_now());
+      if (!fenced)
+        co_return std::unexpected(std::string(fenced.error().message()));
+      terminal_generation = fenced->generation_;
+      terminal_attempt.reset();
+    }
+    auto failed = tool_calls.fail(call.id_, terminal_attempt, terminal_generation, tool_error_json(classification), outcome,
+                                  classification, utc_now());
+    if (!failed)
+      co_return std::unexpected(std::string(failed.error().message()));
+    co_return *failed;
+  };
+
+  for (auto& call : durable_calls) {
+    if (call.status_ == store::tool_call_status::succeeded || call.status_ == store::tool_call_status::failed)
+      continue;
+    auto resumed = co_await dispatch_tool(call);
+    if (!resumed) {
+      static_cast<void>(
+          repository.finish_agent_session(session.id_, store::agent_session_status::failed, resumed.error(), utc_now()));
+      co_return agent_failure(resumed.error());
+    }
+    call = std::move(*resumed);
+  }
+
   if (!client || !io_executor || !base_url) {
     static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
                                                       "model_transport_unavailable", utc_now()));
@@ -771,6 +999,13 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
           repository.finish_agent_session(session.id_, store::agent_session_status::cancelled, "cancelled", utc_now()));
       co_return agent_failure("cancelled");
     }
+    if (duration_exceeded()) {
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "agent_duration_budget_exceeded", utc_now()));
+      co_return agent_failure("agent_duration_budget_exceeded");
+    }
+    if (!durable_calls.empty() && tool_fault)
+      tool_fault(tool_turn_fault_point::before_continuation_provider_retry);
     const auto& route      = routes[route_index];
     const auto  attempt_id = identifiers();
     const auto  request_id = identifiers();
@@ -795,9 +1030,20 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     if (!started)
       co_return agent_failure("model_attempt_start_failed", std::string(started.error().message()));
     attempts.push_back({.attempt_ = *started, .effects_ = {}, .usage_ = {}});
-    auto body = model_request_body(route.model_, prepared->rendered_context_json_);
+    std::vector<model_tool_continuation_message> continuation;
+    continuation.reserve(durable_calls.size() * 2U);
+    for (const auto& call : durable_calls) {
+      auto messages = model_tool_continuation(snapshot, call);
+      if (!messages)
+        co_return agent_failure("tool_continuation_invalid", std::string(model_tool_protocol_error_name(messages.error())));
+      continuation.insert(continuation.end(), std::make_move_iterator(messages->begin()),
+                          std::make_move_iterator(messages->end()));
+    }
+    auto body = snapshot.entries_.empty() ? render_openai_chat_request(route.model_, prepared->rendered_context_json_)
+                                          : render_openai_chat_request(route.model_, prepared->rendered_context_json_, snapshot,
+                                                                       **definition, continuation);
     if (!body)
-      co_return agent_failure("prompt_render_failed", body.error());
+      co_return agent_failure("prompt_render_failed", std::string(model_tool_protocol_error_name(body.error())));
     const auto                                                began = std::chrono::steady_clock::now();
     std::optional<std::expected<http::response, http::error>> response;
     async::task_scope                                         model_scope(*io_executor);
@@ -840,11 +1086,20 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     };
     if (fault == engine_model_child_fault::rejected)
       static_cast<void>(model_scope.request_stop());
+    const auto provider_budget = remaining_duration();
+    if (!provider_budget) {
+      if (auto reconciled =
+              finish_dispatch_failure("agent_duration_budget_exceeded", store::model_effect_kind::request_failed, 0U);
+          !reconciled)
+        co_return agent_failure("model_dispatch_reconciliation_failed", reconciled.error());
+      co_return agent_failure("agent_duration_budget_exceeded");
+    }
     auto child = [&]() -> async::task<void> {
       switch (fault) {
       case engine_model_child_fault::none:
       case engine_model_child_fault::rejected:
-        return fetch_model(*client, *base_url, api_key, request_id, std::move(*body), response);
+        return fetch_model(*client, *base_url, api_key, request_id, std::move(*body),
+                           std::min(*provider_budget, std::chrono::milliseconds(std::chrono::seconds(30))), response);
       case engine_model_child_fault::exception:
         return throw_model_child();
       case engine_model_child_fault::no_outcome:
@@ -861,6 +1116,23 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
           !reconciled)
         co_return agent_failure("model_dispatch_reconciliation_failed", reconciled.error());
       co_return agent_failure("model_dispatch_rejected");
+    }
+    if (response && tool_fault)
+      tool_fault(tool_turn_fault_point::after_provider_response_received);
+    if (cancellation.stop_requested()) {
+      if (auto reconciled = finish_failure("cancelled", store::model_effect_kind::request_failed, latency); !reconciled)
+        co_return agent_failure("model_effect_finish_failed", reconciled.error());
+      static_cast<void>(
+          repository.finish_agent_session(session.id_, store::agent_session_status::cancelled, "cancelled", utc_now()));
+      co_return agent_failure("cancelled");
+    }
+    if (duration_exceeded()) {
+      if (auto reconciled = finish_failure("agent_duration_budget_exceeded", store::model_effect_kind::request_failed, latency);
+          !reconciled)
+        co_return agent_failure("model_effect_finish_failed", reconciled.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "agent_duration_budget_exceeded", utc_now()));
+      co_return agent_failure("agent_duration_budget_exceeded");
     }
     if (!joined.failures_.empty() || !response) {
       const auto code = joined.failures_.empty() ? "model_dispatch_no_outcome" : "model_dispatch_exception";
@@ -911,36 +1183,150 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                                         "unsupported_model_capability", utc_now()));
       co_return agent_failure("unsupported_model_capability");
     }
-    if (decoded->finish_reason_ != model::openai_chat::finish_reason::stop || !decoded->tool_calls_.empty()) {
-      const auto code = !decoded->tool_calls_.empty()                                          ? "unsupported_tool_call"
-                        : decoded->finish_reason_ == model::openai_chat::finish_reason::length ? "truncated_model_response"
-                        : decoded->finish_reason_ == model::openai_chat::finish_reason::safety_refusal ? "safety_refusal"
-                                                                                                       : "non_terminal_finish";
+    auto normalized = normalize_openai_model_response(*decoded, snapshot, **definition);
+    if (!normalized) {
+      const auto code     = std::string(model_tool_protocol_error_name(normalized.error()));
       auto       finished = finish_failure(code, store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
-      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
-                                                        "unsupported_model_capability", utc_now()));
-      co_return agent_failure("unsupported_model_capability");
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed, code, utc_now()));
+      co_return agent_failure(code);
     }
-    const auto provider_id       = decoded->provider_request_id_.empty() ? request_id : decoded->provider_request_id_;
-    const auto assistant_content = std::format(R"json({{"text":{}}})json", json_string(decoded->content_));
-    const auto assistant_digest  = sha256(assistant_content);
-    const auto result_json       = std::format(
-        R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"response_commit_key":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
-        json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-        json_string(attempt_id), json_string(decoded->content_), json_string(assistant_digest), json_string(terminal_effect_id),
-        json_string(input->response_commit_key_), json_string(context.claim_.activity_.run_id_), json_string(input->turn_id_));
-    const auto input_tokens = static_cast<std::size_t>(decoded->usage_.input_tokens_.value_or(prepared->selected_tokens_));
+    const auto provider_id  = normalized->provider_request_id_.empty() ? request_id : normalized->provider_request_id_;
+    const auto input_tokens = static_cast<std::size_t>(normalized->usage_.input_tokens_.value_or(prepared->selected_tokens_));
     const auto output_tokens =
-        static_cast<std::size_t>(decoded->usage_.output_tokens_.value_or((decoded->content_.size() + 3U) / 4U));
-    if (input_tokens + output_tokens > input->maximum_tokens_) {
+        static_cast<std::size_t>(normalized->usage_.output_tokens_.value_or((normalized->content_.size() + 3U) / 4U));
+    const auto prior_tokens =
+        std::accumulate(attempts.begin(), attempts.end(), std::size_t{}, [](std::size_t total, const auto& item) {
+          return total + std::accumulate(item.usage_.begin(), item.usage_.end(), std::size_t{},
+                                         [](std::size_t usage_total, const auto& usage) {
+                                           return usage_total + usage.input_tokens_ + usage.output_tokens_;
+                                         });
+        });
+    if (prior_tokens + input_tokens + output_tokens > input->maximum_tokens_) {
       auto finished = finish_failure("model_token_budget_exceeded", store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
                                                         "model_token_budget_exceeded", utc_now()));
       co_return agent_failure("model_token_budget_exceeded");
+    }
+    if (normalized->tool_call_) {
+      const auto call_budget =
+          std::min<std::size_t>(input->maximum_tool_calls_, snapshot.limits_.maximum_sequential_calls_per_turn_);
+      if (snapshot.entries_.empty() || durable_calls.size() >= call_budget ||
+          durable_calls.size() >= snapshot.limits_.maximum_continuations_per_turn_) {
+        auto finished = finish_failure("tool_budget_exceeded", store::model_effect_kind::request_failed, latency);
+        if (!finished)
+          co_return agent_failure("model_effect_finish_failed", finished.error());
+        static_cast<void>(
+            repository.finish_agent_session(session.id_, store::agent_session_status::failed, "tool_budget_exceeded", utc_now()));
+        co_return agent_failure("tool_budget_exceeded");
+      }
+      const auto arguments_digest = sha256(normalized->tool_call_->canonical_arguments_json_);
+      auto       finished         = repository.finish_model_attempt(
+          {.effect_ = {.id_                  = terminal_effect_id,
+                       .attempt_id_          = attempt_id,
+                       .ordinal_             = 2U,
+                       .kind_                = store::model_effect_kind::response_complete,
+                       .provider_request_id_ = provider_id,
+                       .content_sha256_      = arguments_digest,
+                       .finish_reason_       = "tool_calls",
+                       .failure_class_       = std::nullopt,
+                       .created_at_          = utc_now()},
+           .usage_  = {.id_            = usage_id,
+                       .attempt_id_    = attempt_id,
+                       .effect_id_     = terminal_effect_id,
+                       .input_tokens_  = input_tokens,
+                       .output_tokens_ = output_tokens,
+                       .cached_tokens_ = static_cast<std::size_t>(normalized->usage_.cached_tokens_.value_or(0U)),
+                       .latency_ms_    = latency,
+                       .created_at_    = utc_now()}});
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", std::string(finished.error().message()));
+      if (tool_fault)
+        tool_fault(tool_turn_fault_point::before_call_admission);
+      if (cancellation.stop_requested()) {
+        static_cast<void>(
+            repository.finish_agent_session(session.id_, store::agent_session_status::cancelled, "cancelled", utc_now()));
+        co_return agent_failure("cancelled");
+      }
+      if (duration_exceeded()) {
+        static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                          "agent_duration_budget_exceeded", utc_now()));
+        co_return agent_failure("agent_duration_budget_exceeded");
+      }
+      auto admitted = tool_calls.admit(
+          {.id_                 = identifiers(),
+           .session_id_         = session.id_,
+           .model_attempt_id_   = attempt_id,
+           .call_key_           = normalized->tool_call_->provider_call_id_,
+           .tool_snapshot_id_   = snapshot.id_,
+           .arguments_          = normalized->tool_call_->arguments_,
+           .provider_call_id_   = normalized->tool_call_->provider_call_id_,
+           .authorization_json_ = std::format("{{\"capability\":{}}}", json_string(store::workspace_read_file_capability)),
+           .reconciliation_policy_json_ = "{\"ambiguous_dispatch\":\"fail_closed\",\"effect\":\"idempotent_read\"}",
+           .started_at_                 = utc_now()});
+      if (!admitted)
+        co_return agent_failure("tool_call_admission_failed", std::string(admitted.error().message()));
+      if (tool_fault)
+        tool_fault(tool_turn_fault_point::after_call_admission);
+      auto terminal = co_await dispatch_tool(std::move(*admitted));
+      if (!terminal) {
+        static_cast<void>(
+            repository.finish_agent_session(session.id_, store::agent_session_status::failed, terminal.error(), utc_now()));
+        co_return agent_failure(terminal.error());
+      }
+      auto existing = std::ranges::find(durable_calls, terminal->id_, &store::tool_call::id_);
+      if (existing == durable_calls.end())
+        durable_calls.push_back(std::move(*terminal));
+      else
+        *existing = std::move(*terminal);
+      execution = repository.inspect_agent_execution(context.claim_.activity_.id_);
+      if (!execution || !*execution)
+        co_return agent_failure("lineage_unavailable", "agent session lineage cannot be reloaded after tool call");
+      attempts = (**execution).model_attempts_;
+      continue;
+    }
+    if (normalized->finish_reason_ != model::openai_chat::finish_reason::stop) {
+      const auto code = normalized->finish_reason_ == model::openai_chat::finish_reason::length ? "truncated_model_response"
+                        : normalized->finish_reason_ == model::openai_chat::finish_reason::safety_refusal ? "safety_refusal"
+                                                                                                          : "non_terminal_finish";
+      auto       finished = finish_failure(code, store::model_effect_kind::request_failed, latency);
+      if (!finished)
+        co_return agent_failure("model_effect_finish_failed", finished.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed, code, utc_now()));
+      co_return agent_failure(code);
+    }
+    const auto assistant_content = std::format(R"json({{"text":{}}})json", json_string(normalized->content_));
+    const auto assistant_digest  = sha256(assistant_content);
+    const auto result_json =
+        input->context_kind_ == store::agent_context_kind::workflow_run
+            ? std::format(
+                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"context_kind":"workflow_run","model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"run_id":{},"schema_version":1}})json",
+                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
+                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
+                  json_string(terminal_effect_id), json_string(context.claim_.activity_.run_id_))
+            : std::format(
+                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"response_commit_key":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
+                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
+                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
+                  json_string(terminal_effect_id), json_string(*input->response_commit_key_),
+                  json_string(context.claim_.activity_.run_id_), json_string(*input->turn_id_));
+    if (cancellation.stop_requested()) {
+      if (auto reconciled = finish_failure("cancelled", store::model_effect_kind::request_failed, latency); !reconciled)
+        co_return agent_failure("model_effect_finish_failed", reconciled.error());
+      static_cast<void>(
+          repository.finish_agent_session(session.id_, store::agent_session_status::cancelled, "cancelled", utc_now()));
+      co_return agent_failure("cancelled");
+    }
+    if (duration_exceeded()) {
+      if (auto reconciled = finish_failure("agent_duration_budget_exceeded", store::model_effect_kind::request_failed, latency);
+          !reconciled)
+        co_return agent_failure("model_effect_finish_failed", reconciled.error());
+      static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed,
+                                                        "agent_duration_budget_exceeded", utc_now()));
+      co_return agent_failure("agent_duration_budget_exceeded");
     }
     auto finished = repository.finish_model_attempt(
         {.effect_ = {.id_                  = terminal_effect_id,
@@ -957,7 +1343,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                      .effect_id_     = terminal_effect_id,
                      .input_tokens_  = input_tokens,
                      .output_tokens_ = output_tokens,
-                     .cached_tokens_ = static_cast<std::size_t>(decoded->usage_.cached_tokens_.value_or(0U)),
+                     .cached_tokens_ = static_cast<std::size_t>(normalized->usage_.cached_tokens_.value_or(0U)),
                      .latency_ms_    = latency,
                      .created_at_    = utc_now()}},
         result_json);
@@ -1215,6 +1601,9 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(
           error(std::format("ensure builtin interactive.chat.turn definition: {}", ensured.error().message())));
     }
+    if (auto ensured = store::ensure_workflow_agent_run_definition(*runtime._workflows, utc_now()); !ensured) {
+      return std::unexpected(error(std::format("ensure builtin workflow agent.run definition: {}", ensured.error().message())));
+    }
     if (configuration.mode_ == engine_mode::migrate_only) {
       return {};
     }
@@ -1423,10 +1812,12 @@ auto engine::initialize() -> std::expected<void, error> {
           if (!runtime._consoles) {
             co_return agent_failure("console_engine_unavailable");
           }
-          co_return co_await execute_agent_run(std::move(context), runtime._configuration.database_path_, *runtime._consoles,
-                                               runtime._model_client.get(), runtime._io_executor.get(),
-                                               runtime._configuration.model_base_url_, runtime._configuration.model_api_key_,
-                                               runtime._configuration.model_child_fault_, runtime._identifiers);
+          co_return co_await execute_agent_run(
+              std::move(context), runtime._configuration.database_path_, *runtime._consoles, runtime._model_client.get(),
+              runtime._io_executor.get(), runtime._workspace_reads.get(), runtime._configuration.model_base_url_,
+              runtime._configuration.model_api_key_, runtime._configuration.model_child_fault_,
+              runtime._configuration.tool_turn_fault_hook_, runtime._configuration.agent_turn_clock_,
+              runtime._configuration.workspace_read_tool_limits_, runtime._identifiers);
         },
     });
     if (!activity_registered) {
@@ -1457,8 +1848,8 @@ auto engine::initialize() -> std::expected<void, error> {
         service::chat_prerequisite::model_tool_loop, [&runtime]() -> std::expected<void, std::string> {
           const auto evidence = runtime._chat_prerequisites->runtime_evidence();
           if (!runtime._registry || !runtime._registry->find(store::interactive_chat_agent_activity_type) || !evidence ||
-              evidence->maximum_tool_calls_ != 0U) {
-            return std::unexpected("qualified bounded zero-tool model loop is unavailable");
+              evidence->maximum_tool_calls_ != 8U || !runtime._workspace_reads) {
+            return std::unexpected("qualified bounded model/tool loop is unavailable");
           }
           return {};
         });

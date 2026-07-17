@@ -63,7 +63,7 @@ struct chat_model_route {
 struct chat_runtime_evidence {
   std::string                   profile_;              /**< Logical profile proven by the qualification probe. */
   std::vector<chat_model_route> routes_;               /**< Deterministically ordered qualified routes. */
-  std::size_t                   maximum_tool_calls_{}; /**< Authorized tool-call ceiling; version 1 is zero-tool. */
+  std::size_t                   maximum_tool_calls_{}; /**< Authorized bounded tool-call ceiling. */
 };
 
 /**

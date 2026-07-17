@@ -276,6 +276,26 @@ auto json_string(std::string_view value) -> std::string {
   return result;
 }
 
+auto workflow_agent_prompt(std::string_view input) -> std::expected<std::string, console_error> {
+  simdjson::dom::parser  parser;
+  simdjson::dom::element document;
+  if (parser.parse(input).get(document) || !document.is_object())
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input must be a JSON object"));
+  std::string_view prompt;
+  if (document["prompt"].get(prompt) || prompt.empty() ||
+      std::ranges::all_of(prompt, [](char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; }))
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input requires a non-empty prompt"));
+  std::size_t fields{};
+  for ([[maybe_unused]] const auto field : simdjson::dom::object(document))
+    ++fields;
+  if (fields != 1U)
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input accepts only the prompt field"));
+  return std::string(prompt);
+}
+
 auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string {
   std::string routes{"["};
   for (std::size_t index = 0; index < evidence.routes_.size(); ++index) {
@@ -1383,16 +1403,29 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       return durable_error(
           console_error(console_error_code::invalid_argument, "workflow.run definition-id must be a canonical UUIDv7"));
     }
-    const auto&                definition_id  = parsed->arguments_.front();
-    const auto                 workflow_input = parsed->arguments_.size() == 2U ? parsed->arguments_[1] : "{}";
-    const auto                 run_id         = identifiers();
-    const auto                 event_id       = identifiers();
+    const auto&                definition_id = parsed->arguments_.front();
+    const auto                 run_id        = identifiers();
+    const auto                 event_id      = identifiers();
     store::workflow_repository workflows(*database);
     auto                       definition = workflows.definition(definition_id);
     if (!definition)
       return std::unexpected(domain_error(std::move(definition.error())));
     if (!*definition)
       return durable_error(console_error(console_error_code::not_found, "workflow definition does not exist"));
+    std::string workflow_input = parsed->arguments_.size() == 2U ? parsed->arguments_[1] : "{}";
+    if (definition_id == store::workflow_agent_run_definition_id) {
+      auto prompt = workflow_agent_prompt(workflow_input);
+      if (!prompt)
+        return durable_error(std::move(prompt.error()));
+      const auto evidence = _chat_gate->runtime_evidence();
+      if (!evidence)
+        return std::unexpected(
+            console_error(console_error_code::unavailable, "workflow agent executable routing evidence is unavailable"));
+      workflow_input = std::format(
+          R"json({{"budget":{{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1}},"console_session_id":{},"context":[{{"content":{{"text":{}}},"role":"user"}}],"context_kind":"workflow_run","model_profile":"interactive.chat.default","principal":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"]}})json",
+          json_string(request.console_session_id_), json_string(*prompt), json_string(principal.id_),
+          routing_snapshot_json(*evidence));
+    }
     auto admitted = consoles.admit_workflow(
         {.principal_     = principal.id_,
          .request_entry_ = {.id_                 = request_entry_id,
@@ -1452,7 +1485,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         console_error(console_error_code::unavailable, "interactive.chat.turn executable routing evidence is unavailable"));
   }
   const auto workflow_input = std::format(
-      R"json({{"budget":{{"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":[],"turn_id":{}}})json",
+      R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
       json_string(request.console_session_id_), json_string(input_entry_id), json_string(principal.id_),
       json_string(response_key), routing_snapshot_json(*evidence), json_string(turn_id));
   store::workflow_repository workflows(*database);
@@ -1483,7 +1516,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                 .input_json_            = workflow_input,
                 .policy_snapshot_json_  = std::string(store::interactive_chat_workflow_default_policy),
                 .budget_snapshot_json_ =
-                    R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0})json",
+                    R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8})json",
                 .auto_resume_          = true,
                 .event_id_             = identifiers(),
                 .correlation_id_       = run_id,
@@ -1517,13 +1550,15 @@ auto console_engine::prepare_agent_run_context(const console_principal&         
   static identity::uuid_v7_source identifiers;
   store::console_repository       repository(*database);
   auto                            prepared = repository.prepare_agent_context({
-      .snapshot_id_        = identifiers(),
+      .snapshot_id_ = identifiers(),
+      .context_kind_ =
+          request.workflow_context_ ? store::agent_context_kind::workflow_run : store::agent_context_kind::interactive_turn,
       .principal_          = principal.id_,
       .console_session_id_ = request.console_session_id_,
       .turn_id_            = request.turn_id_,
       .activity_id_        = request.activity_id_,
       .model_profile_      = request.model_profile_,
-      .compiler_name_      = "console-history",
+      .compiler_name_      = request.workflow_context_ ? "workflow-activity-input" : "console-history",
       .compiler_version_   = "1",
       .tokenizer_version_  = "utf8-bytes-ceil-div-4-v1",
       .limits_             = {.maximum_entries_ = request.limits_.maximum_entries_,

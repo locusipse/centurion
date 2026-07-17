@@ -156,3 +156,10 @@ permits only the exact ordinal-one compiled read tool and only beneath a parent
 with complete active workspace, grant, and context-owner authority; an empty
 snapshot cannot gain a child row later. Its downgrade removes only these
 auxiliary guards and restores the exact 0012 schema.
+
+`0014_workflow_agent_context` makes the agent context kind explicit and adds
+console-linked workflow context without weakening interactive lineage. Workflow
+rows have no turn or entry children; they freeze the exact `agent.run` activity
+input digest and require the owning run's authenticated `workflow_command`
+console link. Its downgrade is deliberately refused while workflow-context rows
+exist, avoiding silent loss of the new authority source.

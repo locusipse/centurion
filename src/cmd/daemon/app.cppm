@@ -1,5 +1,7 @@
 export module centurion.daemon;
 
+import centurion.daemon.model_tool_protocol;
+import centurion.store;
 import std;
 
 namespace centurion::daemon {
@@ -46,11 +48,14 @@ export struct configuration {
   // resolves the token via `config::ensure_bearer_token`, generating one if
   // absent, exactly as `listener_port_`/`resolve_endpoint_port` do for the
   // port.
-  std::optional<std::string> listener_token_{};         /**< Explicit bearer token; empty resolves it via `centurion::config`. */
-  std::optional<std::string> model_base_url_{};         /**< Optional CLIProxyAPI base URL probed during startup. */
-  std::vector<std::string>   trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
-  std::optional<std::string> model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
-  model_child_fault          model_child_fault_{model_child_fault::none}; /**< Optional deterministic recovery fault. */
+  std::optional<std::string>        listener_token_{}; /**< Explicit bearer token; empty resolves it via `centurion::config`. */
+  std::optional<std::string>        model_base_url_{}; /**< Optional CLIProxyAPI base URL probed during startup. */
+  std::vector<std::string>          trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
+  std::optional<std::string>        model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
+  model_child_fault                 model_child_fault_{model_child_fault::none}; /**< Optional deterministic recovery fault. */
+  tool_turn_fault_hook              tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */
+  agent_turn_clock                  agent_turn_clock_{};     /**< Optional deterministic monotonic turn-budget clock. */
+  store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
 };
 
 /**

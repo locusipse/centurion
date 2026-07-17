@@ -10,6 +10,9 @@ export constexpr std::string_view builtin_workflow_definition_id = "00000000-000
 /** @brief Stable definition-version identifier of builtin `interactive.chat.turn` version 1. */
 export constexpr std::string_view interactive_chat_workflow_definition_id = "00000000-0000-7000-8000-0000000000c1";
 
+/** @brief Stable definition-version identifier of builtin console-bound workflow `agent.run` version 1. */
+export constexpr std::string_view workflow_agent_run_definition_id = "00000000-0000-7000-8000-0000000000c2";
+
 /** @brief Thread-safe generator of canonical UUIDv7 identifiers. */
 export class uuid_v7_source {
   std::mutex      _mutex;

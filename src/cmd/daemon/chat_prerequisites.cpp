@@ -119,8 +119,8 @@ auto chat_prerequisite_gate::inspect() const -> chat_readiness_report {
 }
 
 auto chat_prerequisite_gate::install_runtime_evidence(chat_runtime_evidence evidence) -> std::expected<void, std::string> {
-  if (evidence.profile_ != "interactive.chat.default" || evidence.routes_.empty() || evidence.maximum_tool_calls_ != 0U) {
-    return std::unexpected("chat runtime evidence must describe the qualified zero-tool interactive profile");
+  if (evidence.profile_ != "interactive.chat.default" || evidence.routes_.empty() || evidence.maximum_tool_calls_ != 8U) {
+    return std::unexpected("chat runtime evidence must describe the bounded interactive profile");
   }
   if (std::ranges::any_of(evidence.routes_, [](const auto& route) {
         return route.provider_.empty() || route.model_.empty() || route.endpoint_adapter_.empty() ||

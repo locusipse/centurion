@@ -135,7 +135,7 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
   if (!activated)
     return fail("persistence_failure", "qualified model catalog could not be persisted");
 
-  service::chat_runtime_evidence evidence{.profile_ = "interactive.chat.default", .routes_ = {}, .maximum_tool_calls_ = 0U};
+  service::chat_runtime_evidence evidence{.profile_ = "interactive.chat.default", .routes_ = {}, .maximum_tool_calls_ = 8U};
   for (const auto& route : refresh->routes_) {
     const auto entry = std::ranges::find(*registry, route.registry_entry_id_, &store::model_registry_entry::id_);
     if (entry == registry->end())
@@ -156,7 +156,7 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
   } else if (auto published = _chat_prerequisites->install_runtime_evidence(std::move(evidence)); !published) {
     return fail("publication_failure", published.error());
   } else {
-    _health = {.ready_ = true, .detail_ = "qualified zero-tool streaming chat routes are executable"};
+    _health = {.ready_ = true, .detail_ = "qualified bounded streaming chat routes are executable"};
   }
   return result_from(*activated, refresh->generation_.id_, false);
 }

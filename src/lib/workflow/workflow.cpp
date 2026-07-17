@@ -600,18 +600,23 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
   }
   _started                 = true;
   const auto cancellation  = co_await async::current_stop_token();
-  const auto stop_children = [this]() -> std::optional<error> {
+  const auto stop_children = [this]() -> async::task<std::optional<error>> {
     _work_scope->request_stop();
-    auto result = _work_scope->join();
-    if (!result.failures_.empty()) {
-      return error(error_code::store, "a workflow evaluator child terminated with an observed exception");
+    std::stop_source drain_wait;
+    while (_work_scope->active() != 0U) {
+      // Yield behind queued child cancellation without advancing deterministic time.
+      co_await async::sleep_for(std::chrono::milliseconds::zero(), drain_wait.get_token());
     }
-    return std::nullopt;
+    auto result = _work_scope->snapshot();
+    if (!result.failures_.empty()) {
+      co_return error(error_code::store, "a workflow evaluator child terminated with an observed exception");
+    }
+    co_return std::nullopt;
   };
 
   while (!cancellation.stop_requested()) {
     if (!_work_scope->snapshot().failures_.empty()) {
-      auto child_error = stop_children();
+      auto child_error = co_await stop_children();
       co_return std::unexpected(std::move(*child_error));
     }
     // Subscribe to the notifier BEFORE the admit/dispatch store scan so that
@@ -636,19 +641,19 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
       if (_configuration.control_reconcile_) {
         auto reconciled = _configuration.control_reconcile_();
         if (!reconciled) {
-          stop_children();
+          co_await stop_children();
           co_return std::unexpected(error(error_code::store, std::move(reconciled.error())));
         }
       }
       auto admitted = _worker->admit_pending();
       if (!admitted) {
-        stop_children();
+        co_await stop_children();
         co_return std::unexpected(std::move(admitted.error()));
       }
       while (_worker->active() < _configuration.max_concurrency_) {
         auto dispatched = _worker->dispatch_one(*_work_scope);
         if (!dispatched) {
-          stop_children();
+          co_await stop_children();
           co_return std::unexpected(std::move(dispatched.error()));
         }
         if (!*dispatched) {
@@ -659,7 +664,7 @@ auto workflow_supervisor::run() -> async::task<std::expected<void, error>> {
       // wake_reg and linked_cancel destruct here, unregistering both callbacks.
     }
   }
-  if (auto child_error = stop_children()) {
+  if (auto child_error = co_await stop_children()) {
     co_return std::unexpected(std::move(*child_error));
   }
   co_return std::expected<void, error>{};

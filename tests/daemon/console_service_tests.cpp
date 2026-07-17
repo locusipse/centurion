@@ -91,7 +91,7 @@ auto register_ready_probes(centurion::service::chat_prerequisite_gate&          
                                                                   .qualification_version_    = "exact-intersection-v1",
                                                                   .qualification_hash_       = std::string(64U, 'a'),
                                                                   .qualification_set_digest_ = std::string(64U, 'b')}},
-                                         .maximum_tool_calls_ = 0U})
+                                         .maximum_tool_calls_ = 8U})
               .has_value());
   for (const auto capability : chat_prerequisites) {
     if (omitted == capability)

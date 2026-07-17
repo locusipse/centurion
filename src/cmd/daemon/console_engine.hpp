@@ -284,11 +284,12 @@ struct agent_context_limits {
 
 /** @brief Durable-lineage request used to prepare one `agent.run` input. */
 struct prepare_agent_run_context_request {
-  std::string          console_session_id_; /**< Authorized owning console. */
-  std::string          turn_id_;            /**< Conversational turn being executed. */
-  std::string          activity_id_;        /**< Owning durable `agent.run` activity. */
-  std::string          model_profile_;      /**< Frozen logical model profile. */
-  agent_context_limits limits_;             /**< Frozen selection ceilings. */
+  std::string                console_session_id_; /**< Authorized owning console. */
+  bool                       workflow_context_{}; /**< Whether activity-input, rather than transcript, is authoritative. */
+  std::optional<std::string> turn_id_;            /**< Conversational turn for interactive context only. */
+  std::string                activity_id_;        /**< Owning durable `agent.run` activity. */
+  std::string                model_profile_;      /**< Frozen logical model profile. */
+  agent_context_limits       limits_;             /**< Frozen selection ceilings. */
 };
 
 /** @brief One selected authority reference returned to an `agent.run` handler. */

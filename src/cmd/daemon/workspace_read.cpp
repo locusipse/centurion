@@ -836,11 +836,10 @@ auto workspace_file_reader::open_root(const std::filesystem::path& root)
   return workspace_file_reader(descriptor);
 }
 
-auto workspace_file_reader::read(const workspace_read_request& request, const store::workspace_read_tool_limits& limits) const
-    -> std::expected<workspace_read_result, workspace_read_failure> {
-  if (_root_descriptor < 0 || limits.maximum_path_bytes_ == 0U || limits.maximum_read_bytes_ == 0U ||
-      limits.maximum_result_bytes_ == 0U)
-    return std::unexpected(workspace_read_failure{workspace_read_failure_class::root_unavailable});
+auto normalize_workspace_read_request(const workspace_read_request& request, const store::workspace_read_tool_limits& limits)
+    -> std::expected<store::workspace_read_arguments, workspace_read_failure> {
+  if (limits.maximum_path_bytes_ == 0U || limits.maximum_read_bytes_ == 0U)
+    return std::unexpected(workspace_read_failure{workspace_read_failure_class::range_out_of_bounds});
   auto normalized = normalize_relative_path(request.path_, limits.maximum_path_bytes_);
   if (!normalized)
     return std::unexpected(normalized.error());
@@ -849,7 +848,24 @@ auto workspace_file_reader::read(const workspace_read_request& request, const st
       (request.length_ && *request.length_ > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max()) - request.offset_) ||
       limits.maximum_read_bytes_ > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()))
     return std::unexpected(workspace_read_failure{workspace_read_failure_class::range_out_of_bounds});
+  return store::workspace_read_arguments{
+      .normalized_path_ = std::move(normalized->first),
+      .offset_          = request.offset_,
+      .length_          = request.length_,
+  };
+}
 
+auto workspace_file_reader::read(const workspace_read_request& request, const store::workspace_read_tool_limits& limits) const
+    -> std::expected<workspace_read_result, workspace_read_failure> {
+  if (_root_descriptor < 0 || limits.maximum_path_bytes_ == 0U || limits.maximum_read_bytes_ == 0U ||
+      limits.maximum_result_bytes_ == 0U)
+    return std::unexpected(workspace_read_failure{workspace_read_failure_class::root_unavailable});
+  auto arguments = normalize_workspace_read_request(request, limits);
+  if (!arguments)
+    return std::unexpected(arguments.error());
+  auto normalized = normalize_relative_path(arguments->normalized_path_, limits.maximum_path_bytes_);
+  if (!normalized)
+    return std::unexpected(normalized.error());
   const auto& [normalized_path, components] = *normalized;
   int             parent                    = _root_descriptor;
   file_descriptor opened_directory;

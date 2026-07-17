@@ -7,11 +7,11 @@ specification defines the target boundaries and invariants so they can be
 implemented incrementally. The durable kernel subsystems (`centurion.store`,
 `centurion.async`, activity and workflow workers/supervisors, and daemon
 lifecycle) are implemented. Implemented vertical slices also include
-authenticated loopback run and console services, a bounded zero-tool chat
-agent/model path, authority-preserving console context snapshots, and
-CLI-private REPL/TUI clients. Paragraphs beginning "The implemented …"
+authenticated loopback run and console services, a bounded chat agent/model
+path with an optional frozen read-tool snapshot, authority-preserving console
+context snapshots, and CLI-private REPL/TUI clients. Paragraphs beginning "The implemented …"
 describe the current slice of each subsystem. General tools, skills, context
-capsules, multi-turn model/tool behavior, and gRPC/local-socket/remote
+capsules, broader model/tool behavior, and gRPC/local-socket/remote
 transports remain design or later roadmap work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
@@ -29,16 +29,44 @@ session and freezes either no tools or that exact definition from the context
 console's selected workspace, current owner grant, revisions, and bounded limits.
 Snapshot construction is internal to that transaction; the registry exposes no
 raw caller-authoritative freeze operation.
+[ADR-0021](adr/0021-console-bound-workflow-agent-context.md) extends that same
+admission boundary to a distinct console-started workflow. The daemon seeds
+`builtin.workflow-agent` version 1; `/workflow run` accepts only a prompt and
+replaces it with frozen owner, console, qualified routes, one-read capability,
+and lowered budgets before durable run admission. Its `workflow.agent.run`
+activity compiles context from the exact activity input, proves the run's
+`workflow_command` console link and owner, the exact builtin definition/version
+with both its frozen Lua source bytes and digest, and the `workflow.agent.run`
+command key, and never manufactures a
+`console_turn` or response-commit activity. A later run after selection release
+or grant revocation/expiry, workspace removal, or revision drift therefore
+freezes an empty tool snapshot through the same admission path. Non-builtin
+lookalikes and bare `StartRun` runs cannot create workflow context.
 The daemon now owns the synchronous filesystem executor primitive: it
 normalizes canonical relative paths, traverses from a retained root descriptor
 with no-follow handle-relative opens, validates regular files, applies frozen
 range/result limits, and emits lossless UTF-8/base64 content plus a raw-byte
 SHA-256 digest in canonical JSON. Daemon-owned dispatch now uses the bounded
 blocking pool with structured cancellation, attempt/generation fencing, and
-path/content-redacted telemetry. Configuration parsing, provider rendering,
-durable M5 invocation/recovery wiring, model/tool continuation, and any
-stronger launcher provenance remain unavailable, so the tool capability is
-not advertised.
+path/content-redacted telemetry. The daemon-owned OpenAI-compatible codec now
+renders empty or exact-snapshot tool schemas, accepts only one complete known
+call with bounded canonical arguments, rejects ambiguous/mixed call shapes, and
+reconstructs provider-neutral accepted-call/result continuation messages from a
+terminal durable call. The bounded sequential loop now reconstructs durable
+history, admits one call, records dispatch before M4 execution, commits one
+generation-fenced terminal result, continues the provider turn, enforces frozen
+budgets, and skips filesystem execution for an exact terminal replay.
+Deterministic daemon-only hooks now drive real process loss before and after
+each durable boundary; recovery reopens SQLite, resumes accepted/pending calls,
+fails closed on ambiguous dispatch, and reconstructs continuation from exact
+terminal history without rereading the filesystem. The isolated installed
+scenario crosses the real installer, launcher, generated read/write bind,
+container daemon, fake provider, CLI/TUI selection, one read-tool continuation,
+client loss, daemon restart, exact durable reuse, retention, removal, and
+non-chat command seams; host-native daemon coverage executes the same tool
+against a read-only root. The credential-free final release matrix is green.
+Configuration parsing and any stronger launcher provenance remain unavailable,
+so health does not advertise the tool capability.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
@@ -1439,8 +1467,9 @@ changed file for retained canonical bytes.
 
 Canonical tool-call rows and typed forward-only retention/audit-hold operations
 now enforce this boundary for terminal calls and preserve rows while their
-agent session or owning/root run is live. Automated archival policy, export
-lineage, startup recovery, and result continuation remain roadmap work.
+agent session or owning/root run is live. Restart recovery and result
+continuation reuse the retained canonical bytes without reopening the file.
+Automated archival policy and export lineage remain roadmap work.
 
 ## Observability
 

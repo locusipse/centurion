@@ -1136,6 +1136,9 @@ public:
   /** @brief Read one logical call by identity. @param id Logical-call identity. @return Call, empty when absent, or store error. */
   [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<tool_call>, error>;
 
+  /** @brief List one agent session's logical calls in admission order. @param session_id Durable agent session identity. @return Bounded durable calls ordered by admission time and identity, or store error. */
+  [[nodiscard]] auto for_session(std::string_view session_id) const -> std::expected<std::vector<tool_call>, error>;
+
   /** @brief Advance an accepted call to pending at one generation. @param id Logical-call identity. @param expected_generation Required current generation. @return Updated call or stale/illegal-state error. */
   auto mark_pending(std::string_view id, std::uint64_t expected_generation) -> std::expected<tool_call, error>;
 
@@ -1338,6 +1341,12 @@ export struct agent_context_limits {
   std::size_t maximum_tokens_;  /**< Maximum deterministic estimated tokens. */
 };
 
+/** @brief Durable authority source for one immutable agent context snapshot. */
+export enum class agent_context_kind {
+  interactive_turn, /**< Bounded authoritative console transcript through one chat turn. */
+  workflow_run,     /**< Exact activity-input context from a console-linked workflow run. */
+};
+
 /** @brief Immutable reference to one authoritative entry selected into a context snapshot. */
 export struct agent_context_entry_ref {
   std::string        entry_id_;       /**< Authoritative console entry identity. */
@@ -1348,37 +1357,40 @@ export struct agent_context_entry_ref {
 
 /** @brief Durable metadata for one deterministic agent-context compilation. */
 export struct agent_context_snapshot {
-  std::string                          id_;                 /**< Snapshot identity. */
-  std::string                          console_session_id_; /**< Authorized transcript authority. */
-  std::string                          turn_id_;            /**< Conversational turn being prepared. */
-  std::string                          run_id_;             /**< Owning workflow run. */
-  std::string                          activity_id_;        /**< Unique owning `agent.run` activity. */
-  std::string                          model_profile_;      /**< Frozen logical model profile. */
-  std::string                          compiler_name_;      /**< Stable compiler implementation name. */
-  std::string                          compiler_version_;   /**< Frozen compiler behavior version. */
-  std::string                          tokenizer_version_;  /**< Frozen deterministic estimator version. */
-  agent_context_limits                 limits_;             /**< Frozen selection ceilings. */
-  std::size_t                          selected_bytes_;     /**< Exact canonical rendered byte count. */
-  std::size_t                          selected_tokens_;    /**< Deterministic estimated token count. */
-  bool                                 truncated_;          /**< Whether older eligible history was omitted. */
-  std::string                          snapshot_sha256_;    /**< Canonical compilation manifest digest. */
-  timestamp                            created_at_;         /**< First successful compilation time. */
-  std::vector<agent_context_entry_ref> entries_;            /**< Ordered immutable authority references. */
+  std::string                          id_;                    /**< Snapshot identity. */
+  agent_context_kind                   context_kind_;          /**< Interactive-turn or console-linked workflow authority. */
+  std::string                          console_session_id_;    /**< Authorized transcript authority. */
+  std::optional<std::string>           turn_id_;               /**< Conversational turn for interactive context only. */
+  std::string                          run_id_;                /**< Owning workflow run. */
+  std::string                          activity_id_;           /**< Unique owning `agent.run` activity. */
+  std::optional<std::string>           workflow_input_sha256_; /**< Exact workflow activity-input digest, when applicable. */
+  std::string                          model_profile_;         /**< Frozen logical model profile. */
+  std::string                          compiler_name_;         /**< Stable compiler implementation name. */
+  std::string                          compiler_version_;      /**< Frozen compiler behavior version. */
+  std::string                          tokenizer_version_;     /**< Frozen deterministic estimator version. */
+  agent_context_limits                 limits_;                /**< Frozen selection ceilings. */
+  std::size_t                          selected_bytes_;        /**< Exact canonical rendered byte count. */
+  std::size_t                          selected_tokens_;       /**< Deterministic estimated token count. */
+  bool                                 truncated_;             /**< Whether older eligible history was omitted. */
+  std::string                          snapshot_sha256_;       /**< Canonical compilation manifest digest. */
+  timestamp                            created_at_;            /**< First successful compilation time. */
+  std::vector<agent_context_entry_ref> entries_;               /**< Ordered immutable authority references. */
 };
 
 /** @brief Input for compiling or replaying one durable `agent.run` context. */
 export struct prepare_agent_context_request {
-  std::string          snapshot_id_;        /**< Fresh UUIDv7 used only on first compilation. */
-  std::string          principal_;          /**< Invocation-time authorized console owner. */
-  std::string          console_session_id_; /**< Target console session. */
-  std::string          turn_id_;            /**< Target chat turn. */
-  std::string          activity_id_;        /**< Owning durable `agent.run` activity. */
-  std::string          model_profile_;      /**< Frozen logical routing profile. */
-  std::string          compiler_name_;      /**< Stable compiler name. */
-  std::string          compiler_version_;   /**< Stable compiler version. */
-  std::string          tokenizer_version_;  /**< Stable estimator version. */
-  agent_context_limits limits_;             /**< Frozen entry, byte, and token limits. */
-  timestamp            created_at_;         /**< First-compilation timestamp. */
+  std::string                snapshot_id_;        /**< Fresh UUIDv7 used only on first compilation. */
+  agent_context_kind         context_kind_;       /**< Required lineage and prompt source kind. */
+  std::string                principal_;          /**< Invocation-time authorized console owner. */
+  std::string                console_session_id_; /**< Target console session. */
+  std::optional<std::string> turn_id_;            /**< Target chat turn for interactive context only. */
+  std::string                activity_id_;        /**< Owning durable `agent.run` activity. */
+  std::string                model_profile_;      /**< Frozen logical routing profile. */
+  std::string                compiler_name_;      /**< Stable compiler name. */
+  std::string                compiler_version_;   /**< Stable compiler version. */
+  std::string                tokenizer_version_;  /**< Stable estimator version. */
+  agent_context_limits       limits_;             /**< Frozen entry, byte, and token limits. */
+  timestamp                  created_at_;         /**< First-compilation timestamp. */
 };
 
 /** @brief Rehydrated context ready for the durable `agent.run` input seam. */
@@ -1657,6 +1669,14 @@ export struct inspected_model_attempt {
   std::vector<model_usage>  usage_;   /**< Accounting records in effect order. */
 };
 
+/** @brief Generic durable execution projection for an `agent.run` activity. */
+export struct agent_execution_state {
+  std::optional<std::string>           activity_result_json_;    /**< Exact terminal activity checkpoint, when present. */
+  std::optional<agent_session>         session_;                 /**< Logical model lifecycle, when admitted. */
+  std::vector<inspected_model_attempt> model_attempts_;          /**< Concrete attempts in exact order. */
+  std::size_t                          consumed_model_tokens_{}; /**< Aggregated input plus output tokens. */
+};
+
 /** @brief Authorized durable terminal transcript outcome for a chat turn. */
 export struct chat_terminal_outcome {
   console_turn_status          status_;         /**< Current or terminal turn projection. */
@@ -1912,6 +1932,14 @@ public:
   /** @brief Inspect exact authorized chat lineage without exposing duplicated prompts, responses, or raw failures. @param principal Authorized console owner. @param turn_id Chat turn identity. @return Complete or explicitly incomplete lineage, empty when absent/unauthorized. */
   [[nodiscard]] auto inspect_chat_lineage(std::string_view principal, std::string_view turn_id) const
       -> std::expected<std::optional<chat_lineage>, error>;
+
+  /**
+   * @brief Inspect generic durable execution state by exact `agent.run` activity identity.
+   * @param activity_id Agent activity identity.
+   * @return Durable execution state, or empty when the activity has no agent session.
+   */
+  [[nodiscard]] auto inspect_agent_execution(std::string_view activity_id) const
+      -> std::expected<std::optional<agent_execution_state>, error>;
 };
 
 /**
@@ -1973,7 +2001,7 @@ export constexpr std::string_view interactive_chat_workflow_capabilities =
     R"json({"activities":[{"activity_type":"agent.run","command_key":"interactive.chat.turn.agent"},{"activity_type":"console.response.commit","command_key":"interactive.chat.turn.response"}],"host_api":"durable_v1"})json";
 /** @brief Definition defaults frozen below operator ceilings for each chat turn. */
 export constexpr std::string_view interactive_chat_workflow_default_policy =
-    R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0},"model_profile":"interactive.chat.default","tool_capabilities":[]})json";
+    R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
 
 /**
  * @brief Idempotently register and verify builtin `interactive.chat.turn` version 1.
@@ -1982,6 +2010,40 @@ export constexpr std::string_view interactive_chat_workflow_default_policy =
  * @return Success when the exact frozen version exists, or a conflict/store error.
  */
 export auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows, timestamp created_at)
+    -> std::expected<void, error>;
+
+/** @brief Stable definition-version identity of builtin console-bound workflow `agent.run` version 1. */
+export constexpr std::string_view workflow_agent_run_definition_id = identity::workflow_agent_run_definition_id;
+/** @brief Stable workflow lookup key for the console-bound generic agent workflow. */
+export constexpr std::string_view workflow_agent_run_name = "builtin.workflow-agent";
+/** @brief Frozen first version of the console-bound generic agent workflow. */
+export constexpr std::uint64_t workflow_agent_run_version = 1;
+/** @brief Stable command key for its sole durable agent activity. */
+export constexpr std::string_view workflow_agent_run_command_key = "workflow.agent.run";
+/** @brief Exact deterministic Lua source frozen for the console-bound generic agent workflow. */
+export constexpr std::string_view workflow_agent_run_source = "local result = workflow.activity(\n"
+                                                              "  \"workflow.agent.run\",\n"
+                                                              "  \"agent.run\",\n"
+                                                              "  workflow.input()\n"
+                                                              ")\n"
+                                                              "workflow.complete(result)\n";
+/** @brief SHA-256 of `workflow_agent_run_source`. */
+export constexpr std::string_view workflow_agent_run_source_sha256 =
+    "1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447";
+/** @brief Frozen host capabilities of the console-bound generic agent workflow. */
+export constexpr std::string_view workflow_agent_run_capabilities =
+    R"json({"activities":[{"activity_type":"agent.run","command_key":"workflow.agent.run"}],"host_api":"durable_v1"})json";
+/** @brief Definition defaults frozen below the interactive-chat ceilings. */
+export constexpr std::string_view workflow_agent_run_default_policy =
+    R"json({"auto_resume":true,"budget":{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
+
+/**
+ * @brief Idempotently register and verify builtin console-bound workflow `agent.run` version 1.
+ * @param workflows Repository containing immutable workflow definitions.
+ * @param created_at Creation time used only on first registration.
+ * @return Success when the exact frozen version exists, or a conflict/store error.
+ */
+export auto ensure_workflow_agent_run_definition(workflow_repository& workflows, timestamp created_at)
     -> std::expected<void, error>;
 
 /** @brief External-effect safety class governing activity recovery. */

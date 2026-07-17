@@ -68,6 +68,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0018 — Durable run control and safe quiescence](0018-durable-run-control-and-safe-quiescence.md) (accepted)
 - [0019 — Durable workflow interactions](0019-durable-workflow-interactions.md) (accepted)
 - [0020 — Durable read-only workspace tool boundary](0020-durable-read-only-workspace-tool-boundary.md) (accepted)
+- [0021 — Console-bound workflow agent context](0021-console-bound-workflow-agent-context.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -102,6 +103,12 @@ tool-call recovery are fixed by
 [ADR-0020](0020-durable-read-only-workspace-tool-boundary.md). The contract is
 accepted but remains unimplemented; GAP-005, GAP-007/GAP-008, and GAP-009 remain
 open beyond this bounded slice.
+
+Workflow-started parity for the first read tool is fixed by
+[ADR-0021](0021-console-bound-workflow-agent-context.md): only a run durably
+linked from an owned console may derive that console's selection, and its
+workflow context references immutable activity input rather than fabricating a
+chat turn.
 
 ## Retroactive backlog
 

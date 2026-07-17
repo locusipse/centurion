@@ -56,6 +56,20 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.model.refresh."
   PROPERTIES LABELS "daemon;model;service;unit")
 
+add_executable(centurion_model_tool_protocol_tests model_tool_protocol_tests.cpp)
+
+set_target_properties(centurion_model_tool_protocol_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_model_tool_protocol_tests
+  PRIVATE centurion::daemon_service centurion::model centurion::store centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_model_tool_protocol_tests
+  TEST_PREFIX "centurion.daemon.model.tool-protocol."
+  PROPERTIES LABELS "daemon;model;tool;unit")
+
 add_executable(centurion_daemon_process_tests process_tests.cpp)
 
 set_target_properties(centurion_daemon_process_tests PROPERTIES CXX_MODULE_STD ON)

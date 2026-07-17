@@ -221,10 +221,15 @@ TEST_CASE("run-control migration is reversible and preserves prior rows", "[stor
   control_workspace workspace("migration");
   auto              database = open_database(workspace.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 13U);
+  REQUIRE(migrator.run(database).value() == 14U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from pragma_table_info('workflow_runs') where name = 'control_intent'") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where name = 'run_control_outcomes'") == 1);
+
+  auto reverted_workflow_context = migrator.revert(database);
+  REQUIRE(reverted_workflow_context.has_value());
+  REQUIRE(reverted_workflow_context->has_value());
+  CHECK(**reverted_workflow_context == 14);
 
   auto reverted_authority = migrator.revert(database);
   REQUIRE(reverted_authority.has_value());
@@ -287,7 +292,7 @@ insert into activities (
    'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
-  REQUIRE(migrator.run(database).value() == 5U);
+  REQUIRE(migrator.run(database).value() == 6U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where status = 'paused' and control_intent = 'pause' "
                "and control_generation = 1 and control_origin_run_id = id and control_requested_at = updated_at") == 1);
@@ -314,6 +319,11 @@ insert into activities (
   execute_fails(workspace.database_path(), "update activities set cancellation_generation = -1 where id = "
                                            "'019a0000-0000-7000-8000-000000000040'");
 
+  auto second_workflow_context_revert = migrator.revert(database);
+  REQUIRE(second_workflow_context_revert.has_value());
+  REQUIRE(second_workflow_context_revert->has_value());
+  CHECK(**second_workflow_context_revert == 14);
+
   auto second_authority_revert = migrator.revert(database);
   REQUIRE(second_authority_revert.has_value());
   REQUIRE(second_authority_revert->has_value());
@@ -338,7 +348,7 @@ insert into activities (
   REQUIRE(second_revert.has_value());
   REQUIRE(second_revert->has_value());
   CHECK(**second_revert == 9);
-  REQUIRE(migrator.run(database).value() == 5U);
+  REQUIRE(migrator.run(database).value() == 6U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where control_generation = 1 and control_origin_run_id = id") == 2);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "

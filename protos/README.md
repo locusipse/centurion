@@ -74,8 +74,11 @@ client, and installed mapping lifecycle are implemented. Health advertises
 `centurion.workspace.registry = 1` and `centurion.workspace.selection = 1`.
 The exact compiled `workspace.read_file.v1` registry metadata, startup
 reconciliation, and daemon-owned empty-or-read-tool agent snapshot admission are
-implemented. Provider tool rendering, the filesystem executor, model/tool
-execution, remaining M3+ runtime, and any stronger launcher provenance remain later slices, so
+implemented. Provider tool rendering, the bounded filesystem executor, durable
+single-call model/tool execution, crash recovery, and isolated installed proof
+have also landed, and the credential-free final release matrix is green.
+Configuration parsing, remaining M3+ runtime, and any stronger launcher
+provenance remain later slices, so
 `workspace.read_file.v1` and `filesystem.workspace.read` remain absent.
 
 ## Operational query and control contracts

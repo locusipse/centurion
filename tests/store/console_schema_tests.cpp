@@ -118,7 +118,7 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 13U);
+  CHECK(*applied == 14U);
 
   {
     raw_database raw(workspace.database_path());
@@ -153,6 +153,11 @@ insert into console_entries (
 );
 )sql") == SQLITE_OK);
   }
+
+  auto reverted_workflow_context = migrations.revert(connection);
+  REQUIRE(reverted_workflow_context.has_value());
+  REQUIRE(reverted_workflow_context->has_value());
+  CHECK(**reverted_workflow_context == 14);
 
   auto reverted_authority = migrations.revert(connection);
   REQUIRE(reverted_authority.has_value());
@@ -201,7 +206,12 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 6U);
+  CHECK(*reapplied_registry == 7U);
+
+  auto reverted_workflow_context_again = migrations.revert(connection);
+  REQUIRE(reverted_workflow_context_again.has_value());
+  REQUIRE(reverted_workflow_context_again->has_value());
+  CHECK(**reverted_workflow_context_again == 14);
 
   auto reverted_authority_again = migrations.revert(connection);
   REQUIRE(reverted_authority_again.has_value());
@@ -275,7 +285,229 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 9U);
+  CHECK(*reapplied == 10U);
+}
+
+TEST_CASE(
+    "workflow context rejects non-builtin and bare StartRun lineage and admits only the exact console-owned builtin activity",
+    "[store][console][schema][workflow][agent-context][lineage]") {
+  schema_workspace workspace("workflow-agent-context-lineage");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  raw_database raw(workspace.database_path());
+  REQUIRE(raw.execute(R"sql(
+insert into workflow_definitions (
+  id, name, version, source, source_sha256, lua_version, engine_version,
+  capabilities_json, default_policy_json, origin, created_at
+) values
+  (
+    '00000000-0000-7000-8000-0000000000c2', 'builtin.workflow-agent', 1,
+    cast(X'6c6f63616c20726573756c74203d20776f726b666c6f772e6163746976697479280a202022776f726b666c6f772e6167656e742e72756e222c0a2020226167656e742e72756e222c0a2020776f726b666c6f772e696e70757428290a290a776f726b666c6f772e636f6d706c65746528726573756c74290a' as text),
+    '1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447',
+    '5.5', 'lua-5.5-v1', '{}', '{}', 'builtin', 1
+  ),
+  (
+    '01980000-0000-7000-8000-000000000901', 'adversarial.workflow-agent', 1,
+    'copied source', 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    '5.5', 'lua-5.5-v1', '{}', '{}', 'generated', 1
+  );
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000000910', 'centurion:test:owner', 'open', 2, 2);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at) values
+  ('01980000-0000-7000-8000-000000000911', '01980000-0000-7000-8000-000000000910', 1, 'command_request', '{}', 3),
+  ('01980000-0000-7000-8000-000000000912', '01980000-0000-7000-8000-000000000910', 2, 'command_request', '{}', 4),
+  ('01980000-0000-7000-8000-000000000913', '01980000-0000-7000-8000-000000000910', 3, 'command_request', '{}', 5);
+insert into workflow_runs (
+  id, definition_id, root_run_id, status, input_json, policy_snapshot_json,
+  budget_snapshot_json, auto_resume, created_at, updated_at
+) values
+  ('01980000-0000-7000-8000-000000000920', '00000000-0000-7000-8000-0000000000c2',
+   '01980000-0000-7000-8000-000000000920', 'running', '{}', '{}', '{}', 1, 6, 6),
+  ('01980000-0000-7000-8000-000000000921', '01980000-0000-7000-8000-000000000901',
+   '01980000-0000-7000-8000-000000000921', 'running', '{}', '{}', '{}', 1, 7, 7),
+  ('01980000-0000-7000-8000-000000000922', '00000000-0000-7000-8000-0000000000c2',
+   '01980000-0000-7000-8000-000000000922', 'running', '{}', '{}', '{}', 1, 8, 8),
+  ('01980000-0000-7000-8000-000000000923', '00000000-0000-7000-8000-0000000000c2',
+   '01980000-0000-7000-8000-000000000923', 'running', '{}', '{}', '{}', 1, 9, 9);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at) values
+  ('01980000-0000-7000-8000-000000000910', '01980000-0000-7000-8000-000000000920',
+   '01980000-0000-7000-8000-000000000911', 'workflow_command', 10),
+  ('01980000-0000-7000-8000-000000000910', '01980000-0000-7000-8000-000000000921',
+   '01980000-0000-7000-8000-000000000912', 'workflow_command', 11),
+  ('01980000-0000-7000-8000-000000000910', '01980000-0000-7000-8000-000000000923',
+   '01980000-0000-7000-8000-000000000913', 'workflow_command', 12);
+insert into activities (
+  id, run_id, command_key, activity_type, effect_class, reconciliation_policy_json,
+  late_result_policy_json, status, input_json, input_sha256, retry_policy_json, created_at
+) values
+  ('01980000-0000-7000-8000-000000000930', '01980000-0000-7000-8000-000000000920',
+   'workflow.agent.run', 'agent.run', 'reconcilable', '{}', '{}', 'pending', '{"context":[]}',
+   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 13),
+  ('01980000-0000-7000-8000-000000000931', '01980000-0000-7000-8000-000000000921',
+   'workflow.agent.run', 'agent.run', 'reconcilable', '{}', '{}', 'pending', '{"context":[]}',
+   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 14),
+  ('01980000-0000-7000-8000-000000000932', '01980000-0000-7000-8000-000000000922',
+   'workflow.agent.run', 'agent.run', 'reconcilable', '{}', '{}', 'pending', '{"context":[]}',
+   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 15),
+  ('01980000-0000-7000-8000-000000000933', '01980000-0000-7000-8000-000000000923',
+   'adversarial.agent.run', 'agent.run', 'reconcilable', '{}', '{}', 'pending', '{"context":[]}',
+   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 16);
+)sql") == SQLITE_OK);
+
+  centurion::store::console_repository repository(connection);
+  const auto                           prepare_context = [&](std::string_view snapshot_id, std::string_view activity_id) {
+    return repository.prepare_agent_context({
+        .snapshot_id_        = std::string(snapshot_id),
+        .context_kind_       = centurion::store::agent_context_kind::workflow_run,
+        .principal_          = "centurion:test:owner",
+        .console_session_id_ = "01980000-0000-7000-8000-000000000910",
+        .turn_id_            = std::nullopt,
+        .activity_id_        = std::string(activity_id),
+        .model_profile_      = "interactive.chat.default",
+        .compiler_name_      = "workflow-activity-input",
+        .compiler_version_   = "1",
+        .tokenizer_version_  = "utf8-bytes-ceil-div-4-v1",
+        .limits_             = {.maximum_entries_ = 1, .maximum_bytes_ = 100, .maximum_tokens_ = 100},
+        .created_at_         = centurion::store::timestamp(std::chrono::milliseconds(17)),
+    });
+  };
+  struct rejected_lineage {
+    std::string_view name_;
+    std::string_view snapshot_id_;
+    std::string_view activity_id_;
+  };
+  for (const auto& rejected_case : std::array{
+           rejected_lineage{"non-builtin lookalike", "01980000-0000-7000-8000-000000000950",
+                            "01980000-0000-7000-8000-000000000931"},
+           rejected_lineage{"bare StartRun without console link", "01980000-0000-7000-8000-000000000951",
+                            "01980000-0000-7000-8000-000000000932"},
+           rejected_lineage{"wrong activity command key", "01980000-0000-7000-8000-000000000952",
+                            "01980000-0000-7000-8000-000000000933"},
+       }) {
+    INFO(rejected_case.name_);
+    auto rejected = prepare_context(rejected_case.snapshot_id_, rejected_case.activity_id_);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == centurion::store::error_code::not_found);
+  }
+
+  const auto insert_snapshot = [](std::string_view snapshot_id, std::string_view run_id, std::string_view activity_id) {
+    return std::format(R"sql(
+insert into agent_context_snapshots (
+  id, context_kind, console_session_id, turn_id, run_id, activity_id, workflow_input_sha256,
+  model_profile, compiler_name, compiler_version, tokenizer_version, maximum_entries,
+  maximum_bytes, maximum_tokens, selected_entry_count, selected_bytes, selected_tokens,
+  truncated, snapshot_sha256, created_at
+) values (
+  '{}', 'workflow_run', '01980000-0000-7000-8000-000000000910', null, '{}', '{}',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'interactive.chat.default',
+  'workflow-activity-input', '1', 'utf8-bytes-ceil-div-4-v1', 1, 100, 100, 0, 2, 1, 0,
+  'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 17
+)
+)sql",
+                       snapshot_id, run_id, activity_id);
+  };
+  CHECK(raw.execute(insert_snapshot("01980000-0000-7000-8000-000000000940", "01980000-0000-7000-8000-000000000920",
+                                    "01980000-0000-7000-8000-000000000930")) == SQLITE_OK);
+  CHECK(raw.execute(insert_snapshot("01980000-0000-7000-8000-000000000941", "01980000-0000-7000-8000-000000000921",
+                                    "01980000-0000-7000-8000-000000000931")) == SQLITE_CONSTRAINT);
+  CHECK(raw.execute(insert_snapshot("01980000-0000-7000-8000-000000000942", "01980000-0000-7000-8000-000000000922",
+                                    "01980000-0000-7000-8000-000000000932")) == SQLITE_CONSTRAINT);
+  CHECK(raw.execute(insert_snapshot("01980000-0000-7000-8000-000000000943", "01980000-0000-7000-8000-000000000923",
+                                    "01980000-0000-7000-8000-000000000933")) == SQLITE_CONSTRAINT);
+  CHECK(raw.scalar("select count(*) from agent_context_snapshots where context_kind = 'workflow_run';") == 1);
+}
+
+TEST_CASE("workflow context rejects reserved identity and official digest paired with spoofed Lua source",
+          "[store][console][schema][workflow][agent-context][lineage][source]") {
+  schema_workspace workspace("workflow-agent-spoofed-source");
+  auto             connection = open_database(workspace.database_path());
+  auto             migrations = load_migrations();
+  REQUIRE(migrations.run(connection).has_value());
+  auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 14);
+  {
+    raw_database raw(workspace.database_path());
+    REQUIRE(raw.execute(R"sql(
+insert into workflow_definitions (
+  id, name, version, source, source_sha256, lua_version, engine_version,
+  capabilities_json, default_policy_json, origin, created_at
+) values (
+  '00000000-0000-7000-8000-0000000000c2', 'builtin.workflow-agent', 1,
+  'workflow.complete({spoofed = true})',
+  '1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447',
+  '5.5', 'lua-5.5-v1', '{}', '{}', 'builtin', 1
+);
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01980000-0000-7000-8000-000000000a10', 'centurion:test:owner', 'open', 2, 2);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values (
+  '01980000-0000-7000-8000-000000000a11', '01980000-0000-7000-8000-000000000a10',
+  1, 'command_request', '{}', 3
+);
+insert into workflow_runs (
+  id, definition_id, root_run_id, status, input_json, policy_snapshot_json,
+  budget_snapshot_json, auto_resume, created_at, updated_at
+) values (
+  '01980000-0000-7000-8000-000000000a20', '00000000-0000-7000-8000-0000000000c2',
+  '01980000-0000-7000-8000-000000000a20', 'running', '{}', '{}', '{}', 1, 4, 4
+);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values (
+  '01980000-0000-7000-8000-000000000a10', '01980000-0000-7000-8000-000000000a20',
+  '01980000-0000-7000-8000-000000000a11', 'workflow_command', 5
+);
+insert into activities (
+  id, run_id, command_key, activity_type, effect_class, reconciliation_policy_json,
+  late_result_policy_json, status, input_json, input_sha256, retry_policy_json, created_at
+) values (
+  '01980000-0000-7000-8000-000000000a30', '01980000-0000-7000-8000-000000000a20',
+  'workflow.agent.run', 'agent.run', 'reconcilable', '{}', '{}', 'pending', '{"context":[]}',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 6
+);
+)sql") == SQLITE_OK);
+  }
+  auto reapplied = migrations.run(connection);
+  REQUIRE(reapplied.has_value());
+  REQUIRE(*reapplied == 1U);
+
+  centurion::store::console_repository repository(connection);
+  auto                                 prepared = repository.prepare_agent_context({
+      .snapshot_id_        = "01980000-0000-7000-8000-000000000a40",
+      .context_kind_       = centurion::store::agent_context_kind::workflow_run,
+      .principal_          = "centurion:test:owner",
+      .console_session_id_ = "01980000-0000-7000-8000-000000000a10",
+      .turn_id_            = std::nullopt,
+      .activity_id_        = "01980000-0000-7000-8000-000000000a30",
+      .model_profile_      = "interactive.chat.default",
+      .compiler_name_      = "workflow-activity-input",
+      .compiler_version_   = "1",
+      .tokenizer_version_  = "utf8-bytes-ceil-div-4-v1",
+      .limits_             = {.maximum_entries_ = 1, .maximum_bytes_ = 100, .maximum_tokens_ = 100},
+      .created_at_         = centurion::store::timestamp(std::chrono::milliseconds(7)),
+  });
+  REQUIRE_FALSE(prepared.has_value());
+  CHECK(prepared.error().code() == centurion::store::error_code::not_found);
+
+  raw_database raw(workspace.database_path());
+  CHECK(raw.execute(R"sql(
+insert into agent_context_snapshots (
+  id, context_kind, console_session_id, turn_id, run_id, activity_id, workflow_input_sha256,
+  model_profile, compiler_name, compiler_version, tokenizer_version, maximum_entries,
+  maximum_bytes, maximum_tokens, selected_entry_count, selected_bytes, selected_tokens,
+  truncated, snapshot_sha256, created_at
+) values (
+  '01980000-0000-7000-8000-000000000a41', 'workflow_run',
+  '01980000-0000-7000-8000-000000000a10', null,
+  '01980000-0000-7000-8000-000000000a20', '01980000-0000-7000-8000-000000000a30',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'interactive.chat.default',
+  'workflow-activity-input', '1', 'utf8-bytes-ceil-div-4-v1', 1, 100, 100, 0, 2, 1, 0,
+  'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 7
+)
+)sql") == SQLITE_CONSTRAINT);
+  CHECK(raw.scalar("select count(*) from agent_context_snapshots where context_kind = 'workflow_run';") == 0);
 }
 
 TEST_CASE("chat lineage identifiers and frozen fields are enforced by SQLite", "[store][console][schema][lineage]") {
@@ -305,12 +537,14 @@ insert into activities (id, run_id, command_key, activity_type, effect_class,
 values ('01980000-0000-7000-8000-000000000103', '01980000-0000-7000-8000-000000000010',
         'interactive.chat.turn.agent', 'agent.run', 'reconcilable', '{}', '{}', 'running', '{}',
         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 203);
-insert into agent_context_snapshots (id, console_session_id, turn_id, run_id, activity_id, model_profile,
+insert into agent_context_snapshots (id, context_kind, console_session_id, turn_id, run_id, activity_id,
+  workflow_input_sha256, model_profile,
   compiler_name, compiler_version, tokenizer_version, maximum_entries, maximum_bytes, maximum_tokens,
   selected_entry_count, selected_bytes, selected_tokens, truncated, snapshot_sha256, created_at)
-values ('01980000-0000-7000-8000-000000000104', '01980000-0000-7000-8000-000000000100',
+values ('01980000-0000-7000-8000-000000000104', 'interactive_turn',
+  '01980000-0000-7000-8000-000000000100',
   '01980000-0000-7000-8000-000000000102', '01980000-0000-7000-8000-000000000010',
-  '01980000-0000-7000-8000-000000000103', 'interactive.chat.default', 'compiler', '1', '1',
+  '01980000-0000-7000-8000-000000000103', null, 'interactive.chat.default', 'compiler', '1', '1',
   1, 1024, 256, 1, 16, 4, 0, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 204);
 insert into agent_sessions (id, run_id, activity_id, context_snapshot_id, model_profile, status,
                             maximum_model_attempts, maximum_model_tokens, started_at)

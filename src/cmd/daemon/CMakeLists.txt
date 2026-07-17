@@ -9,8 +9,8 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 # header exception documented by the project style guide.
 target_sources(
   centurion_daemon_service
-  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp interaction_console_bridge.cpp interaction_service.cpp model_qualification.cpp model_refresh.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES model_qualification.cppm model_refresh.cppm workspace_read.cppm
+  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp interaction_console_bridge.cpp interaction_service.cpp model_qualification.cpp model_refresh.cpp model_tool_protocol.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES model_qualification.cppm model_refresh.cppm model_tool_protocol.cppm workspace_read.cppm
   PUBLIC FILE_SET
          HEADERS
          BASE_DIRS
@@ -31,7 +31,7 @@ set_target_properties(centurion_daemon_service PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_daemon_service
   PUBLIC centurion_protocol_generated
-  PRIVATE centurion::identity centurion::options centurion::warnings centurion::store
+  PRIVATE centurion::identity centurion::model centurion::options centurion::warnings centurion::store
           centurion::notify centurion::async simdjson uv_a)
 
 add_library(centurion_daemon_app STATIC)

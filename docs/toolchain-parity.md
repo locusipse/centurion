@@ -190,9 +190,9 @@ migration smoke, and runtime assembly before that architecture is relied on by
 a consumer. Native CMake install places the reversible SQL set at
 `${CMAKE_INSTALL_DATADIR}/centurion/migrations`; the isolated prefix therefore
 uses `/opt/centurion-smoke/share/centurion/migrations`. The release gate rejects
-any set other than the exact 10 up/down pairs, runs the installed daemon only
+any set other than the exact 13 up/down pairs, runs the installed daemon only
 against that directory, and requires `_sqlx_migrations` to contain ordered
-versions 1 through 10 with `success = 1` and no failure rows.
+versions 1 through 13 with `success = 1` and no failure rows.
 `scripts/check-linux-container-release.sh` verifies the workflow keeps those
 gates wired. Its BuildKit cache is shared under an amd64-specific scope to keep
 repeat CI cost bounded without mixing architecture-specific layers.

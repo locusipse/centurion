@@ -1,6 +1,8 @@
 export module centurion.daemon.engine;
 
 import centurion.daemon.error;
+import centurion.daemon.model_tool_protocol;
+import centurion.store;
 
 import std;
 
@@ -40,6 +42,9 @@ export struct engine_configuration {
   std::vector<std::string>             trusted_http_hostnames_;        /**< DNS names allowed by the model transport. */
   std::optional<std::string>           model_api_key_;                 /**< Optional CLIProxyAPI bearer credential. */
   engine_model_child_fault             model_child_fault_{engine_model_child_fault::none}; /**< Deterministic recovery fault. */
+  tool_turn_fault_hook                 tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */
+  agent_turn_clock                     agent_turn_clock_{};     /**< Optional deterministic monotonic turn-budget clock. */
+  store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
 };
 
 /** @brief A single agent session tracked by the daemon engine. */

@@ -345,9 +345,12 @@ auto run_activity(lua_State* state) -> int {
   if (command_key_length == 0U || activity_type_length == 0U) {
     return luaL_error(state, "workflow.activity requires non-empty command key and activity type");
   }
-  std::string           input_json(input, input_length);
-  simdjson::dom::parser parser;
-  if (parser.parse(input_json).error()) {
+  std::string input_json(input, input_length);
+  const auto  valid_input = [&] {
+    simdjson::dom::parser parser;
+    return !parser.parse(input_json).error();
+  }();
+  if (!valid_input) {
     return luaL_error(state, "workflow.activity input must be valid JSON");
   }
   workflow::activity_command command{

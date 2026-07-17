@@ -125,8 +125,16 @@ remains open.
   daemon-owned execution runtime uses the bounded blocking pool, structured
   cancellation, attempt/generation fencing, and redacted telemetry; late
   outcomes cannot become authoritative. M3 persistence and the M4 execution
-  runtime are complete. M5 provider tool rendering, durable dispatch/recovery
-  wiring, model/tool execution, and any stronger launcher provenance remain
+  runtime are complete. M5 provider tool rendering and the bounded sequential
+  durable model/tool loop now admit, dispatch, terminally commit, continue, and
+  exactly reuse completed calls under frozen budgets. Real process-loss tests
+  reopen SQLite across admission, pending, dispatch, result, terminal-commit,
+  and continuation boundaries, proving fail-closed ambiguity and zero rereads
+  after terminal commitment. Isolated host-native and installed-distribution
+  scenarios now prove the grounded read turn, exact read/write mount lifecycle,
+  restart/reconnect reuse, retention safety, read-only model authority, and
+  unchanged non-chat operations. The credential-free final release matrix is
+  complete. Configuration parsing and any stronger launcher provenance remain
   unimplemented.
   Writable/process tools, platform sandboxing, secrets, network,
   resource/process-tree policy, and their escape tests remain open, so GAP-005
@@ -189,12 +197,15 @@ closing them:
   per-attempt capability/prompt-adapter snapshotting remain open, so GAP-009 is
   not closed.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
-  and migration 0006 implement an authority-preserving console-context slice:
+  and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
+  migrations 0006 and 0014, implement an authority-preserving console-context slice:
   each `agent.run` freezes compiler/tokenizer versions and entry, byte, and token
   limits; records ordered authoritative console-entry identities and content
   hashes; selects only authorized committed conversation entries through the
   current input; and rehydrates and verifies the source bytes on replay without
-  copying transcript content into derived tables. Still open: generalized typed
+  copying transcript content into derived tables. The implemented workflow variant separately freezes exact
+  activity-input context, proves its authenticated console-run link, and carries
+  no synthetic turn or transcript-entry authority. Still open: generalized typed
   context records carrying trust, sensitivity, source revision, validity, and
   required/optional metadata; model-generated provenance-preserving capsules;
   and the context-selection, compaction, and prompt-injection regression fixtures
@@ -482,8 +493,9 @@ first sequential tool-call/result and restart-recovery slice. Canonical logical
 call admission, attempt dispatch, generation fencing, terminal commitment, and
 retention persistence are implemented. The synchronous daemon-owned filesystem
 primitive and its bounded cancellation-aware blocking runtime are also
-implemented. Durable dispatch/recovery wiring, exact-result model continuation,
-restart recovery, and the broader fallback/checkpoint contract remain open.
+implemented. Durable dispatch/recovery wiring and exact-result model
+continuation now have a reopened-SQLite crash matrix covering each transaction
+boundary. The broader fallback/checkpoint contract remains open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).

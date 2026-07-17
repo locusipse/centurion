@@ -184,15 +184,23 @@ run_launcher() {
     "$launcher" "$@"
 }
 
+file_mode() {
+  mode=$(stat -f '%Lp' "$1" 2>/dev/null || :)
+  case $mode in
+    ''|*[!0-7]*) stat -c '%a' "$1" ;;
+    *) printf '%s\n' "$mode" ;;
+  esac
+}
+
 hostile_root=$tmp/' leading - space:quote" dollar${value} back\slash Ω'
 mkdir "$hostile_root"
 : >"$docker_log"; : >"$client_log"
 run_launcher workspace add "$hostile_root" --name 'Hostile workspace' >"$tmp/add.out"
 workspace_id=$(sed -n 's/^workspace_id: //p' "$tmp/add.out")
 case $workspace_id in ????????-????-7???-[89ab]???-????????????) ;; *) exit 1 ;; esac
-test "$(stat -f '%Lp' "$root/workspaces")" = 700
+test "$(file_mode "$root/workspaces")" = 700
 for file in mappings.json compose.json last-outcome.json; do
-  test "$(stat -f '%Lp' "$root/workspaces/$file")" = 600
+  test "$(file_mode "$root/workspaces/$file")" = 600
 done
 test ! -e "$root/workspaces/operation.json"
 ROOT=$root SOURCE=$hostile_root ID=$workspace_id python3 - <<'PY'
