@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "03e052c2fca8d7ba",
+  "root": "7acf37950310d7b3",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -93,10 +93,12 @@
         "docs/adr/0020-durable-read-only-workspace-tool-boundary.md": "51e0d9591f9fab67",
         "docs/adr/0021-console-bound-workflow-agent-context.md": "be1bebccb36e0162",
         "docs/adr/0022-versioned-builtin-workflow-evolution.md": "3ddb285911407312",
-        "docs/adr/0023-checked-deferred-foreign-key-rebuilds.md": "249550ac567d80bb"
+        "docs/adr/0023-checked-deferred-foreign-key-rebuilds.md": "249550ac567d80bb",
+        "docs/adr/0025-exact-multi-provider-model-trust.md": "f1dbbfe93bdc289a",
+        "docs/adr/0026-durable-console-model-selection-and-frozen-routing.md": "e82b31dd4bae20c4"
       },
-      "sources_hash": "c5e68f2a63347ed2",
-      "entry_hash": "9665f8edaa9729e7"
+      "sources_hash": "1340185edd93bcae",
+      "entry_hash": "13e971cc3d9ff0a7"
     },
     "docs/data-model.md": {
       "doc_hash": "85b0fe90105072c9",

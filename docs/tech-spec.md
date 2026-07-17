@@ -616,6 +616,26 @@ credential, executable code, or operator-supplied adapter. The initial exact
 entry is `openai/gpt-5.4-mini` using
 `openai-chat-completions-v1`, with streaming chat enabled.
 
+The first milestone of the reviewed multi-provider expansion has landed as a
+contract and release gate, not as live registry or routing integration.
+[ADR-0025](adr/0025-exact-multi-provider-model-trust.md) and
+[ADR-0026](adr/0026-durable-console-model-selection-and-frozen-routing.md) are
+accepted. The daemon compiles an exact 34-identity manifest and marks only five
+fixture-proven text-chat identities as supported: `openai/gpt-5.4`,
+`openai/gpt-5.4-mini`, `openai/gpt-5.5`,
+`anthropic/claude-opus-4-6`, and `antigravity/gemini-3-flash`. Those rows bind
+the reviewed `openai-chat-completions-v1`,
+`anthropic-via-openai-chat-completions-v1`, or
+`antigravity-via-openai-chat-completions-v1` adapter profile as applicable.
+Credential-free executable compatibility fixtures gate request encoding,
+stream completion, tool calls, structured output, limits, failure
+classification, and exact provider-reported identity handling. Persisting the
+expanded manifest in the live SQLite registry, exposing catalog and selection
+operations on the wire, freezing durable per-console selection and turn
+routing, and dispatching through the provider-specific runtime adapters remain
+later milestones. ADR-0026 defines those later architectural invariants; M1
+does not implement them.
+
 Every startup or manual discovery attempt is durably recorded with a stable,
 redacted outcome. Successful catalogs retain their exact bounded identities;
 unknown identities are inspectable but explicitly unqualified. Qualification

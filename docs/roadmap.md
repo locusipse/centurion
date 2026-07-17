@@ -879,6 +879,16 @@ surface, seed qualification, daemon refresh orchestration, and authenticated
 typed/catalog command surface are implemented; the installed proof remains
 open.
 
+The first milestone of the reviewed multi-provider registry and console-picker
+expansion is complete. ADR-0025 and ADR-0026 are accepted, and the daemon now
+contains a reviewed exact 34-identity manifest with five supported identities
+across OpenAI, Anthropic, and Antigravity. Compiled adapter-profile bindings and
+credential-free compatibility tests gate every supported identity, including
+exact response-identity validation. This milestone establishes executable
+trust evidence only. Expanded registry schema and seed reconciliation,
+catalog/selection wire operations, durable console selection and frozen turn
+routing, and provider-specific runtime dispatch remain pending milestones.
+
 ### Deliverables
 
 - OpenAI-compatible CLIProxyAPI client using the Centurion development endpoint.
