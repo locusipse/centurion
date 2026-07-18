@@ -59,9 +59,10 @@ remains open.
 
 ADR-0027 and ADR-0028 now close the outstanding architecture-decision
 prerequisite for the targeted GAP-009 and GAP-013 work. They do not close either
-gap: generalized-turn persistence/runtime and complete service-plane
-wire/schema, artifact, configuration, transport, dependency, readiness, and
-release evidence remain unimplemented.
+gap: their additive common, generalized-turn inspection, and artifact service
+wire schemas plus golden compatibility fixtures have landed, while
+generalized-turn persistence/runtime and complete artifact, configuration,
+transport, dependency, readiness, and release evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -216,8 +217,10 @@ closing them:
   [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
   snapshots, repeated bounded tool batches, safe `Auto` handoff, one frozen
-  global budget, fail-closed ambiguity, and explicit legacy replay. No
-  generalized schema, runtime capability, or readiness proof exists yet.
+  global budget, fail-closed ambiguity, and explicit legacy replay. The
+  additive authorized inspection schema and golden descriptor fixtures now
+  exist, but no generalized persistence, runtime capability, or readiness proof
+  exists yet.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -602,9 +605,11 @@ per-operation semantics; bounded subscribe-before-replay streams; authorized,
 generation-fenced artifact upload/download; owner-only local Unix gRPC;
 default-off TLS 1.3 mutual authentication with exact leaf-fingerprint principal
 mapping; restart-bound validated service configuration; bounded gRPC completion
-ownership; and the future pinned gRPC C++ 1.82.1 archive. Acceptance adds no
-Protobuf fields or golden descriptors, schema, artifact service, listener,
-dependency, capability, or readiness evidence.
+ownership; and the future pinned gRPC C++ 1.82.1 archive. The dependent additive
+canonical errors, typed details, bounded stream keepalive/cursor records,
+generalized-turn inspection, and `ArtifactService` descriptors plus golden
+compatibility fixtures now exist. They add no runtime artifact transfer,
+listener, dependency, capability, or readiness evidence.
 
 ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client
@@ -612,9 +617,11 @@ compatibility for that slice. The Protobuf messages and field numbers,
 generated C++ schema integration, and golden compatibility fixtures have
 landed. Repositories, migration, frozen Lua production/replay, recovery, typed
 service, loopback transport dispatch, and catalog-v8 console execution have
-also landed. Canonical authorization errors, general field-mask/deadline rules,
-keepalives, bounded general streams, artifact transport, and the fuller gRPC
-socket transport remain unimplemented, so GAP-013 remains open.
+also landed. Canonical authorization error codes, typed details, field-mask
+projection, keepalive/cursor, and artifact wire records are frozen. Their
+validation and runtime semantics, bounded general streams, artifact transfer,
+and the fuller gRPC socket transport remain unimplemented, so GAP-013 remains
+open.
 
 The additive `model.proto` catalog, explanation, current-selection,
 revision-fenced mutation, and durable catalog-watch messages are also

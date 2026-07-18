@@ -1,0 +1,608 @@
+# Exact shipped centurion.v1 wire records before the additive service-plane freeze.
+FILE	centurion/v1/activity.proto
+ENUM	centurion.v1.ActivityEffect	ACTIVITY_EFFECT_UNSPECIFIED	0
+ENUM	centurion.v1.ActivityEffect	ACTIVITY_EFFECT_PURE	1
+ENUM	centurion.v1.ActivityEffect	ACTIVITY_EFFECT_IDEMPOTENT	2
+ENUM	centurion.v1.ActivityEffect	ACTIVITY_EFFECT_RECONCILABLE	3
+ENUM	centurion.v1.ActivityEffect	ACTIVITY_EFFECT_AT_MOST_ONCE	4
+ENUM	centurion.v1.ActivityEffect	ACTIVITY_EFFECT_UNSAFE	5
+FIELD	centurion.v1.ActivityScheduledEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.ActivityScheduledEvent	activity_id	2	1	9		-
+FIELD	centurion.v1.ActivityScheduledEvent	activity_type	3	1	9		-
+FIELD	centurion.v1.ActivityScheduledEvent	effect	4	1	14	.centurion.v1.ActivityEffect	-
+FIELD	centurion.v1.ActivityScheduledEvent	command_key	5	1	9		-
+FIELD	centurion.v1.ActivityScheduledEvent	input	6	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.ActivityCompletedEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.ActivityCompletedEvent	activity_id	2	1	9		-
+FIELD	centurion.v1.ActivityCompletedEvent	attempt_id	3	1	9		-
+FIELD	centurion.v1.ActivityCompletedEvent	lease_generation	4	1	4		-
+FIELD	centurion.v1.ActivityCompletedEvent	result	5	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.ActivityRetryScheduledEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.ActivityRetryScheduledEvent	activity_id	2	1	9		-
+FIELD	centurion.v1.ActivityRetryScheduledEvent	attempt_id	3	1	9		-
+FIELD	centurion.v1.ActivityRetryScheduledEvent	error	4	1	11	.centurion.v1.ErrorDetail	-
+FIELD	centurion.v1.ActivityRetryScheduledEvent	retry_at	5	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ActivityFailedEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.ActivityFailedEvent	activity_id	2	1	9		-
+FIELD	centurion.v1.ActivityFailedEvent	attempt_id	3	1	9		-
+FIELD	centurion.v1.ActivityFailedEvent	error	4	1	11	.centurion.v1.ErrorDetail	-
+FIELD	centurion.v1.ActivityReconciliationRequiredEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.ActivityReconciliationRequiredEvent	activity_id	2	1	9		-
+FIELD	centurion.v1.ActivityReconciliationRequiredEvent	attempt_id	3	1	9		-
+FIELD	centurion.v1.ActivityReconciliationRequiredEvent	error	4	1	11	.centurion.v1.ErrorDetail	-
+FIELD	centurion.v1.ActivityCancelledEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.ActivityCancelledEvent	activity_id	2	1	9		-
+FIELD	centurion.v1.ActivityCancelledEvent	reason	3	1	9		-
+FIELD	centurion.v1.TimerCancelledEvent	schema_version	1	1	13		-
+FIELD	centurion.v1.TimerCancelledEvent	timer_id	2	1	9		-
+FIELD	centurion.v1.TimerCancelledEvent	reason	3	1	9		-
+FILE	centurion/v1/common.proto
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_UNSPECIFIED	0
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_INVALID_ARGUMENT	1
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_NOT_FOUND	2
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_ALREADY_EXISTS	3
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_CONFLICT	4
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_FAILED_PRECONDITION	5
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_RESOURCE_EXHAUSTED	6
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_UNAVAILABLE	7
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_CANCELLED	8
+ENUM	centurion.v1.ErrorCode	ERROR_CODE_INTERNAL	9
+FIELD	centurion.v1.ErrorDetail	code	1	1	14	.centurion.v1.ErrorCode	-
+FIELD	centurion.v1.ErrorDetail	message	2	1	9		-
+FIELD	centurion.v1.ErrorDetail	retryable	3	1	8		-
+FIELD	centurion.v1.ErrorDetail	retry_after	4	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ErrorDetail	metadata	5	3	11	.centurion.v1.ErrorDetail.MetadataEntry	-
+FIELD	centurion.v1.ErrorDetail	details	6	3	11	.google.protobuf.Any	-
+FIELD	centurion.v1.ErrorDetail.MetadataEntry	key	1	1	9		-
+FIELD	centurion.v1.ErrorDetail.MetadataEntry	value	2	1	9		-
+FIELD	centurion.v1.PageRequest	page_size	1	1	13		-
+FIELD	centurion.v1.PageRequest	page_token	2	1	9		-
+FIELD	centurion.v1.PageInfo	next_page_token	1	1	9		-
+FILE	centurion/v1/console.proto
+ENUM	centurion.v1.ConsoleSessionStatus	CONSOLE_SESSION_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.ConsoleSessionStatus	CONSOLE_SESSION_STATUS_OPEN	1
+ENUM	centurion.v1.ConsoleSessionStatus	CONSOLE_SESSION_STATUS_CLOSED	2
+ENUM	centurion.v1.ConsoleEntryKind	CONSOLE_ENTRY_KIND_UNSPECIFIED	0
+ENUM	centurion.v1.ConsoleEntryKind	CONSOLE_ENTRY_KIND_USER_INPUT	1
+ENUM	centurion.v1.ConsoleEntryKind	CONSOLE_ENTRY_KIND_ASSISTANT_OUTPUT	2
+ENUM	centurion.v1.ConsoleEntryKind	CONSOLE_ENTRY_KIND_COMMAND_REQUEST	3
+ENUM	centurion.v1.ConsoleEntryKind	CONSOLE_ENTRY_KIND_COMMAND_RESULT	4
+ENUM	centurion.v1.ConsoleEntryKind	CONSOLE_ENTRY_KIND_DAEMON_NOTICE	5
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_ACCEPTED	1
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_RUNNING	2
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_WAITING	3
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_COMPLETED	4
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_FAILED	5
+ENUM	centurion.v1.ConsoleTurnStatus	CONSOLE_TURN_STATUS_CANCELLED	6
+ENUM	centurion.v1.ConsoleRunRelationship	CONSOLE_RUN_RELATIONSHIP_UNSPECIFIED	0
+ENUM	centurion.v1.ConsoleRunRelationship	CONSOLE_RUN_RELATIONSHIP_CHAT_TURN	1
+ENUM	centurion.v1.ConsoleRunRelationship	CONSOLE_RUN_RELATIONSHIP_WORKFLOW_COMMAND	2
+ENUM	centurion.v1.ConsoleInputDisposition	CONSOLE_INPUT_DISPOSITION_UNSPECIFIED	0
+ENUM	centurion.v1.ConsoleInputDisposition	CONSOLE_INPUT_DISPOSITION_NO_OP	1
+ENUM	centurion.v1.ConsoleInputDisposition	CONSOLE_INPUT_DISPOSITION_CONVERSATIONAL	2
+ENUM	centurion.v1.ConsoleInputDisposition	CONSOLE_INPUT_DISPOSITION_COMMAND	3
+ENUM	centurion.v1.ModelRefreshStatus	MODEL_REFRESH_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.ModelRefreshStatus	MODEL_REFRESH_STATUS_SUCCEEDED	1
+ENUM	centurion.v1.ModelRefreshStatus	MODEL_REFRESH_STATUS_FAILED	2
+FIELD	centurion.v1.ConsoleSession	id	1	1	9		-
+FIELD	centurion.v1.ConsoleSession	title	2	1	9		0
+FIELD	centurion.v1.ConsoleSession	status	3	1	14	.centurion.v1.ConsoleSessionStatus	-
+FIELD	centurion.v1.ConsoleSession	last_entry_sequence	4	1	4		-
+FIELD	centurion.v1.ConsoleSession	created_at	5	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleSession	updated_at	6	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleSession	closed_at	7	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleTurn	id	1	1	9		-
+FIELD	centurion.v1.ConsoleTurn	console_session_id	2	1	9		-
+FIELD	centurion.v1.ConsoleTurn	input_entry_id	3	1	9		-
+FIELD	centurion.v1.ConsoleTurn	run_id	4	1	9		-
+FIELD	centurion.v1.ConsoleTurn	response_entry_id	5	1	9		0
+FIELD	centurion.v1.ConsoleTurn	terminal_notice_entry_id	6	1	9		1
+FIELD	centurion.v1.ConsoleTurn	status	7	1	14	.centurion.v1.ConsoleTurnStatus	-
+FIELD	centurion.v1.ConsoleTurn	created_at	8	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleTurn	updated_at	9	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleTurn	completed_at	10	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleRunLink	console_session_id	1	1	9		-
+FIELD	centurion.v1.ConsoleRunLink	run_id	2	1	9		-
+FIELD	centurion.v1.ConsoleRunLink	source_entry_id	3	1	9		-
+FIELD	centurion.v1.ConsoleRunLink	relationship	4	1	14	.centurion.v1.ConsoleRunRelationship	-
+FIELD	centurion.v1.ConsoleRunLink	created_at	5	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleEntry	id	1	1	9		-
+FIELD	centurion.v1.ConsoleEntry	console_session_id	2	1	9		-
+FIELD	centurion.v1.ConsoleEntry	sequence	3	1	4		-
+FIELD	centurion.v1.ConsoleEntry	kind	4	1	14	.centurion.v1.ConsoleEntryKind	-
+FIELD	centurion.v1.ConsoleEntry	content	5	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.ConsoleEntry	created_at	6	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleEntry	turn	7	1	11	.centurion.v1.ConsoleTurn	0
+FIELD	centurion.v1.ConsoleEntry	run_links	8	3	11	.centurion.v1.ConsoleRunLink	-
+FIELD	centurion.v1.CreateConsoleSessionRequest	request_id	1	1	9		-
+FIELD	centurion.v1.CreateConsoleSessionRequest	title	2	1	9		0
+FIELD	centurion.v1.CreateConsoleSessionResponse	session	1	1	11	.centurion.v1.ConsoleSession	-
+FIELD	centurion.v1.GetConsoleSessionRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.GetConsoleSessionResponse	session	1	1	11	.centurion.v1.ConsoleSession	-
+FIELD	centurion.v1.ListConsoleSessionsRequest	page	1	1	11	.centurion.v1.PageRequest	-
+FIELD	centurion.v1.ListConsoleSessionsRequest	statuses	2	3	14	.centurion.v1.ConsoleSessionStatus	-
+FIELD	centurion.v1.ListConsoleSessionsResponse	sessions	1	3	11	.centurion.v1.ConsoleSession	-
+FIELD	centurion.v1.ListConsoleSessionsResponse	page	2	1	11	.centurion.v1.PageInfo	-
+FIELD	centurion.v1.CloseConsoleSessionRequest	request_id	1	1	9		-
+FIELD	centurion.v1.CloseConsoleSessionRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.CloseConsoleSessionResponse	session	1	1	11	.centurion.v1.ConsoleSession	-
+FIELD	centurion.v1.SubmitConsoleInputRequest	request_id	1	1	9		-
+FIELD	centurion.v1.SubmitConsoleInputRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.SubmitConsoleInputRequest	input	3	1	9		-
+FIELD	centurion.v1.SubmitConsoleInputResult	disposition	1	1	14	.centurion.v1.ConsoleInputDisposition	-
+FIELD	centurion.v1.SubmitConsoleInputResult	input_entry	2	1	11	.centurion.v1.ConsoleEntry	0
+FIELD	centurion.v1.SubmitConsoleInputResult	result_entry	3	1	11	.centurion.v1.ConsoleEntry	1
+FIELD	centurion.v1.SubmitConsoleInputResponse	result	1	1	11	.centurion.v1.SubmitConsoleInputResult	-
+FIELD	centurion.v1.RefreshModelsRequest	request_id	1	1	9		-
+FIELD	centurion.v1.ModelRefreshResult	snapshot_id	1	1	9		-
+FIELD	centurion.v1.ModelRefreshResult	status	2	1	14	.centurion.v1.ModelRefreshStatus	-
+FIELD	centurion.v1.ModelRefreshResult	discovered_count	3	1	4		-
+FIELD	centurion.v1.ModelRefreshResult	qualified_count	4	1	4		-
+FIELD	centurion.v1.ModelRefreshResult	unqualified_count	5	1	4		-
+FIELD	centurion.v1.ModelRefreshResult	completed_at	6	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ModelRefreshResult	replayed	7	1	8		-
+FIELD	centurion.v1.ModelRefreshResult	admission_ready	8	1	8		-
+FIELD	centurion.v1.ModelRefreshResult	readiness_detail	9	1	9		-
+FIELD	centurion.v1.ModelRefreshResult	error_category	10	1	9		0
+FIELD	centurion.v1.ModelRefreshResult	error_detail	11	1	9		1
+FIELD	centurion.v1.ModelRefreshResult	generation_id	12	1	9		2
+FIELD	centurion.v1.ModelRefreshResult	catalog_revision	13	1	4		3
+FIELD	centurion.v1.ModelRefreshResult	catalog_revision_source	14	1	14	.centurion.v1.ModelCatalogRevisionSource	4
+FIELD	centurion.v1.ModelRefreshResult	availability_evidence	15	1	14	.centurion.v1.ModelAvailabilityEvidence	5
+FIELD	centurion.v1.ModelRefreshResult	readiness_state	16	1	9		6
+FIELD	centurion.v1.ModelRefreshResult	readiness_reason	17	1	9		7
+FIELD	centurion.v1.RefreshModelsResponse	result	1	1	11	.centurion.v1.ModelRefreshResult	-
+FIELD	centurion.v1.ConsoleCommandArgument	name	1	1	9		-
+FIELD	centurion.v1.ConsoleCommandArgument	required	2	1	8		-
+FIELD	centurion.v1.ConsoleCommandArgument	repeated	3	1	8		-
+FIELD	centurion.v1.ConsoleCommandArgument	candidates	4	3	9		-
+FIELD	centurion.v1.ConsoleCommand	key	1	1	9		-
+FIELD	centurion.v1.ConsoleCommand	path	2	3	9		-
+FIELD	centurion.v1.ConsoleCommand	summary	3	1	9		-
+FIELD	centurion.v1.ConsoleCommand	usage	4	1	9		-
+FIELD	centurion.v1.ConsoleCommand	mutating	5	1	8		-
+FIELD	centurion.v1.ConsoleCommand	available	6	1	8		-
+FIELD	centurion.v1.ConsoleCommand	required_capability	7	1	9		0
+FIELD	centurion.v1.ConsoleCommand	arguments	8	3	11	.centurion.v1.ConsoleCommandArgument	-
+FIELD	centurion.v1.ConsoleCommandCatalog	version	1	1	13		-
+FIELD	centurion.v1.ConsoleCommandCatalog	commands	2	3	11	.centurion.v1.ConsoleCommand	-
+FIELD	centurion.v1.GetConsoleCommandCatalogResponse	catalog	1	1	11	.centurion.v1.ConsoleCommandCatalog	-
+FIELD	centurion.v1.WatchConsoleRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.WatchConsoleRequest	after_sequence	2	1	4		-
+FIELD	centurion.v1.WatchConsoleRequest	replay_only	3	1	8		-
+FIELD	centurion.v1.WatchConsoleResponse	entry	1	1	11	.centurion.v1.ConsoleEntry	-
+METHOD	centurion.v1.ConsoleService	0	CreateConsoleSession	.centurion.v1.CreateConsoleSessionRequest	.centurion.v1.CreateConsoleSessionResponse	0	0
+METHOD	centurion.v1.ConsoleService	1	GetConsoleSession	.centurion.v1.GetConsoleSessionRequest	.centurion.v1.GetConsoleSessionResponse	0	0
+METHOD	centurion.v1.ConsoleService	2	ListConsoleSessions	.centurion.v1.ListConsoleSessionsRequest	.centurion.v1.ListConsoleSessionsResponse	0	0
+METHOD	centurion.v1.ConsoleService	3	CloseConsoleSession	.centurion.v1.CloseConsoleSessionRequest	.centurion.v1.CloseConsoleSessionResponse	0	0
+METHOD	centurion.v1.ConsoleService	4	SubmitConsoleInput	.centurion.v1.SubmitConsoleInputRequest	.centurion.v1.SubmitConsoleInputResponse	0	0
+METHOD	centurion.v1.ConsoleService	5	WatchConsole	.centurion.v1.WatchConsoleRequest	.centurion.v1.WatchConsoleResponse	0	1
+METHOD	centurion.v1.ConsoleService	6	GetConsoleCommandCatalog	.centurion.v1.GetConsoleCommandCatalogRequest	.centurion.v1.GetConsoleCommandCatalogResponse	0	0
+METHOD	centurion.v1.ConsoleService	7	RefreshModels	.centurion.v1.RefreshModelsRequest	.centurion.v1.RefreshModelsResponse	0	0
+METHOD	centurion.v1.ConsoleService	8	ListModels	.centurion.v1.ListModelsRequest	.centurion.v1.ListModelsResponse	0	0
+METHOD	centurion.v1.ConsoleService	9	ExplainModel	.centurion.v1.ExplainModelRequest	.centurion.v1.ExplainModelResponse	0	0
+METHOD	centurion.v1.ConsoleService	10	GetConsoleModelSelection	.centurion.v1.GetConsoleModelSelectionRequest	.centurion.v1.GetConsoleModelSelectionResponse	0	0
+METHOD	centurion.v1.ConsoleService	11	SelectConsoleModel	.centurion.v1.SelectConsoleModelRequest	.centurion.v1.SelectConsoleModelResponse	0	0
+METHOD	centurion.v1.ConsoleService	12	WatchModels	.centurion.v1.WatchModelsRequest	.centurion.v1.WatchModelsResponse	0	1
+FILE	centurion/v1/health.proto
+ENUM	centurion.v1.HealthStatus	HEALTH_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.HealthStatus	HEALTH_STATUS_SERVING	1
+ENUM	centurion.v1.HealthStatus	HEALTH_STATUS_NOT_SERVING	2
+ENUM	centurion.v1.HealthStatus	HEALTH_STATUS_DEGRADED	3
+FIELD	centurion.v1.CheckRequest	service	1	1	9		-
+FIELD	centurion.v1.CheckResponse	status	1	1	14	.centurion.v1.HealthStatus	-
+FIELD	centurion.v1.CheckResponse	version	2	1	9		-
+FIELD	centurion.v1.CheckResponse	message	3	1	9		-
+FIELD	centurion.v1.CheckResponse	capabilities	4	3	11	.centurion.v1.CheckResponse.CapabilitiesEntry	-
+FIELD	centurion.v1.CheckResponse.CapabilitiesEntry	key	1	1	9		-
+FIELD	centurion.v1.CheckResponse.CapabilitiesEntry	value	2	1	13		-
+METHOD	centurion.v1.HealthService	0	Check	.centurion.v1.CheckRequest	.centurion.v1.CheckResponse	0	0
+FILE	centurion/v1/interaction.proto
+ENUM	centurion.v1.InteractionType	INTERACTION_TYPE_UNSPECIFIED	0
+ENUM	centurion.v1.InteractionType	INTERACTION_TYPE_QUESTION	1
+ENUM	centurion.v1.InteractionType	INTERACTION_TYPE_APPROVAL	2
+ENUM	centurion.v1.InteractionType	INTERACTION_TYPE_CHOICE	3
+ENUM	centurion.v1.InteractionStatus	INTERACTION_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.InteractionStatus	INTERACTION_STATUS_PENDING	1
+ENUM	centurion.v1.InteractionStatus	INTERACTION_STATUS_ANSWERED	2
+ENUM	centurion.v1.InteractionStatus	INTERACTION_STATUS_EXPIRED	3
+ENUM	centurion.v1.InteractionStatus	INTERACTION_STATUS_CANCELLED	4
+FIELD	centurion.v1.Interaction	id	1	1	9		-
+FIELD	centurion.v1.Interaction	run_id	2	1	9		-
+FIELD	centurion.v1.Interaction	interaction_version	3	1	13		-
+FIELD	centurion.v1.Interaction	type	4	1	14	.centurion.v1.InteractionType	-
+FIELD	centurion.v1.Interaction	status	5	1	14	.centurion.v1.InteractionStatus	-
+FIELD	centurion.v1.Interaction	prompt	6	1	9		-
+FIELD	centurion.v1.Interaction	options	7	3	9		-
+FIELD	centurion.v1.Interaction	response	8	1	9		0
+FIELD	centurion.v1.Interaction	requested_event_sequence	9	1	4		-
+FIELD	centurion.v1.Interaction	terminal_event_sequence	10	1	4		1
+FIELD	centurion.v1.Interaction	requested_at	11	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Interaction	resolved_at	12	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Interaction	expires_at	13	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.InteractionRequestedEvent	interaction_id	1	1	9		-
+FIELD	centurion.v1.InteractionRequestedEvent	interaction_version	2	1	13		-
+FIELD	centurion.v1.InteractionRequestedEvent	type	3	1	14	.centurion.v1.InteractionType	-
+FIELD	centurion.v1.InteractionRequestedEvent	specification_sha256	4	1	9		-
+FIELD	centurion.v1.InteractionRequestedEvent	expires_at	5	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.InteractionAnsweredEvent	interaction_id	1	1	9		-
+FIELD	centurion.v1.InteractionAnsweredEvent	response_sha256	2	1	9		-
+FIELD	centurion.v1.InteractionTerminalEvent	interaction_id	1	1	9		-
+FIELD	centurion.v1.InteractionTerminalEvent	status	2	1	14	.centurion.v1.InteractionStatus	-
+FIELD	centurion.v1.ListInteractionsRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.ListInteractionsRequest	page	2	1	11	.centurion.v1.PageRequest	-
+FIELD	centurion.v1.ListInteractionsRequest	statuses	3	3	14	.centurion.v1.InteractionStatus	-
+FIELD	centurion.v1.ListInteractionsResponse	interactions	1	3	11	.centurion.v1.Interaction	-
+FIELD	centurion.v1.ListInteractionsResponse	page	2	1	11	.centurion.v1.PageInfo	-
+FIELD	centurion.v1.AnswerInteractionRequest	request_id	1	1	9		-
+FIELD	centurion.v1.AnswerInteractionRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.AnswerInteractionRequest	interaction_id	3	1	9		-
+FIELD	centurion.v1.AnswerInteractionRequest	answer	4	1	9		-
+FIELD	centurion.v1.AnswerInteractionRequest	expected_run_sequence	5	1	4		0
+FIELD	centurion.v1.AnswerInteractionResult	interaction	1	1	11	.centurion.v1.Interaction	-
+FIELD	centurion.v1.AnswerInteractionResult	run_event_sequence	2	1	4		-
+FIELD	centurion.v1.AnswerInteractionResult	run_released	3	1	8		-
+FIELD	centurion.v1.AnswerInteractionResult	replayed	4	1	8		-
+FIELD	centurion.v1.AnswerInteractionResult	achieved_state	5	1	8		-
+FIELD	centurion.v1.AnswerInteractionResponse	result	1	1	11	.centurion.v1.AnswerInteractionResult	-
+METHOD	centurion.v1.InteractionService	0	ListInteractions	.centurion.v1.ListInteractionsRequest	.centurion.v1.ListInteractionsResponse	0	0
+METHOD	centurion.v1.InteractionService	1	AnswerInteraction	.centurion.v1.AnswerInteractionRequest	.centurion.v1.AnswerInteractionResponse	0	0
+FILE	centurion/v1/model.proto
+ENUM	centurion.v1.ModelCatalogState	MODEL_CATALOG_STATE_UNSPECIFIED	0
+ENUM	centurion.v1.ModelCatalogState	MODEL_CATALOG_STATE_QUALIFIED	1
+ENUM	centurion.v1.ModelCatalogState	MODEL_CATALOG_STATE_UNAVAILABLE	2
+ENUM	centurion.v1.ModelCatalogState	MODEL_CATALOG_STATE_INVENTORY_ONLY	3
+ENUM	centurion.v1.ModelCatalogState	MODEL_CATALOG_STATE_UNSUPPORTED	4
+ENUM	centurion.v1.ModelCatalogState	MODEL_CATALOG_STATE_RETIRED	5
+ENUM	centurion.v1.ModelAvailabilityEvidence	MODEL_AVAILABILITY_EVIDENCE_UNSPECIFIED	0
+ENUM	centurion.v1.ModelAvailabilityEvidence	MODEL_AVAILABILITY_EVIDENCE_CURRENT	1
+ENUM	centurion.v1.ModelAvailabilityEvidence	MODEL_AVAILABILITY_EVIDENCE_STALE	2
+ENUM	centurion.v1.ModelAvailabilityEvidence	MODEL_AVAILABILITY_EVIDENCE_NONE	3
+ENUM	centurion.v1.ModelCatalogRevisionSource	MODEL_CATALOG_REVISION_SOURCE_UNSPECIFIED	0
+ENUM	centurion.v1.ModelCatalogRevisionSource	MODEL_CATALOG_REVISION_SOURCE_MANIFEST_RECONCILED	1
+ENUM	centurion.v1.ModelCatalogRevisionSource	MODEL_CATALOG_REVISION_SOURCE_REFRESH_SUCCEEDED	2
+ENUM	centurion.v1.ModelCatalogRevisionSource	MODEL_CATALOG_REVISION_SOURCE_REFRESH_FAILED	3
+ENUM	centurion.v1.ModelChatSupportStatus	MODEL_CHAT_SUPPORT_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.ModelChatSupportStatus	MODEL_CHAT_SUPPORT_STATUS_SUPPORTED	1
+ENUM	centurion.v1.ModelChatSupportStatus	MODEL_CHAT_SUPPORT_STATUS_UNSUPPORTED	2
+ENUM	centurion.v1.ModelInteractionMode	MODEL_INTERACTION_MODE_UNSPECIFIED	0
+ENUM	centurion.v1.ModelInteractionMode	MODEL_INTERACTION_MODE_TEXT_CHAT	1
+ENUM	centurion.v1.ModelInteractionMode	MODEL_INTERACTION_MODE_IMAGE	2
+ENUM	centurion.v1.ModelCapabilityReview	MODEL_CAPABILITY_REVIEW_UNSPECIFIED	0
+ENUM	centurion.v1.ModelCapabilityReview	MODEL_CAPABILITY_REVIEW_SUPPORTED	1
+ENUM	centurion.v1.ModelCapabilityReview	MODEL_CAPABILITY_REVIEW_UNSUPPORTED	2
+ENUM	centurion.v1.ModelQualificationStatus	MODEL_QUALIFICATION_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.ModelQualificationStatus	MODEL_QUALIFICATION_STATUS_QUALIFIED	1
+ENUM	centurion.v1.ModelQualificationStatus	MODEL_QUALIFICATION_STATUS_UNQUALIFIED	2
+ENUM	centurion.v1.ConsoleModelSelectionMode	CONSOLE_MODEL_SELECTION_MODE_UNSPECIFIED	0
+ENUM	centurion.v1.ConsoleModelSelectionMode	CONSOLE_MODEL_SELECTION_MODE_AUTO	1
+ENUM	centurion.v1.ConsoleModelSelectionMode	CONSOLE_MODEL_SELECTION_MODE_PINNED	2
+FIELD	centurion.v1.ModelCatalogSnapshot	catalog_revision	1	1	4		-
+FIELD	centurion.v1.ModelCatalogSnapshot	catalog_revision_source	2	1	14	.centurion.v1.ModelCatalogRevisionSource	-
+FIELD	centurion.v1.ModelCatalogSnapshot	registry_generation	3	1	9		-
+FIELD	centurion.v1.ModelCatalogSnapshot	catalog_discovery_snapshot_id	4	1	9		0
+FIELD	centurion.v1.ModelCatalogSnapshot	refresh_revision	5	1	4		-
+FIELD	centurion.v1.ModelCatalogSnapshot	refresh_outcome	6	1	14	.centurion.v1.ModelCatalogRevisionSource	-
+FIELD	centurion.v1.ModelCatalogSnapshot	refresh_discovery_snapshot_id	7	1	9		1
+FIELD	centurion.v1.ModelCatalogSnapshot	last_successful_discovery_snapshot_id	8	1	9		2
+FIELD	centurion.v1.ModelCatalogSnapshot	readiness_state	9	1	9		-
+FIELD	centurion.v1.ModelCatalogSnapshot	readiness_reason	10	1	9		-
+FIELD	centurion.v1.ModelCatalogSnapshot	availability_evidence	11	1	14	.centurion.v1.ModelAvailabilityEvidence	-
+FIELD	centurion.v1.ModelCatalogEntry	provider	1	1	9		-
+FIELD	centurion.v1.ModelCatalogEntry	model	2	1	9		-
+FIELD	centurion.v1.ModelCatalogEntry	state	3	1	14	.centurion.v1.ModelCatalogState	-
+FIELD	centurion.v1.ModelCatalogEntry	reason	4	1	9		-
+FIELD	centurion.v1.ModelCatalogEntry	availability_evidence	5	1	14	.centurion.v1.ModelAvailabilityEvidence	-
+FIELD	centurion.v1.ModelCatalogEntry	registry_entry_id	6	1	9		0
+FIELD	centurion.v1.ModelCatalogEntry	discovery_snapshot_id	7	1	9		1
+FIELD	centurion.v1.ModelCatalogEntry	model_family	8	1	9		2
+FIELD	centurion.v1.ModelCatalogEntry	chat_support_status	9	1	14	.centurion.v1.ModelChatSupportStatus	3
+FIELD	centurion.v1.ModelCatalogEntry	interaction_mode	10	1	14	.centurion.v1.ModelInteractionMode	4
+FIELD	centurion.v1.ModelCatalogEntry	streaming_review	11	1	14	.centurion.v1.ModelCapabilityReview	5
+FIELD	centurion.v1.ModelCatalogEntry	tool_calls_review	12	1	14	.centurion.v1.ModelCapabilityReview	6
+FIELD	centurion.v1.ModelCatalogEntry	structured_output_review	13	1	14	.centurion.v1.ModelCapabilityReview	7
+FIELD	centurion.v1.ModelCatalogEntry	context_limit	14	1	4		8
+FIELD	centurion.v1.ModelCatalogEntry	output_limit	15	1	4		9
+FIELD	centurion.v1.ModelCatalogEntry	priority	16	1	4		10
+FIELD	centurion.v1.ModelCatalogEntry	selection_eligible	17	1	8		-
+FIELD	centurion.v1.ModelCatalogEntry	selection_reason	18	1	9		-
+FIELD	centurion.v1.ModelCatalogEntry	registry_generation	19	1	9		11
+FIELD	centurion.v1.ModelCatalogEntry	registry_entry_version	20	1	9		12
+FIELD	centurion.v1.ModelCatalogEntry	discovery_provider	21	1	9		13
+FIELD	centurion.v1.ModelCatalogEntry	discovery_model	22	1	9		14
+FIELD	centurion.v1.ModelCatalogEntry	discovery_qualification_status	23	1	14	.centurion.v1.ModelQualificationStatus	15
+FIELD	centurion.v1.ModelCatalogEntry	discovery_qualification_reason	24	1	9		16
+FIELD	centurion.v1.ModelCatalogEntry	route_generation_id	25	1	9		17
+FIELD	centurion.v1.ModelCatalogEntry	qualification_hash	26	1	9		18
+FIELD	centurion.v1.ModelCatalogEntry	selected_in_console	27	1	8		-
+FIELD	centurion.v1.ModelCatalogEntry	console_selection_mode	28	1	14	.centurion.v1.ConsoleModelSelectionMode	19
+FIELD	centurion.v1.ModelCatalogEntry	console_selection_revision	29	1	4		20
+FIELD	centurion.v1.ModelCatalogFrozenUse	turn_id	1	1	9		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	selection_revision	2	1	4		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	selection_mode	3	1	14	.centurion.v1.ConsoleModelSelectionMode	-
+FIELD	centurion.v1.ModelCatalogFrozenUse	route_generation_id	4	1	9		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	registry_entry_id	5	1	9		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	registry_entry_version	6	1	9		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	registry_generation	7	1	9		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	discovery_snapshot_id	8	1	9		-
+FIELD	centurion.v1.ModelCatalogFrozenUse	qualification_hash	9	1	9		-
+FIELD	centurion.v1.ModelCatalogExplanation	entry	1	1	11	.centurion.v1.ModelCatalogEntry	-
+FIELD	centurion.v1.ModelCatalogExplanation	snapshot	2	1	11	.centurion.v1.ModelCatalogSnapshot	-
+FIELD	centurion.v1.ModelCatalogExplanation	historical_frozen_uses	3	3	11	.centurion.v1.ModelCatalogFrozenUse	-
+FIELD	centurion.v1.ConsoleModelSelection	id	1	1	9		-
+FIELD	centurion.v1.ConsoleModelSelection	console_session_id	2	1	9		-
+FIELD	centurion.v1.ConsoleModelSelection	revision	3	1	4		-
+FIELD	centurion.v1.ConsoleModelSelection	mode	4	1	14	.centurion.v1.ConsoleModelSelectionMode	-
+FIELD	centurion.v1.ConsoleModelSelection	provider	5	1	9		0
+FIELD	centurion.v1.ConsoleModelSelection	model	6	1	9		1
+FIELD	centurion.v1.ConsoleModelSelection	selected_registry_entry_id	7	1	9		2
+FIELD	centurion.v1.ConsoleModelSelection	created_at	8	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ModelCatalogRevision	sequence	1	1	4		-
+FIELD	centurion.v1.ModelCatalogRevision	source	2	1	14	.centurion.v1.ModelCatalogRevisionSource	-
+FIELD	centurion.v1.ModelCatalogRevision	registry_generation	3	1	9		-
+FIELD	centurion.v1.ModelCatalogRevision	discovery_snapshot_id	4	1	9		0
+FIELD	centurion.v1.ModelCatalogRevision	route_generation_id	5	1	9		1
+FIELD	centurion.v1.ModelCatalogRevision	readiness_state	6	1	9		-
+FIELD	centurion.v1.ModelCatalogRevision	reason	7	1	9		-
+FIELD	centurion.v1.ModelCatalogRevision	created_at	8	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ModelCatalogRevision	availability_evidence	9	1	14	.centurion.v1.ModelAvailabilityEvidence	-
+FIELD	centurion.v1.ListModelsRequest	page	1	1	11	.centurion.v1.PageRequest	-
+FIELD	centurion.v1.ListModelsRequest	provider	2	1	9		0
+FIELD	centurion.v1.ListModelsRequest	state	3	1	14	.centurion.v1.ModelCatalogState	1
+FIELD	centurion.v1.ListModelsResponse	models	1	3	11	.centurion.v1.ModelCatalogEntry	-
+FIELD	centurion.v1.ListModelsResponse	page	2	1	11	.centurion.v1.PageInfo	-
+FIELD	centurion.v1.ListModelsResponse	snapshot	3	1	11	.centurion.v1.ModelCatalogSnapshot	-
+FIELD	centurion.v1.ExplainModelRequest	provider	1	1	9		-
+FIELD	centurion.v1.ExplainModelRequest	model	2	1	9		-
+FIELD	centurion.v1.ExplainModelRequest	console_session_id	3	1	9		0
+FIELD	centurion.v1.ExplainModelRequest	include_historical_frozen_uses	4	1	8		-
+FIELD	centurion.v1.ExplainModelRequest	historical_frozen_use_limit	5	1	13		-
+FIELD	centurion.v1.ExplainModelResponse	explanation	1	1	11	.centurion.v1.ModelCatalogExplanation	-
+FIELD	centurion.v1.GetConsoleModelSelectionRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.GetConsoleModelSelectionResponse	selection	1	1	11	.centurion.v1.ConsoleModelSelection	-
+FIELD	centurion.v1.SelectConsoleModelRequest	request_id	1	1	9		-
+FIELD	centurion.v1.SelectConsoleModelRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.SelectConsoleModelRequest	expected_revision	3	1	4		-
+FIELD	centurion.v1.SelectConsoleModelRequest	mode	4	1	14	.centurion.v1.ConsoleModelSelectionMode	-
+FIELD	centurion.v1.SelectConsoleModelRequest	provider	5	1	9		0
+FIELD	centurion.v1.SelectConsoleModelRequest	model	6	1	9		1
+FIELD	centurion.v1.SelectConsoleModelResponse	selection	1	1	11	.centurion.v1.ConsoleModelSelection	-
+FIELD	centurion.v1.SelectConsoleModelResponse	replayed	2	1	8		-
+FIELD	centurion.v1.WatchModelsRequest	after_revision	1	1	4		-
+FIELD	centurion.v1.WatchModelsRequest	replay_only	2	1	8		-
+FIELD	centurion.v1.WatchModelsResponse	revision	1	1	11	.centurion.v1.ModelCatalogRevision	-
+FILE	centurion/v1/run.proto
+ENUM	centurion.v1.RunStatus	RUN_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.RunStatus	RUN_STATUS_PENDING	1
+ENUM	centurion.v1.RunStatus	RUN_STATUS_RUNNABLE	2
+ENUM	centurion.v1.RunStatus	RUN_STATUS_RUNNING	3
+ENUM	centurion.v1.RunStatus	RUN_STATUS_WAITING_ACTIVITY	4
+ENUM	centurion.v1.RunStatus	RUN_STATUS_WAITING_RETRY	5
+ENUM	centurion.v1.RunStatus	RUN_STATUS_WAITING_USER	6
+ENUM	centurion.v1.RunStatus	RUN_STATUS_PAUSED	7
+ENUM	centurion.v1.RunStatus	RUN_STATUS_SUSPENDED	8
+ENUM	centurion.v1.RunStatus	RUN_STATUS_COMPLETED	9
+ENUM	centurion.v1.RunStatus	RUN_STATUS_FAILED	10
+ENUM	centurion.v1.RunStatus	RUN_STATUS_CANCELLED	11
+ENUM	centurion.v1.RunStatus	RUN_STATUS_NONDETERMINISTIC	12
+ENUM	centurion.v1.RunControlIntent	RUN_CONTROL_INTENT_UNSPECIFIED	0
+ENUM	centurion.v1.RunControlIntent	RUN_CONTROL_INTENT_PAUSE	1
+ENUM	centurion.v1.RunControlIntent	RUN_CONTROL_INTENT_CANCEL	2
+FIELD	centurion.v1.Run	id	1	1	9		-
+FIELD	centurion.v1.Run	workflow	2	1	11	.centurion.v1.WorkflowDefinition	-
+FIELD	centurion.v1.Run	parent_run_id	3	1	9		-
+FIELD	centurion.v1.Run	root_run_id	4	1	9		-
+FIELD	centurion.v1.Run	status	5	1	14	.centurion.v1.RunStatus	-
+FIELD	centurion.v1.Run	input	6	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.Run	result	7	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.Run	error	8	1	11	.centurion.v1.ErrorDetail	-
+FIELD	centurion.v1.Run	auto_resume	9	1	8		-
+FIELD	centurion.v1.Run	last_event_sequence	10	1	4		-
+FIELD	centurion.v1.Run	created_at	11	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Run	started_at	12	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Run	updated_at	13	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Run	completed_at	14	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Run	control_intent	15	1	14	.centurion.v1.RunControlIntent	-
+FIELD	centurion.v1.Run	control_generation	16	1	4		-
+FIELD	centurion.v1.Run	control_origin_run_id	17	1	9		0
+FIELD	centurion.v1.Run	control_requested_at	18	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Run	cancellation_generation	19	1	4		-
+FIELD	centurion.v1.RunStartedEvent	workflow	1	1	11	.centurion.v1.WorkflowDefinition	-
+FIELD	centurion.v1.RunStartedEvent	input	2	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.RunStatusChangedEvent	previous_status	1	1	14	.centurion.v1.RunStatus	-
+FIELD	centurion.v1.RunStatusChangedEvent	current_status	2	1	14	.centurion.v1.RunStatus	-
+FIELD	centurion.v1.RunStatusChangedEvent	reason	3	1	11	.centurion.v1.ErrorDetail	-
+FIELD	centurion.v1.RunCompletedEvent	result	1	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.RunFailedEvent	error	1	1	11	.centurion.v1.ErrorDetail	-
+FIELD	centurion.v1.RunCancelledEvent	reason	1	1	9		-
+FIELD	centurion.v1.RunPauseRequestedEvent	control_generation	1	1	4		-
+FIELD	centurion.v1.RunPauseRequestedEvent	control_origin_run_id	2	1	9		-
+FIELD	centurion.v1.RunPausedEvent	control_generation	1	1	4		-
+FIELD	centurion.v1.RunPausedEvent	control_origin_run_id	2	1	9		-
+FIELD	centurion.v1.RunResumedEvent	control_generation	1	1	4		-
+FIELD	centurion.v1.RunResumedEvent	control_origin_run_id	2	1	9		-
+FIELD	centurion.v1.RunCancelRequestedEvent	control_generation	1	1	4		-
+FIELD	centurion.v1.RunCancelRequestedEvent	cancellation_generation	2	1	4		-
+FIELD	centurion.v1.RunCancelRequestedEvent	control_origin_run_id	3	1	9		-
+FIELD	centurion.v1.RunEvent	id	1	1	9		-
+FIELD	centurion.v1.RunEvent	run_id	2	1	9		-
+FIELD	centurion.v1.RunEvent	sequence	3	1	4		-
+FIELD	centurion.v1.RunEvent	correlation_id	4	1	9		-
+FIELD	centurion.v1.RunEvent	created_at	5	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.RunEvent	started	10	1	11	.centurion.v1.RunStartedEvent	0
+FIELD	centurion.v1.RunEvent	status_changed	11	1	11	.centurion.v1.RunStatusChangedEvent	0
+FIELD	centurion.v1.RunEvent	completed	12	1	11	.centurion.v1.RunCompletedEvent	0
+FIELD	centurion.v1.RunEvent	failed	13	1	11	.centurion.v1.RunFailedEvent	0
+FIELD	centurion.v1.RunEvent	cancelled	14	1	11	.centurion.v1.RunCancelledEvent	0
+FIELD	centurion.v1.RunEvent	activity_scheduled	15	1	11	.centurion.v1.ActivityScheduledEvent	0
+FIELD	centurion.v1.RunEvent	activity_completed	16	1	11	.centurion.v1.ActivityCompletedEvent	0
+FIELD	centurion.v1.RunEvent	activity_retry_scheduled	17	1	11	.centurion.v1.ActivityRetryScheduledEvent	0
+FIELD	centurion.v1.RunEvent	activity_failed	18	1	11	.centurion.v1.ActivityFailedEvent	0
+FIELD	centurion.v1.RunEvent	activity_reconciliation_required	19	1	11	.centurion.v1.ActivityReconciliationRequiredEvent	0
+FIELD	centurion.v1.RunEvent	activity_cancelled	20	1	11	.centurion.v1.ActivityCancelledEvent	0
+FIELD	centurion.v1.RunEvent	pause_requested	21	1	11	.centurion.v1.RunPauseRequestedEvent	0
+FIELD	centurion.v1.RunEvent	paused	22	1	11	.centurion.v1.RunPausedEvent	0
+FIELD	centurion.v1.RunEvent	resumed	23	1	11	.centurion.v1.RunResumedEvent	0
+FIELD	centurion.v1.RunEvent	cancel_requested	24	1	11	.centurion.v1.RunCancelRequestedEvent	0
+FIELD	centurion.v1.RunEvent	interaction_requested	25	1	11	.centurion.v1.InteractionRequestedEvent	0
+FIELD	centurion.v1.RunEvent	interaction_answered	26	1	11	.centurion.v1.InteractionAnsweredEvent	0
+FIELD	centurion.v1.RunEvent	interaction_terminal	27	1	11	.centurion.v1.InteractionTerminalEvent	0
+FIELD	centurion.v1.RunEvent	timer_cancelled	28	1	11	.centurion.v1.TimerCancelledEvent	0
+FIELD	centurion.v1.StartRunRequest	request_id	1	1	9		-
+FIELD	centurion.v1.StartRunRequest	workflow_definition_id	2	1	9		-
+FIELD	centurion.v1.StartRunRequest	input	3	1	11	.google.protobuf.Struct	-
+FIELD	centurion.v1.StartRunRequest	auto_resume	4	1	8		0
+FIELD	centurion.v1.StartRunResponse	run	1	1	11	.centurion.v1.Run	-
+FIELD	centurion.v1.GetRunRequest	run_id	1	1	9		-
+FIELD	centurion.v1.GetRunRequest	console_session_id	2	1	9		0
+FIELD	centurion.v1.GetRunResponse	run	1	1	11	.centurion.v1.Run	-
+FIELD	centurion.v1.ListRunsRequest	page	1	1	11	.centurion.v1.PageRequest	-
+FIELD	centurion.v1.ListRunsRequest	statuses	2	3	14	.centurion.v1.RunStatus	-
+FIELD	centurion.v1.ListRunsRequest	root_run_id	3	1	9		-
+FIELD	centurion.v1.ListRunsRequest	console_session_id	4	1	9		0
+FIELD	centurion.v1.ListRunsResponse	runs	1	3	11	.centurion.v1.Run	-
+FIELD	centurion.v1.ListRunsResponse	page	2	1	11	.centurion.v1.PageInfo	-
+FIELD	centurion.v1.WatchRunRequest	run_id	1	1	9		-
+FIELD	centurion.v1.WatchRunRequest	after_sequence	2	1	4		-
+FIELD	centurion.v1.WatchRunRequest	replay_only	3	1	8		-
+FIELD	centurion.v1.WatchRunRequest	console_session_id	4	1	9		0
+FIELD	centurion.v1.WatchRunResponse	event	1	1	11	.centurion.v1.RunEvent	-
+FIELD	centurion.v1.PrepareRunFollowRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.PrepareRunFollowRequest	run_id	2	1	9		-
+FIELD	centurion.v1.PrepareRunFollowRequest	after_sequence	3	1	4		-
+FIELD	centurion.v1.RunFollowDirective	console_session_id	1	1	9		-
+FIELD	centurion.v1.RunFollowDirective	run_id	2	1	9		-
+FIELD	centurion.v1.RunFollowDirective	after_sequence	3	1	4		-
+FIELD	centurion.v1.RunFollowDirective	current_sequence	4	1	4		-
+FIELD	centurion.v1.PrepareRunFollowResponse	result	1	1	11	.centurion.v1.RunFollowDirective	-
+FIELD	centurion.v1.PauseRunRequest	request_id	1	1	9		-
+FIELD	centurion.v1.PauseRunRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.PauseRunRequest	run_id	3	1	9		-
+FIELD	centurion.v1.PauseRunRequest	expected_event_sequence	4	1	4		-
+FIELD	centurion.v1.ResumeRunRequest	request_id	1	1	9		-
+FIELD	centurion.v1.ResumeRunRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.ResumeRunRequest	run_id	3	1	9		-
+FIELD	centurion.v1.ResumeRunRequest	expected_event_sequence	4	1	4		-
+FIELD	centurion.v1.CancelRunRequest	request_id	1	1	9		-
+FIELD	centurion.v1.CancelRunRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.CancelRunRequest	run_id	3	1	9		-
+FIELD	centurion.v1.CancelRunRequest	expected_event_sequence	4	1	4		-
+FIELD	centurion.v1.RunControlResult	run	1	1	11	.centurion.v1.Run	-
+FIELD	centurion.v1.RunControlResult	intent	2	1	14	.centurion.v1.RunControlIntent	-
+FIELD	centurion.v1.RunControlResult	control_generation	3	1	4		-
+FIELD	centurion.v1.RunControlResult	cancellation_generation	4	1	4		-
+FIELD	centurion.v1.RunControlResult	replayed	5	1	8		-
+FIELD	centurion.v1.RunControlResult	achieved_state	6	1	8		-
+FIELD	centurion.v1.RunControlResult	quiesced	7	1	8		-
+FIELD	centurion.v1.PauseRunResponse	result	1	1	11	.centurion.v1.RunControlResult	-
+FIELD	centurion.v1.ResumeRunResponse	result	1	1	11	.centurion.v1.RunControlResult	-
+FIELD	centurion.v1.CancelRunResponse	result	1	1	11	.centurion.v1.RunControlResult	-
+METHOD	centurion.v1.RunService	0	StartRun	.centurion.v1.StartRunRequest	.centurion.v1.StartRunResponse	0	0
+METHOD	centurion.v1.RunService	1	GetRun	.centurion.v1.GetRunRequest	.centurion.v1.GetRunResponse	0	0
+METHOD	centurion.v1.RunService	2	ListRuns	.centurion.v1.ListRunsRequest	.centurion.v1.ListRunsResponse	0	0
+METHOD	centurion.v1.RunService	3	WatchRun	.centurion.v1.WatchRunRequest	.centurion.v1.WatchRunResponse	0	1
+METHOD	centurion.v1.RunService	4	PrepareRunFollow	.centurion.v1.PrepareRunFollowRequest	.centurion.v1.PrepareRunFollowResponse	0	0
+METHOD	centurion.v1.RunService	5	PauseRun	.centurion.v1.PauseRunRequest	.centurion.v1.PauseRunResponse	0	0
+METHOD	centurion.v1.RunService	6	ResumeRun	.centurion.v1.ResumeRunRequest	.centurion.v1.ResumeRunResponse	0	0
+METHOD	centurion.v1.RunService	7	CancelRun	.centurion.v1.CancelRunRequest	.centurion.v1.CancelRunResponse	0	0
+FILE	centurion/v1/workflow.proto
+ENUM	centurion.v1.WorkflowOrigin	WORKFLOW_ORIGIN_UNSPECIFIED	0
+ENUM	centurion.v1.WorkflowOrigin	WORKFLOW_ORIGIN_BUILTIN	1
+ENUM	centurion.v1.WorkflowOrigin	WORKFLOW_ORIGIN_FILE	2
+ENUM	centurion.v1.WorkflowOrigin	WORKFLOW_ORIGIN_GENERATED	3
+ENUM	centurion.v1.WorkflowOrigin	WORKFLOW_ORIGIN_IMPORTED	4
+FIELD	centurion.v1.WorkflowDefinition	id	1	1	9		-
+FIELD	centurion.v1.WorkflowDefinition	name	2	1	9		-
+FIELD	centurion.v1.WorkflowDefinition	version	3	1	4		-
+FIELD	centurion.v1.WorkflowDefinition	source_sha256	4	1	9		-
+FIELD	centurion.v1.WorkflowDefinition	origin	5	1	14	.centurion.v1.WorkflowOrigin	-
+FIELD	centurion.v1.WorkflowDefinition	lua_version	6	1	9		-
+FIELD	centurion.v1.WorkflowDefinition	engine_version	7	1	9		-
+FIELD	centurion.v1.WorkflowDefinition	created_at	8	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.GetWorkflowRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.GetWorkflowRequest	workflow_definition_id	2	1	9		-
+FIELD	centurion.v1.GetWorkflowResponse	workflow	1	1	11	.centurion.v1.WorkflowDefinition	-
+FIELD	centurion.v1.ListWorkflowsRequest	console_session_id	1	1	9		-
+FIELD	centurion.v1.ListWorkflowsRequest	page	2	1	11	.centurion.v1.PageRequest	-
+FIELD	centurion.v1.ListWorkflowsResponse	workflows	1	3	11	.centurion.v1.WorkflowDefinition	-
+FIELD	centurion.v1.ListWorkflowsResponse	page	2	1	11	.centurion.v1.PageInfo	-
+METHOD	centurion.v1.WorkflowService	0	GetWorkflow	.centurion.v1.GetWorkflowRequest	.centurion.v1.GetWorkflowResponse	0	0
+METHOD	centurion.v1.WorkflowService	1	ListWorkflows	.centurion.v1.ListWorkflowsRequest	.centurion.v1.ListWorkflowsResponse	0	0
+FILE	centurion/v1/workspace.proto
+ENUM	centurion.v1.WorkspaceRegistrationMode	WORKSPACE_REGISTRATION_MODE_UNSPECIFIED	0
+ENUM	centurion.v1.WorkspaceRegistrationMode	WORKSPACE_REGISTRATION_MODE_HOST_NATIVE	1
+ENUM	centurion.v1.WorkspaceRegistrationMode	WORKSPACE_REGISTRATION_MODE_INSTALLED_STACK	2
+ENUM	centurion.v1.WorkspaceMountMode	WORKSPACE_MOUNT_MODE_UNSPECIFIED	0
+ENUM	centurion.v1.WorkspaceMountMode	WORKSPACE_MOUNT_MODE_READ_ONLY	1
+ENUM	centurion.v1.WorkspaceMountMode	WORKSPACE_MOUNT_MODE_READ_WRITE	2
+ENUM	centurion.v1.WorkspaceStatus	WORKSPACE_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.WorkspaceStatus	WORKSPACE_STATUS_REGISTERING	1
+ENUM	centurion.v1.WorkspaceStatus	WORKSPACE_STATUS_ACTIVE	2
+ENUM	centurion.v1.WorkspaceStatus	WORKSPACE_STATUS_UNAVAILABLE	3
+ENUM	centurion.v1.WorkspaceStatus	WORKSPACE_STATUS_DISABLING	4
+ENUM	centurion.v1.WorkspaceStatus	WORKSPACE_STATUS_DISABLED	5
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_UNSPECIFIED	0
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_INVALID_ROOT	1
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_REVISION_MISMATCH	2
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_ACTIVE_TURN	3
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_ACTIVE_SELECTION	4
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_UNAVAILABLE	5
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_MAPPING_AUTHORITY_REQUIRED	6
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_MAPPING_MISMATCH	7
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE	8
+FIELD	centurion.v1.Workspace	id	1	1	9		-
+FIELD	centurion.v1.Workspace	revision	2	1	4		-
+FIELD	centurion.v1.Workspace	display_name	3	1	9		0
+FIELD	centurion.v1.Workspace	status	4	1	14	.centurion.v1.WorkspaceStatus	-
+FIELD	centurion.v1.Workspace	registration_mode	5	1	14	.centurion.v1.WorkspaceRegistrationMode	-
+FIELD	centurion.v1.Workspace	mount_mode	6	1	14	.centurion.v1.WorkspaceMountMode	-
+FIELD	centurion.v1.Workspace	created_at	7	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.Workspace	updated_at	8	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.WorkspaceRegistration	mode	1	1	14	.centurion.v1.WorkspaceRegistrationMode	-
+FIELD	centurion.v1.WorkspaceRegistration	canonical_host_path	2	1	9		-
+FIELD	centurion.v1.WorkspaceRegistration	daemon_path	3	1	9		-
+FIELD	centurion.v1.WorkspaceRegistration	mount_mode	4	1	14	.centurion.v1.WorkspaceMountMode	-
+FIELD	centurion.v1.WorkspaceErrorDetail	reason	1	1	14	.centurion.v1.WorkspaceFailureReason	-
+FIELD	centurion.v1.WorkspaceErrorDetail	workspace_id	2	1	9		0
+FIELD	centurion.v1.WorkspaceErrorDetail	current_revision	3	1	4		1
+FIELD	centurion.v1.WorkspaceErrorDetail	required_capability	4	1	9		2
+FIELD	centurion.v1.ConsoleWorkspaceSelection	console_session_id	1	1	9		-
+FIELD	centurion.v1.ConsoleWorkspaceSelection	workspace	2	1	11	.centurion.v1.Workspace	-
+FIELD	centurion.v1.ConsoleWorkspaceSelection	workspace_revision	3	1	4		-
+FIELD	centurion.v1.ConsoleWorkspaceSelection	selected_at	4	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.ConsoleWorkspaceSelection	updated_at	5	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.RegisterWorkspaceRequest	request_id	1	1	9		-
+FIELD	centurion.v1.RegisterWorkspaceRequest	requested_workspace_id	2	1	9		0
+FIELD	centurion.v1.RegisterWorkspaceRequest	registration	3	1	11	.centurion.v1.WorkspaceRegistration	-
+FIELD	centurion.v1.RegisterWorkspaceRequest	display_name	4	1	9		1
+FIELD	centurion.v1.RegisterWorkspaceResult	workspace	1	1	11	.centurion.v1.Workspace	-
+FIELD	centurion.v1.RegisterWorkspaceResult	replayed	2	1	8		-
+FIELD	centurion.v1.RegisterWorkspaceResult	achieved_state	3	1	8		-
+FIELD	centurion.v1.RegisterWorkspaceResponse	result	1	1	11	.centurion.v1.RegisterWorkspaceResult	-
+FIELD	centurion.v1.UnregisterWorkspaceRequest	request_id	1	1	9		-
+FIELD	centurion.v1.UnregisterWorkspaceRequest	workspace_id	2	1	9		-
+FIELD	centurion.v1.UnregisterWorkspaceRequest	expected_revision	3	1	4		-
+FIELD	centurion.v1.UnregisterWorkspaceResult	workspace	1	1	11	.centurion.v1.Workspace	-
+FIELD	centurion.v1.UnregisterWorkspaceResult	replayed	2	1	8		-
+FIELD	centurion.v1.UnregisterWorkspaceResult	achieved_state	3	1	8		-
+FIELD	centurion.v1.UnregisterWorkspaceResponse	result	1	1	11	.centurion.v1.UnregisterWorkspaceResult	-
+FIELD	centurion.v1.ListWorkspacesRequest	page	1	1	11	.centurion.v1.PageRequest	-
+FIELD	centurion.v1.ListWorkspacesRequest	statuses	2	3	14	.centurion.v1.WorkspaceStatus	-
+FIELD	centurion.v1.ListWorkspacesResponse	workspaces	1	3	11	.centurion.v1.Workspace	-
+FIELD	centurion.v1.ListWorkspacesResponse	page	2	1	11	.centurion.v1.PageInfo	-
+FIELD	centurion.v1.ShowWorkspaceRequest	workspace_id	1	1	9		-
+FIELD	centurion.v1.ShowWorkspaceResponse	workspace	1	1	11	.centurion.v1.Workspace	-
+FIELD	centurion.v1.SelectWorkspaceRequest	request_id	1	1	9		-
+FIELD	centurion.v1.SelectWorkspaceRequest	console_session_id	2	1	9		-
+FIELD	centurion.v1.SelectWorkspaceRequest	workspace_id	3	1	9		-
+FIELD	centurion.v1.SelectWorkspaceRequest	expected_workspace_revision	4	1	4		-
+FIELD	centurion.v1.SelectWorkspaceResult	selection	1	1	11	.centurion.v1.ConsoleWorkspaceSelection	-
+FIELD	centurion.v1.SelectWorkspaceResult	replayed	2	1	8		-
+FIELD	centurion.v1.SelectWorkspaceResult	achieved_state	3	1	8		-
+FIELD	centurion.v1.SelectWorkspaceResponse	result	1	1	11	.centurion.v1.SelectWorkspaceResult	-
+METHOD	centurion.v1.WorkspaceService	0	RegisterWorkspace	.centurion.v1.RegisterWorkspaceRequest	.centurion.v1.RegisterWorkspaceResponse	0	0
+METHOD	centurion.v1.WorkspaceService	1	UnregisterWorkspace	.centurion.v1.UnregisterWorkspaceRequest	.centurion.v1.UnregisterWorkspaceResponse	0	0
+METHOD	centurion.v1.WorkspaceService	2	ListWorkspaces	.centurion.v1.ListWorkspacesRequest	.centurion.v1.ListWorkspacesResponse	0	0
+METHOD	centurion.v1.WorkspaceService	3	ShowWorkspace	.centurion.v1.ShowWorkspaceRequest	.centurion.v1.ShowWorkspaceResponse	0	0
+METHOD	centurion.v1.WorkspaceService	4	SelectWorkspace	.centurion.v1.SelectWorkspaceRequest	.centurion.v1.SelectWorkspaceResponse	0	0
