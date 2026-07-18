@@ -93,7 +93,8 @@ dependencies.
    `CPMAddPackage` call, the comment in the top-level `CMakeLists.txt`, and the
    table in `README.md`.
 
-Current set: **spdlog 1.17.0** (logging), **simdjson 4.6.4** (JSON),
+Current set: **spdlog 1.17.0** (logging, consumed only via `centurion::log`),
+**simdjson 4.6.4** (JSON),
 **SQLite 3.53.3** (durable store), **Catch2 3.15.0** (testing), **Abseil
 20250512.1** (Protocol Buffers support), **Protocol Buffers 35.1** (service
 contracts and C++ generation), **Botan 3.12.0** (cryptographic primitives,
