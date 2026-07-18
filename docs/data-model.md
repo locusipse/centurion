@@ -28,17 +28,20 @@ principal to the owner of its immutable context console.
 The 0014 migration distinguishes interactive-turn and console-linked workflow
 agent-context authority. Migration 0015 adds reviewed registry classification,
 durable console model selections, frozen turn-route candidates, catalog
-revision cursors, and interactive-attempt candidate provenance.
-All other domains (signals, generalized model turns, prompts, messages, skills, context,
-integration sagas, RPC audit, configuration, budgets, logs,
+revision cursors, and interactive-attempt candidate provenance. Migration 0016
+adds generalized model turns, checkpoints, attempt adapter snapshots, artifact
+and upload authority, and RPC audit classifications.
+All other domains (signals, prompts, messages, skills, context,
+integration sagas, configuration, budgets, logs,
 schedules) are design only.
 
 [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
 [ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
-now fix the planned generalized-turn, adapter-snapshot, artifact-upload, and RPC
-audit invariants described below. No migration implements those additions yet;
-the implemented schema still ends at migration 0015.
+fix the generalized-turn, adapter-snapshot, artifact-upload, and RPC-audit
+invariants described below. Migration 0016 provides their reversible schema
+substrate; typed repositories, runtime transitions, transfer I/O, audit
+production, and public capabilities remain later gated work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
@@ -977,10 +980,11 @@ both null. Interactive attempts supply both or neither, and the insert trigger
 requires their route and all registry/discovery/qualification provenance to
 equal the frozen candidate.
 
-For a future generalized definition, each attempt additionally requires its
-`turn_id`, continuation ordinal, input-checkpoint ID, and immutable adapter
-snapshot ID. Legacy attempts remain valid through an explicit version
-discriminator and acquire none of those fields by inference.
+Migration 0016 adds `record_version` plus nullable `turn_id`, continuation
+ordinal, input-checkpoint ID, and immutable adapter-snapshot ID. Version-1 rows
+retain the legacy shape and leave all four fields null. Version-2 rows supply
+the complete tuple; triggers bind the checkpoint to the same turn and freeze
+every generalized lineage field.
 
 All primary identifiers introduced by migration 0007 (`agent_sessions`,
 `model_attempts`, `model_effects`, and `model_usage`) are canonical lowercase
@@ -991,7 +995,7 @@ representation.
 Attempt states include `running`, `completed`, `rate_limited`, `unavailable`,
 `invalid_response`, `failed`, and `cancelled`.
 
-#### `agent_turns` (accepted design; unimplemented)
+#### `agent_turns` (migration 0016 schema)
 
 | Column | Meaning |
 |---|---|
@@ -1011,7 +1015,7 @@ Unique `(session_id, ordinal)`. States are `prepared`, `model_pending`,
 `response_complete` can publish assistant content. Every transition is
 conditional on the current turn, run-control, and cancellation generations.
 
-#### `agent_turn_checkpoints` (accepted design; unimplemented)
+#### `agent_turn_checkpoints` (migration 0016 schema)
 
 | Column | Meaning |
 |---|---|
@@ -1023,20 +1027,22 @@ conditional on the current turn, run-control, and cancellation generations.
 | Remaining-budget JSON | Projection of the same frozen global ceiling |
 | `created_at` | Append time |
 
-Checkpoints are append-only. Triggers reject unaccepted assistant content,
-nonterminal tool results, unauthorized artifacts, ordinal gaps, digest/source
-mismatches, and streamed fragments, reasoning, raw provider errors, secrets, or
-other non-authoritative material.
+Checkpoints are append-only and gap-free. Migration triggers reject malformed
+reference arrays, nonterminal or foreign generalized tool calls, artifacts from
+another run, and context lineage outside the owning session. Canonical digest
+recomputation, accepted-entry classification, and higher-level content
+exclusions remain repository validation rather than SQLite string inference.
 
-#### `model_attempt_adapter_snapshots` (accepted design; unimplemented)
+#### `model_attempt_adapter_snapshots` (migration 0016 schema)
 
 One immutable row per generalized attempt freezes the exact provider/model,
 compiled adapter profile/version/hash, capability JSON/hash, prompt compiler
 and tokenizer versions, tool-presentation hash, response-schema hash, identity
-rules, routing lineage/candidate ordinal, and input-checkpoint digest. The row
-must validate before request dispatch and cannot be attached or changed after
-dispatch. Provider-native session IDs remain optional same-route hints rather
-than recovery authority.
+rules, routing lineage/candidate ordinal, and input-checkpoint digest. Insert
+validation binds the row to the attempt's exact version-2 turn, route candidate,
+provider/model, adapter-snapshot ID, and checkpoint digest; update and delete
+are rejected. Provider-native session IDs remain optional same-route hints
+rather than recovery authority.
 
 #### `model_usage`
 
@@ -1281,11 +1287,12 @@ the immutable update/delete triggers remain the mutation fence afterward.
 
 Unique `(session_id, call_key)`.
 
-Generalized definitions will also bind each call to a `turn_id`, checkpoint and
-batch ordinal, and stable batch position. Batch admission records definition,
-authorization, and canonical arguments in deterministic order; a continuation
-is not admitted until every call in the batch is terminal. Existing version-1
-calls retain their current shape.
+Migration 0016 adds `record_version`, `turn_id`, input-checkpoint ID, batch
+ordinal, and stable batch position. Version-1 calls retain their current shape
+with null generalized lineage. Version-2 calls require the complete tuple, the
+same turn as their version-2 model attempt, and a checkpoint owned by that turn;
+the tuple is immutable and `(turn_id, batch_ordinal, batch_position)` is unique.
+Batch admission and continuation readiness remain repository/runtime work.
 
 The accepted version-1 states are `tool_call_accepted`, `tool_pending`,
 `tool_dispatched`, `tool_succeeded`, and `tool_failed`. Legal-transition
@@ -1391,7 +1398,7 @@ Large or binary artifact bodies remain on disk. Inline content has an explicit
 size ceiling. Under ADR-0028, sensitive storage URIs remain daemon-private and
 published size, chunk, and verified digest fields are immutable.
 
-#### `artifact_uploads` (accepted design; unimplemented)
+#### `artifact_uploads` (migration 0016 schema)
 
 | Column | Meaning |
 |---|---|
@@ -1412,6 +1419,13 @@ generation-matching rename/transaction window, and fails closed on missing,
 short, symlinked, or replaced staging evidence. Abort and expiry remove only
 the upload's owned temp object. Staging cannot receive an audit hold and cleanup
 cannot delete a published artifact.
+
+Migration 0016 also creates the immutable published `artifacts` authority with
+version, byte-size, media-type, storage-class, chunk-size, verified digest,
+retention, and audit-hold fields. Upload declaration fields are immutable;
+generation and committed offset cannot move backward, and a terminal upload
+cannot be reassigned. Filesystem flushing, rename publication, reconciliation,
+and authorized transfer remain later service/repository work.
 
 #### `context_record_artifacts`
 
@@ -1576,7 +1590,9 @@ a durable cursor table without changing event ordering.
 ADR-0028 keeps connection-local stream queues and keepalives outside SQLite.
 Run, console, and model sequences plus artifact offsets remain the sole durable
 resume authority. The planned audit extension stores no payload, secret,
-certificate, canonical host path, or artifact bytes.
+certificate, canonical host path, or artifact bytes. Migration 0016 creates
+this append-only table with a `record_version`, bounded canonical status code,
+deadline/cancellation classes, and stream termination classification.
 
 ### Configuration and runtime ownership
 

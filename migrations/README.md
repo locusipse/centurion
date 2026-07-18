@@ -219,3 +219,12 @@ installed scenarios cover refresh, selection, fallback, pin blocking,
 reconnect, and workflow-selection isolation. Those runtime gates do not change
 the downgrade contract and do not close generalized workflow routing or
 multi-tool turn work.
+
+`0016_generalized_agent_turns` adds reversible logical-turn and append-only
+checkpoint authority, immutable per-attempt adapter snapshots, and explicit
+version-1/version-2 compatibility fields on model attempts and tool calls. It
+also creates immutable artifact metadata, generation-fenced upload staging, and
+append-only redacted RPC audit classifications. Legacy attempt/tool rows are
+not backfilled or reinterpreted. Downgrade is refused while any generalized,
+artifact, upload, or RPC-audit row exists; an empty migration can be reverted
+and reapplied without changing the migration-0015 schema or data.

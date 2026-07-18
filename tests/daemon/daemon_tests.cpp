@@ -847,6 +847,10 @@ TEST_CASE("daemon upgrades a version-13 database while preserving builtin chat v
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 16);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 15);
     reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
