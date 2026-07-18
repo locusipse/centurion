@@ -616,8 +616,8 @@ credential, executable code, or operator-supplied adapter. The initial exact
 entry is `openai/gpt-5.4-mini` using
 `openai-chat-completions-v1`, with streaming chat enabled.
 
-The first milestone of the reviewed multi-provider expansion has landed as a
-contract and release gate, not as live registry or routing integration.
+The first milestone of the reviewed multi-provider expansion established its
+contract and release gate.
 [ADR-0025](adr/0025-exact-multi-provider-model-trust.md) and
 [ADR-0026](adr/0026-durable-console-model-selection-and-frozen-routing.md) are
 accepted. The daemon compiles an exact 34-identity manifest and marks only five
@@ -629,12 +629,31 @@ the reviewed `openai-chat-completions-v1`,
 `antigravity-via-openai-chat-completions-v1` adapter profile as applicable.
 Credential-free executable compatibility fixtures gate request encoding,
 stream completion, tool calls, structured output, limits, failure
-classification, and exact provider-reported identity handling. Persisting the
-expanded manifest in the live SQLite registry, exposing catalog and selection
-operations on the wire, freezing durable per-console selection and turn
-routing, and dispatching through the provider-specific runtime adapters remain
-later milestones. ADR-0026 defines those later architectural invariants; M1
-does not implement them.
+classification, and exact provider-reported identity handling.
+
+The second milestone implements the command-neutral durable substrate defined
+by ADR-0026. Reversible migration 0015 extends the live SQLite registry with
+reviewed capability evidence and adds append-only per-console Auto or pinned
+selection revisions, immutable turn-routing snapshots and ordered candidates,
+and monotonic catalog revisions. Startup seed reconciliation derives an
+immutable generation from the complete reviewed manifest, inserts exact
+provider/model entries, and retires superseded active entries without rewriting
+historical authority. Selection mutations are owner-authorized, request-ledger
+replayable, and expected-revision fenced. A turn-routing snapshot freezes its
+selection revision, active qualified generation, policy version, candidate set,
+registry versions, discovery lineage, and qualification hashes so a later
+selection or refresh cannot reinterpret admitted work.
+
+The store also exposes atomic, command-neutral catalog list and exact-identity
+explain operations. Their bounded projections share one catalog revision and
+the same registry, refresh, inventory, qualification, and readiness boundary;
+authorized explain requests may add current selection relevance and redacted
+historical frozen-use provenance. Revision replay from a durable cursor lets a
+later command or watch layer reduce every committed manifest reconciliation or
+terminal refresh after restart. These APIs do not themselves expose a picker or
+wire capability. Selection-aware chat admission, provider-specific adapters and
+dispatch, and cross-provider fallback remain M3 work; catalog and selection wire
+operations plus CLI/TUI model picking remain M4 work.
 
 Every startup or manual discovery attempt is durably recorded with a stable,
 redacted outcome. Successful catalogs retain their exact bounded identities;

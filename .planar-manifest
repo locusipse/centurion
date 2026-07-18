@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "7acf37950310d7b3",
+  "root": "4bf532af2c9e7761",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -191,10 +191,12 @@
         "migrations/0013_agent_tool_snapshot_authority.down.sql": "6f4414c2bbe8a2e8",
         "migrations/0013_agent_tool_snapshot_authority.up.sql": "c3729c826fcdc27d",
         "migrations/0014_workflow_agent_context.down.sql": "fc0081a1381b581a",
-        "migrations/0014_workflow_agent_context.up.sql": "2bfce3b7bf30b870"
+        "migrations/0014_workflow_agent_context.up.sql": "2bfce3b7bf30b870",
+        "migrations/0015_trusted_model_console_selection.down.sql": "945817afa0e6753c",
+        "migrations/0015_trusted_model_console_selection.up.sql": "ddaf5af05192f578"
       },
-      "sources_hash": "01e00b63401b4200",
-      "entry_hash": "a9a0b252320917ff"
+      "sources_hash": "e31c2ad2e564f94c",
+      "entry_hash": "7e0e04368034fd7e"
     },
     "protos/README.md": {
       "doc_hash": "91bf6d05bb40f0a8",
