@@ -623,6 +623,10 @@ TEST_CASE("daemon upgrades a version-13 database while preserving builtin chat v
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 15);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 14);
 
     centurion::store::workflow_repository workflows(*database);
@@ -2295,14 +2299,17 @@ TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays
                       "(SELECT model FROM model_attempts ORDER BY ordinal)") == "gpt-5.4-mini,gpt-5.4");
   CHECK(database_text(workspace.database_path(), R"sql(
 SELECT CAST(count(*) AS TEXT)
-FROM model_attempts
-WHERE endpoint_adapter = 'openai-chat-completions-v1'
-  AND registry_entry_version = '1'
-  AND registry_generation = 'centurion-interactive-chat-v1'
-  AND discovery_snapshot_id IS NOT NULL
-  AND length(qualification_hash) = 64
+FROM model_attempts attempts
+INNER JOIN model_registry_entries registry
+  ON registry.provider = attempts.provider
+  AND registry.model = attempts.model
+  AND registry.entry_version = attempts.registry_entry_version
+  AND registry.registry_generation = attempts.registry_generation
+WHERE attempts.endpoint_adapter = 'openai-chat-completions-v1'
+  AND attempts.discovery_snapshot_id IS NOT NULL
+  AND length(attempts.qualification_hash) = 64
 )sql") == "2");
-  CHECK(table_row_count(workspace.database_path(), "model_registry_entries") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_registry_entries") == 8);
   CHECK(table_row_count(workspace.database_path(), "model_discovery_entries") == 2);
   CHECK(table_row_count(workspace.database_path(), "model_qualified_routes") == 2);
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshots") == 1);

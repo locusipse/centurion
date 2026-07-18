@@ -118,11 +118,11 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 14U);
+  CHECK(*applied == 15U);
 
   {
     raw_database raw(workspace.database_path());
-    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name like 'console_%';") == 5);
+    CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'table' and name like 'console_%';") == 8);
     CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'index' and name = "
                      "'console_turns_one_active_per_session_idx';") == 1);
     CHECK(raw.scalar("select count(*) from sqlite_schema where type = 'trigger' and name = "
@@ -153,6 +153,11 @@ insert into console_entries (
 );
 )sql") == SQLITE_OK);
   }
+
+  auto reverted_model_selection = migrations.revert(connection);
+  REQUIRE(reverted_model_selection.has_value());
+  REQUIRE(reverted_model_selection->has_value());
+  CHECK(**reverted_model_selection == 15);
 
   auto reverted_workflow_context = migrations.revert(connection);
   REQUIRE(reverted_workflow_context.has_value());
@@ -206,7 +211,12 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 7U);
+  CHECK(*reapplied_registry == 8U);
+
+  auto reverted_model_selection_again = migrations.revert(connection);
+  REQUIRE(reverted_model_selection_again.has_value());
+  REQUIRE(reverted_model_selection_again->has_value());
+  CHECK(**reverted_model_selection_again == 15);
 
   auto reverted_workflow_context_again = migrations.revert(connection);
   REQUIRE(reverted_workflow_context_again.has_value());
@@ -285,7 +295,7 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 10U);
+  CHECK(*reapplied == 11U);
 }
 
 TEST_CASE("workflow context migration preserves populated agent lineage across upgrade and downgrade",
@@ -295,6 +305,10 @@ TEST_CASE("workflow context migration preserves populated agent lineage across u
   auto             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 15);
+  reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 14);
@@ -361,7 +375,11 @@ insert into model_attempts (
   auto upgraded = migrations.run(connection);
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
   REQUIRE(upgraded.has_value());
-  REQUIRE(*upgraded == 1U);
+  REQUIRE(*upgraded == 2U);
+  auto reverted_selection = migrations.revert(connection);
+  REQUIRE(reverted_selection.has_value());
+  REQUIRE(reverted_selection->has_value());
+  REQUIRE(**reverted_selection == 15);
   {
     raw_database raw(workspace.database_path());
     CHECK(raw.scalar("select count(*) from agent_context_snapshots where context_kind = 'interactive_turn';") == 1);
@@ -389,7 +407,7 @@ insert into model_attempts (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 2U);
 }
 
 TEST_CASE(
@@ -531,6 +549,10 @@ TEST_CASE("workflow context rejects reserved identity and official digest paired
   auto reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 15);
+  reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 14);
   {
     raw_database raw(workspace.database_path());
@@ -575,7 +597,7 @@ insert into activities (
   }
   auto reapplied = migrations.run(connection);
   REQUIRE(reapplied.has_value());
-  REQUIRE(*reapplied == 1U);
+  REQUIRE(*reapplied == 2U);
 
   centurion::store::console_repository repository(connection);
   auto                                 prepared = repository.prepare_agent_context({

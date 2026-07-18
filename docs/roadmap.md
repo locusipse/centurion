@@ -885,9 +885,22 @@ contains a reviewed exact 34-identity manifest with five supported identities
 across OpenAI, Anthropic, and Antigravity. Compiled adapter-profile bindings and
 credential-free compatibility tests gate every supported identity, including
 exact response-identity validation. This milestone establishes executable
-trust evidence only. Expanded registry schema and seed reconciliation,
-catalog/selection wire operations, durable console selection and frozen turn
-routing, and provider-specific runtime dispatch remain pending milestones.
+trust evidence. The second milestone is also implemented in the durable
+substrate: reversible migration 0015, reviewed multi-provider seed
+reconciliation, append-only per-console Auto/pinned selections, immutable
+turn-routing snapshots/candidates, bounded union catalog list/explain queries,
+and durable catalog-revision replay now have populated upgrade/downgrade and
+repository coverage. The catalog substrate now preserves reviewed capability
+tri-states and reconstructs trust, readiness, pin eligibility, exact discovery
+and qualification lineage, owner-authorized current selection, and bounded
+historical frozen-use provenance without exposing provider payloads or secrets.
+Catalog list and explain results share the same atomic revision, refresh,
+registry, inventory, and readiness envelope, including failed/stale refresh and
+manifest-only boundaries, so command layers cannot explain an entry against a
+different authority snapshot.
+Catalog/selection wire operations, selection-aware
+admission, provider-specific runtime dispatch, and the picker remain pending;
+schema presence alone advertises no capability.
 
 ### Deliverables
 

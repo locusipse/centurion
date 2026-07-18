@@ -41,7 +41,9 @@ set(expected_migrations
     0013_agent_tool_snapshot_authority.down.sql
     0013_agent_tool_snapshot_authority.up.sql
     0014_workflow_agent_context.down.sql
-    0014_workflow_agent_context.up.sql)
+    0014_workflow_agent_context.up.sql
+    0015_trusted_model_console_selection.down.sql
+    0015_trusted_model_console_selection.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"

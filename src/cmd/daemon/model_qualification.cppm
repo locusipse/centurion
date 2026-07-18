@@ -1,12 +1,30 @@
 export module centurion.daemon.model_qualification;
 
 import centurion.store;
+import centurion.daemon.reviewed_model_manifest;
 import std;
 
 namespace centurion::daemon {
 
-/** @brief Compiled trusted registry generation used by the initial interactive chat profile. */
-export constexpr std::string_view interactive_chat_registry_generation = "centurion-interactive-chat-v1";
+/** @brief Deterministic generation derived from the complete reviewed manifest bytes. */
+export auto interactive_chat_registry_generation() -> std::string;
+
+/**
+ * @brief Derive the deterministic registry generation for exact reviewed manifest bytes.
+ * @param manifest Complete ordered reviewed manifest.
+ * @return Content-addressed generation identifier covering every reviewed field.
+ */
+export auto reviewed_model_manifest_generation(std::span<const reviewed_model_manifest_entry> manifest) -> std::string;
+
+/**
+ * @brief Compile one reviewed manifest row into its immutable durable seed.
+ * @param reviewed Exact reviewed manifest row.
+ * @param generation Generation derived from the complete reviewed manifest.
+ * @param created_at Immutable seed creation time.
+ * @return Durable seed mapping every reviewed execution fact.
+ */
+export auto compile_reviewed_model_seed(const reviewed_model_manifest_entry& reviewed, std::string_view generation,
+                                        store::timestamp created_at) -> store::model_registry_entry;
 
 /** @brief Canonical qualification algorithm version for exact inventory intersections. */
 export constexpr std::string_view interactive_chat_qualification_version = "exact-intersection-v1";

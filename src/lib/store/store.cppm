@@ -1412,6 +1412,19 @@ export enum class model_routing_reason { initial, retry, failover, repair };
 /** @brief Lifecycle of one Centurion-owned trusted model registry entry. */
 export enum class model_registry_status { active, retired };
 
+/** @brief Reviewed interactive-chat support classification. */
+export enum class model_chat_support { supported, unsupported };
+
+/** @brief Reviewed interaction modality. */
+export enum class model_interaction_mode { text_chat, image };
+
+/** @brief Reviewed support fact for one model capability. */
+export enum class model_capability_review {
+  not_reviewed, /**< No compatibility evidence has established support. */
+  supported,    /**< Reviewed compatibility evidence established support. */
+  unsupported   /**< Reviewed compatibility evidence established absence. */
+};
+
 /** @brief Origin of a bounded model discovery attempt. */
 export enum class model_discovery_source { startup, manual };
 
@@ -1432,13 +1445,20 @@ export struct model_registry_entry {
   bool                       streaming_chat_;      /**< Whether streaming chat is trusted. */
   bool                       tool_calls_;          /**< Whether tool calls are supported. */
   bool                       structured_output_;   /**< Whether structured output is supported. */
-  std::optional<std::size_t> context_limit_;       /**< Optional trusted context-token limit. */
-  std::optional<std::size_t> output_limit_;        /**< Optional trusted output-token limit. */
-  std::size_t                priority_;            /**< Deterministic fallback priority. */
-  model_registry_status      status_;              /**< Active or retired lifecycle. */
-  std::string                seed_digest_;         /**< Canonical SHA-256 seed digest. */
-  timestamp                  created_at_;          /**< First reconciliation time. */
-  std::optional<timestamp>   retired_at_;          /**< Retirement time when retired. */
+  model_capability_review    streaming_review_{model_capability_review::not_reviewed};         /**< Reviewed streaming fact. */
+  model_capability_review    tool_calls_review_{model_capability_review::not_reviewed};        /**< Reviewed tool-call fact. */
+  model_capability_review    structured_output_review_{model_capability_review::not_reviewed}; /**< Reviewed output fact. */
+  std::optional<std::size_t> context_limit_;                                       /**< Optional trusted context-token limit. */
+  std::optional<std::size_t> output_limit_;                                        /**< Optional trusted output-token limit. */
+  std::size_t                priority_;                                            /**< Deterministic fallback priority. */
+  model_registry_status      status_;                                              /**< Active or retired lifecycle. */
+  model_chat_support         chat_support_status_{model_chat_support::supported};  /**< Reviewed chat eligibility. */
+  model_interaction_mode     interaction_mode_{model_interaction_mode::text_chat}; /**< Reviewed modality. */
+  std::string                model_family_;                                        /**< Stable reviewed family label. */
+  std::string                support_reason_;                                      /**< Stable reviewed classification reason. */
+  std::string                seed_digest_;                                         /**< Canonical SHA-256 seed digest. */
+  timestamp                  created_at_;                                          /**< First reconciliation time. */
+  std::optional<timestamp>   retired_at_;                                          /**< Retirement time when retired. */
 };
 
 /** @brief Immutable bounded record of one startup or manual discovery attempt. */
@@ -1506,6 +1526,190 @@ export struct model_route_provenance {
   std::string discovery_snapshot_id_;  /**< Exact successful discovery snapshot. */
   std::string qualification_hash_;     /**< Canonical qualification digest. */
 };
+
+/** @brief Durable console-scoped model-selection mode. */
+export enum class console_model_selection_mode { automatic, pinned };
+
+/** @brief One append-only console model-selection revision. */
+export struct console_model_selection {
+  std::string                  id_;                         /**< Selection UUIDv7. */
+  std::string                  console_session_id_;         /**< Owning durable console. */
+  std::size_t                  revision_;                   /**< Gap-free console-local revision. */
+  console_model_selection_mode mode_;                       /**< Auto or exact pin. */
+  std::optional<std::string>   provider_;                   /**< Exact pinned provider. */
+  std::optional<std::string>   model_;                      /**< Exact pinned model. */
+  std::optional<std::string>   selected_registry_entry_id_; /**< Mutation-time reviewed entry. */
+  std::string                  principal_;                  /**< Authorized owner. */
+  timestamp                    created_at_;                 /**< Commit time. */
+};
+
+/** @brief Request to append one revision-fenced console selection. */
+export struct select_console_model_request {
+  std::string                  selection_id_;       /**< Fresh UUIDv7 selection identity. */
+  std::string                  console_session_id_; /**< Authorized target console. */
+  std::size_t                  expected_revision_;  /**< Current revision fence. */
+  console_model_selection_mode mode_;               /**< Auto or exact pin. */
+  std::optional<std::string>   provider_;           /**< Exact provider for pinned mode. */
+  std::optional<std::string>   model_;              /**< Exact model for pinned mode. */
+  timestamp                    created_at_;         /**< Shared mutation timestamp. */
+};
+
+/** @brief Immutable route candidate frozen below one admitted turn. */
+export struct console_turn_route_candidate {
+  std::size_t ordinal_;                 /**< Stable candidate order. */
+  std::string qualified_generation_id_; /**< Exact qualified generation. */
+  std::size_t qualified_route_ordinal_; /**< Exact source route ordinal. */
+  std::string registry_entry_id_;       /**< Exact trusted entry. */
+  std::string provider_;                /**< Frozen provider. */
+  std::string model_;                   /**< Frozen model. */
+  std::string endpoint_adapter_;        /**< Frozen compiled adapter. */
+  std::string registry_entry_version_;  /**< Frozen entry version. */
+  std::string registry_generation_;     /**< Frozen registry generation. */
+  std::string discovery_snapshot_id_;   /**< Frozen discovery evidence. */
+  std::string qualification_hash_;      /**< Frozen qualification digest. */
+};
+
+/**
+ * @brief Compute the SHA-256 of the canonical complete ordered candidate set.
+ * @param candidates Candidates in exact frozen order.
+ * @return Lowercase SHA-256 over length-prefixed fields and decimal ordinals.
+ */
+export auto console_turn_route_candidate_set_digest(std::span<const console_turn_route_candidate> candidates) -> std::string;
+
+/** @brief Immutable selection and candidate-set evidence for one turn. */
+export struct console_turn_routing_snapshot {
+  std::string                               id_;                     /**< Snapshot UUIDv7. */
+  std::string                               turn_id_;                /**< Unique admitted console turn. */
+  std::string                               selection_id_;           /**< Exact selection revision identity. */
+  std::size_t                               selection_revision_;     /**< Frozen selection revision. */
+  console_model_selection_mode              selection_mode_;         /**< Frozen Auto or pin. */
+  std::string                               route_generation_id_;    /**< Exact active generation. */
+  std::string                               routing_policy_version_; /**< Frozen policy version. */
+  std::string                               candidate_set_digest_;   /**< Canonical ordered-set digest. */
+  timestamp                                 created_at_;             /**< Admission time. */
+  std::vector<console_turn_route_candidate> candidates_;             /**< Complete ordered candidates. */
+};
+
+/** @brief Frozen interactive requirements used to derive candidate compatibility. */
+export struct model_route_requirements {
+  bool                       tools_required_{};          /**< Whether the turn requires tool calls. */
+  std::size_t                context_tokens_{};          /**< Required prompt/context capacity. */
+  std::size_t                output_tokens_{};           /**< Required output capacity. */
+  std::vector<std::string>   allowed_endpoint_adapters_; /**< Exact compiled adapters allowed by the profile. */
+  std::optional<std::string> pinned_provider_;           /**< Exact provider restriction for a pin. */
+  std::optional<std::string> pinned_model_;              /**< Exact model restriction for a pin. */
+};
+
+/** @brief Stable operator-visible union catalog state. */
+export enum class model_catalog_state { qualified, unavailable, inventory_only, unsupported, retired };
+
+/** @brief One bounded historical frozen-use fact authorized for explain. */
+export struct model_catalog_frozen_use {
+  std::string                  turn_id_;                /**< Historical console turn. */
+  std::size_t                  selection_revision_;     /**< Selection revision frozen by the turn. */
+  console_model_selection_mode selection_mode_;         /**< Auto or pin frozen by the turn. */
+  std::string                  route_generation_id_;    /**< Frozen qualified generation. */
+  std::string                  registry_entry_id_;      /**< Frozen trusted entry. */
+  std::string                  registry_entry_version_; /**< Frozen trusted entry version. */
+  std::string                  registry_generation_;    /**< Frozen trusted generation. */
+  std::string                  discovery_snapshot_id_;  /**< Frozen discovery evidence. */
+  std::string                  qualification_hash_;     /**< Frozen qualification proof. */
+};
+
+/** @brief One bounded exact identity projection from registry plus discovery. */
+export struct model_catalog_entry {
+  std::string                                 provider_;                       /**< Exact provider. */
+  std::string                                 model_;                          /**< Exact model. */
+  model_catalog_state                         state_;                          /**< Trust/readiness state. */
+  std::string                                 reason_;                         /**< Stable redacted reason. */
+  bool                                        availability_stale_;             /**< Last-successful evidence is stale. */
+  std::optional<std::string>                  registry_entry_id_;              /**< Trusted entry when present. */
+  std::optional<std::string>                  discovery_snapshot_id_;          /**< Inventory evidence when present. */
+  std::optional<std::string>                  model_family_;                   /**< Reviewed display family when trusted. */
+  std::optional<model_chat_support>           chat_support_status_;            /**< Reviewed chat classification. */
+  std::optional<model_interaction_mode>       interaction_mode_;               /**< Reviewed interaction modality. */
+  std::optional<model_capability_review>      streaming_review_;               /**< Reviewed streaming fact. */
+  std::optional<model_capability_review>      tool_calls_review_;              /**< Reviewed tool-call fact. */
+  std::optional<model_capability_review>      structured_output_review_;       /**< Reviewed structured-output fact. */
+  std::optional<std::size_t>                  context_limit_;                  /**< Reviewed context limit. */
+  std::optional<std::size_t>                  output_limit_;                   /**< Reviewed output limit. */
+  std::optional<std::size_t>                  priority_;                       /**< Stable reviewed priority. */
+  bool                                        selection_eligible_{};           /**< Whether a new exact pin may be persisted. */
+  std::string                                 selection_reason_;               /**< Stable redacted selection reason. */
+  std::optional<std::string>                  registry_generation_;            /**< Trusted registry generation. */
+  std::optional<std::string>                  registry_entry_version_;         /**< Trusted entry version. */
+  std::optional<std::string>                  discovery_provider_;             /**< Exact discovered provider evidence. */
+  std::optional<std::string>                  discovery_model_;                /**< Exact discovered model evidence. */
+  std::optional<model_qualification_status>   discovery_qualification_status_; /**< Discovery qualification result. */
+  std::optional<std::string>                  discovery_qualification_reason_; /**< Stable qualification reason. */
+  std::optional<std::string>                  route_generation_id_;    /**< Current qualified generation when executable. */
+  std::optional<std::string>                  qualification_hash_;     /**< Current qualification proof. */
+  bool                                        selected_in_console_{};  /**< Authorized console currently selects this identity. */
+  std::optional<console_model_selection_mode> console_selection_mode_; /**< Authorized current selection mode. */
+  std::optional<std::size_t>                  console_selection_revision_; /**< Authorized current selection revision. */
+  std::vector<model_catalog_frozen_use>       historical_frozen_uses_;     /**< Authorized bounded historical use. */
+};
+
+/** @brief Optional authorization context for selection and frozen-use explain evidence. */
+export struct model_catalog_explain_context {
+  std::string console_session_id_;       /**< Console whose owner-scoped evidence is requested. */
+  std::string principal_;                /**< Authenticated principal. */
+  bool        include_historical_use_{}; /**< Whether bounded historical frozen uses are requested. */
+  std::size_t historical_use_limit_{32}; /**< Maximum historical rows, from one through 128. */
+};
+
+/** @brief Source of one durable catalog change cursor. */
+export enum class model_catalog_revision_source { manifest_reconciled, refresh_succeeded, refresh_failed };
+
+/** @brief Atomic authority and inventory boundary shared by catalog list and explain results. */
+export struct model_catalog_snapshot {
+  std::uint64_t                 catalog_revision_{}; /**< Current durable catalog cursor. */
+  model_catalog_revision_source catalog_source_{model_catalog_revision_source::manifest_reconciled}; /**< Cursor source. */
+  std::string                   registry_generation_;           /**< Reviewed generation at that cursor. */
+  std::optional<std::string>    catalog_discovery_snapshot_id_; /**< Discovery attempt named by that cursor. */
+  std::uint64_t                 refresh_revision_{};            /**< Latest terminal refresh cursor, or zero. */
+  model_catalog_revision_source refresh_outcome_{model_catalog_revision_source::manifest_reconciled}; /**< Refresh outcome. */
+  std::optional<std::string>    refresh_discovery_snapshot_id_;         /**< Latest terminal refresh attempt. */
+  std::optional<std::string>    last_successful_discovery_snapshot_id_; /**< Inventory projected by this result. */
+  std::string                   readiness_state_;                       /**< Current stable readiness state. */
+  std::string                   readiness_reason_;                      /**< Current stable redacted reason. */
+};
+
+/** @brief Snapshot-bound bounded catalog page. */
+export struct model_catalog_page {
+  std::vector<model_catalog_entry> entries_;         /**< Deterministically ordered exact identities. */
+  std::optional<std::string>       next_page_token_; /**< Opaque same-snapshot continuation. */
+  model_catalog_snapshot           snapshot_;        /**< Atomic authority and inventory boundary. */
+};
+
+/** @brief One exact model projection with the atomic catalog boundary that produced it. */
+export struct model_catalog_explanation {
+  model_catalog_entry    entry_;    /**< Exact bounded identity projection. */
+  model_catalog_snapshot snapshot_; /**< Same boundary returned by catalog list. */
+};
+
+/** @brief One append-only durable catalog watch cursor. */
+export struct model_catalog_revision {
+  std::uint64_t                 sequence_;              /**< Monotonic durable cursor. */
+  model_catalog_revision_source source_;                /**< Manifest or refresh result. */
+  std::string                   registry_generation_;   /**< Projected trusted generation. */
+  std::optional<std::string>    discovery_snapshot_id_; /**< Null only for manifest-only revisions. */
+  std::optional<std::string>    route_generation_id_;   /**< Active route generation on success. */
+  std::string                   readiness_state_;       /**< Stable redacted readiness state. */
+  std::string                   reason_;                /**< Stable redacted reason. */
+  timestamp                     created_at_;            /**< Commit time. */
+};
+
+/**
+ * @brief Post-commit wake-up hint for one durable model-catalog revision.
+ *
+ * The callback is invoked synchronously only after the transaction containing
+ * the named revision commits. Consumers must replay from SQLite; the callback
+ * is not an authoritative delivery channel.
+ *
+ * @note The callback must be non-blocking and must not re-enter the store.
+ */
+export using catalog_revision_hook = std::function<void(std::uint64_t sequence)>;
 
 /** @brief Redacted durable fact emitted while executing one model request. */
 export enum class model_effect_kind { request_dispatched, request_failed, response_complete, response_ambiguous };
@@ -1583,7 +1787,11 @@ export struct start_model_attempt_request {
 
 /** @brief Typed transactional access to trusted model registry and discovery state. */
 export class model_registry_repository {
-  database* _database;
+  database*             _database;
+  mutable std::mutex    _hook_mutex;
+  catalog_revision_hook _hook;
+
+  auto notify_catalog_revision(std::uint64_t sequence) const -> void;
 
   auto record_failed_refresh_impl(const model_discovery_snapshot& snapshot, const rpc_request_identity* request)
       -> std::expected<model_discovery_snapshot, error>;
@@ -1591,8 +1799,12 @@ export class model_registry_repository {
       -> std::expected<model_discovery_snapshot, error>;
 
 public:
-  /** @brief Attach to an open database. @param target Database that outlives this repository. */
-  explicit model_registry_repository(database& target) noexcept;
+  /**
+   * @brief Attach to an open database.
+   * @param target Database that outlives this repository.
+   * @param hook Optional post-commit model-catalog wake-up hint.
+   */
+  explicit model_registry_repository(database& target, catalog_revision_hook hook = {}) noexcept;
 
   /** @brief Idempotently insert immutable compiled registry entries. @param entries Complete entries to reconcile. @return Success, including exact replay, or a conflict/error. */
   auto reconcile(std::span<const model_registry_entry> entries) -> std::expected<void, error>;
@@ -1629,6 +1841,93 @@ public:
   /** @brief Read deterministic routes for one generation. @param generation_id Qualified generation identity. @return Routes ordered by ordinal. */
   [[nodiscard]] auto qualified_routes(std::string_view generation_id) const
       -> std::expected<std::vector<model_qualified_route>, error>;
+
+  /**
+   * @brief Read the current owner-authorized console selection.
+   * @param principal Authenticated console owner.
+   * @param console_session_id Durable console identity.
+   * @return Current selection or a classified authorization/store error.
+   */
+  [[nodiscard]] auto current_console_selection(std::string_view principal, std::string_view console_session_id) const
+      -> std::expected<console_model_selection, error>;
+
+  /**
+   * @brief Append or exactly replay an owner-authorized revision-fenced selection.
+   * @param selection Normalized selection mutation and expected revision.
+   * @param request Authenticated durable request-ledger identity.
+   * @return Committed or replayed selection, or a classified failure.
+   */
+  auto select_console_model(const select_console_model_request& selection, const rpc_request_identity& request)
+      -> std::expected<console_model_selection, error>;
+
+  /**
+   * @brief Persist one complete immutable turn routing snapshot and candidate set atomically.
+   * @param snapshot Frozen selection, generation, and ordered candidate lineage.
+   * @return Success or a classified validation/persistence error.
+   */
+  auto create_turn_routing_snapshot(const console_turn_routing_snapshot& snapshot) -> std::expected<void, error>;
+
+  /**
+   * @brief Derive compatible ordered candidates from one immutable qualified generation.
+   * @param generation_id Exact qualified route-generation identity.
+   * @param requirements Frozen interactive route requirements.
+   * @return Compatible candidates in stable qualified-route order.
+   */
+  [[nodiscard]] auto compatible_routes(std::string_view generation_id, const model_route_requirements& requirements) const
+      -> std::expected<std::vector<console_turn_route_candidate>, error>;
+
+  /**
+   * @brief Read an immutable turn routing snapshot and its ordered candidates.
+   * @param turn_id Owning durable console-turn identity.
+   * @return Matching snapshot, empty when absent, or a classified store error.
+   */
+  [[nodiscard]] auto turn_routing_snapshot(std::string_view turn_id) const
+      -> std::expected<std::optional<console_turn_routing_snapshot>, error>;
+
+  /**
+   * @brief Read a bounded exact-identity union catalog page.
+   * @param page_size Maximum rows to return, from one through 256.
+   * @param page_token Optional same-generation, same-snapshot continuation.
+   * @param provider Optional exact provider filter bound into the continuation.
+   * @param state Optional exact projected-state filter bound into the continuation.
+   * @return Deterministic catalog page or a classified token/store error.
+   */
+  [[nodiscard]] auto catalog(std::size_t page_size, std::optional<std::string_view> page_token = std::nullopt,
+                             std::optional<std::string_view>    provider = std::nullopt,
+                             std::optional<model_catalog_state> state    = std::nullopt) const
+      -> std::expected<model_catalog_page, error>;
+
+  /**
+   * @brief Explain one exact identity from the current union catalog.
+   * @param provider Exact provider identity.
+   * @param model Exact model identity.
+   * @return Matching bounded projection, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto explain_model(std::string_view provider, std::string_view model) const
+      -> std::expected<std::optional<model_catalog_explanation>, error>;
+
+  /**
+   * @brief Explain one exact identity with owner-authorized console evidence.
+   * @param provider Exact provider identity.
+   * @param model Exact model identity.
+   * @param context Authenticated console scope and bounded history request.
+   * @return Matching redacted projection, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto explain_model(std::string_view provider, std::string_view model,
+                                   const model_catalog_explain_context& context) const
+      -> std::expected<std::optional<model_catalog_explanation>, error>;
+
+  /**
+   * @brief Replay durable catalog revisions strictly after a cursor.
+   * @param sequence Last durably reduced catalog sequence.
+   * @param limit Maximum later revisions to return, from one through 1024.
+   * @return Later revisions in ascending sequence order.
+   */
+  [[nodiscard]] auto catalog_revisions_after(std::uint64_t sequence, std::size_t limit) const
+      -> std::expected<std::vector<model_catalog_revision>, error>;
+
+  /** @brief Detach the post-commit model-catalog wake-up hook. */
+  auto clear_catalog_revision_hook() noexcept -> void;
 };
 
 /** @brief One append-only redacted model request/response effect. */

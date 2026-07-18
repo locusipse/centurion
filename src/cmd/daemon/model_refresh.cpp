@@ -113,7 +113,7 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
   if (!catalog)
     return fail(catalog.error().failure_class_, catalog.error().detail_);
 
-  auto registry = _repository->registry_entries(interactive_chat_registry_generation);
+  auto registry = _repository->registry_entries(interactive_chat_registry_generation());
   if (!registry)
     return fail("registry_unavailable", "trusted model registry is unavailable");
   const auto completed_at = _clock();

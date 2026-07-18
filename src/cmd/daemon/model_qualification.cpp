@@ -5,6 +5,7 @@ module;
 module centurion.daemon.model_qualification;
 
 import centurion.crypto;
+import centurion.daemon.reviewed_model_manifest;
 import std;
 
 namespace centurion::daemon {
@@ -13,7 +14,6 @@ namespace {
 constexpr auto maximum_catalog_entries = std::size_t{4096};
 constexpr auto preferred_provider      = std::string_view{"openai"};
 constexpr auto preferred_model         = std::string_view{"gpt-5.4-mini"};
-constexpr auto endpoint_adapter        = std::string_view{"openai-chat-completions-v1"};
 
 struct inventory_identity {
   std::string provider_;
@@ -24,28 +24,135 @@ auto canonical_component(std::string_view value) -> std::string {
   return std::format("{}:{}", value.size(), value);
 }
 
-auto seed(std::string id, std::string model, std::size_t priority, store::timestamp created_at) -> store::model_registry_entry {
-  const auto canonical = canonical_component(interactive_chat_registry_generation) + canonical_component("1") +
-                         canonical_component(preferred_provider) + canonical_component(model) +
-                         canonical_component(endpoint_adapter) + canonical_component("1") + canonical_component("1") +
-                         canonical_component("0") + canonical_component("128000") + canonical_component("16384") +
-                         canonical_component(std::to_string(priority));
-  return {.id_                  = std::move(id),
-          .provider_            = std::string(preferred_provider),
-          .model_               = std::move(model),
-          .registry_generation_ = std::string(interactive_chat_registry_generation),
-          .entry_version_       = "1",
-          .endpoint_adapter_    = std::string(endpoint_adapter),
-          .streaming_chat_      = true,
-          .tool_calls_          = true,
-          .structured_output_   = false,
-          .context_limit_       = 128'000U,
-          .output_limit_        = 16'384U,
-          .priority_            = priority,
-          .status_              = store::model_registry_status::active,
-          .seed_digest_         = crypto::sha256_hex(canonical),
-          .created_at_          = created_at,
-          .retired_at_          = std::nullopt};
+auto capability_name(reviewed_capability_fact value) -> std::string_view {
+  switch (value) {
+  case reviewed_capability_fact::not_reviewed:
+    return "not_reviewed";
+  case reviewed_capability_fact::supported:
+    return "supported";
+  case reviewed_capability_fact::unsupported:
+    return "unsupported";
+  }
+  std::unreachable();
+}
+
+auto classification_name(reviewed_model_classification value) -> std::string_view {
+  switch (value) {
+  case reviewed_model_classification::supported:
+    return "supported";
+  case reviewed_model_classification::unsupported:
+    return "unsupported";
+  case reviewed_model_classification::retired:
+    return "retired";
+  case reviewed_model_classification::inventory_only:
+    return "inventory_only";
+  }
+  std::unreachable();
+}
+
+auto modality_name(reviewed_model_modality value) -> std::string_view {
+  return value == reviewed_model_modality::text_chat ? "text_chat" : "image";
+}
+
+auto capability_review(reviewed_capability_fact value) -> store::model_capability_review {
+  switch (value) {
+  case reviewed_capability_fact::not_reviewed:
+    return store::model_capability_review::not_reviewed;
+  case reviewed_capability_fact::supported:
+    return store::model_capability_review::supported;
+  case reviewed_capability_fact::unsupported:
+    return store::model_capability_review::unsupported;
+  }
+  std::unreachable();
+}
+
+auto manifest_canonical_bytes(std::span<const reviewed_model_manifest_entry> manifest) -> std::string {
+  std::string canonical;
+  canonical += canonical_component("centurion-reviewed-model-manifest-v1");
+  canonical += canonical_component(std::to_string(manifest.size()));
+  for (const auto& entry : manifest) {
+    for (const auto value :
+         std::array{entry.provider_, entry.model_, entry.adapter_profile_, classification_name(entry.classification_),
+                    modality_name(entry.modality_), capability_name(entry.streaming_), capability_name(entry.tool_calls_),
+                    capability_name(entry.structured_output_), entry.family_, entry.reason_, entry.provenance_})
+      canonical += canonical_component(value);
+    canonical += canonical_component(std::to_string(entry.context_limit_));
+    canonical += canonical_component(std::to_string(entry.output_limit_));
+    canonical += canonical_component(std::to_string(entry.priority_));
+    canonical += canonical_component(std::to_string(entry.entry_version_));
+    canonical += canonical_component(std::to_string(entry.registry_generation_));
+  }
+  return canonical;
+}
+
+auto deterministic_registry_entry_id(std::string_view generation, const reviewed_model_manifest_entry& entry) -> std::string {
+  const auto digest =
+      crypto::sha256_hex(canonical_component(generation) + canonical_component(entry.provider_) +
+                         canonical_component(entry.model_) + canonical_component(std::to_string(entry.entry_version_)));
+  return std::format("019d{}-{}-7{}-8{}-{}", digest.substr(0, 4), digest.substr(4, 4), digest.substr(8, 3), digest.substr(11, 3),
+                     digest.substr(14, 12));
+}
+
+auto seed_canonical_bytes(const store::model_registry_entry& entry) -> std::string {
+  std::string canonical;
+  for (const auto value : std::array{
+           std::string_view("centurion-reviewed-model-seed-v1"), std::string_view(entry.registry_generation_),
+           std::string_view(entry.entry_version_), std::string_view(entry.provider_), std::string_view(entry.model_),
+           std::string_view(entry.endpoint_adapter_), entry.streaming_chat_ ? std::string_view("1") : std::string_view("0"),
+           entry.tool_calls_ ? std::string_view("1") : std::string_view("0"),
+           entry.structured_output_ ? std::string_view("1") : std::string_view("0"),
+           entry.streaming_review_ == store::model_capability_review::supported     ? std::string_view("supported")
+           : entry.streaming_review_ == store::model_capability_review::unsupported ? std::string_view("unsupported")
+                                                                                    : std::string_view("not_reviewed"),
+           entry.tool_calls_review_ == store::model_capability_review::supported     ? std::string_view("supported")
+           : entry.tool_calls_review_ == store::model_capability_review::unsupported ? std::string_view("unsupported")
+                                                                                     : std::string_view("not_reviewed"),
+           entry.structured_output_review_ == store::model_capability_review::supported     ? std::string_view("supported")
+           : entry.structured_output_review_ == store::model_capability_review::unsupported ? std::string_view("unsupported")
+                                                                                            : std::string_view("not_reviewed"),
+           entry.status_ == store::model_registry_status::active ? std::string_view("active") : std::string_view("retired"),
+           entry.chat_support_status_ == store::model_chat_support::supported ? std::string_view("supported")
+                                                                              : std::string_view("unsupported"),
+           entry.interaction_mode_ == store::model_interaction_mode::text_chat ? std::string_view("text_chat")
+                                                                               : std::string_view("image"),
+           std::string_view(entry.model_family_), std::string_view(entry.support_reason_)})
+    canonical += canonical_component(value);
+  canonical += canonical_component(entry.context_limit_ ? std::to_string(*entry.context_limit_) : "null");
+  canonical += canonical_component(entry.output_limit_ ? std::to_string(*entry.output_limit_) : "null");
+  canonical += canonical_component(std::to_string(entry.priority_));
+  return canonical;
+}
+
+auto compile_seed(const reviewed_model_manifest_entry& reviewed, std::string_view generation, store::timestamp created_at)
+    -> store::model_registry_entry {
+  const auto supported = reviewed.classification_ == reviewed_model_classification::supported;
+  const auto image     = reviewed.modality_ == reviewed_model_modality::image;
+  auto       entry     = store::model_registry_entry{
+      .id_                       = deterministic_registry_entry_id(generation, reviewed),
+      .provider_                 = std::string(reviewed.provider_),
+      .model_                    = std::string(reviewed.model_),
+      .registry_generation_      = std::string(generation),
+      .entry_version_            = std::to_string(reviewed.entry_version_),
+      .endpoint_adapter_         = supported ? std::string(reviewed.adapter_profile_) : "unsupported-none-v1",
+      .streaming_chat_           = reviewed.streaming_ == reviewed_capability_fact::supported,
+      .tool_calls_               = reviewed.tool_calls_ == reviewed_capability_fact::supported,
+      .structured_output_        = reviewed.structured_output_ == reviewed_capability_fact::supported,
+      .streaming_review_         = capability_review(reviewed.streaming_),
+      .tool_calls_review_        = capability_review(reviewed.tool_calls_),
+      .structured_output_review_ = capability_review(reviewed.structured_output_),
+      .context_limit_       = reviewed.context_limit_ == 0U ? std::nullopt : std::optional<std::size_t>{reviewed.context_limit_},
+      .output_limit_        = reviewed.output_limit_ == 0U ? std::nullopt : std::optional<std::size_t>{reviewed.output_limit_},
+      .priority_            = reviewed.priority_,
+      .status_              = store::model_registry_status::active,
+      .chat_support_status_ = supported ? store::model_chat_support::supported : store::model_chat_support::unsupported,
+      .interaction_mode_    = image ? store::model_interaction_mode::image : store::model_interaction_mode::text_chat,
+      .model_family_        = std::string(reviewed.family_),
+      .support_reason_      = std::string(reviewed.reason_),
+      .seed_digest_         = {},
+      .created_at_          = created_at,
+      .retired_at_          = std::nullopt};
+  entry.seed_digest_ = crypto::sha256_hex(seed_canonical_bytes(entry));
+  return entry;
 }
 
 auto parse_inventory(std::string_view json) -> std::expected<std::vector<inventory_identity>, std::string> {
@@ -78,23 +185,43 @@ auto parse_inventory(std::string_view json) -> std::expected<std::vector<invento
 
 } // namespace
 
+auto reviewed_model_manifest_generation(std::span<const reviewed_model_manifest_entry> manifest) -> std::string {
+  return std::string{"centurion-interactive-chat-sha256-"} + crypto::sha256_hex(manifest_canonical_bytes(manifest));
+}
+
+auto interactive_chat_registry_generation() -> std::string {
+  static const auto generation = reviewed_model_manifest_generation(reviewed_model_manifest);
+  return generation;
+}
+
+auto compile_reviewed_model_seed(const reviewed_model_manifest_entry& reviewed, std::string_view generation,
+                                 store::timestamp created_at) -> store::model_registry_entry {
+  return compile_seed(reviewed, generation, created_at);
+}
+
 auto compiled_model_adapter(std::string_view adapter) noexcept -> bool {
-  return adapter == endpoint_adapter;
+  return adapter == "openai-chat-completions-v1" || adapter == "anthropic-via-openai-chat-completions-v1" ||
+         adapter == "antigravity-via-openai-chat-completions-v1";
 }
 
 auto reconcile_interactive_chat_seeds(store::model_registry_repository& repository, store::timestamp created_at)
     -> std::expected<void, store::error> {
-  auto existing = repository.registry_entries(interactive_chat_registry_generation);
+  const auto generation = interactive_chat_registry_generation();
+  auto       existing   = repository.registry_entries(generation);
   if (!existing)
     return std::unexpected(std::move(existing.error()));
   const auto creation_time = [&](std::string_view id) {
     const auto found = std::ranges::find(*existing, id, &store::model_registry_entry::id_);
     return found == existing->end() ? created_at : found->created_at_;
   };
-  auto entries = std::array{
-      seed("019d0000-0000-7000-8000-000000000901", "gpt-5.4-mini", 10U, creation_time("019d0000-0000-7000-8000-000000000901")),
-      seed("019d0000-0000-7000-8000-000000000902", "gpt-5.4", 20U, creation_time("019d0000-0000-7000-8000-000000000902")),
-  };
+  std::vector<store::model_registry_entry> entries;
+  for (const auto& reviewed : reviewed_model_manifest) {
+    if (reviewed.classification_ != reviewed_model_classification::supported &&
+        reviewed.classification_ != reviewed_model_classification::unsupported)
+      continue;
+    const auto id = deterministic_registry_entry_id(generation, reviewed);
+    entries.push_back(compile_seed(reviewed, generation, creation_time(id)));
+  }
   return repository.reconcile(entries);
 }
 
@@ -110,11 +237,11 @@ auto qualify_model_catalog(std::string_view catalog_json, std::span<const store:
   std::vector<const store::model_registry_entry*>         trusted;
   std::set<std::pair<std::string_view, std::string_view>> trusted_identities;
   for (const auto& entry : registry_entries) {
-    if (entry.registry_generation_ != interactive_chat_registry_generation)
+    if (entry.registry_generation_ != interactive_chat_registry_generation())
       return std::unexpected("trusted model registry generations are mixed");
     if (entry.status_ == store::model_registry_status::retired)
       continue;
-    if (!compiled_model_adapter(entry.endpoint_adapter_))
+    if (entry.chat_support_status_ == store::model_chat_support::supported && !compiled_model_adapter(entry.endpoint_adapter_))
       return std::unexpected("trusted model registry references an unsupported compiled adapter");
     if (entry.provider_.empty() || entry.model_.empty() || entry.seed_digest_.size() != 64U)
       return std::unexpected("trusted model registry contains invalid seeded state");
@@ -135,7 +262,9 @@ auto qualify_model_catalog(std::string_view catalog_json, std::span<const store:
     const auto& identity = (*inventory)[index];
     const auto  found    = std::ranges::find_if(
         trusted, [&](const auto* entry) { return entry->provider_ == identity.provider_ && entry->model_ == identity.model_; });
-    const auto qualified = found != trusted.end() && (*found)->streaming_chat_;
+    const auto qualified = found != trusted.end() && (*found)->streaming_chat_ &&
+                           (*found)->chat_support_status_ == store::model_chat_support::supported &&
+                           (*found)->interaction_mode_ == store::model_interaction_mode::text_chat;
     refresh.entries_.push_back({.snapshot_id_          = context.snapshot_id_,
                                 .ordinal_              = index + 1U,
                                 .provider_             = identity.provider_,
@@ -191,7 +320,7 @@ auto qualify_model_catalog(std::string_view catalog_json, std::span<const store:
                          .completed_at_      = context.completed_at_};
   refresh.generation_ = {.id_                       = context.generation_id_,
                          .snapshot_id_              = context.snapshot_id_,
-                         .registry_generation_      = std::string(interactive_chat_registry_generation),
+                         .registry_generation_      = interactive_chat_registry_generation(),
                          .qualification_version_    = std::string(interactive_chat_qualification_version),
                          .qualification_set_digest_ = crypto::sha256_hex(set_canonical),
                          .active_                   = true,

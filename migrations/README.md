@@ -166,3 +166,46 @@ clears SQLite's transient deferred-drop counter before committing its table
 rebuild, preserving preexisting agent sessions and their descendants across
 upgrade and downgrade. Its downgrade is deliberately refused while
 workflow-context rows exist, avoiding silent loss of the new authority source.
+
+`0015_trusted_model_console_selection` reconstructs the trusted registry with
+reviewed chat-support, modality, family, stable-reason metadata, and immutable
+`not_reviewed`/`supported`/`unsupported` facts for streaming, tool calls, and
+structured output; adds
+append-only per-console Auto/pinned selection revisions, immutable turn routing
+snapshots and ordered candidates, durable model-catalog revision cursors, and
+nullable interactive-attempt candidate provenance. Existing consoles backfill
+revision 1 Auto. Console creation inserts the same default in its transaction;
+explicit selection uses the authenticated request ledger and an expected
+revision fence. Deterministic selection rejections complete and replay that
+ledger row rather than rolling it back for later reevaluation. Manifest
+reconciliation validates a complete generation and retires all omitted active
+rows. Every committed refresh outcome appends a catalog revision in its
+authority transaction. Failed refreshes
+retain last-successful inventory for stale inspection but clear executable
+readiness; manifest-only changes preserve that stale refresh outcome. Catalog
+continuations bind revision, refresh, generation, inventory, normalized filters,
+and ordering. Turn-route candidate digests use canonical length-prefixed fields
+in canonical gap-free `1..N` ordinal order and are computed and verified inside
+the repository writer transaction, which also fences the active route
+generation and active supported text-chat registry rows.
+
+Both directions use the checked deferred-foreign-key rebuild pattern for
+`model_registry_entries`, preserving populated `model_qualified_routes` and
+attempt descendants. The down migration removes only migration-0015 tables and
+attempt columns, rebuilds the prior registry shape without changing stable
+entry IDs, and preserves consoles, turns, attempts, discovery, qualification,
+and earlier request-ledger history. Feature selection/routing/catalog audit rows
+are intentionally unavailable after downgrade. Before commit the migration
+runner requires `pragma_foreign_key_check` to be empty and clears SQLite's
+transient deferred-drop counter. This slice never prunes selections, routing
+snapshots/candidates, or catalog revisions automatically.
+
+The prior schema has only capability booleans, so downgrade necessarily removes
+the tri-state distinction. This mapping applies independently to
+`streaming_review`, `tool_calls_review`, and `structured_output_review`: each
+`supported` fact downgrades to legacy true and re-upgrades to `supported`, while
+both `not_reviewed` and `unsupported` downgrade to legacy false and re-upgrade
+to `not_reviewed`. Re-upgrade never invents `unsupported` review evidence. Immutable
+entry IDs and the prior boolean execution behavior remain intact, while the
+daemon's compiled reconciliation must append the reviewed generation again to
+restore any explicit `unsupported` facts.

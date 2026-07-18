@@ -48,6 +48,32 @@ auto context(std::string suffix = "1") -> centurion::daemon::model_qualification
           .completed_at_  = at(2)};
 }
 
+auto legacy_seed(std::string id, std::string model, std::size_t priority) -> centurion::store::model_registry_entry {
+  return {.id_                       = std::move(id),
+          .provider_                 = "openai",
+          .model_                    = std::move(model),
+          .registry_generation_      = "centurion-interactive-chat-v1",
+          .entry_version_            = "1",
+          .endpoint_adapter_         = "openai-chat-completions-v1",
+          .streaming_chat_           = true,
+          .tool_calls_               = true,
+          .structured_output_        = false,
+          .streaming_review_         = centurion::store::model_capability_review::supported,
+          .tool_calls_review_        = centurion::store::model_capability_review::supported,
+          .structured_output_review_ = centurion::store::model_capability_review::not_reviewed,
+          .context_limit_            = 128'000U,
+          .output_limit_             = 16'384U,
+          .priority_                 = priority,
+          .status_                   = centurion::store::model_registry_status::active,
+          .chat_support_status_      = centurion::store::model_chat_support::supported,
+          .interaction_mode_         = centurion::store::model_interaction_mode::text_chat,
+          .model_family_             = "gpt-5.4",
+          .support_reason_           = "legacy_reviewed_seed",
+          .seed_digest_              = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          .created_at_               = at(),
+          .retired_at_               = std::nullopt};
+}
+
 } // namespace
 
 TEST_CASE("reviewed manifest freezes all exact discoveries without inferred trust", "[daemon][model][manifest][exact-identity]") {
@@ -107,6 +133,71 @@ TEST_CASE("reviewed manifest freezes all exact discoveries without inferred trus
   REQUIRE(supported.size() == 5U);
   CHECK(supported[0].model_ == "gpt-5.4-mini");
   CHECK(supported[1].model_ == "gpt-5.4");
+}
+
+TEST_CASE("manifest generation and immutable seed bind every reviewed execution fact", "[daemon][model][manifest][canonical]") {
+  using centurion::daemon::reviewed_capability_fact;
+  using centurion::daemon::reviewed_model_classification;
+  using centurion::daemon::reviewed_model_manifest;
+  using centurion::daemon::reviewed_model_modality;
+
+  const auto baseline_generation = centurion::daemon::reviewed_model_manifest_generation(reviewed_model_manifest);
+  const auto baseline_entry      = reviewed_model_manifest.at(2);
+  const auto baseline_seed       = centurion::daemon::compile_reviewed_model_seed(baseline_entry, baseline_generation, at());
+  CHECK(baseline_seed.streaming_chat_);
+  CHECK(baseline_seed.tool_calls_);
+  CHECK(baseline_seed.structured_output_);
+  CHECK(baseline_seed.streaming_review_ == centurion::store::model_capability_review::supported);
+  CHECK(baseline_seed.tool_calls_review_ == centurion::store::model_capability_review::supported);
+  CHECK(baseline_seed.structured_output_review_ == centurion::store::model_capability_review::supported);
+  CHECK(baseline_seed.context_limit_ == baseline_entry.context_limit_);
+  CHECK(baseline_seed.output_limit_ == baseline_entry.output_limit_);
+
+  const auto changed = [&](auto mutate) {
+    auto manifest = reviewed_model_manifest;
+    mutate(manifest.at(2));
+    const auto generation = centurion::daemon::reviewed_model_manifest_generation(manifest);
+    CHECK(generation != baseline_generation);
+    return centurion::daemon::compile_reviewed_model_seed(manifest.at(2), generation, at());
+  };
+  CHECK(changed([](auto& row) { row.provider_ = "other-provider"; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.model_ = "other-model"; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.adapter_profile_ = "other-adapter-v1"; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.classification_ = reviewed_model_classification::unsupported; }).seed_digest_ !=
+        baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.modality_ = reviewed_model_modality::image; }).seed_digest_ != baseline_seed.seed_digest_);
+
+  const auto no_stream = changed([](auto& row) { row.streaming_ = reviewed_capability_fact::unsupported; });
+  CHECK_FALSE(no_stream.streaming_chat_);
+  CHECK(no_stream.seed_digest_ != baseline_seed.seed_digest_);
+  const auto no_tools = changed([](auto& row) { row.tool_calls_ = reviewed_capability_fact::unsupported; });
+  CHECK_FALSE(no_tools.tool_calls_);
+  CHECK(no_tools.seed_digest_ != baseline_seed.seed_digest_);
+  const auto no_structured = changed([](auto& row) { row.structured_output_ = reviewed_capability_fact::unsupported; });
+  CHECK_FALSE(no_structured.structured_output_);
+  CHECK(no_structured.seed_digest_ != baseline_seed.seed_digest_);
+
+  const auto fixed_generation_change = [&](auto member, reviewed_capability_fact fact) {
+    auto entry    = baseline_entry;
+    entry.*member = fact;
+    return centurion::daemon::compile_reviewed_model_seed(entry, baseline_generation, at());
+  };
+  for (const auto member : std::array{&centurion::daemon::reviewed_model_manifest_entry::streaming_,
+                                      &centurion::daemon::reviewed_model_manifest_entry::tool_calls_,
+                                      &centurion::daemon::reviewed_model_manifest_entry::structured_output_}) {
+    const auto not_reviewed = fixed_generation_change(member, reviewed_capability_fact::not_reviewed);
+    const auto unsupported  = fixed_generation_change(member, reviewed_capability_fact::unsupported);
+    CHECK(not_reviewed.seed_digest_ != unsupported.seed_digest_);
+  }
+
+  CHECK(changed([](auto& row) { ++row.context_limit_; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { ++row.output_limit_; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { ++row.priority_; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { ++row.entry_version_; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { ++row.registry_generation_; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.family_ = "other-family"; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.reason_ = "other_reviewed_reason"; }).seed_digest_ != baseline_seed.seed_digest_);
+  CHECK(changed([](auto& row) { row.provenance_ = "other-reviewed-provenance"; }).seed_digest_ != baseline_seed.seed_digest_);
 }
 
 TEST_CASE("supported manifest identities pass the complete credential-free release contract",
@@ -309,14 +400,105 @@ TEST_CASE("compiled model seeds reconcile idempotently with exact preferred and 
 
   REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at()).has_value());
   REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at(100)).has_value());
-  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation);
+  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
-  REQUIRE(entries->size() == 2U);
+  REQUIRE(entries->size() == 8U);
   CHECK(entries->at(0).provider_ == "openai");
   CHECK(entries->at(0).model_ == "gpt-5.4-mini");
   CHECK(entries->at(1).model_ == "gpt-5.4");
+  CHECK(std::ranges::count(*entries, centurion::store::model_chat_support::supported,
+                           &centurion::store::model_registry_entry::chat_support_status_) == 5);
+  CHECK(std::ranges::count(*entries, centurion::store::model_interaction_mode::image,
+                           &centurion::store::model_registry_entry::interaction_mode_) == 3);
   CHECK(std::ranges::all_of(*entries, [](const auto& entry) {
-    return entry.streaming_chat_ && entry.tool_calls_ && centurion::daemon::compiled_model_adapter(entry.endpoint_adapter_);
+    return entry.chat_support_status_ == centurion::store::model_chat_support::unsupported ||
+           (entry.streaming_chat_ && entry.tool_calls_ && centurion::daemon::compiled_model_adapter(entry.endpoint_adapter_));
+  }));
+
+  std::string catalog_json{"{\"data\":["};
+  for (std::size_t index = 0; index < centurion::daemon::reviewed_model_manifest.size(); ++index) {
+    const auto& reviewed = centurion::daemon::reviewed_model_manifest[index];
+    if (index != 0U)
+      catalog_json += ',';
+    catalog_json += std::format("{{\"id\":\"{}\",\"owned_by\":\"{}\"}}", reviewed.model_, reviewed.provider_);
+  }
+  catalog_json += "]}";
+  auto qualified = centurion::daemon::qualify_model_catalog(catalog_json, *entries,
+                                                            {.snapshot_id_   = "019d0000-0000-7000-8000-000000000971",
+                                                             .generation_id_ = "019d0000-0000-7000-8000-000000000972",
+                                                             .started_at_    = at(1),
+                                                             .completed_at_  = at(2)});
+  REQUIRE(qualified.has_value());
+  CHECK(qualified->entries_.size() == 34U);
+  CHECK(qualified->routes_.size() == 5U);
+  REQUIRE(repository.activate_refresh(*qualified).has_value());
+  auto catalog = repository.catalog(64U);
+  REQUIRE(catalog.has_value());
+  CHECK(catalog->entries_.size() == 34U);
+  CHECK(std::ranges::count(catalog->entries_, centurion::store::model_catalog_state::qualified,
+                           &centurion::store::model_catalog_entry::state_) == 5);
+  CHECK(std::ranges::count(catalog->entries_, centurion::store::model_catalog_state::unsupported,
+                           &centurion::store::model_catalog_entry::state_) == 3);
+  CHECK(std::ranges::count(catalog->entries_, centurion::store::model_catalog_state::inventory_only,
+                           &centurion::store::model_catalog_entry::state_) == 26);
+}
+
+TEST_CASE("manifest generation upgrades two populated legacy seeds and preserves exact pin intent",
+          "[daemon][model][registry][seed][migration]") {
+  qualification_workspace                     workspace;
+  auto                                        database = open_migrated(workspace.database_path());
+  centurion::store::model_registry_repository repository(database);
+  centurion::store::console_repository        consoles(database);
+  const auto legacy = std::array{legacy_seed("019d0000-0000-7000-8000-000000000901", "gpt-5.4-mini", 10U),
+                                 legacy_seed("019d0000-0000-7000-8000-000000000902", "gpt-5.4", 20U)};
+  REQUIRE(repository.reconcile(legacy).has_value());
+  REQUIRE(consoles
+              .create_session({.id_              = "019d0000-0000-7000-8000-000000000950",
+                               .owner_principal_ = "centurion:test:owner",
+                               .title_           = std::nullopt,
+                               .created_at_      = at(1)})
+              .has_value());
+  const centurion::store::rpc_request_identity rpc{.principal_   = "centurion:test:owner",
+                                                   .request_id_  = "019d0000-0000-7000-8000-000000000951",
+                                                   .api_version_ = "centurion.v1",
+                                                   .service_     = "ConsoleService",
+                                                   .method_      = "SelectConsoleModel",
+                                                   .request_sha256_ =
+                                                       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"};
+  REQUIRE(repository
+              .select_console_model({.selection_id_       = "019d0000-0000-7000-8000-000000000952",
+                                     .console_session_id_ = "019d0000-0000-7000-8000-000000000950",
+                                     .expected_revision_  = 1U,
+                                     .mode_               = centurion::store::console_model_selection_mode::pinned,
+                                     .provider_           = "openai",
+                                     .model_              = "gpt-5.4-mini",
+                                     .created_at_         = at(2)},
+                                    rpc)
+              .has_value());
+
+  REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at(3)).has_value());
+  const auto generation = centurion::daemon::interactive_chat_registry_generation();
+  CHECK(generation.starts_with("centurion-interactive-chat-sha256-"));
+  auto current = repository.registry_entries(generation);
+  REQUIRE(current.has_value());
+  REQUIRE(current->size() == 8U);
+  CHECK(std::ranges::none_of(*current, [&](const auto& entry) {
+    return std::ranges::contains(legacy, entry.id_, &centurion::store::model_registry_entry::id_);
+  }));
+  auto prior = repository.registry_entries("centurion-interactive-chat-v1");
+  REQUIRE(prior.has_value());
+  REQUIRE(prior->size() == 2U);
+  CHECK(std::ranges::all_of(*prior,
+                            [](const auto& entry) { return entry.status_ == centurion::store::model_registry_status::retired; }));
+  auto selection = repository.current_console_selection("centurion:test:owner", "019d0000-0000-7000-8000-000000000950");
+  REQUIRE(selection.has_value());
+  CHECK(selection->revision_ == 2U);
+  CHECK(selection->provider_ == "openai");
+  CHECK(selection->model_ == "gpt-5.4-mini");
+  CHECK(selection->selected_registry_entry_id_ == legacy.front().id_);
+  CHECK(std::ranges::any_of(*current, [](const auto& entry) {
+    return entry.provider_ == "openai" && entry.model_ == "gpt-5.4-mini" &&
+           entry.status_ == centurion::store::model_registry_status::active;
   }));
 }
 
@@ -326,7 +508,7 @@ TEST_CASE("capability-free inventory qualifies trusted matches and persists unkn
   auto                                        database = open_migrated(workspace.database_path());
   centurion::store::model_registry_repository repository(database);
   REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at()).has_value());
-  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation);
+  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
 
   const auto catalog   = R"json({"object":"list","data":[
@@ -355,7 +537,7 @@ TEST_CASE("preferred route and seeded fallback ordering remain deterministic for
   auto                                        database = open_migrated(workspace.database_path());
   centurion::store::model_registry_repository repository(database);
   REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at()).has_value());
-  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation);
+  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
 
   auto provider_tie      = entries->at(1);
@@ -404,7 +586,7 @@ TEST_CASE("unknown compiled adapter and duplicate discovery identity fail closed
   auto                                        database = open_migrated(workspace.database_path());
   centurion::store::model_registry_repository repository(database);
   REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at()).has_value());
-  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation);
+  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
 
   entries->front().endpoint_adapter_ = "stored-url-or-code";
@@ -413,7 +595,7 @@ TEST_CASE("unknown compiled adapter and duplicate discovery identity fail closed
   REQUIRE_FALSE(unsupported.has_value());
   CHECK(unsupported.error().find("unsupported compiled adapter") != std::string::npos);
 
-  entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation);
+  entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
   auto duplicate = centurion::daemon::qualify_model_catalog(
       R"json({"data":[{"id":"gpt-5.4-mini","owned_by":"openai"},{"id":"gpt-5.4-mini","owned_by":"openai"}]})json", *entries,

@@ -25,6 +25,10 @@ migration narrows terminal-row updates to forward retention and audit
 hold changes while retaining the 0011 lifecycle and result immutability rules.
 The 0013 migration independently binds every tool-bearing snapshot's grant
 principal to the owner of its immutable context console.
+The 0014 migration distinguishes interactive-turn and console-linked workflow
+agent-context authority. Migration 0015 adds reviewed registry classification,
+durable console model selections, frozen turn-route candidates, catalog
+revision cursors, and interactive-attempt candidate provenance.
 All other domains (signals, generalized model turns, prompts, messages, skills, context,
 integration sagas, RPC audit, configuration, budgets, logs,
 schedules) are design only.
@@ -666,10 +670,15 @@ these entities and adds all-or-none qualified provenance to model attempts.
 | `provider`, `model` | Exact trusted route identity |
 | `registry_generation`, `entry_version` | Versioned Centurion seed provenance |
 | `endpoint_adapter` | Name from the daemon's compiled adapter allowlist |
-| `streaming_chat`, `tool_calls`, `structured_output` | Trusted feature facts |
+| `streaming_chat`, `tool_calls`, `structured_output` | Executable feature booleans derived only from reviewed facts |
+| `streaming_review`, `tool_calls_review`, `structured_output_review` | Immutable `not_reviewed`, `supported`, or `unsupported` evidence; false booleans never collapse the first and third states |
 | `context_limit`, `output_limit` | Optional bounded trusted limits |
 | `priority` | Stable fallback priority |
 | `status` | `active` or `retired` |
+| `chat_support_status` | Reviewed `supported` or `unsupported` classification |
+| `interaction_mode` | Reviewed `text_chat` or `image` modality |
+| `model_family` | Bounded stable display and compatibility family |
+| `support_reason` | Stable redacted reviewed-classification reason |
 | `seed_digest` | Canonical digest used for idempotent reconciliation |
 | `created_at`, `retired_at` | Lifecycle timestamps |
 
@@ -680,6 +689,40 @@ compiled allowlist. Rows never contain URLs, credentials, executable code, or
 operator-supplied adapters. The initial generation includes exact
 `openai/gpt-5.4-mini`, adapter `openai-chat-completions-v1`, with streaming chat
 enabled and an explicit stable priority.
+
+Migration 0015 adds the reviewed support, modality, and three capability-review
+columns with immutable seed triggers. The canonical seed digest binds both the
+executable booleans and their tri-state reviewed evidence, so a fixed-generation
+`not_reviewed` to `unsupported` change cannot replay as the same seed. At most
+one active row exists for an exact `(provider, model)`;
+the daemon derives a generation digest from the complete canonical reviewed
+manifest and derives immutable entry UUIDs from that generation plus exact
+identity/version. Reconciliation validates one complete, non-conflicting
+generation and retires every previously active row omitted or superseded before
+inserting its immutable replacement. Unsupported and image rows remain trusted
+classifications but cannot enter a qualified route. The migration reconstructs
+the table under deferred foreign-key checking so populated
+`model_qualified_routes` children retain the same registry IDs in both
+directions.
+
+The command-neutral catalog repository projects the exact registry/discovery
+union without collapsing related model names. List rows include reviewed
+family, support/modality, capability tri-states, limits, priority, registry
+generation/version, pin eligibility and reason, discovery identity and
+qualification lineage, and current route-generation proof. Continuations bind
+the complete catalog/refresh/registry/discovery boundary plus normalized
+filters and ordering. Explain may additionally receive an authenticated console
+scope; only its owner can receive current selection relevance and a bounded
+history of frozen turn candidates. That history contains stable IDs, versions,
+generations, and qualification hashes—not endpoint URLs, credentials, raw
+provider failures, prompts, or response content. Unauthorized and missing
+console scopes share the same not-found projection. List pages and exact-model
+explanations both carry one shared snapshot envelope read under a single SQLite
+snapshot transaction: current catalog revision/source and discovery lineage,
+reviewed generation, latest refresh revision/outcome and attempt lineage,
+last-successful inventory snapshot, and current readiness state/reason. Explain
+therefore cannot discard or recompute the authority boundary of its projected
+entry, including after a failed refresh or a later manifest-only revision.
 
 #### `model_discovery_snapshots`
 
@@ -750,6 +793,88 @@ Runtime compatibility is derived from the activity's owning run and immutable
 definition row. The original version-1 activity shape without
 `budget.max_duration_ms` uses its frozen 120-second default; no input field can
 select a newer definition contract.
+
+#### `console_model_selections`
+
+Migration 0015 gives every durable console an append-only selection history.
+The columns are UUIDv7 `id`, `console_session_id`, positive gap-free `revision`,
+`mode` (`auto` or `pinned`), optional exact `provider`/`model`, optional
+`selected_registry_entry_id`, the authorized `principal`, optional
+`rpc_request_id`, and `created_at`. Auto rows require all pin columns to be
+null; pinned rows require an active, reviewed, supported text-chat entry.
+Unique `(console_session_id, revision)` plus the next-revision trigger fences
+concurrent writers. Owner and request-ledger triggers prove the console,
+principal, and mutation lineage. Existing and newly created consoles receive
+revision 1 Auto atomically. Rows are never updated or deleted; a pin preserves
+exact provider/model intent even after its mutation-time entry is superseded.
+
+#### `console_turn_routing_snapshots` and `console_turn_route_candidates`
+
+One immutable snapshot is unique beneath a `console_turn`. It freezes the exact
+selection ID/revision/mode, active `route_generation_id`, routing-policy
+version, candidate-set digest/count, and admission time. Auto requires at least
+one candidate; pinned requires exactly one. Same-console selection lineage is
+proved before insertion.
+
+Candidates are keyed by `(routing_snapshot_id, ordinal)` with a canonical,
+gap-free `1..N` order and copy the exact
+qualified route, active supported text-chat registry
+entry/version/generation, provider/model/adapter,
+discovery snapshot, and qualification hash. Triggers prove that every copied
+field agrees with the selected active generation and that a pinned candidate
+matches its exact selected identity. Unique snapshot/provider/model prevents
+identity duplication. The repository inserts the snapshot and complete ordered
+set in one writer transaction. That transaction rechecks the active route
+generation and candidate registry authority, derives and compares the canonical
+digest, and rejects reordered or gapped ordinals before commit; no later
+selection or refresh can reinterpret
+them.
+
+#### `model_catalog_revisions`
+
+The integer `sequence` is the durable monotonic watch cursor. Each row records
+`source_kind` (`manifest_reconciled`, `refresh_succeeded`, or
+`refresh_failed`), trusted registry generation, nullable discovery and route
+generation lineage, stable readiness/reason codes, and commit time.
+Manifest-only rows require null discovery and route lineage; successful refresh
+rows require both; failed refresh rows require discovery lineage and no active
+route. Each manifest change or terminal refresh appends its revision in the
+same transaction as authority state. Notifications are post-commit wake-up
+hints: readers replay `where sequence > :cursor order by sequence` before
+crossing to live delivery. Failed refreshes leave the last successful inventory
+queryable as stale evidence while clearing executable readiness. Catalog pages
+bind the current catalog revision/source/discovery lineage, current refresh
+outcome/revision/attempt lineage, reviewed generation, last-success inventory
+snapshot, readiness state/reason, normalized provider/state filters, and
+provider/model ordering into length-prefixed continuation tokens. A later
+manifest-only revision does not clear a prior failed-refresh stale marker;
+retired identities remain projected for audit.
+
+Selection failures whose result is deterministic after ledger admission
+(authorization/not-found, closed console, stale revision, and nonselectable
+identity) complete the `rpc_requests` row as a stable redacted failure in the
+same transaction. Exact retries, including after restart, return that stored
+classification and message before reevaluating mutable console or registry
+state; incompatible reuse of the principal-scoped request ID remains a conflict.
+
+The routing candidate digest is SHA-256 over the candidate count followed by
+every candidate in ordinal order. Each decimal numeric value and each text field
+is serialized as `<byte-length>:<value>` in schema-column order. The repository
+computes and compares this digest inside the snapshot writer transaction and
+verifies it again when reading the complete ordered set.
+
+Selections, routing snapshots/candidates, and catalog revisions have no
+automatic pruning in this slice. Recovery inspection uses:
+
+```sql
+select * from console_model_selections
+where console_session_id = :console order by revision;
+select * from console_turn_route_candidates
+where routing_snapshot_id = :snapshot order by ordinal;
+select * from model_catalog_revisions
+where sequence > :cursor order by sequence limit :bounded_limit;
+pragma foreign_key_check;
+```
 
 ### Agent sessions
 
@@ -838,6 +963,12 @@ Migration 0008 freezes the ADR-0017 provenance columns at insertion with the
 existing route identity. Rows created before migration 0008 retain null
 provenance, while registry-admitted rows supply all four fields and must match a
 persisted qualified route. Richer scoring evidence remains design-only.
+
+Migration 0015 adds nullable `turn_routing_snapshot_id` and
+`turn_route_candidate_ordinal`. Existing and workflow-owned attempts may leave
+both null. Interactive attempts supply both or neither, and the insert trigger
+requires their route and all registry/discovery/qualification provenance to
+equal the frozen candidate.
 
 All primary identifiers introduced by migration 0007 (`agent_sessions`,
 `model_attempts`, `model_effects`, and `model_usage`) are canonical lowercase
