@@ -20,8 +20,12 @@ vendored gRPC source, capability, or readiness change. GAP-009 and GAP-013
 remain open. The reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
-and upload staging, and redacted RPC audit classifications. This is schema
-authority only; repositories, generalized admission/execution, filesystem
+and upload staging, and redacted RPC audit classifications. The typed logical
+turn repository now admits turns with their initial checkpoint atomically,
+appends digest-validated checkpoints, freezes each generalized model attempt
+with its immutable adapter snapshot, enforces generation-fenced transitions
+and single-assignment terminal outcomes, and reconstructs owner-authorized
+aggregates after reopen. Generalized execution, filesystem
 publication/reconciliation, service audit production, and readiness remain
 unimplemented.
 
@@ -89,10 +93,11 @@ The accepted decisions are implemented only through later gated slices:
 1. **Complete:** freeze additive `centurion.v1` common, generalized-turn, and
    artifact schema with golden descriptors and compatibility checks before
    runtime consumers.
-2. **Schema complete:** add reversible generalized-turn/checkpoint,
-   attempt-adapter, artifact-upload, and RPC-audit persistence. Typed repository,
-   restart, transaction-fault, and runtime invariant proof remain in later M2
-   tasks.
+2. **Repository slice complete:** add reversible generalized-turn/checkpoint,
+   attempt-adapter, artifact-upload, and RPC-audit persistence, then expose typed
+   logical-turn admission, checkpoint, adapter-freeze, transition, terminal, and
+   authorized aggregate operations with restart and competing-terminal proof.
+   Broader transaction-fault and runtime invariant proof remain in later tasks.
 3. Implement repeated bounded model/tool continuations, provider-neutral
    checkpoint compilation, and safe `Auto` handoff under one frozen budget.
 4. Complete canonical unary and bounded replay-to-live stream semantics and
