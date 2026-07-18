@@ -1,10 +1,10 @@
-export module centurion.daemon.error;
+export module centurion.err;
 
 import std;
 
-namespace centurion::daemon {
+namespace centurion::err {
 
-/** @brief Daemon engine error with source location and an optional error code. */
+/** @brief Subsystem error with source location and an optional error code. */
 export class error {
   std::string                    _message;
   std::source_location           _location;
@@ -63,4 +63,4 @@ public:
   }
 };
 
-} // namespace centurion::daemon
+} // namespace centurion::err
