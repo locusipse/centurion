@@ -255,12 +255,15 @@ console watcher queues, subscribe-before-replay handoff, terminal-safe
 rendering, idempotent client retry, capability negotiation, and terminal-mode
 restoration have deterministic and pseudo-terminal coverage. The catalog-v8
 interaction list/answer adapter now uses the same service and transport path,
-with capability negotiation and installed-console coverage. The wire
-`centurion.v1.ErrorCode` enum still
-has no dedicated unauthenticated/permission-denied value, so an untokened call
-is rejected as `invalid_argument`. Bounded general streaming adapters,
-keepalives, field-mask semantics, and the fuller gRPC socket transport (Phase
-2) remain) and GAP-011/GAP-019
+with capability negotiation and installed-console coverage. Canonical error
+enum values and typed safe details, field-mask projection, stream
+keepalive/cursor records, and the artifact common/service schema are frozen,
+integrated into generated C++, and covered by golden contract tests. Runtime
+validation and domain/adapter mapping, deadline/cancellation/idempotency
+behavior, bounded replay-to-live streams, artifact transfer and staging,
+authenticated gRPC listeners and secure configuration, the vendored gRPC
+runtime, and capability/readiness evidence remain pending; GAP-013 remains
+open) and GAP-011/GAP-019
 (partial, pulled forward by ADR-0003's containerized dev-stack slice: the
 `~/.centurion/` configuration/credential-directory layout, its
 loopback-endpoint-port precedence resolver — built-in default < config file <
@@ -628,9 +631,13 @@ revision-fenced mutation, and durable catalog-watch messages are also
 implemented through the authenticated loopback service. Their bounded pages,
 opaque continuations, durable revision cursors, cancellation, capability
 negotiation, REPL commands, and TUI picker/watch consumer cover this model
-slice. They do not supply the remaining canonical authorization codes, general
-field masks and deadlines, keepalives, artifact streaming, or gRPC/socket
-transport, so GAP-013 remains open.
+slice. Separately, canonical error enum values and typed safe details,
+field-mask projection, stream keepalive/cursor records, and the artifact
+common/service schema are frozen, generated, and golden-tested. Validation and
+domain/runtime mapping, deadline/cancellation/idempotency behavior, bounded
+replay-to-live behavior, artifact transfer and staging, authenticated gRPC
+listeners, secure configuration, the vendored gRPC runtime, and
+capability/readiness evidence remain pending, so GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 
