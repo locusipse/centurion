@@ -5,6 +5,7 @@
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <centurion/v1/model.pb.h>
 #include <centurion/v1/workspace.pb.h>
 #include <cerrno>
 #include <charconv>
@@ -31,7 +32,11 @@ constexpr std::uint8_t method_close_console        = 7;
 constexpr std::uint8_t method_submit_console       = 9;
 constexpr std::uint8_t method_watch_console        = 10;
 constexpr std::uint8_t method_command_catalog      = 11;
+constexpr std::uint8_t method_refresh_models       = 12;
 constexpr std::uint8_t method_list_models          = 24;
+constexpr std::uint8_t method_get_model_selection  = 26;
+constexpr std::uint8_t method_select_model         = 27;
+constexpr std::uint8_t method_watch_models         = 28;
 constexpr std::uint8_t method_check_health         = 8;
 constexpr std::uint8_t method_register_workspace   = 19;
 constexpr std::uint8_t method_unregister_workspace = 20;
@@ -230,6 +235,54 @@ auto session_record(const ::centurion::v1::ConsoleSession& session) -> console_s
           .title_               = session.has_title() ? std::optional(session.title()) : std::nullopt,
           .status_              = ::centurion::v1::ConsoleSessionStatus_Name(session.status()),
           .last_entry_sequence_ = session.last_entry_sequence()};
+}
+
+auto model_state_name(::centurion::v1::ModelCatalogState state) -> std::optional<std::string_view> {
+  switch (state) {
+  case ::centurion::v1::MODEL_CATALOG_STATE_QUALIFIED:
+    return "qualified";
+  case ::centurion::v1::MODEL_CATALOG_STATE_UNAVAILABLE:
+    return "unavailable";
+  case ::centurion::v1::MODEL_CATALOG_STATE_INVENTORY_ONLY:
+    return "inventory_only";
+  case ::centurion::v1::MODEL_CATALOG_STATE_UNSUPPORTED:
+    return "unsupported";
+  case ::centurion::v1::MODEL_CATALOG_STATE_RETIRED:
+    return "retired";
+  default:
+    return std::nullopt;
+  }
+}
+
+auto evidence_name(::centurion::v1::ModelAvailabilityEvidence evidence) -> std::optional<std::string_view> {
+  switch (evidence) {
+  case ::centurion::v1::MODEL_AVAILABILITY_EVIDENCE_CURRENT:
+    return "current";
+  case ::centurion::v1::MODEL_AVAILABILITY_EVIDENCE_STALE:
+    return "stale";
+  case ::centurion::v1::MODEL_AVAILABILITY_EVIDENCE_NONE:
+    return "none";
+  default:
+    return std::nullopt;
+  }
+}
+
+auto selection_record(const ::centurion::v1::ConsoleModelSelection& selection)
+    -> std::expected<console_model_selection_record, ingress_error> {
+  const auto automatic = selection.mode() == ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_AUTO;
+  const auto pinned    = selection.mode() == ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED;
+  if (selection.console_session_id().empty() || selection.revision() == 0U || (!automatic && !pinned) ||
+      (automatic && (selection.has_provider() || selection.has_model())) ||
+      (pinned &&
+       (!selection.has_provider() || selection.provider().empty() || !selection.has_model() || selection.model().empty()))) {
+    return std::unexpected(internal_error("daemon returned an invalid console model selection"));
+  }
+  return console_model_selection_record{.console_session_id_ = selection.console_session_id(),
+                                        .revision_           = selection.revision(),
+                                        .mode_               = automatic ? "auto" : "pinned",
+                                        .provider_ =
+                                            selection.has_provider() ? std::optional(selection.provider()) : std::nullopt,
+                                        .model_ = selection.has_model() ? std::optional(selection.model()) : std::nullopt};
 }
 
 auto workspace_record_from(const ::centurion::v1::Workspace& workspace) -> workspace_record {
@@ -572,6 +625,164 @@ auto list_model_completion_records_over_tcp(const tcp_endpoint& endpoint)
     page_token = next;
   }
   return std::unexpected(internal_error("daemon model-list pagination exceeded the client bound"));
+}
+
+auto list_models_over_tcp(const tcp_endpoint& endpoint, std::string page_token)
+    -> std::expected<model_catalog_page_record, ingress_error> {
+  ::centurion::v1::ListModelsRequest request;
+  request.mutable_page()->set_page_size(100U);
+  request.mutable_page()->set_page_token(page_token);
+  auto response =
+      unary<::centurion::v1::ListModelsRequest, ::centurion::v1::ListModelsResponse>(endpoint, method_list_models, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  if (!response->has_snapshot() || response->models_size() > 100) {
+    return std::unexpected(internal_error("daemon returned an invalid or unbounded model catalog page"));
+  }
+  const auto evidence = evidence_name(response->snapshot().availability_evidence());
+  if (!evidence || response->snapshot().catalog_revision() == 0U) {
+    return std::unexpected(internal_error("daemon returned an invalid model catalog snapshot"));
+  }
+  std::string snapshot_key;
+  if (!response->snapshot().SerializeToString(&snapshot_key) || snapshot_key.empty()) {
+    return std::unexpected(internal_error("daemon returned an unserializable model catalog snapshot"));
+  }
+  model_catalog_page_record result{.page_token_      = std::move(page_token),
+                                   .next_page_token_ = response->page().next_page_token(),
+                                   .models_          = {},
+                                   .snapshot_        = {.key_                   = std::move(snapshot_key),
+                                                        .catalog_revision_      = response->snapshot().catalog_revision(),
+                                                        .availability_evidence_ = std::string(*evidence)}};
+  if (!result.next_page_token_.empty() && result.next_page_token_ == result.page_token_) {
+    return std::unexpected(internal_error("daemon repeated a model-list page token"));
+  }
+  result.models_.reserve(static_cast<std::size_t>(response->models_size()));
+  for (const auto& model : response->models()) {
+    const auto state = model_state_name(model.state());
+    const auto reason =
+        model.selection_reason().empty() ? std::string_view(model.reason()) : std::string_view(model.selection_reason());
+    if (!state || model.provider().empty() || model.model().empty() || reason.empty()) {
+      return std::unexpected(internal_error("daemon returned an invalid model catalog entry"));
+    }
+    result.models_.push_back({.provider_           = model.provider(),
+                              .model_              = model.model(),
+                              .state_              = std::string(*state),
+                              .reason_             = std::string(reason),
+                              .selection_eligible_ = model.selection_eligible()});
+  }
+  return result;
+}
+
+auto get_console_model_selection_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id)
+    -> std::expected<console_model_selection_record, ingress_error> {
+  ::centurion::v1::GetConsoleModelSelectionRequest request;
+  request.set_console_session_id(session_id);
+  auto response = unary<::centurion::v1::GetConsoleModelSelectionRequest, ::centurion::v1::GetConsoleModelSelectionResponse>(
+      endpoint, method_get_model_selection, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  if (!response->has_selection()) {
+    return std::unexpected(internal_error("daemon returned no console model selection"));
+  }
+  return selection_record(response->selection());
+}
+
+auto select_console_model_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,
+                                   std::uint64_t expected_revision, std::optional<std::string> provider,
+                                   std::optional<std::string> model)
+    -> std::expected<console_model_selection_record, ingress_error> {
+  ::centurion::v1::SelectConsoleModelRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_console_session_id(session_id);
+  request.set_expected_revision(expected_revision);
+  if (provider && model) {
+    request.set_mode(::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED);
+    request.set_provider(std::move(*provider));
+    request.set_model(std::move(*model));
+  } else {
+    request.set_mode(::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_AUTO);
+  }
+  auto response = unary<::centurion::v1::SelectConsoleModelRequest, ::centurion::v1::SelectConsoleModelResponse>(
+      endpoint, method_select_model, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  if (!response->has_selection()) {
+    return std::unexpected(internal_error("daemon returned no committed console model selection"));
+  }
+  return selection_record(response->selection());
+}
+
+auto refresh_models_over_tcp(const tcp_endpoint& endpoint, std::string request_id)
+    -> std::expected<model_refresh_record, ingress_error> {
+  ::centurion::v1::RefreshModelsRequest request;
+  request.set_request_id(std::move(request_id));
+  auto response = unary<::centurion::v1::RefreshModelsRequest, ::centurion::v1::RefreshModelsResponse>(
+      endpoint, method_refresh_models, request);
+  if (!response) {
+    return std::unexpected(std::move(response.error()));
+  }
+  if (!response->has_result() || !response->result().has_catalog_revision() || response->result().catalog_revision() == 0U) {
+    return std::unexpected(internal_error("daemon returned refresh without a committed catalog revision"));
+  }
+  return model_refresh_record{.catalog_revision_ = response->result().catalog_revision()};
+}
+
+auto watch_models_over_tcp(const tcp_endpoint& endpoint, std::uint64_t after_revision, bool replay_only,
+                           const model_catalog_revision_sink& sink, std::stop_token stop) -> std::expected<void, ingress_error> {
+  ::centurion::v1::WatchModelsRequest request;
+  request.set_after_revision(after_revision);
+  request.set_replay_only(replay_only);
+  std::string encoded;
+  if (!request.SerializeToString(&encoded)) {
+    return std::unexpected(internal_error("serialize WatchModels request failed"));
+  }
+  auto fd = connect_endpoint(endpoint, watch_poll_timeout);
+  if (!fd) {
+    return std::unexpected(std::move(fd.error()));
+  }
+  if (!send_request(*fd, method_watch_models, endpoint, encoded)) {
+    ::close(*fd);
+    return std::unexpected(internal_error("send WatchModels request failed"));
+  }
+  auto cursor = after_revision;
+  while (!stop.stop_requested()) {
+    auto frame = read_frame(*fd, &stop);
+    if (!frame) {
+      ::close(*fd);
+      return std::unexpected(std::move(frame.error()));
+    }
+    if (!frame->has_value()) {
+      continue;
+    }
+    if ((*frame)->kind_ == frame_end) {
+      ::close(*fd);
+      return {};
+    }
+    if ((*frame)->kind_ == frame_error) {
+      ::close(*fd);
+      return std::unexpected(wire_error((*frame)->payload_));
+    }
+    if ((*frame)->kind_ != frame_message) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned an unexpected WatchModels frame"));
+    }
+    ::centurion::v1::WatchModelsResponse response;
+    if (!response.ParseFromString((*frame)->payload_) || !response.has_revision() ||
+        response.revision().sequence() != cursor + 1U) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned a gapped model catalog revision"));
+    }
+    cursor = response.revision().sequence();
+    if (auto applied = sink(model_catalog_revision_record{.sequence_ = cursor}); !applied) {
+      ::close(*fd);
+      return applied;
+    }
+  }
+  ::close(*fd);
+  return {};
 }
 
 auto submit_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,

@@ -52,6 +52,33 @@ export struct console_workspace_view {
   std::string                mount_mode_;        /**< Process visibility only, never tool authority. */
 };
 
+/** @brief One exact bounded daemon model row for CLI presentation. */
+export struct console_model_catalog_view {
+  std::string provider_;             /**< Case-sensitive provider identity. */
+  std::string model_;                /**< Case-sensitive model identity. */
+  std::string state_;                /**< Stable daemon catalog state. */
+  std::string reason_;               /**< Stable redacted selection explanation. */
+  bool        selection_eligible_{}; /**< Whether an exact pin may be requested. */
+};
+
+/** @brief One snapshot-bound page returned by the daemon model catalog. */
+export struct console_model_catalog_page_view {
+  std::string                             page_token_;            /**< Token used for this page. */
+  std::string                             next_page_token_;       /**< Next opaque token, or empty at completion. */
+  std::vector<console_model_catalog_view> models_;                /**< At most 100 exact daemon rows. */
+  std::string                             snapshot_key_;          /**< Opaque authority boundary shared by every page. */
+  std::uint64_t                           catalog_revision_{};    /**< Durable catalog cursor represented. */
+  std::string                             availability_evidence_; /**< Stable current, stale, or none evidence. */
+};
+
+/** @brief Current durable console model selection returned by the daemon. */
+export struct console_model_selection_view {
+  std::uint64_t              revision_{}; /**< Positive console-local selection revision. */
+  std::string                mode_;       /**< Stable auto or pinned mode. */
+  std::optional<std::string> provider_;   /**< Exact pin provider, absent for auto. */
+  std::optional<std::string> model_;      /**< Exact pin model, absent for auto. */
+};
+
 /** @brief One renderer-neutral command argument supplied by the daemon catalog. */
 export struct console_command_argument_view {
   std::string              name_;       /**< Daemon-defined argument name. */
@@ -215,6 +242,41 @@ public:
    * @return Success or a classified daemon failure.
    */
   auto select_workspace(std::string_view workspace_id, std::uint64_t expected_revision) -> std::expected<void, ingress_error>;
+
+  /**
+   * @brief Read one bounded snapshot-bound model catalog page.
+   * @param page_token Opaque token returned by the immediately preceding page, or empty for the first page.
+   * @return Exact daemon rows and shared authority boundary, or a classified transport failure.
+   */
+  auto model_catalog_page(std::string page_token = {}) -> std::expected<console_model_catalog_page_view, ingress_error>;
+
+  /** @brief Read the selected console's latest durable model choice. @return Daemon selection or classified failure. */
+  auto current_model_selection() -> std::expected<console_model_selection_view, ingress_error>;
+
+  /**
+   * @brief Append a revision-fenced Auto or exact pinned model choice for the selected console.
+   * @param expected_revision Latest daemon revision observed by the caller.
+   * @param provider Exact pin provider, or absent for Auto.
+   * @param model Exact pin model, or absent for Auto.
+   * @return Committed daemon revision or classified conflict/transport failure.
+   */
+  auto select_model(std::uint64_t expected_revision, std::optional<std::string> provider = std::nullopt,
+                    std::optional<std::string> model = std::nullopt)
+      -> std::expected<console_model_selection_view, ingress_error>;
+
+  /** @brief Execute the daemon-owned authenticated model refresh. @return Its committed catalog revision or failure. */
+  auto refresh_models() -> std::expected<std::uint64_t, ingress_error>;
+
+  /**
+   * @brief Replay and follow durable model catalog revisions from one exclusive cursor.
+   * @param after_revision Last durable revision already reduced.
+   * @param replay_only Whether to stop after replay reaches the durable head.
+   * @param stop Cancellation token owned by the caller.
+   * @param observer Called for each strictly next committed revision.
+   * @return Success on local stop/end, or classified replay/transport failure.
+   */
+  auto watch_models(std::uint64_t after_revision, bool replay_only, std::stop_token stop,
+                    const std::function<void(std::uint64_t)>& observer) -> std::expected<void, ingress_error>;
 
   /**
    * @brief Select an authorized persisted session and reset cross-session state.

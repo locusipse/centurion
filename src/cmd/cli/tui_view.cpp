@@ -184,7 +184,7 @@ auto normalized_event(const ftxui::Event& event) -> std::optional<tui_input_even
     return tui_input_event(tui_key::enter);
   }
   if (event == ftxui::Event::CtrlP) {
-    return tui_input_event(tui_key::run_pause);
+    return tui_input_event(tui_key::model_picker);
   }
   if (event == ftxui::Event::CtrlR) {
     return tui_input_event(tui_key::run_resume);
@@ -412,14 +412,15 @@ auto modern_runs(const tui_state& state) -> Element {
         return status == nullptr || !status->terminal_;
       }));
   const auto history = state.daemon_.console_.linked_runs_.size() - active;
-  return ftxui::vbox({ftxui::hbox({ftxui::text(" Workflow runs") | ftxui::bold, ftxui::filler(),
-                                   ftxui::text(std::format("{} active  ·  {} historical ", active, history)) |
-                                       ftxui::color(color(theme.muted_))}),
-                      ftxui::separator(), ftxui::text(" Running") | ftxui::bold | ftxui::color(color(theme.success_)),
-                      modern_runs_section(state, false), ftxui::text(""),
-                      ftxui::text(" History") | ftxui::bold | ftxui::color(color(theme.secondary_)),
-                      modern_runs_section(state, true) | ftxui::flex, ftxui::separator(),
-                      modern_footer("Ctrl-[ / Ctrl-] tabs  ·  Ctrl-T themes  ·  ↑/↓ select  ·  Enter inspect", theme)});
+  return ftxui::vbox(
+      {ftxui::hbox(
+           {ftxui::text(" Workflow runs") | ftxui::bold, ftxui::filler(),
+            ftxui::text(std::format("{} active  ·  {} historical ", active, history)) | ftxui::color(color(theme.muted_))}),
+       ftxui::separator(), ftxui::text(" Running") | ftxui::bold | ftxui::color(color(theme.success_)),
+       modern_runs_section(state, false), ftxui::text(""),
+       ftxui::text(" History") | ftxui::bold | ftxui::color(color(theme.secondary_)),
+       modern_runs_section(state, true) | ftxui::flex, ftxui::separator(),
+       modern_footer("Ctrl-P models  ·  ↑/↓ select  ·  Enter inspect  ·  Ctrl-T themes  ·  Ctrl-[ / Ctrl-] tabs", theme)});
 }
 
 auto modern_chat(const tui_state& state, std::size_t rows) -> Element {
@@ -428,7 +429,113 @@ auto modern_chat(const tui_state& state, std::size_t rows) -> Element {
   return ftxui::vbox(
       {modern_chat_context(state), ftxui::separator(), modern_transcript(state, transcript_entries) | ftxui::flex,
        modern_activity_context(state), modern_turn_status(state), modern_input(state),
-       modern_footer("Ctrl-[ / Ctrl-] tabs  ·  Ctrl-T themes  ·  Tab complete  ·  Shift-Tab previous  ·  Ctrl-Q quit", theme)});
+       modern_footer(
+           "Tab complete  ·  Ctrl-P models  ·  Ctrl-T themes  ·  Ctrl-[ / Ctrl-] tabs  ·  Shift-Tab previous  ·  Ctrl-Q quit",
+           theme)});
+}
+
+auto model_picker_choice_label(const tui_model_picker_choice& choice) -> std::string {
+  return choice.provider_ ? std::format("{}/{}", display_text(*choice.provider_), display_text(*choice.model_)) : "Auto";
+}
+
+auto model_picker_status_text(tui_model_picker_status status) -> std::string_view {
+  switch (status) {
+  case tui_model_picker_status::idle:
+    return "idle";
+  case tui_model_picker_status::loading:
+    return "loading";
+  case tui_model_picker_status::refreshing:
+    return "refreshing";
+  case tui_model_picker_status::selecting:
+    return "applying";
+  case tui_model_picker_status::ready:
+    return "ready";
+  case tui_model_picker_status::error:
+    return "error";
+  }
+  std::unreachable();
+}
+
+auto model_picker(const tui_state& state, std::size_t columns, std::size_t terminal_rows) -> Element {
+  const auto& theme          = resolve_tui_theme(state.presentation_.theme_id_);
+  const auto& view           = state.presentation_;
+  const auto& picker         = state.daemon_.model_picker_;
+  const auto  choices        = tui_model_picker_choices(state);
+  const auto  compact        = columns < 80U || terminal_rows < 18U;
+  const auto  selected_index = choices.empty() ? 0U : std::min(view.model_picker_index_, choices.size() - 1U);
+  const auto  visible_count  = compact ? std::clamp<std::size_t>(terminal_rows > 8U ? terminal_rows - 8U : 1U, 1U, 4U)
+                                       : std::clamp<std::size_t>(terminal_rows > 11U ? terminal_rows - 11U : 3U, 3U, 12U);
+  const auto  begin          = choices.size() <= visible_count
+                                   ? 0U
+                                   : std::min(selected_index > visible_count / 2U ? selected_index - visible_count / 2U : 0U,
+                                              choices.size() - visible_count);
+  const auto  end            = std::min(choices.size(), begin + visible_count);
+
+  Elements list_rows;
+  if (choices.empty()) {
+    list_rows.push_back(ftxui::text(" No matching models") | ftxui::color(color(theme.warning_)));
+  }
+  for (std::size_t index = begin; index < end; ++index) {
+    const auto& choice      = choices[index];
+    const auto  highlighted = index == selected_index;
+    const auto  marker      = choice.selected_ ? "●" : choice.selection_eligible_ ? " " : "×";
+    auto        row = ftxui::hbox({ftxui::text(highlighted ? " › " : "   ") | ftxui::color(color(theme.secondary_)),
+                                   ftxui::text(std::format("{} {}", marker, model_picker_choice_label(choice))) |
+                                       ftxui::color(color(choice.selection_eligible_ ? theme.text_ : theme.muted_)),
+                                   ftxui::filler(),
+                                   ftxui::text(std::format(" {} ", display_text(choice.state_))) |
+                                       ftxui::color(color(choice.selection_eligible_ ? theme.success_ : theme.warning_))});
+    if (highlighted) {
+      row = row | ftxui::bold | ftxui::bgcolor(color(theme.elevated_));
+    }
+    list_rows.push_back(std::move(row));
+  }
+
+  const auto provider     = view.model_picker_provider_filter_.empty() ? "all" : display_text(view.model_picker_provider_filter_);
+  const auto state_filter = view.model_picker_state_filter_.empty() ? "all" : display_text(view.model_picker_state_filter_);
+  auto       search       = ftxui::hbox(
+      {ftxui::text(" Search: ") | ftxui::color(color(theme.muted_)),
+       ftxui::text(view.model_picker_search_.empty() ? "type to filter…" : display_text(view.model_picker_search_)) |
+           ftxui::color(color(view.model_picker_search_.empty() ? theme.subtle_ : theme.text_)),
+       ftxui::filler(),
+       ftxui::text(std::format("provider={}  state={} ", provider, state_filter)) | ftxui::color(color(theme.muted_))});
+  auto list = ftxui::vbox(std::move(list_rows)) | ftxui::borderRounded | ftxui::color(color(theme.border_)) | ftxui::flex;
+
+  Element content = std::move(list);
+  if (!choices.empty() && (!compact || view.model_picker_detail_open_)) {
+    const auto& choice = choices[selected_index];
+    auto        details =
+        ftxui::vbox(
+            {ftxui::text(" Details") | ftxui::bold | ftxui::color(color(theme.primary_)), ftxui::separator(),
+             ftxui::paragraph(model_picker_choice_label(choice)),
+             ftxui::text(std::format(" state: {}", display_text(choice.state_))) | ftxui::color(color(theme.muted_)),
+             ftxui::paragraph(std::format(" reason: {}", display_text(choice.reason_))) | ftxui::color(color(theme.text_)),
+             ftxui::text(choice.selection_eligible_ ? " selectable" : " disabled — explanation only") |
+                 ftxui::color(color(choice.selection_eligible_ ? theme.success_ : theme.warning_))}) |
+        ftxui::borderRounded | ftxui::color(color(theme.border_));
+    content = compact ? std::move(details) : ftxui::hbox({std::move(content) | ftxui::flex, std::move(details) | ftxui::flex});
+  }
+
+  Elements footer;
+  if (compact) {
+    footer = {ftxui::text(" ↑/↓ choose  Enter apply  → details  Esc cancel") | ftxui::color(color(theme.muted_)),
+              ftxui::text(" Ctrl-V provider  Ctrl-N state  Ctrl-D refresh") | ftxui::color(color(theme.muted_))};
+  } else {
+    footer = {ftxui::text(" ↑/↓ choose  ·  Enter apply  ·  → details  ·  Esc cancel") | ftxui::color(color(theme.muted_)),
+              ftxui::text(" Ctrl-V provider  ·  Ctrl-N state  ·  Ctrl-D refresh") | ftxui::color(color(theme.muted_))};
+  }
+  const auto revision = picker.selection_ ? std::format("selection r{}", picker.selection_->revision_) : "selection unavailable";
+  Elements   overlay{ftxui::hbox({ftxui::text(" Models ") | ftxui::bold | ftxui::color(color(theme.primary_)), ftxui::filler(),
+                                  ftxui::text(std::format("{} · {} ", revision, model_picker_status_text(picker.status_))) |
+                                      ftxui::color(color(theme.muted_))}),
+                     std::move(search), std::move(content)};
+  if (picker.error_) {
+    overlay.push_back(ftxui::text(std::format(" ! {}", display_text(*picker.error_))) | ftxui::color(color(theme.error_)));
+  }
+  overlay.insert(overlay.end(), std::make_move_iterator(footer.begin()), std::make_move_iterator(footer.end()));
+  const auto width = std::max<std::size_t>(1U, std::min<std::size_t>(92U, columns > 2U ? columns - 2U : columns));
+  return ftxui::vbox(std::move(overlay)) | ftxui::size(ftxui::WIDTH, ftxui::EQUAL, static_cast<int>(width)) |
+         ftxui::borderRounded | ftxui::color(color(theme.border_)) | ftxui::bgcolor(color(theme.surface_));
 }
 
 auto theme_picker(const tui_state& state) -> Element {
@@ -460,13 +567,16 @@ auto theme_picker(const tui_state& state) -> Element {
          ftxui::color(color(theme.border_)) | ftxui::bgcolor(color(theme.surface_));
 }
 
-auto modern_layout(const tui_state& state, std::size_t, std::size_t rows) -> Element {
+auto modern_layout(const tui_state& state, std::size_t columns, std::size_t rows) -> Element {
   const auto& theme  = resolve_tui_theme(state.presentation_.theme_id_);
   auto        body   = state.presentation_.active_tab_ == tui_tab::chat ? modern_chat(state, rows) : modern_runs(state);
   auto        layout = ftxui::vbox({modern_header(state), std::move(body) | ftxui::flex}) | ftxui::color(color(theme.text_)) |
                        ftxui::bgcolor(color(theme.background_));
   if (state.presentation_.theme_picker_open_) {
     layout = ftxui::dbox({std::move(layout), theme_picker(state) | ftxui::clear_under | ftxui::center});
+  }
+  if (state.presentation_.model_picker_open_) {
+    layout = ftxui::dbox({std::move(layout), model_picker(state, columns, rows) | ftxui::clear_under | ftxui::center});
   }
   return layout;
 }
@@ -615,6 +725,15 @@ auto run_tui_event_loop(tui_state state, const tui_loop_options& options) -> tui
         }
         for (const auto& controller_event : pending) {
           state = reduce_tui_state(state, controller_event);
+        }
+        const auto& picker = state.daemon_.model_picker_;
+        if (state.presentation_.model_picker_open_ && picker.catalog_reload_required_ && picker.active_operation_id_ == 0U) {
+          auto reload = request_tui_model_catalog(state, picker.latest_operation_id_ + 1U, false);
+          state       = std::move(reload.state_);
+          if (reload.intent_.kind_ != tui_intent_kind::none && options.intent_sink_ && !intents.push(reload.intent_)) {
+            state = reduce_tui_state(state, tui_model_operation_error_event{.operation_id_ = reload.intent_.operation_id_,
+                                                                            .message_      = "controller intent queue is full"});
+          }
         }
         publish_state();
         return true;

@@ -36,6 +36,7 @@ import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
 import centurion.cli.tui_theme;
 import centurion.cli.tui_view;
+import centurion.daemon.model_qualification;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -96,6 +97,10 @@ public:
     REQUIRE(centurion::store::ensure_builtin_workflow_definition(
                 *_repository, std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()))
                 .has_value());
+    centurion::store::model_registry_repository models(*_database);
+    REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(
+                models, std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now()))
+                .has_value());
     _console_engine = std::make_unique<centurion::service::console_engine>(database_path());
     REQUIRE(_console_engine->reconcile().has_value());
 
@@ -144,6 +149,25 @@ public:
 
   [[nodiscard]] auto port() const -> std::uint16_t {
     return _listener->port();
+  }
+
+  auto append_failed_model_refresh(std::uint64_t ordinal) -> void {
+    centurion::store::model_registry_repository models(*_database);
+    const auto now = std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
+    REQUIRE(models
+                .record_failed_refresh({.id_                = std::format("019e0000-0000-7000-8000-{:012x}", ordinal),
+                                        .source_            = centurion::store::model_discovery_source::startup,
+                                        .principal_         = std::nullopt,
+                                        .request_id_        = std::nullopt,
+                                        .status_            = centurion::store::model_discovery_status::failed,
+                                        .failure_class_     = "transport_unavailable",
+                                        .catalog_digest_    = std::nullopt,
+                                        .discovered_count_  = 0,
+                                        .qualified_count_   = 0,
+                                        .unqualified_count_ = 0,
+                                        .started_at_        = now,
+                                        .completed_at_      = now})
+                .has_value());
   }
 };
 
@@ -245,6 +269,15 @@ class submit_disposition_server {
     case 11: {
       ::centurion::v1::GetConsoleCommandCatalogResponse response;
       response.mutable_catalog()->set_version(1);
+      send_frame(fd, 1, &response);
+      break;
+    }
+    case 12: {
+      ::centurion::v1::RefreshModelsRequest parsed;
+      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      REQUIRE_FALSE(parsed.request_id().empty());
+      ::centurion::v1::RefreshModelsResponse response;
+      response.mutable_result()->set_catalog_revision(42U);
       send_frame(fd, 1, &response);
       break;
     }
@@ -1032,6 +1065,8 @@ enum class tui_pty_exit {
   delayed_intent_cancellation,
   delayed_intent_controller_event,
   unavailable_intent,
+  model_revision_reload,
+  model_picker_bindings,
 };
 
 struct tui_pty_result {
@@ -1163,6 +1198,50 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
           cancellation.request_stop();
         }
       };
+    } else if (requested_exit == tui_pty_exit::model_revision_reload) {
+      state.presentation_.model_picker_open_                         = true;
+      state.daemon_.model_picker_.visible_catalog_.catalog_sequence_ = 7U;
+      state.daemon_.model_picker_.announced_catalog_sequence_        = 7U;
+      auto delivered                                                 = std::make_shared<std::atomic<bool>>(false);
+      options.controller_event_source_ = [delivered]() -> std::optional<centurion::cli::tui_controller_event> {
+        if (delivered->exchange(true)) {
+          return std::nullopt;
+        }
+        return centurion::cli::tui_model_catalog_revision_event{.sequence_ = 8U};
+      };
+      options.cancellation_ = cancellation.get_token();
+      options.intent_sink_  = [&cancellation](const centurion::cli::tui_controller_intent& intent) {
+        if (intent.kind_ == centurion::cli::tui_intent_kind::load_models && intent.operation_id_ == 1U) {
+          constexpr std::string_view observed = "MODEL_REVISION_RELOAD";
+          std::ignore                         = ::write(STDOUT_FILENO, observed.data(), observed.size());
+          cancellation.request_stop();
+        }
+      };
+    } else if (requested_exit == tui_pty_exit::model_picker_bindings) {
+      state.presentation_.model_picker_open_             = true;
+      state.daemon_.model_picker_.visible_catalog_.rows_ = {
+          {.provider_           = "anthropic",
+           .model_              = "claude",
+           .state_              = "qualified",
+           .reason_             = "selectable",
+           .selection_eligible_ = true},
+          {.provider_ = "openai", .model_ = "gpt", .state_ = "unavailable", .reason_ = "stale", .selection_eligible_ = true},
+      };
+      options.cancellation_ = cancellation.get_token();
+      options.state_sink_   = [](const centurion::cli::tui_state& reduced) {
+        if (!reduced.presentation_.model_picker_provider_filter_.empty() &&
+            !reduced.presentation_.model_picker_state_filter_.empty()) {
+          constexpr std::string_view observed = "MODEL_PICKER_FILTER_BYTES";
+          std::ignore                         = ::write(STDOUT_FILENO, observed.data(), observed.size());
+        }
+      };
+      options.intent_sink_ = [&cancellation](const centurion::cli::tui_controller_intent& intent) {
+        if (intent.kind_ == centurion::cli::tui_intent_kind::refresh_models) {
+          constexpr std::string_view observed = "MODEL_PICKER_REFRESH_BYTE";
+          std::ignore                         = ::write(STDOUT_FILENO, observed.data(), observed.size());
+          cancellation.request_stop();
+        }
+      };
     } else if (requested_exit == tui_pty_exit::local_detach) {
       options.intent_sink_ = [](const centurion::cli::tui_controller_intent&) {
         constexpr std::string_view unexpected = "UNEXPECTED_DAEMON_INTENT";
@@ -1208,6 +1287,9 @@ auto exercise_tui_pty(tui_pty_exit requested_exit) -> tui_pty_result {
   } else if (requested_exit == tui_pty_exit::interaction_answer) {
     constexpr std::string_view answer_keys = "\x06\x06\x06\x06\x1b[B\ryes\r";
     std::ignore                            = ::write(master_fd, answer_keys.data(), answer_keys.size());
+  } else if (requested_exit == tui_pty_exit::model_picker_bindings) {
+    constexpr std::string_view picker_keys = "\x16\x0e\x04";
+    std::ignore                            = ::write(master_fd, picker_keys.data(), picker_keys.size());
   } else if (requested_exit == tui_pty_exit::delayed_intent || requested_exit == tui_pty_exit::delayed_intent_cancellation ||
              requested_exit == tui_pty_exit::delayed_intent_controller_event ||
              requested_exit == tui_pty_exit::unavailable_intent) {
@@ -1773,22 +1855,29 @@ TEST_CASE("console reconnect delay is deterministic and bounded", "[cli][console
 TEST_CASE("TUI reducer deterministically separates controller and presentation state", "[cli][tui][state][unit]") {
   centurion::cli::tui_state initial{
       .daemon_       = {},
-      .presentation_ = {.transcript_scroll_        = 7,
-                        .follow_transcript_        = false,
-                        .selected_session_index_   = 0,
-                        .selected_run_id_          = "run-1",
-                        .selected_interaction_id_  = std::nullopt,
-                        .transient_error_          = "earlier",
-                        .input_                    = {},
-                        .input_cursor_             = 0,
-                        .completions_              = {},
-                        .completion_index_         = 0,
-                        .viewport_columns_         = 120,
-                        .viewport_rows_            = 40,
-                        .theme_id_                 = "darkened",
-                        .theme_picker_open_        = false,
-                        .theme_picker_index_       = 0,
-                        .theme_picker_original_id_ = {}},
+      .presentation_ = {.transcript_scroll_            = 7,
+                        .follow_transcript_            = false,
+                        .selected_session_index_       = 0,
+                        .selected_run_id_              = "run-1",
+                        .selected_interaction_id_      = std::nullopt,
+                        .transient_error_              = "earlier",
+                        .input_                        = {},
+                        .input_cursor_                 = 0,
+                        .completions_                  = {},
+                        .completion_index_             = 0,
+                        .viewport_columns_             = 120,
+                        .viewport_rows_                = 40,
+                        .theme_id_                     = "darkened",
+                        .theme_picker_open_            = false,
+                        .theme_picker_index_           = 0,
+                        .theme_picker_original_id_     = {},
+                        .model_picker_open_            = false,
+                        .model_picker_search_          = {},
+                        .model_picker_search_cursor_   = 0,
+                        .model_picker_provider_filter_ = {},
+                        .model_picker_state_filter_    = {},
+                        .model_picker_index_           = 0,
+                        .model_picker_detail_open_     = false},
   };
   centurion::cli::console_view_state console;
   console.session_id_ = "session-1";
@@ -1854,6 +1943,415 @@ TEST_CASE("TUI controller errors affect only ephemeral presentation state", "[cl
   CHECK(reduced.presentation_.transient_error_ == "offline");
   CHECK(reduced.daemon_.console_.session_id_ == "session-1");
   CHECK(reduced.daemon_.console_.cursor_ == 8);
+}
+
+TEST_CASE("TUI model reducer publishes only complete bounded snapshot-consistent catalog pages",
+          "[cli][tui][model-picker][state][pagination][unit]") {
+  centurion::cli::tui_state state;
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_rehydrated_event{
+                 .catalog_   = {.rows_                  = {{.provider_           = "openai",
+                                                            .model_              = "old-model",
+                                                            .state_              = "unavailable",
+                                                            .reason_             = "stale_refresh",
+                                                            .selection_eligible_ = true}},
+                                .snapshot_key_          = "snapshot-old",
+                                .catalog_sequence_      = 4,
+                                .availability_evidence_ = "stale"},
+                 .selection_ = {.revision_ = 1, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_operation_started_event{.operation_id_ = 1,
+                                                               .kind_ = centurion::cli::tui_model_operation_kind::load_catalog});
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_catalog_page_event{.operation_id_          = 1,
+                                                          .page_token_            = {},
+                                                          .next_page_token_       = "page-2",
+                                                          .rows_                  = {{.provider_           = "openai",
+                                                                                      .model_              = "gpt-5.4",
+                                                                                      .state_              = "qualified",
+                                                                                      .reason_             = "compatibility_contract_passed",
+                                                                                      .selection_eligible_ = true}},
+                                                          .snapshot_key_          = "snapshot-new",
+                                                          .catalog_sequence_      = 5,
+                                                          .availability_evidence_ = "current"});
+  REQUIRE(state.daemon_.model_picker_.visible_catalog_.rows_.size() == 1U);
+  CHECK(state.daemon_.model_picker_.visible_catalog_.rows_.front().model_ == "old-model");
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_catalog_page_event{.operation_id_          = 1,
+                                                          .page_token_            = "page-2",
+                                                          .next_page_token_       = {},
+                                                          .rows_                  = {{.provider_           = "anthropic",
+                                                                                      .model_              = "gpt-5.4",
+                                                                                      .state_              = "inventory_only",
+                                                                                      .reason_             = "compatibility_fixtures_pending",
+                                                                                      .selection_eligible_ = false}},
+                                                          .snapshot_key_          = "snapshot-new",
+                                                          .catalog_sequence_      = 5,
+                                                          .availability_evidence_ = "current"});
+  const auto& picker = state.daemon_.model_picker_;
+  REQUIRE(picker.visible_catalog_.rows_.size() == 2U);
+  CHECK(picker.visible_catalog_.rows_[0].provider_ == "openai");
+  CHECK(picker.visible_catalog_.rows_[1].provider_ == "anthropic");
+  CHECK(picker.visible_catalog_.snapshot_key_ == "snapshot-new");
+  CHECK(picker.visible_catalog_.catalog_sequence_ == 5U);
+  CHECK(picker.status_ == centurion::cli::tui_model_picker_status::ready);
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_operation_started_event{
+                 .operation_id_ = 2, .kind_ = centurion::cli::tui_model_operation_kind::refresh_catalog});
+  state =
+      centurion::cli::reduce_tui_state(state, centurion::cli::tui_model_catalog_page_event{.operation_id_          = 2,
+                                                                                           .page_token_            = {},
+                                                                                           .next_page_token_       = "next",
+                                                                                           .rows_                  = {},
+                                                                                           .snapshot_key_          = "boundary-a",
+                                                                                           .catalog_sequence_      = 6,
+                                                                                           .availability_evidence_ = "current"});
+  state =
+      centurion::cli::reduce_tui_state(state, centurion::cli::tui_model_catalog_page_event{.operation_id_          = 2,
+                                                                                           .page_token_            = "next",
+                                                                                           .next_page_token_       = {},
+                                                                                           .rows_                  = {},
+                                                                                           .snapshot_key_          = "boundary-b",
+                                                                                           .catalog_sequence_      = 6,
+                                                                                           .availability_evidence_ = "current"});
+  CHECK(state.daemon_.model_picker_.status_ == centurion::cli::tui_model_picker_status::error);
+  CHECK(state.daemon_.model_picker_.visible_catalog_.snapshot_key_ == "snapshot-new");
+  CHECK(state.daemon_.model_picker_.error_ == "daemon mixed model catalog snapshot boundaries across pages");
+
+  std::vector<centurion::cli::tui_model_catalog_row> oversized_page;
+  for (std::size_t index = 0; index <= centurion::cli::maximum_tui_model_catalog_page_size; ++index) {
+    oversized_page.push_back({.provider_           = "provider",
+                              .model_              = std::format("model-{}", index),
+                              .state_              = "inventory_only",
+                              .reason_             = "compatibility_fixtures_pending",
+                              .selection_eligible_ = false});
+  }
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_operation_started_event{.operation_id_ = 3,
+                                                               .kind_ = centurion::cli::tui_model_operation_kind::load_catalog});
+  state =
+      centurion::cli::reduce_tui_state(state, centurion::cli::tui_model_catalog_page_event{.operation_id_    = 3,
+                                                                                           .page_token_      = {},
+                                                                                           .next_page_token_ = {},
+                                                                                           .rows_ = std::move(oversized_page),
+                                                                                           .snapshot_key_          = "oversized",
+                                                                                           .catalog_sequence_      = 7,
+                                                                                           .availability_evidence_ = "current"});
+  CHECK(state.daemon_.model_picker_.status_ == centurion::cli::tui_model_picker_status::error);
+  CHECK(state.daemon_.model_picker_.error_ == "daemon returned an invalid or unbounded model catalog page");
+  CHECK(state.daemon_.model_picker_.visible_catalog_.snapshot_key_ == "snapshot-new");
+
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_operation_started_event{
+                 .operation_id_ = 4, .kind_ = centurion::cli::tui_model_operation_kind::refresh_catalog});
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_operation_error_event{.operation_id_ = 4, .message_ = "refresh_failed"});
+  CHECK(state.daemon_.model_picker_.error_ == "refresh_failed");
+  CHECK(state.daemon_.model_picker_.visible_catalog_.availability_evidence_ == "current");
+}
+
+TEST_CASE("TUI model intents are revision fenced and stale or cancelled completions cannot select",
+          "[cli][tui][model-picker][state][selection][stale][unit]") {
+  centurion::cli::tui_state state;
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_rehydrated_event{
+                 .catalog_   = {.rows_                  = {{.provider_           = "anthropic",
+                                                            .model_              = "claude-opus-4-6",
+                                                            .state_              = "qualified",
+                                                            .reason_             = "compatibility_contract_passed",
+                                                            .selection_eligible_ = true}},
+                                .snapshot_key_          = "snapshot-7",
+                                .catalog_sequence_      = 7,
+                                .availability_evidence_ = "current"},
+                 .selection_ = {.revision_ = 7, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+
+  auto requested = centurion::cli::request_tui_model_selection(state, 10, "anthropic", "claude-opus-4-6");
+  CHECK(requested.intent_.kind_ == centurion::cli::tui_intent_kind::select_model);
+  CHECK(requested.intent_.operation_id_ == 10U);
+  CHECK(requested.intent_.expected_revision_ == 7U);
+  CHECK(requested.intent_.provider_ == "anthropic");
+  CHECK(requested.intent_.model_ == "claude-opus-4-6");
+  REQUIRE(requested.state_.daemon_.model_picker_.selection_.has_value());
+  CHECK(requested.state_.daemon_.model_picker_.selection_->revision_ == 7U);
+
+  state = centurion::cli::reduce_tui_state(
+      requested.state_,
+      centurion::cli::tui_model_selection_committed_event{
+          .operation_id_ = 9, .selection_ = {.revision_ = 8, .mode_ = "pinned", .provider_ = "openai", .model_ = "wrong"}});
+  CHECK(state.daemon_.model_picker_.selection_->revision_ == 7U);
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_selection_committed_event{
+                 .operation_id_ = 10,
+                 .selection_    = {.revision_ = 8, .mode_ = "pinned", .provider_ = "anthropic", .model_ = "claude-opus-4-6"}});
+  REQUIRE(state.daemon_.model_picker_.selection_.has_value());
+  CHECK(state.daemon_.model_picker_.selection_->revision_ == 8U);
+  CHECK(state.daemon_.model_picker_.selection_->provider_ == "anthropic");
+
+  requested = centurion::cli::request_tui_model_selection(state, 11);
+  CHECK(requested.intent_.expected_revision_ == 8U);
+  CHECK_FALSE(requested.intent_.provider_.has_value());
+  state = centurion::cli::reduce_tui_state(requested.state_,
+                                           centurion::cli::tui_model_operation_cancelled_event{.operation_id_ = 11});
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_selection_committed_event{
+                 .operation_id_ = 11,
+                 .selection_    = {.revision_ = 9, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+  CHECK(state.daemon_.model_picker_.selection_->revision_ == 8U);
+  CHECK(state.daemon_.model_picker_.selection_->mode_ == "pinned");
+}
+
+TEST_CASE("TUI model watch and reconnect state rehydrate only from complete daemon projections",
+          "[cli][tui][model-picker][state][watch][reconnect][unit]") {
+  centurion::cli::tui_state state;
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_rehydrated_event{
+                 .catalog_   = {.rows_                  = {},
+                                .snapshot_key_          = "empty-catalog",
+                                .catalog_sequence_      = 20,
+                                .availability_evidence_ = "current"},
+                 .selection_ = {.revision_ = 1, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+  state = centurion::cli::reduce_tui_state(state, centurion::cli::tui_model_catalog_revision_event{.sequence_ = 21});
+  CHECK(state.daemon_.model_picker_.catalog_reload_required_);
+  CHECK(state.daemon_.model_picker_.announced_catalog_sequence_ == 21U);
+
+  auto requested = centurion::cli::request_tui_model_catalog(state, 1, true);
+  CHECK(requested.intent_.kind_ == centurion::cli::tui_intent_kind::refresh_models);
+  CHECK(requested.state_.daemon_.model_picker_.status_ == centurion::cli::tui_model_picker_status::refreshing);
+  state = centurion::cli::reduce_tui_state(
+      requested.state_, centurion::cli::tui_model_rehydrated_event{
+                            .catalog_   = {.rows_                  = {{.provider_           = "openai",
+                                                                       .model_              = "gpt-5.4-mini",
+                                                                       .state_              = "qualified",
+                                                                       .reason_             = "compatibility_contract_passed",
+                                                                       .selection_eligible_ = true}},
+                                           .snapshot_key_          = "reconnected-catalog",
+                                           .catalog_sequence_      = 21,
+                                           .availability_evidence_ = "current"},
+                            .selection_ = {.revision_ = 1, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+  CHECK_FALSE(state.daemon_.model_picker_.catalog_reload_required_);
+  CHECK(state.daemon_.model_picker_.active_operation_id_ == 0U);
+  REQUIRE(state.daemon_.model_picker_.selection_.has_value());
+  CHECK(state.daemon_.model_picker_.selection_->revision_ == 1U);
+  CHECK(state.daemon_.model_picker_.selection_->mode_ == "auto");
+
+  state =
+      centurion::cli::reduce_tui_state(state, centurion::cli::tui_model_catalog_page_event{.operation_id_    = 1,
+                                                                                           .page_token_      = {},
+                                                                                           .next_page_token_ = {},
+                                                                                           .rows_            = {},
+                                                                                           .snapshot_key_    = "stale-completion",
+                                                                                           .catalog_sequence_      = 19,
+                                                                                           .availability_evidence_ = "stale"});
+  CHECK(state.daemon_.model_picker_.visible_catalog_.snapshot_key_ == "reconnected-catalog");
+}
+
+TEST_CASE("TUI Ctrl-P model picker searches exact variants and applies only eligible daemon choices",
+          "[cli][tui][model-picker][floating][controls][selection][unit]") {
+  centurion::cli::tui_state state;
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_rehydrated_event{
+                 .catalog_   = {.rows_                  = {{.provider_           = "openai",
+                                                            .model_              = "gpt-5.4",
+                                                            .state_              = "qualified",
+                                                            .reason_             = "compatibility_contract_passed",
+                                                            .selection_eligible_ = true},
+                                                           {.provider_           = "anthropic",
+                                                            .model_              = "gpt-5.4",
+                                                            .state_              = "qualified",
+                                                            .reason_             = "compatibility_contract_passed",
+                                                            .selection_eligible_ = true},
+                                                           {.provider_           = "openai",
+                                                            .model_              = "gpt-image-2",
+                                                            .state_              = "unsupported",
+                                                            .reason_             = "image modality is not eligible for chat",
+                                                            .selection_eligible_ = false}},
+                                .snapshot_key_          = "picker-catalog",
+                                .catalog_sequence_      = 8,
+                                .availability_evidence_ = "current"},
+                 .selection_ = {.revision_ = 4, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+  centurion::cli::tui_focus focus = centurion::cli::tui_focus::runs;
+
+  const auto binding = centurion::cli::normalize_tui_terminal_input("\x10");
+  REQUIRE(binding.has_value());
+  CHECK(binding->key_ == centurion::cli::tui_key::model_picker);
+  auto reduced = centurion::cli::reduce_tui_input(state, focus, *binding);
+  REQUIRE(reduced.state_.presentation_.model_picker_open_);
+  CHECK(focus == centurion::cli::tui_focus::input);
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::load_models);
+  CHECK(reduced.intent_.operation_id_ == 1U);
+
+  const auto provider_binding = centurion::cli::normalize_tui_terminal_input("\x16");
+  const auto state_binding    = centurion::cli::normalize_tui_terminal_input("\x0e");
+  const auto refresh_binding  = centurion::cli::normalize_tui_terminal_input("\x04");
+  REQUIRE(provider_binding.has_value());
+  REQUIRE(state_binding.has_value());
+  REQUIRE(refresh_binding.has_value());
+  CHECK(provider_binding->key_ == centurion::cli::tui_key::model_provider_filter);
+  CHECK(state_binding->key_ == centurion::cli::tui_key::model_state_filter);
+  CHECK(refresh_binding->key_ == centurion::cli::tui_key::model_refresh);
+
+  centurion::cli::tui_state closed;
+  closed.presentation_.input_ = "draft";
+  auto closed_focus           = centurion::cli::tui_focus::input;
+  for (const auto* picker_binding : {&*provider_binding, &*state_binding, &*refresh_binding}) {
+    const auto outside_picker = centurion::cli::reduce_tui_input(closed, closed_focus, *picker_binding);
+    CHECK_FALSE(outside_picker.state_.presentation_.model_picker_open_);
+    CHECK(outside_picker.state_.presentation_.input_ == "draft");
+    CHECK(outside_picker.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+  }
+
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus, *provider_binding);
+  CHECK(reduced.state_.presentation_.model_picker_provider_filter_ == "anthropic");
+  CHECK(centurion::cli::tui_model_picker_choices(reduced.state_).size() == 2U);
+  for (std::size_t index = 0; index < 2U; ++index) {
+    reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                               centurion::cli::tui_input_event(centurion::cli::tui_key::model_provider_filter));
+  }
+  CHECK(reduced.state_.presentation_.model_picker_provider_filter_.empty());
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus, *state_binding);
+  CHECK(reduced.state_.presentation_.model_picker_state_filter_ == "qualified");
+  for (std::size_t index = 0; index < 2U; ++index) {
+    reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                               centurion::cli::tui_input_event(centurion::cli::tui_key::model_state_filter));
+  }
+  CHECK(reduced.state_.presentation_.model_picker_state_filter_.empty());
+
+  for (const auto character : std::string("image")) {
+    reduced = centurion::cli::reduce_tui_input(
+        reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::character, std::string(1U, character)));
+  }
+  const auto disabled = centurion::cli::tui_model_picker_choices(reduced.state_);
+  REQUIRE(disabled.size() == 1U);
+  CHECK(disabled.front().provider_ == "openai");
+  CHECK_FALSE(disabled.front().selection_eligible_);
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+  CHECK(reduced.state_.presentation_.model_picker_detail_open_);
+  REQUIRE(reduced.state_.daemon_.model_picker_.selection_.has_value());
+  CHECK(reduced.state_.daemon_.model_picker_.selection_->revision_ == 4U);
+
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::model_picker));
+  CHECK_FALSE(reduced.state_.presentation_.model_picker_open_);
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::model_picker));
+  for (const auto character : std::string("anthropic/gpt-5.4")) {
+    reduced = centurion::cli::reduce_tui_input(
+        reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::character, std::string(1U, character)));
+  }
+  const auto exact = centurion::cli::tui_model_picker_choices(reduced.state_);
+  REQUIRE(exact.size() == 1U);
+  CHECK(exact.front().provider_ == "anthropic");
+  reduced =
+      centurion::cli::reduce_tui_input(reduced.state_, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::enter));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::select_model);
+  CHECK(reduced.intent_.expected_revision_ == 4U);
+  CHECK(reduced.intent_.provider_ == "anthropic");
+  CHECK(reduced.intent_.model_ == "gpt-5.4");
+  CHECK(reduced.state_.daemon_.model_picker_.selection_->mode_ == "auto");
+
+  state = centurion::cli::reduce_tui_state(
+      reduced.state_, centurion::cli::tui_model_selection_committed_event{
+                          .operation_id_ = reduced.intent_.operation_id_,
+                          .selection_    = {.revision_ = 5, .mode_ = "pinned", .provider_ = "anthropic", .model_ = "gpt-5.4"}});
+  CHECK_FALSE(state.presentation_.model_picker_open_);
+  CHECK(state.daemon_.model_picker_.selection_->revision_ == 5U);
+}
+
+TEST_CASE("TUI floating model picker renders filters details disabled rows and safe exact Unicode",
+          "[cli][tui][model-picker][floating][render][security][unit]") {
+  centurion::cli::tui_state state;
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_rehydrated_event{
+                 .catalog_   = {.rows_                  = {{.provider_           = "anthropic",
+                                                            .model_              = "claude-λ-long-variation",
+                                                            .state_              = "qualified",
+                                                            .reason_             = "reviewed tool-capable chat route",
+                                                            .selection_eligible_ = true},
+                                                           {.provider_           = "antigravity",
+                                                            .model_              = "gemini-3.1-flash-image\x1b[2J",
+                                                            .state_              = "unsupported",
+                                                            .reason_             = "image-only\nnot chat",
+                                                            .selection_eligible_ = false}},
+                                .snapshot_key_          = "render-catalog",
+                                .catalog_sequence_      = 9,
+                                .availability_evidence_ = "current"},
+                 .selection_ = {.revision_ = 1, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+  state.presentation_.model_picker_open_        = true;
+  state.presentation_.model_picker_index_       = 2U;
+  state.presentation_.model_picker_detail_open_ = true;
+
+  const auto frame = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 34});
+  CHECK(frame.contains("Models"));
+  CHECK(frame.contains("Auto"));
+  CHECK(frame.contains("anthropic/claude-λ-long-variation"));
+  CHECK(frame.contains("antigravity/gemini-3.1-flash-image\\x1b[2J"));
+  CHECK(frame.contains("disabled — explanation only"));
+  CHECK(frame.contains("image-only\\x0anot"));
+  CHECK(frame.contains("chat"));
+  CHECK(frame.contains("Ctrl-V provider"));
+  CHECK(frame.contains("Ctrl-N state"));
+  CHECK(frame.contains("Ctrl-D refresh"));
+  CHECK_FALSE(frame.contains("F3 provider"));
+  CHECK_FALSE(frame.contains("\x1b[2J"));
+
+  state.presentation_.model_picker_open_ = false;
+  const auto ordinary                    = centurion::cli::render_tui_frame(state, {.columns_ = 120, .rows_ = 34});
+  CHECK(ordinary.contains("Ctrl-P models"));
+}
+
+TEST_CASE("TUI model picker cancel fences refresh and compact resize retains keyboard controls",
+          "[cli][tui][model-picker][floating][cancel][resize][unit]") {
+  centurion::cli::tui_state state;
+  state = centurion::cli::reduce_tui_state(
+      state, centurion::cli::tui_model_rehydrated_event{
+                 .catalog_   = {.rows_                  = {{.provider_           = "openai",
+                                                            .model_              = "gpt-5.4-mini",
+                                                            .state_              = "qualified",
+                                                            .reason_             = "compatibility_contract_passed",
+                                                            .selection_eligible_ = true}},
+                                .snapshot_key_          = "stable-catalog",
+                                .catalog_sequence_      = 3,
+                                .availability_evidence_ = "current"},
+                 .selection_ = {.revision_ = 2, .mode_ = "auto", .provider_ = std::nullopt, .model_ = std::nullopt}});
+  centurion::cli::tui_focus focus = centurion::cli::tui_focus::input;
+  auto                      reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::model_picker));
+  const auto refresh_binding = centurion::cli::normalize_tui_terminal_input("\x04");
+  REQUIRE(refresh_binding.has_value());
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus, *refresh_binding);
+  REQUIRE(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::refresh_models);
+  const auto refresh_operation = reduced.intent_.operation_id_;
+  const auto escape            = centurion::cli::normalize_tui_terminal_input("\x1b");
+  REQUIRE(escape.has_value());
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus, *escape);
+  CHECK_FALSE(reduced.state_.presentation_.model_picker_open_);
+  CHECK(reduced.state_.daemon_.model_picker_.active_operation_id_ == 0U);
+  CHECK(reduced.state_.daemon_.model_picker_.selection_->revision_ == 2U);
+
+  state = centurion::cli::reduce_tui_state(reduced.state_,
+                                           centurion::cli::tui_model_catalog_page_event{.operation_id_     = refresh_operation,
+                                                                                        .page_token_       = {},
+                                                                                        .next_page_token_  = {},
+                                                                                        .rows_             = {},
+                                                                                        .snapshot_key_     = "late-catalog",
+                                                                                        .catalog_sequence_ = 4,
+                                                                                        .availability_evidence_ = "current"});
+  CHECK(state.daemon_.model_picker_.visible_catalog_.snapshot_key_ == "stable-catalog");
+
+  reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::model_picker));
+  reduced = centurion::cli::reduce_tui_input(reduced.state_, focus,
+                                             centurion::cli::tui_input_event(centurion::cli::tui_key::resize, {}, 58, 13));
+  CHECK(centurion::cli::tui_uses_compact_layout(reduced.state_));
+  const auto compact = centurion::cli::render_tui_frame(reduced.state_, {.columns_ = 58, .rows_ = 13});
+  CHECK(compact.contains("Enter apply"));
+  CHECK(compact.contains("Esc cancel"));
+  CHECK(compact.contains("Ctrl-D refresh"));
 }
 
 TEST_CASE("TUI chat tab lays out the reference-inspired conversation composer and compact activity context",
@@ -2098,6 +2596,25 @@ TEST_CASE("FTXUI adapter applies live controller snapshots inside the running lo
   REQUIRE(WIFEXITED(result.wait_status_));
   CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::cancellation));
   CHECK(result.output_.contains("live-session-42"));
+}
+
+TEST_CASE("open model picker turns catalog watch revisions into authoritative reload intents",
+          "[cli][tui][models][picker][watch][integration][pty]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::model_revision_reload);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::cancellation));
+  CHECK(result.output_.contains("MODEL_REVISION_RELOAD"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
+}
+
+TEST_CASE("model picker provider state and refresh controls are reachable as raw PTY bytes",
+          "[cli][tui][model-picker][bindings][terminal][pty]") {
+  const auto result = exercise_tui_pty(tui_pty_exit::model_picker_bindings);
+  REQUIRE(WIFEXITED(result.wait_status_));
+  CHECK(WEXITSTATUS(result.wait_status_) == 10 + static_cast<int>(centurion::cli::tui_loop_exit_reason::cancellation));
+  CHECK(result.output_.contains("MODEL_PICKER_FILTER_BYTES"));
+  CHECK(result.output_.contains("MODEL_PICKER_REFRESH_BYTE"));
+  CHECK(result.output_.contains("\x1b[?1049l"));
 }
 
 TEST_CASE("shipped centurion tui command connects to the daemon and exits cleanly", "[cli][tui][black-box][pty]") {
@@ -2864,6 +3381,172 @@ TEST_CASE("REPL model completion drops hostile identities without suppressing sa
     CHECK_FALSE(terminal_lines.contains('\r'));
     CHECK_FALSE(terminal_lines.contains('\x1b'));
   }
+}
+
+TEST_CASE("model refresh controller uses authenticated typed transport and returns the committed cursor",
+          "[cli][models][picker][refresh][transport]") {
+  submit_disposition_server          server(0);
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+  const auto refreshed = controller.refresh_models();
+  REQUIRE(refreshed.has_value());
+  CHECK(*refreshed == 42U);
+}
+
+TEST_CASE("model picker and REPL share daemon selection authority across isolation reconnect and revision races",
+          "[cli][models][picker][repl][integration][concurrency]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("picker session").has_value());
+  const auto picker_session = *setup.state().session_id_;
+  REQUIRE(setup.create_session("repl session").has_value());
+  const auto repl_session = *setup.state().session_id_;
+
+  centurion::cli::console_controller picker(fixture.config_directory());
+  centurion::cli::console_controller repl(fixture.config_directory());
+  REQUIRE(picker.connect().has_value());
+  REQUIRE(repl.connect().has_value());
+  REQUIRE(picker.select_session(picker_session).has_value());
+  REQUIRE(repl.select_session(repl_session).has_value());
+
+  const auto catalog = picker.model_catalog_page();
+  INFO((catalog.has_value() ? std::string_view{} : std::string_view(catalog.error().message_)));
+  REQUIRE(catalog.has_value());
+  const auto eligible = std::ranges::find_if(catalog->models_, [](const auto& row) { return row.selection_eligible_; });
+  REQUIRE(eligible != catalog->models_.end());
+  const auto provider = eligible->provider_;
+  const auto model    = eligible->model_;
+
+  const auto picker_initial = picker.current_model_selection();
+  const auto repl_initial   = repl.current_model_selection();
+  REQUIRE(picker_initial.has_value());
+  REQUIRE(repl_initial.has_value());
+  REQUIRE(picker_initial->mode_ == "auto");
+  REQUIRE(repl_initial->mode_ == "auto");
+
+  const auto picker_pin = picker.select_model(picker_initial->revision_, provider, model);
+  REQUIRE(picker_pin.has_value());
+  CHECK(picker_pin->mode_ == "pinned");
+  CHECK(picker_pin->provider_ == provider);
+  CHECK(picker_pin->model_ == model);
+  REQUIRE(repl.submit(std::format("/models select {}/{}", provider, model)).has_value());
+  const auto repl_pin = repl.current_model_selection();
+  REQUIRE(repl_pin.has_value());
+  CHECK(repl_pin->mode_ == picker_pin->mode_);
+  CHECK(repl_pin->provider_ == picker_pin->provider_);
+  CHECK(repl_pin->model_ == picker_pin->model_);
+  CHECK(repl_pin->revision_ == picker_pin->revision_);
+
+  const auto picker_auto = picker.select_model(picker_pin->revision_);
+  REQUIRE(picker_auto.has_value());
+  CHECK(picker_auto->mode_ == "auto");
+  const auto isolated_repl = repl.current_model_selection();
+  REQUIRE(isolated_repl.has_value());
+  CHECK(isolated_repl->mode_ == "pinned");
+  CHECK(isolated_repl->revision_ == repl_pin->revision_);
+
+  centurion::cli::console_controller reconnected(fixture.config_directory());
+  REQUIRE(reconnected.connect().has_value());
+  REQUIRE(reconnected.select_session(picker_session).has_value());
+  const auto after_reconnect = reconnected.current_model_selection();
+  REQUIRE(after_reconnect.has_value());
+  CHECK(after_reconnect->mode_ == "auto");
+  CHECK(after_reconnect->revision_ == picker_auto->revision_);
+
+  constexpr std::string_view         left_request  = "019e0000-0000-7000-8000-000000000101";
+  constexpr std::string_view         right_request = "019e0000-0000-7000-8000-000000000102";
+  centurion::cli::console_controller left(fixture.config_directory(), [left_request] { return std::string(left_request); });
+  centurion::cli::console_controller right(fixture.config_directory(), [right_request] { return std::string(right_request); });
+  REQUIRE(left.connect().has_value());
+  REQUIRE(right.connect().has_value());
+  REQUIRE(left.select_session(picker_session).has_value());
+  REQUIRE(right.select_session(picker_session).has_value());
+
+  using selection_result = std::expected<centurion::cli::console_model_selection_view, centurion::cli::ingress_error>;
+  std::optional<selection_result> left_result;
+  std::optional<selection_result> right_result;
+  std::barrier                    start(3);
+  std::jthread                    left_writer([&] {
+    start.arrive_and_wait();
+    left_result = left.select_model(picker_auto->revision_, provider, model);
+  });
+  std::jthread                    right_writer([&] {
+    start.arrive_and_wait();
+    right_result = right.select_model(picker_auto->revision_);
+  });
+  start.arrive_and_wait();
+  left_writer.join();
+  right_writer.join();
+
+  REQUIRE(left_result.has_value());
+  REQUIRE(right_result.has_value());
+  CHECK(static_cast<bool>(*left_result) != static_cast<bool>(*right_result));
+  const auto& winner = *left_result ? *left_result : *right_result;
+  const auto& loser  = *left_result ? *right_result : *left_result;
+  REQUIRE(winner.has_value());
+  REQUIRE_FALSE(loser.has_value());
+  CHECK(winner->revision_ == picker_auto->revision_ + 1U);
+  CHECK(loser.error().code_ == centurion::cli::ingress_error_code::conflict);
+
+  const auto winner_replay =
+      *left_result ? left.select_model(picker_auto->revision_, provider, model) : right.select_model(picker_auto->revision_);
+  const auto loser_replay =
+      *left_result ? right.select_model(picker_auto->revision_) : left.select_model(picker_auto->revision_, provider, model);
+  REQUIRE(winner_replay.has_value());
+  CHECK(winner_replay->revision_ == winner->revision_);
+  REQUIRE_FALSE(loser_replay.has_value());
+  CHECK(loser_replay.error().code_ == centurion::cli::ingress_error_code::conflict);
+  const auto after_race = reconnected.current_model_selection();
+  REQUIRE(after_race.has_value());
+  CHECK(after_race->revision_ == winner->revision_);
+}
+
+TEST_CASE("model watch resumes from an exclusive durable cursor without gaps or duplicates",
+          "[cli][models][picker][watch][integration]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller controller(fixture.config_directory());
+  REQUIRE(controller.connect().has_value());
+  const auto catalog = controller.model_catalog_page();
+  INFO((catalog.has_value() ? std::string_view{} : std::string_view(catalog.error().message_)));
+  REQUIRE(catalog.has_value());
+
+  std::mutex                                                        observed_mutex;
+  std::vector<std::uint64_t>                                        observed;
+  std::stop_source                                                  stop;
+  std::optional<std::expected<void, centurion::cli::ingress_error>> watched;
+  std::jthread                                                      watcher([&] {
+    watched = controller.watch_models(catalog->catalog_revision_, false, stop.get_token(), [&](std::uint64_t sequence) {
+      std::scoped_lock lock(observed_mutex);
+      observed.push_back(sequence);
+    });
+  });
+
+  fixture.append_failed_model_refresh(1U);
+  const auto first_refresh  = catalog->catalog_revision_ + 1U;
+  const auto first_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  for (;;) {
+    {
+      std::scoped_lock lock(observed_mutex);
+      if (!observed.empty()) {
+        break;
+      }
+    }
+    REQUIRE(std::chrono::steady_clock::now() < first_deadline);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  stop.request_stop();
+  watcher.join();
+  REQUIRE(watched.has_value());
+  REQUIRE(watched->has_value());
+  REQUIRE(observed == std::vector<std::uint64_t>{first_refresh});
+
+  fixture.append_failed_model_refresh(2U);
+  const auto                 second_refresh = first_refresh + 1U;
+  std::vector<std::uint64_t> replayed;
+  const auto                 resumed =
+      controller.watch_models(first_refresh, true, {}, [&](std::uint64_t sequence) { replayed.push_back(sequence); });
+  REQUIRE(resumed.has_value());
+  CHECK(replayed == std::vector<std::uint64_t>{second_refresh});
 }
 
 TEST_CASE("REPL and TUI expose identical completion and help for every advertised daemon command",

@@ -333,6 +333,111 @@ auto console_controller::select_workspace(std::string_view workspace_id, std::ui
   return {};
 }
 
+auto console_controller::model_catalog_page(std::string page_token)
+    -> std::expected<console_model_catalog_page_view, ingress_error> {
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto page = list_models_over_tcp(endpoint->get(), std::move(page_token));
+  if (!page) {
+    return std::unexpected(std::move(page.error()));
+  }
+  console_model_catalog_page_view result{.page_token_            = std::move(page->page_token_),
+                                         .next_page_token_       = std::move(page->next_page_token_),
+                                         .models_                = {},
+                                         .snapshot_key_          = std::move(page->snapshot_.key_),
+                                         .catalog_revision_      = page->snapshot_.catalog_revision_,
+                                         .availability_evidence_ = std::move(page->snapshot_.availability_evidence_)};
+  result.models_.reserve(page->models_.size());
+  for (auto& model : page->models_) {
+    result.models_.push_back({.provider_           = std::move(model.provider_),
+                              .model_              = std::move(model.model_),
+                              .state_              = std::move(model.state_),
+                              .reason_             = std::move(model.reason_),
+                              .selection_eligible_ = model.selection_eligible_});
+  }
+  return result;
+}
+
+auto console_controller::current_model_selection() -> std::expected<console_model_selection_view, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before reading its model selection"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto selection = get_console_model_selection_over_tcp(endpoint->get(), *_state.session_id_);
+  if (!selection) {
+    return std::unexpected(std::move(selection.error()));
+  }
+  if (selection->console_session_id_ != *_state.session_id_) {
+    return std::unexpected(reducer_error("daemon returned a model selection for another console"));
+  }
+  return console_model_selection_view{.revision_ = selection->revision_,
+                                      .mode_     = std::move(selection->mode_),
+                                      .provider_ = std::move(selection->provider_),
+                                      .model_    = std::move(selection->model_)};
+}
+
+auto console_controller::select_model(std::uint64_t expected_revision, std::optional<std::string> provider,
+                                      std::optional<std::string> model)
+    -> std::expected<console_model_selection_view, ingress_error> {
+  if (!_state.session_id_) {
+    return std::unexpected(reducer_error("select or create a console session before selecting a model"));
+  }
+  if (provider.has_value() != model.has_value()) {
+    return std::unexpected(reducer_error("a model pin requires an exact provider and model"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto selection = select_console_model_over_tcp(endpoint->get(), _next_request_id(), *_state.session_id_, expected_revision,
+                                                 std::move(provider), std::move(model));
+  if (!selection) {
+    return std::unexpected(std::move(selection.error()));
+  }
+  if (selection->console_session_id_ != *_state.session_id_) {
+    return std::unexpected(reducer_error("daemon committed a model selection for another console"));
+  }
+  return console_model_selection_view{.revision_ = selection->revision_,
+                                      .mode_     = std::move(selection->mode_),
+                                      .provider_ = std::move(selection->provider_),
+                                      .model_    = std::move(selection->model_)};
+}
+
+auto console_controller::refresh_models() -> std::expected<std::uint64_t, ingress_error> {
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  auto refreshed = refresh_models_over_tcp(endpoint->get(), _next_request_id());
+  if (!refreshed) {
+    return std::unexpected(std::move(refreshed.error()));
+  }
+  return refreshed->catalog_revision_;
+}
+
+auto console_controller::watch_models(std::uint64_t after_revision, bool replay_only, std::stop_token stop,
+                                      const std::function<void(std::uint64_t)>& observer) -> std::expected<void, ingress_error> {
+  if (!observer) {
+    return std::unexpected(reducer_error("model catalog watch observer is required"));
+  }
+  auto endpoint = require_endpoint();
+  if (!endpoint) {
+    return std::unexpected(std::move(endpoint.error()));
+  }
+  return watch_models_over_tcp(
+      endpoint->get(), after_revision, replay_only,
+      [&observer](const model_catalog_revision_record& revision) -> std::expected<void, ingress_error> {
+        observer(revision.sequence_);
+        return {};
+      },
+      stop);
+}
+
 auto console_controller::create_session(std::optional<std::string> title) -> std::expected<void, ingress_error> {
   if (_pending_mutation) {
     return std::unexpected(

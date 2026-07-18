@@ -8,8 +8,9 @@ import std;
 namespace centurion::cli {
 namespace {
 
-constexpr std::size_t compact_columns = 80;
-constexpr std::size_t compact_rows    = 18;
+constexpr std::size_t compact_columns                   = 80;
+constexpr std::size_t compact_rows                      = 18;
+constexpr std::size_t maximum_model_picker_search_bytes = 256;
 
 struct decoded_character {
   char32_t    value_{};
@@ -102,6 +103,52 @@ auto previous_grapheme(std::string_view text, std::size_t cursor) -> std::size_t
 auto clear_completions(tui_presentation_state& state) -> void {
   state.completions_.clear();
   state.completion_index_ = 0;
+}
+
+auto ascii_fold(char value) -> char {
+  const auto byte = static_cast<unsigned char>(value);
+  return byte >= 'A' && byte <= 'Z' ? static_cast<char>(byte - 'A' + 'a') : value;
+}
+
+auto contains_ascii_insensitive(std::string_view value, std::string_view query) -> bool {
+  return std::ranges::search(value, query, [](char left, char right) { return ascii_fold(left) == ascii_fold(right); }).begin() !=
+         value.end();
+}
+
+auto picker_matches(const tui_model_catalog_row& row, const tui_presentation_state& view) -> bool {
+  if (!view.model_picker_provider_filter_.empty() && row.provider_ != view.model_picker_provider_filter_) {
+    return false;
+  }
+  if (!view.model_picker_state_filter_.empty() && row.state_ != view.model_picker_state_filter_) {
+    return false;
+  }
+  const auto& query = view.model_picker_search_;
+  return query.empty() || contains_ascii_insensitive(row.provider_, query) || contains_ascii_insensitive(row.model_, query) ||
+         contains_ascii_insensitive(row.state_, query) || contains_ascii_insensitive(row.reason_, query) ||
+         contains_ascii_insensitive(std::format("{}/{}", row.provider_, row.model_), query);
+}
+
+auto unique_catalog_values(const tui_state& state, bool providers) -> std::vector<std::string> {
+  std::vector<std::string> values;
+  for (const auto& row : state.daemon_.model_picker_.visible_catalog_.rows_) {
+    const auto& value = providers ? row.provider_ : row.state_;
+    if (std::ranges::find(values, value) == values.end()) {
+      values.push_back(value);
+    }
+  }
+  std::ranges::sort(values);
+  return values;
+}
+
+auto cycle_picker_filter(tui_state& state, bool providers) -> void {
+  auto&      view          = state.presentation_;
+  auto&      current       = providers ? view.model_picker_provider_filter_ : view.model_picker_state_filter_;
+  const auto values        = unique_catalog_values(state, providers);
+  const auto found         = std::ranges::find(values, current);
+  current                  = current.empty() || found == values.end() ? (values.empty() ? std::string{} : values.front())
+                             : std::next(found) == values.end()       ? std::string{}
+                                                                      : *std::next(found);
+  view.model_picker_index_ = 0U;
 }
 
 auto focus_delta(tui_focus focus, int delta) -> tui_focus {
@@ -211,7 +258,12 @@ auto run_intent(tui_state& state, std::string_view key) -> tui_controller_intent
     return {};
   }
   state.presentation_.transient_error_.reset();
-  return {.kind_ = tui_intent_kind::submit_input, .value_ = std::format("{} {}", *prefix, *run)};
+  return {.kind_              = tui_intent_kind::submit_input,
+          .value_             = std::format("{} {}", *prefix, *run),
+          .operation_id_      = 0U,
+          .expected_revision_ = 0U,
+          .provider_          = std::nullopt,
+          .model_             = std::nullopt};
 }
 
 auto catalog_intent(tui_state& state, std::string_view key) -> tui_controller_intent {
@@ -221,7 +273,12 @@ auto catalog_intent(tui_state& state, std::string_view key) -> tui_controller_in
     return {};
   }
   state.presentation_.transient_error_.reset();
-  return {.kind_ = tui_intent_kind::submit_input, .value_ = *prefix};
+  return {.kind_              = tui_intent_kind::submit_input,
+          .value_             = *prefix,
+          .operation_id_      = 0U,
+          .expected_revision_ = 0U,
+          .provider_          = std::nullopt,
+          .model_             = std::nullopt};
 }
 
 auto run_follow_intent(tui_state& state) -> tui_controller_intent {
@@ -293,7 +350,12 @@ auto reduce_theme_picker(tui_input_result& result, tui_focus& focus, const tui_i
   } else if (event.key_ == tui_key::enter) {
     view.theme_picker_open_ = false;
     view.theme_picker_original_id_.clear();
-    result.intent_ = {.kind_ = tui_intent_kind::persist_theme, .value_ = view.theme_id_};
+    result.intent_ = {.kind_              = tui_intent_kind::persist_theme,
+                      .value_             = view.theme_id_,
+                      .operation_id_      = 0U,
+                      .expected_revision_ = 0U,
+                      .provider_          = std::nullopt,
+                      .model_             = std::nullopt};
   } else if (event.key_ == tui_key::previous_tab || event.key_ == tui_key::escape || event.key_ == tui_key::theme_picker) {
     view.theme_id_ = view.theme_picker_original_id_.empty() ? "darkened" : view.theme_picker_original_id_;
     view.theme_picker_original_id_.clear();
@@ -303,13 +365,172 @@ auto reduce_theme_picker(tui_input_result& result, tui_focus& focus, const tui_i
   return true;
 }
 
+auto close_model_picker(tui_input_result& result) -> void {
+  auto& picker = result.state_.daemon_.model_picker_;
+  if (picker.active_operation_id_ != 0U) {
+    result.state_ = reduce_tui_state(
+        result.state_, tui_controller_event{tui_model_operation_cancelled_event{.operation_id_ = picker.active_operation_id_}});
+  }
+  result.state_.presentation_.model_picker_open_        = false;
+  result.state_.presentation_.model_picker_detail_open_ = false;
+}
+
+auto open_model_picker(tui_input_result& result, tui_focus& focus) -> void {
+  auto& view = result.state_.presentation_;
+  if (view.theme_picker_open_) {
+    view.theme_id_          = view.theme_picker_original_id_.empty() ? "darkened" : view.theme_picker_original_id_;
+    view.theme_picker_open_ = false;
+    view.theme_picker_original_id_.clear();
+  }
+  view.model_picker_open_ = true;
+  view.model_picker_search_.clear();
+  view.model_picker_search_cursor_ = 0U;
+  view.model_picker_provider_filter_.clear();
+  view.model_picker_state_filter_.clear();
+  view.model_picker_detail_open_ = false;
+  view.model_picker_index_       = 0U;
+  const auto choices             = tui_model_picker_choices(result.state_);
+  const auto selected            = std::ranges::find(choices, true, &tui_model_picker_choice::selected_);
+  if (selected != choices.end()) {
+    view.model_picker_index_ = static_cast<std::size_t>(std::distance(choices.begin(), selected));
+  }
+  focus = tui_focus::input;
+  const auto load =
+      request_tui_model_catalog(result.state_, result.state_.daemon_.model_picker_.latest_operation_id_ + 1U, false);
+  result = load;
+}
+
+auto reduce_model_picker(tui_input_result& result, tui_focus& focus, const tui_input_event& event) -> bool {
+  auto& view = result.state_.presentation_;
+  if (!view.model_picker_open_) {
+    if (event.key_ == tui_key::model_picker) {
+      open_model_picker(result, focus);
+      return true;
+    }
+    return false;
+  }
+
+  focus = tui_focus::input;
+  if (event.key_ == tui_key::escape || event.key_ == tui_key::previous_tab || event.key_ == tui_key::model_picker) {
+    close_model_picker(result);
+    return true;
+  }
+  if (event.key_ == tui_key::resize) {
+    view.viewport_columns_ = std::max<std::size_t>(1, event.columns_);
+    view.viewport_rows_    = std::max<std::size_t>(1, event.rows_);
+    return true;
+  }
+  if (event.key_ == tui_key::model_provider_filter) {
+    cycle_picker_filter(result.state_, true);
+    return true;
+  }
+  if (event.key_ == tui_key::model_state_filter) {
+    cycle_picker_filter(result.state_, false);
+    return true;
+  }
+  if (event.key_ == tui_key::model_refresh) {
+    result = request_tui_model_catalog(result.state_, result.state_.daemon_.model_picker_.latest_operation_id_ + 1U, true);
+    return true;
+  }
+  if (event.key_ == tui_key::character) {
+    if (view.model_picker_search_.size() + event.text_.size() <= maximum_model_picker_search_bytes) {
+      const auto cursor = std::min(view.model_picker_search_cursor_, view.model_picker_search_.size());
+      view.model_picker_search_.insert(cursor, event.text_);
+      view.model_picker_search_cursor_ = cursor + event.text_.size();
+      view.model_picker_index_         = 0U;
+    }
+    return true;
+  }
+  if (event.key_ == tui_key::backspace) {
+    const auto previous = previous_grapheme(view.model_picker_search_, view.model_picker_search_cursor_);
+    view.model_picker_search_.erase(previous, view.model_picker_search_cursor_ - previous);
+    view.model_picker_search_cursor_ = previous;
+    view.model_picker_index_         = 0U;
+    return true;
+  }
+  if (event.key_ == tui_key::left) {
+    view.model_picker_detail_open_ = false;
+    return true;
+  }
+  if (event.key_ == tui_key::right) {
+    view.model_picker_detail_open_ = true;
+    return true;
+  }
+
+  const auto choices = tui_model_picker_choices(result.state_);
+  if (choices.empty()) {
+    view.model_picker_index_ = 0U;
+    return true;
+  }
+  view.model_picker_index_ = std::min(view.model_picker_index_, choices.size() - 1U);
+  if (event.key_ == tui_key::up) {
+    view.model_picker_index_ = view.model_picker_index_ == 0U ? choices.size() - 1U : view.model_picker_index_ - 1U;
+  } else if (event.key_ == tui_key::down) {
+    view.model_picker_index_ = (view.model_picker_index_ + 1U) % choices.size();
+  } else if (event.key_ == tui_key::home) {
+    view.model_picker_index_ = 0U;
+  } else if (event.key_ == tui_key::end) {
+    view.model_picker_index_ = choices.size() - 1U;
+  } else if (event.key_ == tui_key::enter) {
+    const auto& choice = choices[view.model_picker_index_];
+    if (!choice.selection_eligible_) {
+      view.model_picker_detail_open_ = true;
+      view.transient_error_          = choice.reason_;
+      return true;
+    }
+    result = request_tui_model_selection(result.state_, result.state_.daemon_.model_picker_.latest_operation_id_ + 1U,
+                                         choice.provider_, choice.model_);
+  }
+  return true;
+}
+
 } // namespace
+
+auto tui_model_picker_choices(const tui_state& state) -> std::vector<tui_model_picker_choice> {
+  std::vector<tui_model_picker_choice> result;
+  const auto&                          view      = state.presentation_;
+  const auto&                          selection = state.daemon_.model_picker_.selection_;
+  if (view.model_picker_search_.empty() || contains_ascii_insensitive("auto", view.model_picker_search_)) {
+    result.push_back({.provider_           = std::nullopt,
+                      .model_              = std::nullopt,
+                      .state_              = "automatic",
+                      .reason_             = "daemon chooses a compatible qualified route for each admitted turn",
+                      .selection_eligible_ = true,
+                      .selected_           = selection && selection->mode_ == "auto"});
+  }
+  for (const auto& row : state.daemon_.model_picker_.visible_catalog_.rows_) {
+    if (!picker_matches(row, view)) {
+      continue;
+    }
+    const auto selected =
+        selection && selection->mode_ == "pinned" && selection->provider_ == row.provider_ && selection->model_ == row.model_;
+    result.push_back({.provider_           = row.provider_,
+                      .model_              = row.model_,
+                      .state_              = row.state_,
+                      .reason_             = row.reason_,
+                      .selection_eligible_ = row.selection_eligible_,
+                      .selected_           = selected});
+  }
+  return result;
+}
 
 auto tui_uses_compact_layout(const tui_state& state) noexcept -> bool {
   return state.presentation_.viewport_columns_ < compact_columns || state.presentation_.viewport_rows_ < compact_rows;
 }
 
 auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_input_event> {
+  if (input == "\x10") {
+    return tui_input_event(tui_key::model_picker);
+  }
+  if (input == "\x16") {
+    return tui_input_event(tui_key::model_provider_filter);
+  }
+  if (input == "\x0e") {
+    return tui_input_event(tui_key::model_state_filter);
+  }
+  if (input == "\x04") {
+    return tui_input_event(tui_key::model_refresh);
+  }
   if (input == "\x1d") {
     return tui_input_event(tui_key::next_tab);
   }
@@ -349,6 +570,9 @@ auto normalize_tui_terminal_input(std::string_view input) -> std::optional<tui_i
 auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_event& event) -> tui_input_result {
   auto  result = tui_input_result{.state_ = state, .intent_ = {}};
   auto& view   = result.state_.presentation_;
+  if (reduce_model_picker(result, focus, event)) {
+    return result;
+  }
   if (reduce_theme_picker(result, focus, event)) {
     return result;
   }
@@ -482,13 +706,23 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     }
     break;
   case tui_key::theme_picker:
+  case tui_key::model_picker:
     std::unreachable();
+  case tui_key::model_provider_filter:
+  case tui_key::model_state_filter:
+  case tui_key::model_refresh:
+    break;
   case tui_key::enter:
     if (!view.completions_.empty()) {
       apply_completion(view);
     } else if (focus == tui_focus::sessions && !result.state_.daemon_.console_.sessions_.empty()) {
       const auto index = std::min(view.selected_session_index_, result.state_.daemon_.console_.sessions_.size() - 1);
-      result.intent_ = {.kind_ = tui_intent_kind::select_session, .value_ = result.state_.daemon_.console_.sessions_[index].id_};
+      result.intent_   = {.kind_              = tui_intent_kind::select_session,
+                          .value_             = result.state_.daemon_.console_.sessions_[index].id_,
+                          .operation_id_      = 0U,
+                          .expected_revision_ = 0U,
+                          .provider_          = std::nullopt,
+                          .model_             = std::nullopt};
     } else if (focus == tui_focus::interactions) {
       const auto prefix = catalog_prefix(result.state_.daemon_.console_, "interaction.answer");
       if (!prefix) {
@@ -514,7 +748,11 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     } else if (focus == tui_focus::input && !view.input_.empty()) {
       result.intent_ = {.kind_ =
                             is_local_detach_input(view.input_) ? tui_intent_kind::local_detach : tui_intent_kind::submit_input,
-                        .value_ = view.input_};
+                        .value_             = view.input_,
+                        .operation_id_      = 0U,
+                        .expected_revision_ = 0U,
+                        .provider_          = std::nullopt,
+                        .model_             = std::nullopt};
       view.input_.clear();
       view.input_cursor_ = 0;
     }
@@ -563,6 +801,60 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
     view.viewport_rows_    = std::max<std::size_t>(1, event.rows_);
     break;
   }
+  return result;
+}
+
+auto request_tui_model_catalog(const tui_state& state, std::uint64_t operation_id, bool refresh) -> tui_input_result {
+  auto result = tui_input_result{.state_ = state, .intent_ = {}};
+  if (operation_id == 0U || operation_id <= state.daemon_.model_picker_.latest_operation_id_) {
+    result.state_.presentation_.transient_error_ = "model operation generation must advance";
+    return result;
+  }
+  const auto operation_kind = refresh ? tui_model_operation_kind::refresh_catalog : tui_model_operation_kind::load_catalog;
+  result.state_             = reduce_tui_state(
+      state, tui_controller_event{tui_model_operation_started_event{.operation_id_ = operation_id, .kind_ = operation_kind}});
+  result.intent_ = {.kind_              = refresh ? tui_intent_kind::refresh_models : tui_intent_kind::load_models,
+                    .value_             = {},
+                    .operation_id_      = operation_id,
+                    .expected_revision_ = 0U,
+                    .provider_          = std::nullopt,
+                    .model_             = std::nullopt};
+  return result;
+}
+
+auto request_tui_model_selection(const tui_state& state, std::uint64_t operation_id, std::optional<std::string> provider,
+                                 std::optional<std::string> model) -> tui_input_result {
+  auto        result = tui_input_result{.state_ = state, .intent_ = {}};
+  const auto& picker = state.daemon_.model_picker_;
+  if (operation_id == 0U || operation_id <= picker.latest_operation_id_) {
+    result.state_.presentation_.transient_error_ = "model operation generation must advance";
+    return result;
+  }
+  if (!picker.selection_ || picker.selection_->revision_ == 0U) {
+    result.state_.presentation_.transient_error_ = "load the daemon model selection before applying a change";
+    return result;
+  }
+  if (provider.has_value() != model.has_value() || (provider && (provider->empty() || model->empty()))) {
+    result.state_.presentation_.transient_error_ = "a pinned model requires one exact provider/model identity";
+    return result;
+  }
+  if (provider) {
+    const auto selectable = std::ranges::any_of(picker.visible_catalog_.rows_, [&](const auto& row) {
+      return row.provider_ == *provider && row.model_ == *model && row.selection_eligible_;
+    });
+    if (!selectable) {
+      result.state_.presentation_.transient_error_ = "the daemon catalog does not mark that exact model selectable";
+      return result;
+    }
+  }
+  result.state_  = reduce_tui_state(state, tui_controller_event{tui_model_operation_started_event{
+                                               .operation_id_ = operation_id, .kind_ = tui_model_operation_kind::select_model}});
+  result.intent_ = {.kind_              = tui_intent_kind::select_model,
+                    .value_             = {},
+                    .operation_id_      = operation_id,
+                    .expected_revision_ = picker.selection_->revision_,
+                    .provider_          = std::move(provider),
+                    .model_             = std::move(model)};
   return result;
 }
 

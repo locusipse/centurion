@@ -82,6 +82,49 @@ struct model_catalog_completion_record {
   bool        selection_eligible_{};
 };
 
+/** @brief One bounded exact model row returned by the daemon catalog service. */
+struct model_catalog_record {
+  std::string provider_;
+  std::string model_;
+  std::string state_;
+  std::string reason_;
+  bool        selection_eligible_{};
+};
+
+/** @brief Shared authority boundary for one daemon model-catalog page. */
+struct model_catalog_snapshot_record {
+  std::string   key_;
+  std::uint64_t catalog_revision_{};
+  std::string   availability_evidence_;
+};
+
+/** @brief One bounded page of exact daemon model identities. */
+struct model_catalog_page_record {
+  std::string                       page_token_;
+  std::string                       next_page_token_;
+  std::vector<model_catalog_record> models_;
+  model_catalog_snapshot_record     snapshot_;
+};
+
+/** @brief Current or newly committed durable console model selection. */
+struct console_model_selection_record {
+  std::string                console_session_id_;
+  std::uint64_t              revision_{};
+  std::string                mode_;
+  std::optional<std::string> provider_;
+  std::optional<std::string> model_;
+};
+
+/** @brief One durable model catalog watch cursor notification. */
+struct model_catalog_revision_record {
+  std::uint64_t sequence_{};
+};
+
+/** @brief Bounded outcome of an authenticated daemon model refresh. */
+struct model_refresh_record {
+  std::uint64_t catalog_revision_{};
+};
+
 /** @brief Transport-neutral committed console entry. */
 struct console_entry_record {
   std::string                                      id_;
@@ -149,8 +192,9 @@ auto select_workspace_over_tcp(const tcp_endpoint& endpoint, std::string request
                                std::string_view workspace_id, std::uint64_t expected_revision)
     -> std::expected<workspace_selection_record, ingress_error>;
 
-using console_entry_sink      = std::function<std::expected<void, ingress_error>(const console_entry_record&)>;
-using console_run_status_sink = std::function<std::expected<void, ingress_error>(const console_run_status_record&)>;
+using console_entry_sink          = std::function<std::expected<void, ingress_error>(const console_entry_record&)>;
+using console_run_status_sink     = std::function<std::expected<void, ingress_error>(const console_run_status_record&)>;
+using model_catalog_revision_sink = std::function<std::expected<void, ingress_error>(const model_catalog_revision_record&)>;
 
 auto console_content_equal(std::string_view left, std::string_view right) -> bool;
 
@@ -166,6 +210,18 @@ auto get_console_command_catalog_over_tcp(const tcp_endpoint& endpoint)
     -> std::expected<console_command_catalog_record, ingress_error>;
 auto list_model_completion_records_over_tcp(const tcp_endpoint& endpoint)
     -> std::expected<std::vector<model_catalog_completion_record>, ingress_error>;
+auto list_models_over_tcp(const tcp_endpoint& endpoint, std::string page_token)
+    -> std::expected<model_catalog_page_record, ingress_error>;
+auto get_console_model_selection_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id)
+    -> std::expected<console_model_selection_record, ingress_error>;
+auto select_console_model_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,
+                                   std::uint64_t expected_revision, std::optional<std::string> provider,
+                                   std::optional<std::string> model)
+    -> std::expected<console_model_selection_record, ingress_error>;
+auto refresh_models_over_tcp(const tcp_endpoint& endpoint, std::string request_id)
+    -> std::expected<model_refresh_record, ingress_error>;
+auto watch_models_over_tcp(const tcp_endpoint& endpoint, std::uint64_t after_revision, bool replay_only,
+                           const model_catalog_revision_sink& sink, std::stop_token stop) -> std::expected<void, ingress_error>;
 auto submit_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,
                              std::string_view input) -> std::expected<console_submission_record, ingress_error>;
 auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id, std::uint64_t after_sequence,

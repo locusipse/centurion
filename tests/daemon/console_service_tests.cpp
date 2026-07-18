@@ -730,6 +730,86 @@ TEST_CASE("all-ready test seam admits one durable conversational run", "[daemon]
   CHECK((**admitted_run).policy_snapshot_json_ == centurion::store::interactive_chat_workflow_default_policy);
 }
 
+TEST_CASE("selection committed during an active turn applies only to the next admitted turn",
+          "[daemon][console][chat][models][selection][active-turn][integration]") {
+  workspace target("active-turn-model-selection");
+  prepare(target);
+  auto gate = std::make_shared<centurion::service::chat_prerequisite_gate>();
+  register_ready_probes(*gate);
+  centurion::service::console_engine  operations(target.database_path(), gate, now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005401");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  ::centurion::v1::SubmitConsoleInputRequest first;
+  first.set_request_id("01990000-0000-7000-8000-000000005402");
+  first.set_console_session_id(created->session().id());
+  first.set_input("first turn");
+  auto first_admission = adapter.submit(first, alice);
+  REQUIRE(first_admission.has_value());
+  REQUIRE(first_admission->result().input_entry().has_turn());
+  const auto first_turn = first_admission->result().input_entry().turn();
+
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::model_registry_repository models(*database);
+  auto                                        first_snapshot = models.turn_routing_snapshot(first_turn.id());
+  REQUIRE(first_snapshot.has_value());
+  REQUIRE(first_snapshot->has_value());
+  CHECK((**first_snapshot).selection_revision_ == 1U);
+  CHECK((**first_snapshot).selection_mode_ == centurion::store::console_model_selection_mode::automatic);
+
+  ::centurion::v1::SelectConsoleModelRequest select;
+  select.set_request_id("01990000-0000-7000-8000-000000005403");
+  select.set_console_session_id(created->session().id());
+  select.set_expected_revision(1U);
+  select.set_mode(::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED);
+  select.set_provider("openai");
+  select.set_model("gpt-5.4-mini");
+  auto selected = adapter.select_model(select, alice);
+  REQUIRE(selected.has_value());
+  CHECK(selected->selection().revision() == 2U);
+
+  auto frozen_active = models.turn_routing_snapshot(first_turn.id());
+  REQUIRE(frozen_active.has_value());
+  REQUIRE(frozen_active->has_value());
+  CHECK((**frozen_active).selection_revision_ == 1U);
+  CHECK((**frozen_active).selection_mode_ == centurion::store::console_model_selection_mode::automatic);
+
+  centurion::store::console_repository consoles(*database);
+  const auto                           completed_at = now() + std::chrono::milliseconds(1);
+  REQUIRE(consoles
+              .commit_response({.turn_id_      = first_turn.id(),
+                                .run_id_       = first_turn.run_id(),
+                                .response_     = {.id_                 = "01990000-0000-7000-8000-000000005404",
+                                                  .console_session_id_ = created->session().id(),
+                                                  .kind_               = centurion::store::console_entry_kind::assistant_output,
+                                                  .commit_key_         = std::format("chat-response:{}", first_turn.id()),
+                                                  .content_json_       = R"json({"text":"first answer"})json",
+                                                  .created_at_         = completed_at},
+                                .completed_at_ = completed_at})
+              .has_value());
+
+  ::centurion::v1::SubmitConsoleInputRequest second;
+  second.set_request_id("01990000-0000-7000-8000-000000005405");
+  second.set_console_session_id(created->session().id());
+  second.set_input("second turn");
+  auto second_admission = adapter.submit(second, alice);
+  REQUIRE(second_admission.has_value());
+  REQUIRE(second_admission->result().input_entry().has_turn());
+  auto second_snapshot = models.turn_routing_snapshot(second_admission->result().input_entry().turn().id());
+  REQUIRE(second_snapshot.has_value());
+  REQUIRE(second_snapshot->has_value());
+  CHECK((**second_snapshot).selection_revision_ == 2U);
+  CHECK((**second_snapshot).selection_mode_ == centurion::store::console_model_selection_mode::pinned);
+  REQUIRE((**second_snapshot).candidates_.size() == 1U);
+  CHECK((**second_snapshot).candidates_.front().provider_ == "openai");
+  CHECK((**second_snapshot).candidates_.front().model_ == "gpt-5.4-mini");
+}
+
 TEST_CASE("plain console input fails capability gating without durable admission",
           "[daemon][console][submit][capability][authorization]") {
   workspace target("submit");
