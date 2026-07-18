@@ -26,10 +26,11 @@ candidate only at a proven safe boundary under one frozen global budget. The
 same daemon application authority supplies canonical errors, deadlines,
 cancellation, bounded replay-to-live streams, authorized artifact transfer,
 owner-only local gRPC, and default-off mutually authenticated remote gRPC.
-Acceptance is design evidence only: generalized-turn persistence/runtime,
-artifact staging, additive wire changes, gRPC transports and dependency, secure
-service configuration, capability readiness, and GAP-009/GAP-013 closure all
-remain pending.
+The additive common, generalized-turn inspection, and artifact service Protobuf
+schema and golden compatibility fixtures are delivered. Generalized-turn
+persistence and runtime semantics, artifact transfer implementation, listeners,
+secure service configuration, the vendored gRPC dependency, capabilities,
+readiness, and GAP-009/GAP-013 closure all remain pending.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive
