@@ -28,7 +28,13 @@ cancellation, bounded replay-to-live streams, authorized artifact transfer,
 owner-only local gRPC, and default-off mutually authenticated remote gRPC.
 The additive common, generalized-turn inspection, and artifact service Protobuf
 schema and golden compatibility fixtures are delivered. Generalized-turn
-persistence and runtime semantics, artifact transfer implementation, listeners,
+persistence, repository operations, and atomic conversational/workflow admission
+are delivered through new immutable chat version 3 and workflow-agent version 2
+definitions. Each new session freezes its context, empty or exact tool authority,
+routing candidates, global budget, deadline, logical turn, and provider-neutral
+input checkpoint before model I/O. Legacy chat versions 1/2 and workflow-agent
+version 1 retain their exact definitions and acquire no synthesized children.
+Generalized execution semantics, artifact transfer implementation, listeners,
 secure service configuration, the vendored gRPC dependency, capabilities,
 readiness, and GAP-009/GAP-013 closure all remain pending.
 

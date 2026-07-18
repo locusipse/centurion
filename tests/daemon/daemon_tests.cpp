@@ -174,12 +174,12 @@ auto admit_mutated_v2_turn(const std::filesystem::path& path, const std::functio
       (**generation).qualification_version_, (**generation).registry_generation_, (**generation).id_,
       snapshot.routing_policy_version_, snapshot.id_, turn_id, routes, turn_id);
   input           = mutate(std::move(input));
-  auto definition = workflows.definition(centurion::store::interactive_chat_workflow_definition_id);
+  auto definition = workflows.definition(centurion::store::interactive_chat_workflow_v2_definition_id);
   REQUIRE(definition.has_value());
   REQUIRE(definition->has_value());
   const auto started_payload = std::format(
       R"json({{"workflow":{{"id":"{}","name":"{}","version":2,"source_sha256":"{}","origin":"WORKFLOW_ORIGIN_BUILTIN","lua_version":"5.5","engine_version":"lua-5.5-v1"}},"input":{}}})json",
-      centurion::store::interactive_chat_workflow_definition_id, centurion::store::interactive_chat_workflow_name,
+      centurion::store::interactive_chat_workflow_v2_definition_id, centurion::store::interactive_chat_workflow_name,
       centurion::store::interactive_chat_workflow_source_sha256, input);
   auto admitted = consoles.admit_turn(
       {.principal_                  = std::string(principal),
@@ -193,14 +193,14 @@ auto admit_mutated_v2_turn(const std::filesystem::path& path, const std::functio
        .response_commit_key_        = std::format("chat-response:{}", turn_id),
        .terminal_notice_commit_key_ = std::format("chat-notice:{}", turn_id),
        .run_ = {.id_                    = std::string(run_id),
-                .definition_id_         = std::string(centurion::store::interactive_chat_workflow_definition_id),
+                .definition_id_         = std::string(centurion::store::interactive_chat_workflow_v2_definition_id),
                 .parent_run_id_         = std::nullopt,
                 .root_run_id_           = std::nullopt,
                 .continued_from_run_id_ = std::nullopt,
                 .history_generation_    = 0,
                 .parent_command_key_    = std::nullopt,
                 .input_json_            = input,
-                .policy_snapshot_json_  = std::string(centurion::store::interactive_chat_workflow_default_policy),
+                .policy_snapshot_json_  = std::string(centurion::store::interactive_chat_workflow_v2_default_policy),
                 .budget_snapshot_json_ =
                     R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8})json",
                 .auto_resume_          = true,
@@ -835,7 +835,7 @@ TEST_CASE("catalog revision feed crosses replay to post-commit live delivery and
   REQUIRE(occupied.get().has_value());
 }
 
-TEST_CASE("daemon upgrades a version-13 database while preserving builtin chat version 1 and seeding version 2",
+TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generalized version 3",
           "[daemon][migration][upgrade][chat][builtin]") {
   daemon_workspace workspace;
   {
@@ -845,6 +845,10 @@ TEST_CASE("daemon upgrades a version-13 database while preserving builtin chat v
     REQUIRE(migrations.has_value());
     REQUIRE(migrations->run(*database).has_value());
     auto reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 17);
+    reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 16);
@@ -903,6 +907,11 @@ insert into workflow_runs (
   REQUIRE(retained->has_value());
   CHECK((**retained).version_ == centurion::store::interactive_chat_workflow_v1_version);
   CHECK((**retained).default_policy_json_ == centurion::store::interactive_chat_workflow_v1_default_policy);
+  auto retained_v2 = workflows.definition(centurion::store::interactive_chat_workflow_v2_definition_id);
+  REQUIRE(retained_v2.has_value());
+  REQUIRE(retained_v2->has_value());
+  CHECK((**retained_v2).version_ == centurion::store::interactive_chat_workflow_v2_version);
+  CHECK((**retained_v2).default_policy_json_ == centurion::store::interactive_chat_workflow_v2_default_policy);
   auto current = workflows.definition(centurion::store::interactive_chat_workflow_definition_id);
   REQUIRE(current.has_value());
   REQUIRE(current->has_value());
@@ -1048,6 +1057,8 @@ auto verify_retained_v1_recovery(std::string_view base_url, const std::function<
   CHECK_FALSE(request_contains("workspace.read_file.v1"));
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshots") == 1);
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshot_entries") == 0);
+  CHECK(table_row_count(workspace.database_path(), "agent_turns") == 0);
+  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 0);
   CHECK(table_row_count(workspace.database_path(), "tool_calls") == 0);
   CHECK(table_row_count(workspace.database_path(), "tool_call_attempts") == 0);
   CHECK(database_text(workspace.database_path(),
@@ -2872,6 +2883,13 @@ WHERE attempts.endpoint_adapter = 'openai-chat-completions-v1'
   CHECK(table_row_count(workspace.database_path(), "model_qualified_routes") == 2);
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshots") == 1);
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshot_entries") == 0);
+  CHECK(table_row_count(workspace.database_path(), "agent_turns") == 1);
+  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 1);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT json_extract(checkpoint_json, '$.record_version') || '|' || "
+                      "json_extract(checkpoint_json, '$.routing.mode') FROM agent_turn_checkpoints") == "2|automatic");
+  CHECK(database_text(workspace.database_path(), "SELECT json_extract(checkpoint_json, '$.tool.snapshot_id') = "
+                                                 "(SELECT id FROM agent_tool_snapshots) FROM agent_turn_checkpoints") == "1");
   CHECK(database_text(workspace.database_path(), R"sql(
 SELECT CAST(count(*) AS TEXT)
 FROM agent_sessions sessions
@@ -3263,6 +3281,13 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
                       "SELECT sessions.maximum_model_attempts || '|' || sessions.maximum_model_tokens || '|' || "
                       "activities.command_key FROM agent_sessions AS sessions JOIN activities ON activities.id = "
                       "sessions.activity_id") == "2|4096|workflow.agent.run");
+  CHECK(table_row_count(workspace.database_path(), "agent_turns") == 1);
+  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 1);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT (turns.console_turn_id IS NULL) || '|' || "
+                      "json_extract(checkpoints.checkpoint_json, '$.routing.mode') FROM agent_turns AS turns "
+                      "JOIN agent_turn_checkpoints AS checkpoints ON checkpoints.id = turns.initial_checkpoint_id") ==
+        "1|workflow");
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM model_attempts "
                       "WHERE turn_routing_snapshot_id IS NOT NULL OR turn_route_candidate_ordinal IS NOT NULL") == "0");

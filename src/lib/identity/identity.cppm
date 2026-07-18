@@ -13,6 +13,12 @@ export constexpr std::string_view interactive_chat_workflow_v1_definition_id = "
 /** @brief Stable definition-version identifier of builtin `interactive.chat.turn` version 2. */
 export constexpr std::string_view interactive_chat_workflow_v2_definition_id = "00000000-0000-7000-8000-0000000000c3";
 
+/** @brief Stable identity of generalized builtin interactive chat workflow version 3. */
+export constexpr std::string_view interactive_chat_workflow_v3_definition_id = "00000000-0000-7000-8000-0000000000c4";
+
+/** @brief Stable identity of generalized console-bound workflow agent version 2. */
+export constexpr std::string_view workflow_agent_run_v2_definition_id = "00000000-0000-7000-8000-0000000000c5";
+
 /** @brief Stable definition-version identifier of builtin console-bound workflow `agent.run` version 1. */
 export constexpr std::string_view workflow_agent_run_definition_id = "00000000-0000-7000-8000-0000000000c2";
 

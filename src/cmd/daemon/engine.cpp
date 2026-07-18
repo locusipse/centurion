@@ -80,9 +80,16 @@ struct chat_activity_input {
   std::chrono::milliseconds              maximum_duration_{};
   std::optional<routing_authority>       routing_authority_;
   std::vector<service::chat_model_route> routes_;
+  bool                                   generalized_{};
 };
 
-enum class agent_definition_contract { interactive_chat_v1, interactive_chat_v2, workflow_agent_v1 };
+enum class agent_definition_contract {
+  interactive_chat_v1,
+  interactive_chat_v2,
+  interactive_chat_v3,
+  workflow_agent_v1,
+  workflow_agent_v2,
+};
 
 auto owning_agent_contract(const store::agent_execution_state& execution)
     -> std::expected<agent_definition_contract, std::string> {
@@ -93,11 +100,19 @@ auto owning_agent_contract(const store::agent_execution_state& execution)
   if (execution.workflow_definition_id_ == store::interactive_chat_workflow_definition_id &&
       execution.workflow_definition_version_ == store::interactive_chat_workflow_version &&
       execution.workflow_policy_json_ == store::interactive_chat_workflow_default_policy)
+    return agent_definition_contract::interactive_chat_v3;
+  if (execution.workflow_definition_id_ == store::interactive_chat_workflow_v2_definition_id &&
+      execution.workflow_definition_version_ == store::interactive_chat_workflow_v2_version &&
+      execution.workflow_policy_json_ == store::interactive_chat_workflow_v2_default_policy)
     return agent_definition_contract::interactive_chat_v2;
+  if (execution.workflow_definition_id_ == store::workflow_agent_run_v1_definition_id &&
+      execution.workflow_definition_version_ == store::workflow_agent_run_v1_version &&
+      execution.workflow_policy_json_ == store::workflow_agent_run_v1_default_policy)
+    return agent_definition_contract::workflow_agent_v1;
   if (execution.workflow_definition_id_ == store::workflow_agent_run_definition_id &&
       execution.workflow_definition_version_ == store::workflow_agent_run_version &&
       execution.workflow_policy_json_ == store::workflow_agent_run_default_policy)
-    return agent_definition_contract::workflow_agent_v1;
+    return agent_definition_contract::workflow_agent_v2;
   return std::unexpected("agent.run owning definition policy is not executable");
 }
 
@@ -136,6 +151,27 @@ auto json_string(std::string_view value) -> std::string {
   }
   result.push_back('"');
   return result;
+}
+
+auto generalized_routing_authority_json(std::span<const service::chat_model_route> routes, std::string_view mode,
+                                        const std::optional<chat_activity_input::routing_authority>& authority) -> std::string {
+  std::string candidates{"["};
+  for (std::size_t index = 0; index < routes.size(); ++index) {
+    if (index != 0U)
+      candidates.push_back(',');
+    const auto& route = routes[index];
+    candidates += std::format(
+        R"json({{"discovery_snapshot_id":{},"endpoint_adapter":{},"model":{},"provider":{},"qualification_hash":{},"qualification_set_digest":{},"qualification_version":{},"qualified_generation_id":{},"qualified_route_ordinal":{},"registry_entry_id":{},"registry_entry_version":{},"registry_generation":{}}})json",
+        json_string(route.discovery_snapshot_id_), json_string(route.endpoint_adapter_), json_string(route.model_),
+        json_string(route.provider_), json_string(route.qualification_hash_), json_string(route.qualification_set_digest_),
+        json_string(route.qualification_version_), json_string(route.qualified_generation_id_), route.qualified_route_ordinal_,
+        json_string(route.registry_entry_id_), json_string(route.registry_entry_version_),
+        json_string(route.registry_generation_));
+  }
+  candidates.push_back(']');
+  const auto snapshot = authority ? json_string(authority->snapshot_id_) : std::string{"null"};
+  return std::format(R"json({{"candidates":{},"mode":{},"profile":"interactive.chat.default","snapshot_id":{}}})json", candidates,
+                     json_string(mode), snapshot);
 }
 
 auto utc_now() -> store::timestamp {
@@ -253,21 +289,26 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
   std::uint64_t          tokens{};
   std::uint64_t          tools{};
   std::uint64_t          duration{};
+  std::uint64_t          turn_record_version{};
   if (document["budget"].get(budget) || !budget.is_object())
     return std::unexpected("agent.run input violates the frozen daemon-owned contract");
-  const auto expected_workflow_context = contract == agent_definition_contract::workflow_agent_v1;
-  const auto expected_attempts         = expected_workflow_context ? 2U : 3U;
-  const auto expected_tokens           = expected_workflow_context ? 4096U : 8192U;
-  const auto expected_tools            = contract == agent_definition_contract::interactive_chat_v1 ? 0U
-                                         : expected_workflow_context                                ? 1U
-                                                                                                    : 8U;
-  const auto expected_duration         = expected_workflow_context ? 60000U : 120000U;
-  const auto kind_error                = document["context_kind"].get(context_kind);
-  const auto turn_error                = document["turn_id"].get(turn);
-  const auto response_error            = document["response_commit_key"].get(response_key);
-  const auto workflow_context          = !kind_error && context_kind == "workflow_run";
-  const auto authority_error           = document["routing_authority"].get(routing_authority);
-  const auto duration_error            = budget["max_duration_ms"].get(duration);
+  const auto generalized =
+      contract == agent_definition_contract::interactive_chat_v3 || contract == agent_definition_contract::workflow_agent_v2;
+  const auto expected_workflow_context =
+      contract == agent_definition_contract::workflow_agent_v1 || contract == agent_definition_contract::workflow_agent_v2;
+  const auto expected_attempts  = expected_workflow_context ? 2U : 3U;
+  const auto expected_tokens    = expected_workflow_context ? 4096U : 8192U;
+  const auto expected_tools     = contract == agent_definition_contract::interactive_chat_v1 ? 0U
+                                  : expected_workflow_context                                ? 1U
+                                                                                             : 8U;
+  const auto expected_duration  = expected_workflow_context ? 60000U : 120000U;
+  const auto kind_error         = document["context_kind"].get(context_kind);
+  const auto turn_error         = document["turn_id"].get(turn);
+  const auto response_error     = document["response_commit_key"].get(response_key);
+  const auto workflow_context   = !kind_error && context_kind == "workflow_run";
+  const auto authority_error    = document["routing_authority"].get(routing_authority);
+  const auto turn_version_error = document["agent_turn_record_version"].get(turn_record_version);
+  const auto duration_error     = budget["max_duration_ms"].get(duration);
   const auto retained_v1_duration =
       contract == agent_definition_contract::interactive_chat_v1 && duration_error == simdjson::NO_SUCH_FIELD;
   if ((kind_error && kind_error != simdjson::NO_SUCH_FIELD) || workflow_context != expected_workflow_context ||
@@ -279,6 +320,8 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
       budget["max_tool_calls"].get(tools) || (!retained_v1_duration && duration_error) || principal.empty() || session.empty() ||
       profile != "interactive.chat.default" || attempts != expected_attempts || tokens != expected_tokens ||
       tools != expected_tools || (!retained_v1_duration && duration != expected_duration) ||
+      (generalized ? (turn_version_error || turn_record_version != 2U)
+                   : (!turn_version_error || turn_version_error != simdjson::NO_SUCH_FIELD)) ||
       (!workflow_context && (turn_error || response_error || turn.empty() || response_key.empty())) ||
       (workflow_context &&
        (!turn_error || turn_error != simdjson::NO_SUCH_FIELD || !response_error || response_error != simdjson::NO_SUCH_FIELD)))
@@ -286,7 +329,7 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
   if (retained_v1_duration)
     duration = expected_duration;
   std::optional<chat_activity_input::routing_authority> parsed_authority;
-  if (contract == agent_definition_contract::interactive_chat_v2) {
+  if (contract == agent_definition_contract::interactive_chat_v2 || contract == agent_definition_contract::interactive_chat_v3) {
     std::string_view snapshot_id;
     std::string_view authority_turn;
     std::string_view route_generation_id;
@@ -348,7 +391,8 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
     const auto       qualified_generation_error = route["qualified_generation_id"].get(qualified_generation_id);
     const auto       qualified_ordinal_error    = route["qualified_route_ordinal"].get(qualified_route_ordinal);
     const auto       registry_entry_error       = route["registry_entry_id"].get(registry_entry_id);
-    const auto       requires_frozen_candidate  = contract == agent_definition_contract::interactive_chat_v2;
+    const auto       requires_frozen_candidate =
+        contract == agent_definition_contract::interactive_chat_v2 || contract == agent_definition_contract::interactive_chat_v3;
     if (!route.is_object() || route["provider"].get(provider) || route["model"].get(model) ||
         route["endpoint_adapter"].get(endpoint_adapter) || route["registry_entry_version"].get(registry_entry_version) ||
         route["registry_generation"].get(registry_generation) || route["discovery_snapshot_id"].get(discovery_snapshot_id) ||
@@ -399,7 +443,8 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
                              .maximum_tool_calls_  = static_cast<std::size_t>(tools),
                              .maximum_duration_    = std::chrono::milliseconds(duration),
                              .routing_authority_   = std::move(parsed_authority),
-                             .routes_              = std::move(routes)};
+                             .routes_              = std::move(routes),
+                             .generalized_         = generalized};
 }
 
 auto parse_durable_workspace_read(std::string_view json) -> std::expected<workspace_read_request, std::string> {
@@ -731,7 +776,9 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("turn_routing_snapshot_unavailable", "interactive turn has no frozen routing snapshot");
       interactive_auto = true;
     } else {
-      if (*contract != agent_definition_contract::interactive_chat_v2 || !input->routing_authority_)
+      if ((*contract != agent_definition_contract::interactive_chat_v2 &&
+           *contract != agent_definition_contract::interactive_chat_v3) ||
+          !input->routing_authority_)
         co_return agent_failure("turn_routing_snapshot_mismatch", "interactive routing authority is incomplete");
       const auto& authority = *input->routing_authority_;
       if (authority.snapshot_id_ != (**frozen).id_ || authority.turn_id_ != (**frozen).turn_id_ ||
@@ -799,9 +846,30 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                               loaded ? "agent session has no immutable tool snapshot" : std::string(loaded.error().message()));
     snapshot = std::move(**loaded);
   } else {
-    const auto admitted_at = utc_now();
-    auto       admitted    = repository.admit_agent_session({
-        .session_          = {.id_                     = identifiers(),
+    const auto                                                 admitted_at = utc_now();
+    const auto                                                 session_id  = identifiers();
+    std::optional<store::new_generalized_agent_turn_admission> generalized_turn;
+    if (input->generalized_) {
+      const auto fallback_count = interactive_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
+      const auto budget_json    = std::format(
+          R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
+          input->maximum_attempts_, fallback_count, input->maximum_tokens_, input->maximum_tool_calls_,
+          input->maximum_duration_.count());
+      const auto mode  = input->context_kind_ == store::agent_context_kind::workflow_run ? std::string_view{"workflow"}
+                         : interactive_auto                                              ? std::string_view{"automatic"}
+                                                                                         : std::string_view{"pinned"};
+      generalized_turn = store::new_generalized_agent_turn_admission{
+          .turn_id_                = identifiers(),
+          .initial_checkpoint_id_  = identifiers(),
+          .console_turn_id_        = input->turn_id_,
+          .routing_authority_json_ = generalized_routing_authority_json(routes, mode, input->routing_authority_),
+          .budget_json_            = budget_json,
+          .budget_sha256_          = crypto::sha256_hex(budget_json),
+          .deadline_at_            = admitted_at + input->maximum_duration_,
+      };
+    }
+    auto admitted = repository.admit_agent_session({
+        .session_          = {.id_                     = session_id,
                               .activity_id_            = context.claim_.activity_.id_,
                               .context_snapshot_id_    = prepared->snapshot_id_,
                               .model_profile_          = input->model_profile_,
@@ -811,6 +879,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         .principal_        = input->principal_,
         .tool_snapshot_id_ = identifiers(),
         .tool_limits_      = configured_tool_limits,
+        .generalized_turn_ = std::move(generalized_turn),
     });
     if (!admitted)
       co_return agent_failure("agent_tool_admission_failed", std::string(admitted.error().message()));
@@ -1826,7 +1895,7 @@ auto engine::initialize() -> std::expected<void, error> {
               frozen.capabilities_json_ != store::interactive_chat_workflow_capabilities ||
               frozen.default_policy_json_ != store::interactive_chat_workflow_default_policy ||
               frozen.origin_ != store::workflow_origin::builtin || frozen.created_by_session_id_) {
-            return std::unexpected("frozen workflow definition contract does not match selected version 2");
+            return std::unexpected("frozen workflow definition contract does not match selected version 3");
           }
           return {};
         });

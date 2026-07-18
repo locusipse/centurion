@@ -22,7 +22,13 @@ and
 are accepted and now govern the generalized-turn and complete-service-plane
 target architecture. Their additive common, generalized-turn inspection, and
 artifact service wire contracts plus golden descriptor fixtures are now
-implemented. Dependent persistence, runtime, artifact transfer, configuration,
+implemented. Reversible persistence, typed turn repositories, and generalized
+chat/workflow admission are also implemented. New immutable
+`interactive.chat.turn` version 3 and `builtin.workflow-agent` version 2
+atomically freeze the session, exact context/tool/routing authority, one global
+budget and initial provider-neutral checkpoint before model I/O; legacy chat
+versions 1/2 and workflow-agent version 1 remain replay-only without synthesized
+children. The generalized runtime supervisor, artifact transfer, configuration,
 transport, gRPC dependency, readiness, and capability work is not implemented.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
@@ -1117,8 +1123,10 @@ all retries, repairs, continuations, and compatible `Auto` handoffs consume one
 frozen global attempt/token/tool/wall-time/fallback budget. Explicit pins,
 authentication or permission failure, safety refusal, identity or protocol
 mismatch, tool-policy failure, and ambiguous dispatch never cross identities.
-Legacy version-1 and version-2 workflow definitions retain their recorded
-compatibility paths without synthesized generalized children or authority.
+Legacy chat version-1/version-2 and workflow-agent version-1 definitions retain
+their recorded compatibility paths without synthesized generalized children or
+authority. Chat version 3 and workflow-agent version 2 carry the explicit
+generalized record-version discriminator and use the atomic admission boundary.
 
 ### Example configuration
 

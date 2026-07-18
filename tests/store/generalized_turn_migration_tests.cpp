@@ -74,7 +74,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 16U);
+  CHECK(*applied == 17U);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
                                           "('agent_turns','agent_turn_checkpoints','model_attempt_adapter_snapshots',"
                                           "'artifacts','artifact_uploads','rpc_audit_entries')") == 6);
@@ -89,6 +89,11 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
                "('agent_turn_checkpoints_are_immutable','agent_turn_checkpoints_are_not_deleted',"
                "'model_attempt_adapter_snapshots_are_immutable','model_attempt_adapter_snapshots_are_not_deleted')") == 4);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+
+  const auto reverted_lineage = migrations.revert(database);
+  REQUIRE(reverted_lineage.has_value());
+  REQUIRE(reverted_lineage->has_value());
+  CHECK(**reverted_lineage == 17);
 
   const auto reverted = migrations.revert(database);
   INFO((reverted && reverted->has_value() ? std::string{}
@@ -107,7 +112,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 2U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
 }
 
@@ -117,6 +122,11 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+
+  const auto reverted_lineage = migrations.revert(database);
+  REQUIRE(reverted_lineage.has_value());
+  REQUIRE(reverted_lineage->has_value());
+  CHECK(**reverted_lineage == 17);
 
   execute_raw(workspace.database_path(), R"sql(
     pragma foreign_keys = off;

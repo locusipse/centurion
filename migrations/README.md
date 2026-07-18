@@ -228,3 +228,9 @@ append-only redacted RPC audit classifications. Legacy attempt/tool rows are
 not backfilled or reinterpreted. Downgrade is refused while any generalized,
 artifact, upload, or RPC-audit row exists; an empty migration can be reverted
 and reapplied without changing the migration-0015 schema or data.
+
+`0017_generalized_agent_admission_lineage` advances the workflow-context
+insertion guard to accept either the exact legacy workflow-agent version 1 or
+the exact generalized version 2 definition identity while preserving their
+shared immutable source contract. Its downgrade restores the version-1-only
+guard without rewriting existing context rows.

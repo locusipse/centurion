@@ -1282,7 +1282,7 @@ TEST_CASE("workflow list returns bounded ordered summary pages under workflow sh
   auto second_page = adapter.submit(second, alice);
   REQUIRE(second_page.has_value());
   const auto& second_content = second_page->result().result_entry().content();
-  REQUIRE(second_content.fields().at("workflows").list_value().values_size() == 4);
+  REQUIRE(second_content.fields().at("workflows").list_value().values_size() == 5);
   CHECK(second_content.fields().at("next_page_token").kind_case() == google::protobuf::Value::kNullValue);
   const auto& second_items = second_content.fields().at("workflows").list_value().values();
   const auto  last_id      = second_items.Get(second_items.size() - 1).struct_value().fields().at("id").string_value();
