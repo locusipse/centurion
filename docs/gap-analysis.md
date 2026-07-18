@@ -36,11 +36,11 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for accepted tool-call/result recovery; broader fallback handoff and trusted registry/qualification evidence |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) for the accepted generalized-turn, checkpoint, handoff, adapter-snapshot, budget, and legacy-replay design; implementation and closure evidence pending |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
-| GAP-013 | P1 | Protobuf operational details | Errors, pagination, field masks, negotiation, limits, streaming, and cancellation |
+| GAP-013 | P1 | Protobuf operational details | [ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) for the accepted canonical RPC, artifact, authenticated transport, completion, configuration, and dependency design; implementation and closure evidence pending |
 | GAP-014 | P1 | SQLite operational failure behavior | Disk-full, corruption, locking, backup, WAL, migration, and single-daemon lock handling |
 | GAP-015 | P1 | Testing lacks a deterministic simulator | Virtual time, deterministic executor, fault injection, fuzzing, and invariant checking |
 | GAP-016 | P1 | MVP is too broad | Walking-skeleton delivery sequence with independent exit gates |
@@ -56,6 +56,12 @@ decision is closed by ADR-0002, and ADR-0018 now records the run-control portion
 of GAP-001/GAP-002 without closing either gap. ADR-0020 records the bounded
 read-only workspace/tool portion of GAP-005; the broader P0 isolation decision
 remains open.
+
+ADR-0027 and ADR-0028 now close the outstanding architecture-decision
+prerequisite for the targeted GAP-009 and GAP-013 work. They do not close either
+gap: generalized-turn persistence/runtime and complete service-plane
+wire/schema, artifact, configuration, transport, dependency, readiness, and
+release evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -205,8 +211,13 @@ closing them:
   dispatch/recovery, startup recovery, and exact-result model continuation are
   implemented for that one bounded read-tool loop. The broader
   multi-turn state machine, fallback handoff/checkpoint rules, and complete
-  per-attempt capability/prompt-adapter snapshotting remain open, so GAP-009 is
-  not closed.
+  per-attempt capability/prompt-adapter snapshotting remain unimplemented, so
+  GAP-009 is not closed. Their architecture is now fixed by
+  [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
+  append-only provider-neutral checkpoints, complete pre-dispatch adapter
+  snapshots, repeated bounded tool batches, safe `Auto` handoff, one frozen
+  global budget, fail-closed ambiguity, and explicit legacy replay. No
+  generalized schema, runtime capability, or readiness proof exists yet.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -506,7 +517,15 @@ retention persistence are implemented. The synchronous daemon-owned filesystem
 primitive and its bounded cancellation-aware blocking runtime are also
 implemented. Durable dispatch/recovery wiring and exact-result model
 continuation now have a reopened-SQLite crash matrix covering each transaction
-boundary. The broader fallback/checkpoint contract remains open.
+boundary. The broader fallback/checkpoint architecture is now fixed by
+[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
+one logical session owns gap-free generalized turns, append-only accepted
+checkpoints, complete attempt-adapter snapshots, repeated terminal tool batches,
+safe compatible `Auto` handoffs, and one frozen global budget. Dispatch without
+terminal evidence remains ambiguous; legacy version-1/version-2 rows acquire no
+synthesized authority. These entities, transitions, recovery fixtures, runtime,
+inspection, and capability readiness are not implemented, so GAP-009 remains
+open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).
@@ -576,6 +595,16 @@ field masks, deadline/cancellation rules, API-capability negotiation, message
 size limits, artifact streaming, authentication metadata, watch keepalives, and
 resumable backpressure errors. Direct embedded calls use the same asynchronous
 service contract with an optional synchronous CLI convenience wrapper.
+
+[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+now fixes the complete design: one daemon application authority and canonical
+per-operation semantics; bounded subscribe-before-replay streams; authorized,
+generation-fenced artifact upload/download; owner-only local Unix gRPC;
+default-off TLS 1.3 mutual authentication with exact leaf-fingerprint principal
+mapping; restart-bound validated service configuration; bounded gRPC completion
+ownership; and the future pinned gRPC C++ 1.82.1 archive. Acceptance adds no
+Protobuf fields or golden descriptors, schema, artifact service, listener,
+dependency, capability, or readiness evidence.
 
 ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client

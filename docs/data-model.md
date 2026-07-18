@@ -33,6 +33,13 @@ All other domains (signals, generalized model turns, prompts, messages, skills, 
 integration sagas, RPC audit, configuration, budgets, logs,
 schedules) are design only.
 
+[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+now fix the planned generalized-turn, adapter-snapshot, artifact-upload, and RPC
+audit invariants described below. No migration implements those additions yet;
+the implemented schema still ends at migration 0015.
+
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
 schema and typed workspace and tool-call repositories have landed. The daemon
@@ -970,6 +977,11 @@ both null. Interactive attempts supply both or neither, and the insert trigger
 requires their route and all registry/discovery/qualification provenance to
 equal the frozen candidate.
 
+For a future generalized definition, each attempt additionally requires its
+`turn_id`, continuation ordinal, input-checkpoint ID, and immutable adapter
+snapshot ID. Legacy attempts remain valid through an explicit version
+discriminator and acquire none of those fields by inference.
+
 All primary identifiers introduced by migration 0007 (`agent_sessions`,
 `model_attempts`, `model_effects`, and `model_usage`) are canonical lowercase
 UUIDv7 text enforced by SQLite, consistently with the database-wide identifier
@@ -979,24 +991,52 @@ representation.
 Attempt states include `running`, `completed`, `rate_limited`, `unavailable`,
 `invalid_response`, `failed`, and `cancelled`.
 
-#### `model_turns`
+#### `agent_turns` (accepted design; unimplemented)
 
 | Column | Meaning |
 |---|---|
-| `id` | Logical turn identifier |
-| `session_id`, `model_attempt_id` | Owning session and concrete attempt |
-| `ordinal` | Turn order within the session |
-| `prompt_snapshot_id` | Exact prompt used for the request |
-| `status` | Turn lifecycle/ambiguity state |
-| `provider_request_id` | Provider correlation for this request |
-| `accepted_content_json` | Only content accepted into logical history |
-| `partial_content_json` | Optional retained diagnostic partial output |
-| `error_json` | Classified turn failure |
-| `started_at`, `completed_at` | Timing |
+| `id`, `session_id`, `ordinal` | Logical turn identity and gap-free order within its session |
+| Owning activity/console lineage | Authoritative input and publication boundary |
+| `status`, `generation` | Generation-fenced lifecycle state |
+| Initial/current checkpoint IDs | Append-only provider-neutral recovery boundary |
+| Frozen budget JSON/hash | One global attempt, token, tool, wall-time, and fallback authority |
+| Accepted response digest/reference | Present only for the authoritative complete response |
+| Failure class and cancellation/deadline evidence | Classified terminal outcome |
+| `created_at`, `updated_at`, `completed_at` | Lifecycle timestamps |
 
-Turn states are `prepared`, `sent`, `streaming`, `tool_calls_pending`,
-`tool_results_recorded`, `response_complete`, `response_partial`, and
-`response_ambiguous`. Unique `(session_id, ordinal)`.
+Unique `(session_id, ordinal)`. States are `prepared`, `model_pending`,
+`model_streaming`, `tool_calls_pending`, `tool_results_recorded`,
+`response_complete`, `response_partial`, `response_ambiguous`, `failed`,
+`cancelled`, and `deadline_exceeded`. Terminal states are immutable; only
+`response_complete` can publish assistant content. Every transition is
+conditional on the current turn, run-control, and cancellation generations.
+
+#### `agent_turn_checkpoints` (accepted design; unimplemented)
+
+| Column | Meaning |
+|---|---|
+| `id`, `turn_id`, `ordinal` | Immutable checkpoint identity and gap-free per-turn order |
+| `kind` | `input`, `tool_results`, `handoff`, or `response` |
+| Canonical checkpoint JSON | Provider-neutral accepted authority only |
+| Content/source digests | Stable canonical content and cited-authority bindings |
+| Context, entry, tool, and artifact references | Exact accepted source lineage |
+| Remaining-budget JSON | Projection of the same frozen global ceiling |
+| `created_at` | Append time |
+
+Checkpoints are append-only. Triggers reject unaccepted assistant content,
+nonterminal tool results, unauthorized artifacts, ordinal gaps, digest/source
+mismatches, and streamed fragments, reasoning, raw provider errors, secrets, or
+other non-authoritative material.
+
+#### `model_attempt_adapter_snapshots` (accepted design; unimplemented)
+
+One immutable row per generalized attempt freezes the exact provider/model,
+compiled adapter profile/version/hash, capability JSON/hash, prompt compiler
+and tokenizer versions, tool-presentation hash, response-schema hash, identity
+rules, routing lineage/candidate ordinal, and input-checkpoint digest. The row
+must validate before request dispatch and cannot be attached or changed after
+dispatch. Provider-native session IDs remain optional same-route hints rather
+than recovery authority.
 
 #### `model_usage`
 
@@ -1241,6 +1281,12 @@ the immutable update/delete triggers remain the mutation fence afterward.
 
 Unique `(session_id, call_key)`.
 
+Generalized definitions will also bind each call to a `turn_id`, checkpoint and
+batch ordinal, and stable batch position. Batch admission records definition,
+authorization, and canonical arguments in deterministic order; a continuation
+is not admitted until every call in the batch is terminal. Existing version-1
+calls retain their current shape.
+
 The accepted version-1 states are `tool_call_accepted`, `tool_pending`,
 `tool_dispatched`, `tool_succeeded`, and `tool_failed`. Legal-transition
 triggers, generation fencing, and terminal single-assignment prevent a provider
@@ -1336,12 +1382,36 @@ interactive lifecycle cannot permanently fence workspace removal.
 | `uri` | Confined path or external identifier |
 | `git_sha` | Relevant Git revision |
 | `content_sha256` | Integrity hash |
+| `byte_size`, `media_type`, `storage_class`, `chunk_size` | Planned immutable published transfer contract under ADR-0028 |
 | `inline_content` | Optional size-limited textual content |
 | `metadata_json` | Typed metadata |
 | `created_at` | Record time |
 
 Large or binary artifact bodies remain on disk. Inline content has an explicit
-size ceiling.
+size ceiling. Under ADR-0028, sensitive storage URIs remain daemon-private and
+published size, chunk, and verified digest fields are immutable.
+
+#### `artifact_uploads` (accepted design; unimplemented)
+
+| Column | Meaning |
+|---|---|
+| `id`, principal, begin-request identity | Upload identity and authenticated replay lineage |
+| Console/run and optional workspace lineage | Complete authorization authority |
+| Declared kind, media type, size, and digest | Immutable admission declaration |
+| Confined opaque temp-object key | Daemon-owned staging object, never a client path |
+| `status`, `generation`, committed offset | Fenced staging and exact resume position |
+| Fixed chunk size, terminal artifact ID | Transfer bounds and published result |
+| `created_at`, `updated_at`, `expires_at` | Staging lifecycle and bounded TTL |
+
+States are `staging`, `committing`, `committed`, `aborted`, `expired`, and
+`failed`. Authority and declaration fields are immutable; offsets advance only
+after bytes are flushed and only under the current generation. Terminal state
+is single-assignment, and only `committed` references exactly one immutable
+artifact. Startup reconciliation truncates uncommitted trailing bytes, closes a
+generation-matching rename/transaction window, and fails closed on missing,
+short, symlinked, or replaced staging evidence. Abort and expiry remove only
+the upload's owned temp object. Staging cannot receive an audit hold and cleanup
+cannot delete a published artifact.
 
 #### `context_record_artifacts`
 
@@ -1495,12 +1565,18 @@ changed the live run row.
 | `target_kind`, `target_id` | Authorized resource |
 | `authorization` | `allowed` or `denied` |
 | `peer` | Redacted local or remote peer metadata |
+| Canonical status and termination class | Bounded error, deadline/cancellation, or stream outcome |
 | `created_at` | Decision time |
 
 Read-only streaming calls may produce audit entries without `rpc_requests` rows.
 Client event cursors are normally supplied on reconnect rather than persisted as
 server-side session state. An optional named subscription feature can later add
 a durable cursor table without changing event ordering.
+
+ADR-0028 keeps connection-local stream queues and keepalives outside SQLite.
+Run, console, and model sequences plus artifact offsets remain the sole durable
+resume authority. The planned audit extension stores no payload, secret,
+certificate, canonical host path, or artifact bytes.
 
 ### Configuration and runtime ownership
 

@@ -16,6 +16,14 @@ describe the current slice of each subsystem. General tools, skills, context
 capsules, broader model/tool behavior, and gRPC/local-socket/remote
 transports remain design or later roadmap work.
 
+[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+are accepted and now govern the generalized-turn and complete-service-plane
+target architecture. Their dependent schema, wire, runtime, artifact,
+configuration, transport, gRPC dependency, readiness, and capability work is
+not implemented.
+
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
 architecture for the first registered workspace and read-only tool. The
 additive `centurion.v1` workspace messages, canonical schema/repository, daemon
@@ -1089,16 +1097,27 @@ Partial model turns require special care. A recorded completed tool call must
 never be repeated because a later stream or model connection failed. The next
 attempt receives the recorded call and result through the portable checkpoint.
 
-Model turns persist the states `prepared`, `sent`, `streaming`,
-`tool_calls_pending`, `tool_results_recorded`, `response_complete`,
-`response_partial`, and `response_ambiguous`. Cross-model failover receives only
-accepted assistant content and committed tool results. Partial structured output
-is discarded unless its schema explicitly supports resumable fragments.
+Per [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md),
+a generalized logical turn advances through generation-fenced `prepared`,
+`model_pending`, `model_streaming`, `tool_calls_pending`, and
+`tool_results_recorded` states before exactly one terminal
+`response_complete`, `response_partial`, `response_ambiguous`, `failed`,
+`cancelled`, or `deadline_exceeded` state. Only `response_complete` publishes
+assistant content. Append-only, gap-free checkpoints bind accepted context,
+assistant content, terminal tool results, artifact references, response-schema
+state, source/content digests, and remaining budgets; partial deltas, reasoning,
+raw provider errors, secrets, and nonterminal effects are excluded.
 
-The capability-registry version, model alias resolution, endpoint adapter,
-prompt adapter, tokenizer, tool-schema version, and reasoning parameters are
-snapshotted per attempt. A fallback is eligible only when it can represent the
-required tools and response contract after its own context budget is recalculated.
+Every request attempt freezes a complete executable adapter snapshot before
+dispatch: exact route and candidate lineage, adapter profile/version/hash,
+capabilities, prompt compiler and tokenizer, tool presentation, response schema,
+identity rules, and input-checkpoint digest. Repeated ordered tool batches and
+all retries, repairs, continuations, and compatible `Auto` handoffs consume one
+frozen global attempt/token/tool/wall-time/fallback budget. Explicit pins,
+authentication or permission failure, safety refusal, identity or protocol
+mismatch, tool-policy failure, and ambiguous dispatch never cross identities.
+Legacy version-1 and version-2 workflow definitions retain their recorded
+compatibility paths without synthesized generalized children or authority.
 
 ### Example configuration
 
@@ -1299,9 +1318,37 @@ before it allows progress that cannot be recorded.
 ## Protobuf RPC and client events
 
 Protocol Buffers are the canonical control-plane and event contract. Protobuf
-defines the messages and services; gRPC supplies the initial local and remote
+defines the messages and services; gRPC will supply the initial local and remote
 socket transports. The workflow, agent, and store layers depend on neither gRPC
 channels nor socket types.
+
+The complete target contract is fixed by
+[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+Every public operation declares capability and principal requirements, byte
+limits, canonical input handling, idempotency or achieved-state behavior,
+pagination or durable cursor semantics, deadlines and cancellation boundaries,
+field-mask support, and stable canonical-error/gRPC-status mapping. Embedded,
+loopback compatibility, in-process gRPC, Unix-socket gRPC, and TLS/TCP gRPC are
+adapters over the same daemon application operations; none owns domain state.
+
+Run, console, model, and artifact streams use one bounded
+subscribe-before-replay adapter with item and byte ceilings, durable cursors,
+non-mutating keepalives, prompt cancellation, and typed resumable overflow.
+The additive target `ArtifactService` provides bounded metadata, authorized
+offset downloads, durable generation-fenced upload staging, committed-offset
+resume, digest/size verification, atomic publication, and idempotent abort.
+Artifact authority requires an owned console and a run linked through
+`console_run_links`; identifiers and paths are not bearer authority.
+
+Local gRPC uses an instance-specific owner-only Unix socket with explicit local
+principal mapping. Remote TLS/TCP is disabled by default and, when enabled,
+requires TLS 1.3 mutual authentication plus an exact SHA-256 leaf-certificate
+fingerprint-to-principal/scope map. One restart-bound `service_plane`
+projection validates transport, stream, deadline, artifact, concurrency, and
+shutdown bounds before readiness. gRPC completion threads own no application
+state and cross through bounded `centurion.async`/libuv adapters; shutdown joins
+them before application teardown. gRPC C++ 1.82.1 is the accepted future pinned
+archive dependency. None of these additions is delivered or advertised yet.
 
 ### Service boundary
 
@@ -1500,11 +1547,13 @@ durable state. The RPC adapter maps those records to versioned messages.
 
 ### Remote security
 
-Remote listeners default off. Enabling one requires TLS configuration and an
-authentication policy. The initial design should support mutual TLS and/or a
-short-lived bearer credential, map credentials to a principal, and authorize
-each method plus its target workspace/run. Transport identity, request ID, and
-authorization outcome are logged with secret values redacted.
+Remote listeners default off. Enabling one requires TLS 1.3 mutual
+authentication, configured trust roots and server key/certificate references,
+and an exact SHA-256 leaf-certificate fingerprint mapping to one principal and
+its scopes. Subject text, issuer text, CA membership alone, bearer credentials,
+and partial fingerprint matching do not select a principal. Each method and
+target is authorized after authentication; identity, request ID, and outcome
+are logged with secret values redacted.
 
 TLS private keys and bearer secrets are configuration secrets, not database log
 fields. Remote artifact transfer must obey explicit size, path, and capability
@@ -1552,6 +1601,8 @@ declared only in `cmake/dependencies.cmake`, cached and committed under
 `vendor/`, and linked to the narrowest relevant targets. Generated `.pb` and
 `.grpc.pb` sources are reproducible build outputs or checked-in generated
 artifacts according to a single recorded decision; do not mix both approaches.
+ADR-0028 selects gRPC C++ 1.82.1, compatible with the pinned Protobuf 35.1
+contract; vendoring and generated gRPC outputs remain pending implementation.
 
 ## Retention and workspace-tool content
 
