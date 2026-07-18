@@ -12,10 +12,12 @@ The closing-contract milestone has accepted
 and
 [ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 and indexed both decisions. This satisfies the architecture prerequisite for
-later generalized-turn and complete-service-plane work, but delivers no schema,
-wire field, golden compatibility fixture, runtime, artifact transfer, listener,
-configuration, vendored gRPC source, capability, or readiness change. GAP-009
-and GAP-013 remain open.
+later generalized-turn and complete-service-plane work. The additive common,
+generalized-turn inspection, and artifact-transfer wire schemas plus golden
+descriptor compatibility fixtures have now landed before runtime consumers.
+They deliver no persistence, runtime, artifact bytes, listener, configuration,
+vendored gRPC source, capability, or readiness change. GAP-009 and GAP-013
+remain open.
 
 Walking skeleton 3's M1-M4 foundations and its provider codec plus bounded
 sequential M5 loop, restart-boundary fault coverage, and isolated host-native
@@ -78,8 +80,9 @@ Those implementation slices remain ordered below.
 
 The accepted decisions are implemented only through later gated slices:
 
-1. Freeze additive `centurion.v1` common, generalized-turn, and artifact schema
-   with golden descriptors and compatibility checks before runtime consumers.
+1. **Complete:** freeze additive `centurion.v1` common, generalized-turn, and
+   artifact schema with golden descriptors and compatibility checks before
+   runtime consumers.
 2. Add reversible generalized-turn/checkpoint, attempt-adapter, artifact-upload,
    and RPC-audit persistence plus restart and invariant proof.
 3. Implement repeated bounded model/tool continuations, provider-neutral
@@ -93,10 +96,10 @@ The accepted decisions are implemented only through later gated slices:
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
 
-At the present milestone only the two ADRs and their aligned documentation are
-complete. In particular, the golden schema fixtures in step 1 are still a
-prerequisite, so no dependent migration, wire, transport, dependency, or
-readiness work is eligible to claim delivery.
+At the present milestone the two ADRs, aligned documentation, and additive wire
+freeze with generated-schema integration and golden compatibility fixtures are
+complete. No dependent persistence, runtime consumer, transport, dependency,
+capability, or readiness work is delivered by that contract freeze.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

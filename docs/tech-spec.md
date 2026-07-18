@@ -20,9 +20,10 @@ transports remain design or later roadmap work.
 and
 [ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 are accepted and now govern the generalized-turn and complete-service-plane
-target architecture. Their dependent schema, wire, runtime, artifact,
-configuration, transport, gRPC dependency, readiness, and capability work is
-not implemented.
+target architecture. Their additive common, generalized-turn inspection, and
+artifact service wire contracts plus golden descriptor fixtures are now
+implemented. Dependent persistence, runtime, artifact transfer, configuration,
+transport, gRPC dependency, readiness, and capability work is not implemented.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
 architecture for the first registered workspace and read-only tool. The
@@ -1348,7 +1349,10 @@ projection validates transport, stream, deadline, artifact, concurrency, and
 shutdown bounds before readiness. gRPC completion threads own no application
 state and cross through bounded `centurion.async`/libuv adapters; shutdown joins
 them before application teardown. gRPC C++ 1.82.1 is the accepted future pinned
-archive dependency. None of these additions is delivered or advertised yet.
+archive dependency. The additive messages and service descriptors are delivered
+without runtime consumers or advertised capabilities; the stream adapter,
+artifact authority, transports, configuration, and dependency remain future
+work.
 
 ### Service boundary
 
