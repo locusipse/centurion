@@ -673,9 +673,11 @@ effect. Pins, authentication/permission failures, refusals, malformed or
 identity/tool/protocol failures, and ambiguous dispatch never provider-shop.
 ADR-0015's exact response checkpoint and terminal ambiguous-effect behavior
 remain unchanged. Workflow-owned agents continue to consume definition/profile
-routes and persist no console routing-snapshot reference. These APIs do not yet
-expose a picker or new wire capability; catalog and selection wire operations
-plus CLI/TUI model picking remain M4 work.
+routes and persist no console routing-snapshot reference. The additive model
+catalog, explanation, selection, refresh, and watch wire operations are now
+implemented with the daemon-owned `/models list`, `/models explain`, `/models
+select`, and `/models refresh` commands and safe REPL rendering. The floating
+TUI model picker and picker state remain M5 work.
 
 Every startup or manual discovery attempt is durably recorded with a stable,
 redacted outcome. Successful catalogs retain their exact bounded identities;

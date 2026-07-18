@@ -9,6 +9,7 @@
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
+#include <centurion/v1/model.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workspace.pb.h>
 #include <fcntl.h>
@@ -244,6 +245,23 @@ class submit_disposition_server {
     case 11: {
       ::centurion::v1::GetConsoleCommandCatalogResponse response;
       response.mutable_catalog()->set_version(1);
+      send_frame(fd, 1, &response);
+      break;
+    }
+    case 24: {
+      ::centurion::v1::ListModelsRequest parsed;
+      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      ::centurion::v1::ListModelsResponse response;
+      const auto                          append_model = [&response](std::string provider, std::string model) {
+        auto* entry = response.add_models();
+        entry->set_provider(std::move(provider));
+        entry->set_model(std::move(model));
+        entry->set_selection_eligible(true);
+      };
+      append_model("openai", "gpt-safe");
+      append_model("open\nai", "gpt-line-feed");
+      append_model("openai", "gpt\rcarriage-return");
+      append_model("openai", std::string("gpt-escape") + '\x1b' + "[2J");
       send_frame(fd, 1, &response);
       break;
     }
@@ -2744,12 +2762,116 @@ TEST_CASE("REPL and TUI render catalog capability and structured continuation fi
   CHECK_FALSE(tui_query.contains('\x1b'));
 }
 
+TEST_CASE("REPL renders daemon-owned model projections and exact completion safely", "[cli][repl][models]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller controller(fixture.config_directory());
+  REQUIRE(controller.connect().has_value());
+
+  const auto explain_completions = controller.completions("/models explain openai/");
+  const auto select_completions  = controller.completions("/models select openai/");
+  if (!explain_completions.empty()) {
+    CHECK(std::ranges::any_of(explain_completions, [](const auto& candidate) { return candidate.starts_with("openai/"); }));
+  }
+  CHECK(std::ranges::all_of(select_completions, [](const auto& candidate) { return candidate.starts_with("openai/"); }));
+  const auto auto_completions = controller.completions("/models select a");
+  CHECK(std::ranges::find(auto_completions, "auto") != auto_completions.end());
+
+  centurion::cli::console_entry_view list;
+  list.kind_              = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  list.sequence_          = 7;
+  list.status_            = "ok";
+  list.structured_fields_ = {{"command_key", "models.list"},
+                             {"models[0].provider", "open\nai"},
+                             {"models[0].model", std::string("gpt\r5.4") + '\x1b' + "[2J"},
+                             {"models[0].state", "qualified"},
+                             {"models[0].reason", std::string("reviewed\nidentity\r") + '\x1b' + "[31m"},
+                             {"models[0].selection_eligible", "true"},
+                             {"models[0].selected_in_console", "true"},
+                             {"snapshot.catalog_revision", "9"},
+                             {"snapshot.readiness_state", "executable"},
+                             {"snapshot.readiness_reason", "qualified_routes_available"},
+                             {"next_page_token", std::string("next") + '\x1b' + "[2J"}};
+  std::ostringstream output;
+  centurion::cli::render_repl_entry(output, list);
+  CHECK(output.str().contains("open\\x0aai/gpt\\x0d5.4\\x1b[2J — qualified [selected]"));
+  CHECK(output.str().contains("reviewed\\x0aidentity\\x0d\\x1b[31m"));
+  CHECK(output.str().contains("catalog revision 9: executable"));
+  CHECK(output.str().contains("next page: /models list"));
+  CHECK_FALSE(output.str().contains('\r'));
+  CHECK_FALSE(output.str().contains('\x1b'));
+
+  centurion::cli::console_entry_view selection;
+  selection.kind_              = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  selection.sequence_          = 8;
+  selection.status_            = "ok";
+  selection.structured_fields_ = {{"command_key", "models.select"},
+                                  {"selection.mode", "pinned"},
+                                  {"selection.provider", "anthropic"},
+                                  {"selection.model", "claude-sonnet"},
+                                  {"selection.revision", "4"}};
+  centurion::cli::render_repl_entry(output, selection);
+
+  centurion::cli::console_entry_view explanation;
+  explanation.kind_              = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  explanation.sequence_          = 9;
+  explanation.status_            = "ok";
+  explanation.structured_fields_ = {{"command_key", "models.explain"},
+                                    {"model.provider", "anthropic"},
+                                    {"model.model", "claude-sonnet"},
+                                    {"model.state", "unavailable"},
+                                    {"model.reason", "stale_refresh"},
+                                    {"historical_frozen_uses[0].turn_id", "turn-1"},
+                                    {"historical_frozen_uses[0].selection_revision", "3"}};
+  centurion::cli::render_repl_entry(output, explanation);
+
+  centurion::cli::console_entry_view refresh;
+  refresh.kind_              = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  refresh.sequence_          = 10;
+  refresh.status_            = "failed";
+  refresh.structured_fields_ = {{"command_key", "models.refresh"},
+                                {"refresh.status", "failed"},
+                                {"refresh.discovered_count", "34"},
+                                {"refresh.qualified_count", "0"},
+                                {"refresh.readiness_detail", std::string("last inventory\nretained\r") + '\x1b' + "[2J"},
+                                {"refresh.error_category", "transport_unreachable"}};
+  centurion::cli::render_repl_entry(output, refresh);
+  CHECK(output.str().contains("model selection: pinned (anthropic/claude-sonnet) revision 4"));
+  CHECK(output.str().contains("model explanation:"));
+  CHECK(output.str().contains("frozen use: turn turn-1 selection revision 3"));
+  CHECK(output.str().contains("model refresh: failed (34 discovered, 0 qualified)"));
+  CHECK(output.str().contains("last inventory\\x0aretained\\x0d\\x1b[2J"));
+}
+
+TEST_CASE("REPL model completion drops hostile identities without suppressing safe candidates",
+          "[cli][repl][models][completion][security]") {
+  submit_disposition_server          server(0);
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+
+  for (const auto prefix : {std::string_view("/models explain open"), std::string_view("/models select open")}) {
+    const auto candidates = controller.completions(prefix);
+    REQUIRE_FALSE(candidates.empty());
+    CHECK(candidates == std::vector<std::string>{"openai/gpt-safe"});
+    CHECK(std::ranges::all_of(candidates, [](const auto& candidate) {
+      return !candidate.contains('\n') && !candidate.contains('\r') && !candidate.contains('\x1b');
+    }));
+
+    std::string terminal_lines;
+    for (const auto& candidate : candidates) {
+      terminal_lines += std::format("  {}\n", candidate);
+    }
+    CHECK(terminal_lines == "  openai/gpt-safe\n");
+    CHECK_FALSE(terminal_lines.contains('\r'));
+    CHECK_FALSE(terminal_lines.contains('\x1b'));
+  }
+}
+
 TEST_CASE("REPL and TUI expose identical completion and help for every advertised daemon command",
           "[cli][tui][repl][parity][catalog]") {
   cli_fixture                        fixture;
   centurion::cli::console_controller controller(fixture.config_directory());
   REQUIRE(controller.create_session("catalog parity").has_value());
-  REQUIRE(controller.state().commands_.size() == 17U);
+  REQUIRE(controller.state().commands_.size() == 20U);
 
   centurion::cli::tui_state state;
   state.daemon_.console_            = controller.state();
@@ -2969,8 +3091,8 @@ TEST_CASE("console controller resolves auth, selects a session, and reduces daem
   });
 
   REQUIRE(controller.connect().has_value());
-  CHECK(controller.state().command_catalog_version_ == 8U);
-  CHECK(controller.state().commands_.size() == 17U);
+  CHECK(controller.state().command_catalog_version_ == 9U);
+  CHECK(controller.state().commands_.size() == 20U);
   CHECK(controller.completions("/wo") ==
         std::vector<std::string>{"/workflow list [page-token]", "/workflow run <definition-id> [input-json]",
                                  "/workflow show <definition-id>", "/workspace list", "/workspace select <id> <revision>"});

@@ -31,6 +31,7 @@ constexpr std::uint8_t method_close_console        = 7;
 constexpr std::uint8_t method_submit_console       = 9;
 constexpr std::uint8_t method_watch_console        = 10;
 constexpr std::uint8_t method_command_catalog      = 11;
+constexpr std::uint8_t method_list_models          = 24;
 constexpr std::uint8_t method_check_health         = 8;
 constexpr std::uint8_t method_register_workspace   = 19;
 constexpr std::uint8_t method_unregister_workspace = 20;
@@ -375,8 +376,8 @@ auto entry_record(const ::centurion::v1::ConsoleEntry& entry) -> std::expected<c
     }
   }
   for (const auto& [key, value] : entry.content().fields()) {
-    if (key != "catalog" && key != "catalog_version" && key != "command_key" && key != "status" && key != "text" &&
-        key != "message" && key != "summary" && key != "run_id" && key != "resolved_interaction_id") {
+    if (key != "catalog" && key != "catalog_version" && key != "status" && key != "text" && key != "message" &&
+        key != "summary" && key != "run_id" && key != "resolved_interaction_id") {
       flatten_content(key, value, record.structured_fields_);
     }
   }
@@ -537,6 +538,40 @@ auto get_console_command_catalog_over_tcp(const tcp_endpoint& endpoint)
     result.commands_.push_back(std::move(converted));
   }
   return result;
+}
+
+auto list_model_completion_records_over_tcp(const tcp_endpoint& endpoint)
+    -> std::expected<std::vector<model_catalog_completion_record>, ingress_error> {
+  constexpr std::size_t                        maximum_model_pages = 32U;
+  std::vector<model_catalog_completion_record> result;
+  std::string                                  page_token;
+  for (std::size_t page = 0; page < maximum_model_pages; ++page) {
+    ::centurion::v1::ListModelsRequest request;
+    request.mutable_page()->set_page_size(100);
+    request.mutable_page()->set_page_token(page_token);
+    auto response =
+        unary<::centurion::v1::ListModelsRequest, ::centurion::v1::ListModelsResponse>(endpoint, method_list_models, request);
+    if (!response) {
+      return std::unexpected(std::move(response.error()));
+    }
+    result.reserve(result.size() + static_cast<std::size_t>(response->models_size()));
+    for (const auto& model : response->models()) {
+      if (model.provider().empty() || model.model().empty()) {
+        return std::unexpected(internal_error("daemon returned a model completion entry without an exact identity"));
+      }
+      result.push_back(
+          {.provider_ = model.provider(), .model_ = model.model(), .selection_eligible_ = model.selection_eligible()});
+    }
+    const auto& next = response->page().next_page_token();
+    if (next.empty()) {
+      return result;
+    }
+    if (next == page_token) {
+      return std::unexpected(internal_error("daemon repeated a model-list page token"));
+    }
+    page_token = next;
+  }
+  return std::unexpected(internal_error("daemon model-list pagination exceeded the client bound"));
 }
 
 auto submit_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,

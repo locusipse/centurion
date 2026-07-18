@@ -28,15 +28,20 @@ export struct model_refresh_request {
 
 /** @brief Stable bounded terminal result of one refresh or exact replay. */
 export struct model_refresh_result {
-  std::string                   snapshot_id_;       /**< Durable discovery snapshot identity. */
-  std::optional<std::string>    generation_id_;     /**< Qualified generation identity for successful snapshots. */
-  store::model_discovery_status status_;            /**< Succeeded or failed terminal state. */
-  std::optional<std::string>    failure_class_;     /**< Stable redacted failure class. */
-  std::size_t                   discovered_count_;  /**< Accepted inventory identity count. */
-  std::size_t                   qualified_count_;   /**< Executable qualified route count. */
-  std::size_t                   unqualified_count_; /**< Inventory-only identity count. */
-  store::timestamp              completed_at_;      /**< Durable terminal time. */
-  bool                          replayed_{};        /**< Whether no new discovery was performed. */
+  std::string                          snapshot_id_;             /**< Durable discovery snapshot identity. */
+  std::optional<std::string>           generation_id_;           /**< Qualified generation identity for successful snapshots. */
+  store::model_discovery_status        status_;                  /**< Succeeded or failed terminal state. */
+  std::optional<std::string>           failure_class_;           /**< Stable redacted failure class. */
+  std::size_t                          discovered_count_;        /**< Accepted inventory identity count. */
+  std::size_t                          qualified_count_;         /**< Executable qualified route count. */
+  std::size_t                          unqualified_count_;       /**< Inventory-only identity count. */
+  store::timestamp                     completed_at_;            /**< Durable terminal time. */
+  bool                                 replayed_{};              /**< Whether no new discovery was performed. */
+  std::uint64_t                        catalog_revision_{};      /**< Catalog cursor committed with this result. */
+  store::model_catalog_revision_source catalog_revision_source_; /**< Committed refresh outcome source. */
+  bool                                 availability_stale_{};    /**< Whether retained inventory evidence is stale. */
+  std::string                          readiness_state_;         /**< Stable committed admission-readiness state. */
+  std::string                          readiness_reason_;        /**< Stable committed redacted readiness reason. */
 };
 
 /** @brief Point-in-time model refresh readiness projected into daemon health. */

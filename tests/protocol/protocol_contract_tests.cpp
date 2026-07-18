@@ -3,6 +3,7 @@
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
+#include <centurion/v1/model.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workflow.pb.h>
 #include <centurion/v1/workspace.pb.h>
@@ -32,7 +33,8 @@ TEST_CASE("generated schema bridge appends additive contracts", "[protocol][brid
     CHECK(std::string_view{centurion_protocol_schema_file(index)} == original_files[index]);
   CHECK(std::string_view{centurion_protocol_schema_file(6)} == "centurion/v1/interaction.proto");
   CHECK(std::string_view{centurion_protocol_schema_file(7)} == "centurion/v1/workspace.proto");
-  CHECK(std::string_view{centurion_protocol_schema_file(8)}.empty());
+  CHECK(std::string_view{centurion_protocol_schema_file(8)} == "centurion/v1/model.proto");
+  CHECK(std::string_view{centurion_protocol_schema_file(9)}.empty());
 }
 
 TEST_CASE("workspace service freezes explicit lifecycle operations", "[protocol][workspace][contract][golden]") {
@@ -86,19 +88,28 @@ TEST_CASE("workspace responses are safe projections without canonical roots", "[
 TEST_CASE("ConsoleService has the accepted additive v1 surface", "[protocol][console][contract]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.ConsoleService");
   REQUIRE(service != nullptr);
-  REQUIRE(service->method_count() == 8);
+  REQUIRE(service->method_count() == 13);
 
   constexpr std::array methods{
-      std::string_view{"CreateConsoleSession"},     std::string_view{"GetConsoleSession"},
-      std::string_view{"ListConsoleSessions"},      std::string_view{"CloseConsoleSession"},
-      std::string_view{"SubmitConsoleInput"},       std::string_view{"WatchConsole"},
-      std::string_view{"GetConsoleCommandCatalog"}, std::string_view{"RefreshModels"},
+      std::string_view{"CreateConsoleSession"},
+      std::string_view{"GetConsoleSession"},
+      std::string_view{"ListConsoleSessions"},
+      std::string_view{"CloseConsoleSession"},
+      std::string_view{"SubmitConsoleInput"},
+      std::string_view{"WatchConsole"},
+      std::string_view{"GetConsoleCommandCatalog"},
+      std::string_view{"RefreshModels"},
+      std::string_view{"ListModels"},
+      std::string_view{"ExplainModel"},
+      std::string_view{"GetConsoleModelSelection"},
+      std::string_view{"SelectConsoleModel"},
+      std::string_view{"WatchModels"},
   };
   for (const auto name : methods) {
     const auto* method = service->FindMethodByName(name);
     REQUIRE(method != nullptr);
     CHECK_FALSE(method->client_streaming());
-    CHECK(method->server_streaming() == (name == "WatchConsole"));
+    CHECK(method->server_streaming() == (name == "WatchConsole" || name == "WatchModels"));
   }
 }
 
@@ -109,6 +120,33 @@ TEST_CASE("model refresh operation keeps additive golden field numbers", "[proto
   CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "admission_ready") == 8);
   CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "error_detail") == 11);
   CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "generation_id") == 12);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "catalog_revision") == 13);
+  CHECK(field_number(centurion::v1::ModelRefreshResult::descriptor(), "availability_evidence") == 15);
+}
+
+TEST_CASE("model catalog and selection operations are additive and snapshot-bound", "[protocol][console][models][golden]") {
+  CHECK(centurion::v1::MODEL_CATALOG_STATE_UNSPECIFIED == 0);
+  CHECK(centurion::v1::MODEL_AVAILABILITY_EVIDENCE_UNSPECIFIED == 0);
+  CHECK(centurion::v1::MODEL_CATALOG_REVISION_SOURCE_UNSPECIFIED == 0);
+  CHECK(centurion::v1::CONSOLE_MODEL_SELECTION_MODE_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::ListModelsRequest::descriptor(), "page") == 1);
+  CHECK(field_number(centurion::v1::ListModelsRequest::descriptor(), "provider") == 2);
+  CHECK(field_number(centurion::v1::ListModelsResponse::descriptor(), "snapshot") == 3);
+  CHECK(field_number(centurion::v1::ExplainModelRequest::descriptor(), "provider") == 1);
+  CHECK(field_number(centurion::v1::ExplainModelRequest::descriptor(), "console_session_id") == 3);
+  CHECK(field_number(centurion::v1::GetConsoleModelSelectionRequest::descriptor(), "console_session_id") == 1);
+  CHECK(field_number(centurion::v1::SelectConsoleModelRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::SelectConsoleModelRequest::descriptor(), "expected_revision") == 3);
+  CHECK(field_number(centurion::v1::SelectConsoleModelRequest::descriptor(), "mode") == 4);
+  CHECK(field_number(centurion::v1::WatchModelsRequest::descriptor(), "after_revision") == 1);
+  CHECK(field_number(centurion::v1::WatchModelsResponse::descriptor(), "revision") == 1);
+  CHECK(field_number(centurion::v1::ModelCatalogSnapshot::descriptor(), "catalog_revision") == 1);
+  CHECK(field_number(centurion::v1::ModelCatalogSnapshot::descriptor(), "availability_evidence") == 11);
+  CHECK(field_number(centurion::v1::ModelCatalogEntry::descriptor(), "availability_evidence") == 5);
+  CHECK(field_number(centurion::v1::ModelCatalogEntry::descriptor(), "context_limit") == 14);
+  CHECK(field_number(centurion::v1::ModelCatalogEntry::descriptor(), "output_limit") == 15);
+  CHECK(field_number(centurion::v1::ModelCatalogRevision::descriptor(), "source") == 2);
+  CHECK(field_number(centurion::v1::ModelCatalogRevision::descriptor(), "availability_evidence") == 9);
 }
 
 TEST_CASE("console mutation, cursor, and lineage fields keep their golden numbers", "[protocol][console][golden]") {
@@ -221,6 +259,7 @@ TEST_CASE("every v1 enum keeps an unspecified zero and unknown values remain non
       std::string_view{"centurion/v1/activity.proto"},    std::string_view{"centurion/v1/run.proto"},
       std::string_view{"centurion/v1/console.proto"},     std::string_view{"centurion/v1/health.proto"},
       std::string_view{"centurion/v1/interaction.proto"}, std::string_view{"centurion/v1/workspace.proto"},
+      std::string_view{"centurion/v1/model.proto"},
   };
   for (const auto file_name : files) {
     const auto* file = google::protobuf::DescriptorPool::generated_pool()->FindFileByName(std::string(file_name));

@@ -17,17 +17,33 @@ auto bounded(std::string value) -> std::string {
   return value;
 }
 
-auto result_from(const store::model_discovery_snapshot& snapshot, std::optional<std::string> generation_id, bool replayed)
-    -> model_refresh_result {
-  return {.snapshot_id_       = snapshot.id_,
-          .generation_id_     = std::move(generation_id),
-          .status_            = snapshot.status_,
-          .failure_class_     = snapshot.failure_class_,
-          .discovered_count_  = snapshot.discovered_count_,
-          .qualified_count_   = snapshot.qualified_count_,
-          .unqualified_count_ = snapshot.unqualified_count_,
-          .completed_at_      = *snapshot.completed_at_,
-          .replayed_          = replayed};
+auto result_from(const store::model_discovery_snapshot& snapshot, std::optional<std::string> generation_id,
+                 const store::model_catalog_revision& revision, bool replayed) -> model_refresh_result {
+  return {.snapshot_id_             = snapshot.id_,
+          .generation_id_           = std::move(generation_id),
+          .status_                  = snapshot.status_,
+          .failure_class_           = snapshot.failure_class_,
+          .discovered_count_        = snapshot.discovered_count_,
+          .qualified_count_         = snapshot.qualified_count_,
+          .unqualified_count_       = snapshot.unqualified_count_,
+          .completed_at_            = *snapshot.completed_at_,
+          .replayed_                = replayed,
+          .catalog_revision_        = revision.sequence_,
+          .catalog_revision_source_ = revision.source_,
+          .availability_stale_      = revision.source_ == store::model_catalog_revision_source::refresh_failed,
+          .readiness_state_         = revision.readiness_state_,
+          .readiness_reason_        = revision.reason_};
+}
+
+auto committed_result(store::model_registry_repository& repository, const store::model_discovery_snapshot& snapshot,
+                      std::optional<std::string> generation_id, bool replayed)
+    -> std::expected<model_refresh_result, std::string> {
+  auto revision = repository.catalog_revision_for_snapshot(snapshot.id_);
+  if (!revision)
+    return std::unexpected(std::string(revision.error().message()));
+  if (!*revision)
+    return std::unexpected("committed model refresh has no catalog revision");
+  return result_from(snapshot, std::move(generation_id), **revision, replayed);
 }
 
 auto ledger_identity(const model_refresh_request& request) -> std::optional<store::rpc_request_identity> {
@@ -69,7 +85,7 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
       auto generation = _repository->generation_for_snapshot((**replayed).id_);
       if (!generation)
         return std::unexpected(std::string(generation.error().message()));
-      return result_from(**replayed, *generation ? std::optional((*generation)->id_) : std::nullopt, true);
+      return committed_result(*_repository, **replayed, *generation ? std::optional((*generation)->id_) : std::nullopt, true);
     }
   }
 
@@ -99,7 +115,7 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
     _health = {.ready_ = false, .detail_ = bounded(std::move(detail))};
     if (!recorded)
       return std::unexpected(std::string(recorded.error().message()));
-    return result_from(*recorded, std::nullopt, false);
+    return committed_result(*_repository, *recorded, std::nullopt, false);
   };
 
   std::expected<std::string, model_discovery_failure> catalog;
@@ -163,7 +179,7 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
   } else {
     _health = {.ready_ = true, .detail_ = "qualified bounded streaming chat routes are executable"};
   }
-  return result_from(*activated, refresh->generation_.id_, false);
+  return committed_result(*_repository, *activated, refresh->generation_.id_, false);
 }
 
 auto model_refresh_service::health() const -> model_refresh_health {

@@ -182,6 +182,152 @@ auto safe_text(std::string_view text) -> std::string {
   return result;
 }
 
+auto model_safe_text(std::string_view text) -> std::string {
+  auto        result = safe_text(text);
+  std::string escaped;
+  escaped.reserve(result.size());
+  for (const auto byte : result) {
+    if (byte == '\n')
+      escaped += "\\x0a";
+    else
+      escaped.push_back(byte);
+  }
+  return escaped;
+}
+
+auto structured_field(const console_entry_view& entry, std::string_view key) -> std::optional<std::string_view> {
+  const auto found = std::ranges::find(entry.structured_fields_, key, &std::pair<std::string, std::string>::first);
+  if (found == entry.structured_fields_.end()) {
+    return std::nullopt;
+  }
+  return found->second;
+}
+
+auto model_identity(const console_entry_view& entry, std::string_view prefix) -> std::optional<std::string> {
+  const auto provider = structured_field(entry, std::format("{}.provider", prefix));
+  const auto model    = structured_field(entry, std::format("{}.model", prefix));
+  if (!provider || !model || provider->empty() || model->empty()) {
+    return std::nullopt;
+  }
+  return std::format("{}/{}", model_safe_text(*provider), model_safe_text(*model));
+}
+
+auto render_model_snapshot(std::ostream& out, const console_entry_view& entry, std::string_view prefix) -> void {
+  const auto revision = structured_field(entry, std::format("{}.catalog_revision", prefix));
+  const auto state    = structured_field(entry, std::format("{}.readiness_state", prefix));
+  const auto reason   = structured_field(entry, std::format("{}.readiness_reason", prefix));
+  if (!revision && !state && !reason) {
+    return;
+  }
+  out << "  catalog";
+  if (revision) {
+    out << " revision " << model_safe_text(*revision);
+  }
+  if (state) {
+    out << ": " << model_safe_text(*state);
+  }
+  if (reason) {
+    out << " (" << model_safe_text(*reason) << ')';
+  }
+  out << '\n';
+}
+
+auto render_model_row(std::ostream& out, const console_entry_view& entry, std::string_view prefix, std::string_view indent)
+    -> void {
+  const auto identity = model_identity(entry, prefix);
+  if (!identity) {
+    return;
+  }
+  out << indent << *identity;
+  if (const auto state = structured_field(entry, std::format("{}.state", prefix))) {
+    out << " — " << model_safe_text(*state);
+  }
+  if (const auto selected = structured_field(entry, std::format("{}.selected_in_console", prefix));
+      selected && *selected == "true") {
+    out << " [selected]";
+  }
+  if (const auto eligible = structured_field(entry, std::format("{}.selection_eligible", prefix));
+      eligible && *eligible != "true") {
+    out << " [not selectable]";
+  }
+  out << '\n';
+  if (const auto reason = structured_field(entry, std::format("{}.reason", prefix)); reason && *reason != "null") {
+    out << indent << "  reason: " << model_safe_text(*reason) << '\n';
+  }
+  if (const auto selection_reason = structured_field(entry, std::format("{}.selection_reason", prefix));
+      selection_reason && *selection_reason != "null") {
+    out << indent << "  selection: " << model_safe_text(*selection_reason) << '\n';
+  }
+  if (const auto revision = structured_field(entry, std::format("{}.console_selection_revision", prefix));
+      revision && *revision != "null") {
+    out << indent << "  selected revision: " << model_safe_text(*revision) << '\n';
+  }
+}
+
+auto render_model_command_result(std::ostream& out, const console_entry_view& entry) -> bool {
+  const auto command_key = structured_field(entry, "command_key");
+  if (!command_key) {
+    return false;
+  }
+  if (*command_key == "models.list") {
+    out << '[' << entry.sequence_ << "] models:\n";
+    for (std::size_t index{}; structured_field(entry, std::format("models[{}].provider", index)); ++index) {
+      render_model_row(out, entry, std::format("models[{}]", index), "  ");
+    }
+    render_model_snapshot(out, entry, "snapshot");
+    if (const auto next = structured_field(entry, "next_page_token"); next && *next != "null") {
+      out << "  next page: /models list <provider> <state> " << model_safe_text(*next) << '\n';
+    }
+    return true;
+  }
+  if (*command_key == "models.explain") {
+    out << '[' << entry.sequence_ << "] model explanation:\n";
+    render_model_row(out, entry, "model", "  ");
+    render_model_snapshot(out, entry, "snapshot");
+    for (std::size_t index{}; structured_field(entry, std::format("historical_frozen_uses[{}].turn_id", index)); ++index) {
+      const auto turn = *structured_field(entry, std::format("historical_frozen_uses[{}].turn_id", index));
+      out << "  frozen use: turn " << model_safe_text(turn);
+      if (const auto revision = structured_field(entry, std::format("historical_frozen_uses[{}].selection_revision", index))) {
+        out << " selection revision " << model_safe_text(*revision);
+      }
+      out << '\n';
+    }
+    return true;
+  }
+  if (*command_key == "models.select") {
+    const auto mode     = structured_field(entry, "selection.mode");
+    const auto revision = structured_field(entry, "selection.revision");
+    out << '[' << entry.sequence_ << "] model selection: " << (mode ? model_safe_text(*mode) : "updated");
+    if (const auto identity = model_identity(entry, "selection")) {
+      out << " (" << *identity << ')';
+    }
+    if (revision) {
+      out << " revision " << model_safe_text(*revision);
+    }
+    out << '\n';
+    return true;
+  }
+  if (*command_key == "models.refresh") {
+    const auto status     = structured_field(entry, "refresh.status");
+    const auto discovered = structured_field(entry, "refresh.discovered_count");
+    const auto qualified  = structured_field(entry, "refresh.qualified_count");
+    out << '[' << entry.sequence_ << "] model refresh: " << (status ? model_safe_text(*status) : "completed");
+    if (discovered || qualified) {
+      out << " (" << (discovered ? model_safe_text(*discovered) : "0") << " discovered, "
+          << (qualified ? model_safe_text(*qualified) : "0") << " qualified)";
+    }
+    out << '\n';
+    if (const auto detail = structured_field(entry, "refresh.readiness_detail"); detail && *detail != "null") {
+      out << "  readiness: " << model_safe_text(*detail) << '\n';
+    }
+    if (const auto category = structured_field(entry, "refresh.error_category"); category && *category != "null") {
+      out << "  error: " << model_safe_text(*category) << '\n';
+    }
+    return true;
+  }
+  return false;
+}
+
 auto render_catalog(std::ostream& out, std::span<const console_command_view> commands) -> void {
   out << "local controls:\n"
          "  :close — close the selected daemon session and exit\n"
@@ -271,6 +417,7 @@ auto recoverable_submission_error(const ingress_error& error) -> bool {
   case ingress_error_code::resource_exhausted:
     return true;
   case ingress_error_code::unavailable:
+    return error.message_.contains("qualified model") || error.message_.contains("selected model is not currently qualified");
   case ingress_error_code::cancelled:
   case ingress_error_code::internal:
     return false;
@@ -297,6 +444,11 @@ auto submit_line(console_controller& controller, std::string_view line) -> std::
       std::ostringstream catalog;
       render_catalog(catalog, controller.state().commands_);
       diagnostic += catalog.str();
+    } else if (submitted.error().code_ == ingress_error_code::unavailable &&
+               (submitted.error().message_.contains("qualified model") ||
+                submitted.error().message_.contains("selected model is not currently qualified"))) {
+      diagnostic += "hint: chat is blocked by the daemon's current model readiness; use /models list, /models refresh, or "
+                    "/models select auto\n";
     }
     return std::unexpected(submit_failure{.exit_code   = exit_code_for(submitted.error().code_),
                                           .diagnostic  = std::move(diagnostic),
@@ -368,6 +520,7 @@ auto render_repl_entry(std::ostream& out, const console_entry_view& entry, std::
     const auto status = entry.status_.value_or("result");
     if (entry.shows_command_catalog_) {
       render_catalog(out, commands);
+    } else if (render_model_command_result(out, entry)) {
     } else if (entry.run_id_) {
       out << '[' << entry.sequence_ << "] " << safe_text(status) << ": run " << safe_text(*entry.run_id_) << '\n';
     } else if (entry.summary_) {
@@ -380,6 +533,9 @@ auto render_repl_entry(std::ostream& out, const console_entry_view& entry, std::
     } else if (!entry.structured_fields_.empty()) {
       out << '[' << entry.sequence_ << "] " << safe_text(status) << ":\n";
       for (const auto& [key, value] : entry.structured_fields_) {
+        if (key == "command_key") {
+          continue;
+        }
         render_repl_text(out, std::format("  {}: ", safe_text(key)), value);
       }
     } else {

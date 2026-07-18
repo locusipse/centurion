@@ -2195,7 +2195,7 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
   REQUIRE(health.ParseFromString(health_frame->payload_));
   CHECK(health.status() == ::centurion::v1::HEALTH_STATUS_SERVING);
   CHECK(health.capabilities().at("centurion.console") == 1U);
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 8U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 9U);
   CHECK(health.capabilities().at("centurion.console.run_control") == 1U);
   CHECK(health.capabilities().at("centurion.console.models_refresh") == (refresh_transport_configured ? 1U : 0U));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
@@ -2251,7 +2251,7 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
   REQUIRE(catalog_frame->kind_ == tcp_frame_message);
   ::centurion::v1::GetConsoleCommandCatalogResponse catalog;
   REQUIRE(catalog.ParseFromString(catalog_frame->payload_));
-  CHECK(catalog.catalog().version() == 8U);
+  CHECK(catalog.catalog().version() == 9U);
   const auto refresh =
       std::ranges::find(catalog.catalog().commands(), std::string{"models.refresh"}, &::centurion::v1::ConsoleCommand::key);
   REQUIRE(refresh != catalog.catalog().commands().end());

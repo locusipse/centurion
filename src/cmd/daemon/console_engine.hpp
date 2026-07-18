@@ -167,7 +167,149 @@ struct model_refresh_value {
   std::string                                      readiness_detail_;
   std::optional<std::string>                       error_category_;
   std::optional<std::string>                       error_detail_;
+  std::uint64_t                                    catalog_revision_{};
+  std::string                                      catalog_revision_source_;
+  bool                                             availability_stale_{};
+  std::string                                      readiness_state_;
+  std::string                                      readiness_reason_;
 };
+
+/** @brief One exact, redacted model catalog row exposed by daemon operations. */
+struct model_catalog_value {
+  std::string                provider_;
+  std::string                model_;
+  std::string                state_;
+  std::string                reason_;
+  bool                       availability_stale_{};
+  std::optional<std::string> registry_entry_id_;
+  std::optional<std::string> discovery_snapshot_id_;
+  std::optional<std::string> model_family_;
+  std::optional<std::string> chat_support_status_;
+  std::optional<std::string> interaction_mode_;
+  std::optional<std::string> streaming_review_;
+  std::optional<std::string> tool_calls_review_;
+  std::optional<std::string> structured_output_review_;
+  std::optional<std::size_t> context_limit_;
+  std::optional<std::size_t> output_limit_;
+  std::optional<std::size_t> priority_;
+  bool                       selection_eligible_{};
+  std::string                selection_reason_;
+  std::optional<std::string> registry_generation_;
+  std::optional<std::string> registry_entry_version_;
+  std::optional<std::string> discovery_provider_;
+  std::optional<std::string> discovery_model_;
+  std::optional<std::string> discovery_qualification_status_;
+  std::optional<std::string> discovery_qualification_reason_;
+  std::optional<std::string> route_generation_id_;
+  std::optional<std::string> qualification_hash_;
+  bool                       selected_in_console_{};
+  std::optional<std::string> console_selection_mode_;
+  std::optional<std::size_t> console_selection_revision_;
+};
+
+/** @brief Atomic catalog authority boundary returned with every query. */
+struct model_catalog_snapshot_value {
+  std::uint64_t              catalog_revision_{};
+  std::string                catalog_source_;
+  std::string                registry_generation_;
+  std::optional<std::string> catalog_discovery_snapshot_id_;
+  std::uint64_t              refresh_revision_{};
+  std::string                refresh_outcome_;
+  std::optional<std::string> refresh_discovery_snapshot_id_;
+  std::optional<std::string> last_successful_discovery_snapshot_id_;
+  std::string                readiness_state_;
+  std::string                readiness_reason_;
+  bool                       availability_stale_{};
+};
+
+/** @brief Bounded exact identity page plus its stable continuation boundary. */
+struct model_catalog_page_value {
+  std::vector<model_catalog_value> entries_;
+  std::optional<std::string>       next_page_token_;
+  model_catalog_snapshot_value     snapshot_;
+};
+
+/** @brief One redacted frozen-use provenance fact. */
+struct model_catalog_frozen_use_value {
+  std::string turn_id_;
+  std::size_t selection_revision_{};
+  std::string selection_mode_;
+  std::string route_generation_id_;
+  std::string registry_entry_id_;
+  std::string registry_entry_version_;
+  std::string registry_generation_;
+  std::string discovery_snapshot_id_;
+  std::string qualification_hash_;
+};
+
+/** @brief Exact catalog explanation with authorized historical provenance. */
+struct model_catalog_explanation_value {
+  model_catalog_value                         entry_;
+  model_catalog_snapshot_value                snapshot_;
+  std::vector<model_catalog_frozen_use_value> historical_frozen_uses_;
+};
+
+/** @brief Durable Auto or exact pinned console selection projection. */
+struct console_model_selection_value {
+  std::string                                      id_;
+  std::string                                      console_session_id_;
+  std::size_t                                      revision_{};
+  std::string                                      mode_;
+  std::optional<std::string>                       provider_;
+  std::optional<std::string>                       model_;
+  std::optional<std::string>                       selected_registry_entry_id_;
+  std::chrono::sys_time<std::chrono::milliseconds> created_at_;
+  bool                                             replayed_{};
+};
+
+/** @brief One durable model-catalog change returned by a catalog watch. */
+struct model_catalog_revision_value {
+  std::uint64_t                                    sequence_{};
+  std::string                                      source_;
+  std::string                                      registry_generation_;
+  std::optional<std::string>                       discovery_snapshot_id_;
+  std::optional<std::string>                       route_generation_id_;
+  std::string                                      readiness_state_;
+  std::string                                      reason_;
+  std::chrono::sys_time<std::chrono::milliseconds> created_at_;
+  bool                                             availability_stale_{};
+};
+
+/** @brief Domain parameters for a bounded catalog query. */
+struct list_models_request {
+  std::uint32_t              page_size_{};
+  std::string                page_token_;
+  std::optional<std::string> provider_;
+  std::optional<std::string> state_;
+};
+
+/** @brief Domain parameters for exact catalog explanation. */
+struct explain_model_request {
+  std::string                provider_;
+  std::string                model_;
+  std::optional<std::string> console_session_id_;
+  bool                       include_historical_frozen_uses_{};
+  std::uint32_t              historical_frozen_use_limit_{};
+};
+
+/** @brief Domain parameters for revision-fenced selection. */
+struct select_console_model_call {
+  std::string                request_id_;
+  std::string                console_session_id_;
+  std::size_t                expected_revision_{};
+  std::string                mode_;
+  std::optional<std::string> provider_;
+  std::optional<std::string> model_;
+};
+
+/** @brief Domain parameters for replaying and following catalog revisions. */
+struct watch_models_request {
+  std::uint64_t after_revision_{};
+  bool          replay_only_{};
+};
+
+/** @brief Non-blocking consumer for one committed model catalog revision. */
+using model_catalog_revision_sink = std::function<bool(const model_catalog_revision_value&)>;
 
 /** @brief Canonical identity supplied to the shared daemon model-refresh boundary. */
 struct model_refresh_call {
@@ -384,6 +526,17 @@ public:
   /** @brief Authorize and invoke the shared daemon model-refresh boundary. */
   auto refresh_models(const console_principal& principal, std::string_view request_id, std::string_view semantic_sha256)
       -> std::expected<model_refresh_value, console_error>;
+  [[nodiscard]] auto list_models(const console_principal& principal, const list_models_request& request) const
+      -> std::expected<model_catalog_page_value, console_error>;
+  [[nodiscard]] auto explain_model(const console_principal& principal, const explain_model_request& request) const
+      -> std::expected<model_catalog_explanation_value, console_error>;
+  [[nodiscard]] auto current_model_selection(const console_principal& principal, std::string_view console_session_id) const
+      -> std::expected<console_model_selection_value, console_error>;
+  auto select_model(const console_principal& principal, const select_console_model_call& request)
+      -> std::expected<console_model_selection_value, console_error>;
+  [[nodiscard]] auto watch_models(const console_principal& principal, const watch_models_request& request,
+                                  const model_catalog_revision_sink& sink, std::stop_token stop) const
+      -> std::expected<void, console_error>;
   auto reconcile() -> std::expected<void, console_error>;
   /** @brief Execute and return every conversational prerequisite probe. */
   [[nodiscard]] auto chat_readiness() const -> chat_readiness_report;

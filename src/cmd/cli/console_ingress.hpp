@@ -75,6 +75,13 @@ struct console_command_catalog_record {
   std::vector<console_command_record> commands_;
 };
 
+/** @brief Bounded daemon-owned model identity used only for CLI presentation and completion. */
+struct model_catalog_completion_record {
+  std::string provider_;
+  std::string model_;
+  bool        selection_eligible_{};
+};
+
 /** @brief Transport-neutral committed console entry. */
 struct console_entry_record {
   std::string                                      id_;
@@ -157,6 +164,8 @@ auto close_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id
     -> std::expected<console_session_record, ingress_error>;
 auto get_console_command_catalog_over_tcp(const tcp_endpoint& endpoint)
     -> std::expected<console_command_catalog_record, ingress_error>;
+auto list_model_completion_records_over_tcp(const tcp_endpoint& endpoint)
+    -> std::expected<std::vector<model_catalog_completion_record>, ingress_error>;
 auto submit_console_over_tcp(const tcp_endpoint& endpoint, std::string request_id, std::string_view session_id,
                              std::string_view input) -> std::expected<console_submission_record, ingress_error>;
 auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view session_id, std::uint64_t after_sequence,

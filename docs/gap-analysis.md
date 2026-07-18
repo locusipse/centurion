@@ -185,10 +185,14 @@ closing them:
   success. Its migration and exact compiled seed/qualification path are now
   implemented. The shared refresh service now owns serialized startup/manual
   discovery, ledger replay, atomic activation or failed-readiness publication,
-  and complete route evidence replacement. Catalog-v8 `/models refresh`,
-  capability/degraded-state reporting, exact trusted-route chat admission, and
-  credential-free installed-stack proof have landed. This accepted slice does
-  not close GAP-009.
+  and complete route evidence replacement. Catalog-v9 `/models list`, `/models
+  explain`, `/models select`, and `/models refresh`, additive typed catalog,
+  current-selection, selection-mutation, and watch operations,
+  readiness-gated capability/degraded-state reporting, selection-aware trusted
+  route admission and provider dispatch, safe REPL completion/rendering, and
+  credential-free installed-stack proof have landed. The floating TUI picker
+  and the broader multi-turn/tool-loop work remain open, so this accepted slice
+  does not close GAP-009.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact

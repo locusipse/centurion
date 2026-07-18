@@ -9,6 +9,7 @@
 #include <format>
 #include <limits>
 #include <simdjson.h>
+#include <utility>
 
 import centurion.crypto;
 import centurion.notify;
@@ -150,20 +151,130 @@ auto nested_control_request_id(std::string_view request_id, std::string_view com
          digest.substr(6, 12);
 }
 
+auto catalog_state_name(store::model_catalog_state value) -> std::string {
+  switch (value) {
+  case store::model_catalog_state::qualified:
+    return "qualified";
+  case store::model_catalog_state::unavailable:
+    return "unavailable";
+  case store::model_catalog_state::inventory_only:
+    return "inventory_only";
+  case store::model_catalog_state::unsupported:
+    return "unsupported";
+  case store::model_catalog_state::retired:
+    return "retired";
+  }
+  std::unreachable();
+}
+
+auto catalog_source_name(store::model_catalog_revision_source value) -> std::string {
+  switch (value) {
+  case store::model_catalog_revision_source::manifest_reconciled:
+    return "manifest_reconciled";
+  case store::model_catalog_revision_source::refresh_succeeded:
+    return "refresh_succeeded";
+  case store::model_catalog_revision_source::refresh_failed:
+    return "refresh_failed";
+  }
+  std::unreachable();
+}
+
+auto selection_mode_name(store::console_model_selection_mode value) -> std::string {
+  return value == store::console_model_selection_mode::automatic ? "auto" : "pinned";
+}
+
+auto chat_support_name(store::model_chat_support value) -> std::string {
+  return value == store::model_chat_support::supported ? "supported" : "unsupported";
+}
+
+auto interaction_mode_name(store::model_interaction_mode value) -> std::string {
+  return value == store::model_interaction_mode::text_chat ? "text_chat" : "image";
+}
+
+auto capability_review_name(store::model_capability_review value) -> std::string {
+  return value == store::model_capability_review::supported ? "supported" : "unsupported";
+}
+
+auto qualification_status_name(store::model_qualification_status value) -> std::string {
+  return value == store::model_qualification_status::qualified ? "qualified" : "unqualified";
+}
+
+auto catalog_snapshot_value_from(const store::model_catalog_snapshot& source) -> model_catalog_snapshot_value {
+  return {.catalog_revision_                      = source.catalog_revision_,
+          .catalog_source_                        = catalog_source_name(source.catalog_source_),
+          .registry_generation_                   = source.registry_generation_,
+          .catalog_discovery_snapshot_id_         = source.catalog_discovery_snapshot_id_,
+          .refresh_revision_                      = source.refresh_revision_,
+          .refresh_outcome_                       = catalog_source_name(source.refresh_outcome_),
+          .refresh_discovery_snapshot_id_         = source.refresh_discovery_snapshot_id_,
+          .last_successful_discovery_snapshot_id_ = source.last_successful_discovery_snapshot_id_,
+          .readiness_state_                       = source.readiness_state_,
+          .readiness_reason_                      = source.readiness_reason_,
+          .availability_stale_ = source.refresh_outcome_ == store::model_catalog_revision_source::refresh_failed};
+}
+
+auto catalog_value_from(const store::model_catalog_entry& source) -> model_catalog_value {
+  return {.provider_                       = source.provider_,
+          .model_                          = source.model_,
+          .state_                          = catalog_state_name(source.state_),
+          .reason_                         = source.reason_,
+          .availability_stale_             = source.availability_stale_,
+          .registry_entry_id_              = source.registry_entry_id_,
+          .discovery_snapshot_id_          = source.discovery_snapshot_id_,
+          .model_family_                   = source.model_family_,
+          .chat_support_status_            = source.chat_support_status_.transform(chat_support_name),
+          .interaction_mode_               = source.interaction_mode_.transform(interaction_mode_name),
+          .streaming_review_               = source.streaming_review_.transform(capability_review_name),
+          .tool_calls_review_              = source.tool_calls_review_.transform(capability_review_name),
+          .structured_output_review_       = source.structured_output_review_.transform(capability_review_name),
+          .context_limit_                  = source.context_limit_,
+          .output_limit_                   = source.output_limit_,
+          .priority_                       = source.priority_,
+          .selection_eligible_             = source.selection_eligible_,
+          .selection_reason_               = source.selection_reason_,
+          .registry_generation_            = source.registry_generation_,
+          .registry_entry_version_         = source.registry_entry_version_,
+          .discovery_provider_             = source.discovery_provider_,
+          .discovery_model_                = source.discovery_model_,
+          .discovery_qualification_status_ = source.discovery_qualification_status_.transform(qualification_status_name),
+          .discovery_qualification_reason_ = source.discovery_qualification_reason_,
+          .route_generation_id_            = source.route_generation_id_,
+          .qualification_hash_             = source.qualification_hash_,
+          .selected_in_console_            = source.selected_in_console_,
+          .console_selection_mode_         = source.console_selection_mode_.transform(selection_mode_name),
+          .console_selection_revision_     = source.console_selection_revision_};
+}
+
+auto selection_value_from(const store::console_model_selection& source) -> console_model_selection_value {
+  return {.id_                         = source.id_,
+          .console_session_id_         = source.console_session_id_,
+          .revision_                   = source.revision_,
+          .mode_                       = selection_mode_name(source.mode_),
+          .provider_                   = source.provider_,
+          .model_                      = source.model_,
+          .selected_registry_entry_id_ = source.selected_registry_entry_id_,
+          .created_at_                 = source.created_at_,
+          .replayed_                   = source.replayed_};
+}
+
 auto json_string(std::string_view value) -> std::string;
 
 auto refresh_result_json(const model_refresh_value& result) -> std::string {
   const auto completed = std::chrono::duration_cast<std::chrono::milliseconds>(result.completed_at_.time_since_epoch()).count();
   return std::format("{{\"admission_ready\":{},\"completed_at_unix_ms\":{},\"discovered_count\":{},\"error_category\":{},"
                      "\"error_detail\":{},\"generation_id\":{},\"qualified_count\":{},\"readiness_detail\":{},\"replayed\":{},"
-                     "\"snapshot_id\":{},"
+                     "\"snapshot_id\":{},\"catalog_revision\":{},\"catalog_revision_source\":{},"
+                     "\"availability_evidence\":{},\"readiness_state\":{},\"readiness_reason\":{},"
                      "\"status\":{},\"unqualified_count\":{}}}",
                      result.admission_ready_, completed, result.discovered_count_,
                      result.error_category_ ? json_string(*result.error_category_) : "null",
                      result.error_detail_ ? json_string(*result.error_detail_) : "null",
                      result.generation_id_ ? json_string(*result.generation_id_) : "null", result.qualified_count_,
                      json_string(result.readiness_detail_), result.replayed_, json_string(result.snapshot_id_),
-                     json_string(result.succeeded_ ? "succeeded" : "failed"), result.unqualified_count_);
+                     result.catalog_revision_, json_string(result.catalog_revision_source_),
+                     json_string(result.availability_stale_ ? "stale" : "current"), json_string(result.readiness_state_),
+                     json_string(result.readiness_reason_), json_string(result.succeeded_ ? "succeeded" : "failed"),
+                     result.unqualified_count_);
 }
 
 auto run_control_result_json(const console_run_control_value& result) -> std::string {
@@ -215,6 +326,62 @@ auto json_string(std::string_view value) -> std::string {
   }
   result.push_back('"');
   return result;
+}
+
+auto optional_json(const std::optional<std::string>& value) -> std::string {
+  return value ? json_string(*value) : "null";
+}
+
+auto catalog_entry_json(const model_catalog_value& value) -> std::string {
+  return std::format(
+      "{{\"provider\":{},\"model\":{},\"state\":{},\"reason\":{},\"availability_stale\":{},"
+      "\"registry_entry_id\":{},\"discovery_snapshot_id\":{},\"model_family\":{},\"chat_support_status\":{},"
+      "\"interaction_mode\":{},\"streaming_review\":{},\"tool_calls_review\":{},\"structured_output_review\":{},"
+      "\"context_limit\":{},\"output_limit\":{},\"priority\":{},\"selection_eligible\":{},\"selection_reason\":{},"
+      "\"registry_generation\":{},\"registry_entry_version\":{},\"discovery_provider\":{},\"discovery_model\":{},"
+      "\"discovery_qualification_status\":{},\"discovery_qualification_reason\":{},\"route_generation_id\":{},"
+      "\"qualification_hash\":{},\"selected_in_console\":{},\"console_selection_mode\":{},\"console_selection_revision\":{}}}",
+      json_string(value.provider_), json_string(value.model_), json_string(value.state_), json_string(value.reason_),
+      value.availability_stale_, optional_json(value.registry_entry_id_), optional_json(value.discovery_snapshot_id_),
+      optional_json(value.model_family_), optional_json(value.chat_support_status_), optional_json(value.interaction_mode_),
+      optional_json(value.streaming_review_), optional_json(value.tool_calls_review_),
+      optional_json(value.structured_output_review_), value.context_limit_ ? std::to_string(*value.context_limit_) : "null",
+      value.output_limit_ ? std::to_string(*value.output_limit_) : "null",
+      value.priority_ ? std::to_string(*value.priority_) : "null", value.selection_eligible_,
+      json_string(value.selection_reason_), optional_json(value.registry_generation_),
+      optional_json(value.registry_entry_version_), optional_json(value.discovery_provider_),
+      optional_json(value.discovery_model_), optional_json(value.discovery_qualification_status_),
+      optional_json(value.discovery_qualification_reason_), optional_json(value.route_generation_id_),
+      optional_json(value.qualification_hash_), value.selected_in_console_, optional_json(value.console_selection_mode_),
+      value.console_selection_revision_ ? std::to_string(*value.console_selection_revision_) : "null");
+}
+
+auto catalog_snapshot_json(const model_catalog_snapshot_value& value) -> std::string {
+  return std::format("{{\"catalog_revision\":{},\"catalog_source\":{},\"registry_generation\":{},"
+                     "\"catalog_discovery_snapshot_id\":{},\"refresh_revision\":{},\"refresh_outcome\":{},"
+                     "\"refresh_discovery_snapshot_id\":{},\"last_successful_discovery_snapshot_id\":{},"
+                     "\"readiness_state\":{},\"readiness_reason\":{},\"availability_stale\":{}}}",
+                     value.catalog_revision_, json_string(value.catalog_source_), json_string(value.registry_generation_),
+                     optional_json(value.catalog_discovery_snapshot_id_), value.refresh_revision_,
+                     json_string(value.refresh_outcome_), optional_json(value.refresh_discovery_snapshot_id_),
+                     optional_json(value.last_successful_discovery_snapshot_id_), json_string(value.readiness_state_),
+                     json_string(value.readiness_reason_), value.availability_stale_);
+}
+
+auto model_selection_json(const console_model_selection_value& value) -> std::string {
+  return std::format("{{\"id\":{},\"console_session_id\":{},\"revision\":{},\"mode\":{},\"provider\":{},\"model\":{},"
+                     "\"selected_registry_entry_id\":{},\"replayed\":{}}}",
+                     json_string(value.id_), json_string(value.console_session_id_), value.revision_, json_string(value.mode_),
+                     optional_json(value.provider_), optional_json(value.model_),
+                     optional_json(value.selected_registry_entry_id_), value.replayed_);
+}
+
+auto exact_model_identity(std::string_view value) -> std::optional<std::pair<std::string, std::string>> {
+  const auto separator = value.find('/');
+  if (separator == std::string_view::npos || separator == 0U || separator + 1U == value.size() ||
+      value.find('/', separator + 1U) != std::string_view::npos)
+    return std::nullopt;
+  return std::pair{std::string(value.substr(0U, separator)), std::string(value.substr(separator + 1U))};
 }
 
 auto workflow_agent_prompt(std::string_view input) -> std::expected<std::string, console_error> {
@@ -702,7 +869,17 @@ console_engine::console_engine(std::filesystem::path database_path, std::shared_
 console_engine::~console_engine() = default;
 
 auto console_engine::effective_command_catalog() const -> command_catalog {
-  auto result  = daemon_command_catalog();
+  auto       result        = daemon_command_catalog();
+  const auto catalog_probe = list_models({.id_ = "capability-probe"}, {});
+  if (catalog_probe) {
+    for (const auto key : {"models.list", "models.explain", "models.select"}) {
+      auto command = std::ranges::find(result.commands_, std::string{key}, &command_descriptor::key_);
+      if (command != result.commands_.end()) {
+        command->available_ = true;
+        command->required_capability_.reset();
+      }
+    }
+  }
   auto refresh = std::ranges::find(result.commands_, std::string{"models.refresh"}, &command_descriptor::key_);
   if (refresh != result.commands_.end() && _refresh_models) {
     refresh->available_ = true;
@@ -784,6 +961,201 @@ auto console_engine::refresh_models(const console_principal& principal, std::str
     return std::unexpected(console_error(console_error_code::not_found, "model refresh capability is unavailable"));
   return _refresh_models(
       {.principal_ = principal.id_, .request_id_ = std::string(request_id), .semantic_sha256_ = std::string(semantic_sha256)});
+}
+
+auto console_engine::list_models(const console_principal& principal, const list_models_request& request) const
+    -> std::expected<model_catalog_page_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  const auto page_size = request.page_size_ == 0U ? default_page_size : request.page_size_;
+  if (page_size > maximum_page_size)
+    return std::unexpected(console_error(console_error_code::resource_exhausted, "page_size exceeds the maximum"));
+  if ((request.provider_ &&
+       (request.provider_->empty() || request.provider_->size() > 256U || !is_valid_utf8(*request.provider_))) ||
+      (request.state_ && (request.state_->empty() || request.state_->size() > 64U)))
+    return std::unexpected(console_error(console_error_code::invalid_argument, "model catalog filter is invalid"));
+  std::optional<store::model_catalog_state> state;
+  if (request.state_) {
+    if (*request.state_ == "qualified")
+      state = store::model_catalog_state::qualified;
+    else if (*request.state_ == "unavailable")
+      state = store::model_catalog_state::unavailable;
+    else if (*request.state_ == "inventory_only")
+      state = store::model_catalog_state::inventory_only;
+    else if (*request.state_ == "unsupported")
+      state = store::model_catalog_state::unsupported;
+    else if (*request.state_ == "retired")
+      state = store::model_catalog_state::retired;
+    else
+      return std::unexpected(console_error(console_error_code::invalid_argument, "model catalog state is invalid"));
+  }
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  store::model_registry_repository repository(*database);
+  auto                             page = repository.catalog(
+      page_size, request.page_token_.empty() ? std::nullopt : std::optional<std::string_view>(request.page_token_),
+      request.provider_ ? std::optional<std::string_view>(*request.provider_) : std::nullopt, state);
+  if (!page)
+    return std::unexpected(domain_error(std::move(page.error())));
+  model_catalog_page_value result{
+      .entries_ = {}, .next_page_token_ = page->next_page_token_, .snapshot_ = catalog_snapshot_value_from(page->snapshot_)};
+  result.entries_.reserve(page->entries_.size());
+  for (const auto& entry : page->entries_)
+    result.entries_.push_back(catalog_value_from(entry));
+  return result;
+}
+
+auto console_engine::explain_model(const console_principal& principal, const explain_model_request& request) const
+    -> std::expected<model_catalog_explanation_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  const auto valid_identity = [](std::string_view value) {
+    return !value.empty() && value.size() <= 256U && is_valid_utf8(value);
+  };
+  if (!valid_identity(request.provider_) || !valid_identity(request.model_))
+    return std::unexpected(console_error(console_error_code::invalid_argument, "model identity is invalid"));
+  if (request.historical_frozen_use_limit_ > 128U)
+    return std::unexpected(
+        console_error(console_error_code::resource_exhausted, "historical frozen-use limit exceeds the maximum"));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  store::model_registry_repository                                             repository(*database);
+  std::expected<std::optional<store::model_catalog_explanation>, store::error> explained;
+  if (request.console_session_id_) {
+    if (auto valid = validate_id(*request.console_session_id_, "console_session_id"); !valid)
+      return std::unexpected(std::move(valid.error()));
+    explained = repository.explain_model(
+        request.provider_, request.model_,
+        {.console_session_id_     = *request.console_session_id_,
+         .principal_              = principal.id_,
+         .include_historical_use_ = request.include_historical_frozen_uses_,
+         .historical_use_limit_   = request.historical_frozen_use_limit_ == 0U ? 32U : request.historical_frozen_use_limit_});
+  } else {
+    explained = repository.explain_model(request.provider_, request.model_);
+  }
+  if (!explained)
+    return std::unexpected(domain_error(std::move(explained.error())));
+  if (!*explained)
+    return std::unexpected(console_error(console_error_code::not_found, "model does not exist"));
+  model_catalog_explanation_value result{.entry_                  = catalog_value_from((*explained)->entry_),
+                                         .snapshot_               = catalog_snapshot_value_from((*explained)->snapshot_),
+                                         .historical_frozen_uses_ = {}};
+  result.historical_frozen_uses_.reserve((*explained)->entry_.historical_frozen_uses_.size());
+  for (const auto& use : (*explained)->entry_.historical_frozen_uses_) {
+    result.historical_frozen_uses_.push_back({.turn_id_                = use.turn_id_,
+                                              .selection_revision_     = use.selection_revision_,
+                                              .selection_mode_         = selection_mode_name(use.selection_mode_),
+                                              .route_generation_id_    = use.route_generation_id_,
+                                              .registry_entry_id_      = use.registry_entry_id_,
+                                              .registry_entry_version_ = use.registry_entry_version_,
+                                              .registry_generation_    = use.registry_generation_,
+                                              .discovery_snapshot_id_  = use.discovery_snapshot_id_,
+                                              .qualification_hash_     = use.qualification_hash_});
+  }
+  return result;
+}
+
+auto console_engine::current_model_selection(const console_principal& principal, std::string_view console_session_id) const
+    -> std::expected<console_model_selection_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(console_session_id, "console_session_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  store::model_registry_repository repository(*database);
+  auto                             selection = repository.current_console_selection(principal.id_, console_session_id);
+  if (!selection)
+    return std::unexpected(domain_error(std::move(selection.error())));
+  return selection_value_from(*selection);
+}
+
+auto console_engine::select_model(const console_principal& principal, const select_console_model_call& request)
+    -> std::expected<console_model_selection_value, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_id(request.console_session_id_, "console_session_id"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  const auto pinned = request.mode_ == "pinned";
+  if ((request.mode_ != "auto" && !pinned) || request.expected_revision_ == 0U ||
+      pinned != (request.provider_.has_value() && request.model_.has_value()))
+    return std::unexpected(console_error(console_error_code::invalid_argument, "model selection request is invalid"));
+  if (pinned && (request.provider_->empty() || request.model_->empty() || request.provider_->size() > 256U ||
+                 request.model_->size() > 256U || !is_valid_utf8(*request.provider_) || !is_valid_utf8(*request.model_)))
+    return std::unexpected(console_error(console_error_code::invalid_argument, "model identity is invalid"));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  static crypto::uuid_v7_source identifiers;
+  const auto canonical = canonical_component(request.console_session_id_) + canonical_component(request.mode_) +
+                         std::to_string(request.expected_revision_) + canonical_component(request.provider_.value_or("")) +
+                         canonical_component(request.model_.value_or(""));
+  store::model_registry_repository repository(*database);
+  auto                             selection = repository.select_console_model(
+      {.selection_id_       = identifiers(),
+       .console_session_id_ = request.console_session_id_,
+       .expected_revision_  = request.expected_revision_,
+       .mode_       = pinned ? store::console_model_selection_mode::pinned : store::console_model_selection_mode::automatic,
+       .provider_   = request.provider_,
+       .model_      = request.model_,
+       .created_at_ = _clock()},
+      {.principal_      = principal.id_,
+       .request_id_     = request.request_id_,
+       .api_version_    = "centurion.v1",
+       .service_        = "centurion.v1.ConsoleService",
+       .method_         = "SelectConsoleModel",
+       .request_sha256_ = crypto::sha256_hex(canonical)});
+  if (!selection)
+    return std::unexpected(domain_error(std::move(selection.error())));
+  return selection_value_from(*selection);
+}
+
+auto console_engine::watch_models(const console_principal& principal, const watch_models_request& request,
+                                  const model_catalog_revision_sink& sink, std::stop_token stop) const
+    -> std::expected<void, console_error> {
+  if (auto valid = validate_principal(principal); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (!sink)
+    return std::unexpected(console_error(console_error_code::invalid_argument, "model watch sink is required"));
+  auto database = open_database(_database_path);
+  if (!database)
+    return std::unexpected(std::move(database.error()));
+  store::model_registry_repository repository(*database);
+  std::uint64_t                    cursor = request.after_revision_;
+  while (true) {
+    if (stop.stop_requested())
+      return std::unexpected(console_error(console_error_code::cancelled, "model catalog watch was cancelled"));
+    auto revisions = repository.catalog_revisions_after(cursor, watch_page_size);
+    if (!revisions)
+      return std::unexpected(domain_error(std::move(revisions.error())));
+    for (const auto& revision : *revisions) {
+      model_catalog_revision_value value{.sequence_              = revision.sequence_,
+                                         .source_                = catalog_source_name(revision.source_),
+                                         .registry_generation_   = revision.registry_generation_,
+                                         .discovery_snapshot_id_ = revision.discovery_snapshot_id_,
+                                         .route_generation_id_   = revision.route_generation_id_,
+                                         .readiness_state_       = revision.readiness_state_,
+                                         .reason_                = revision.reason_,
+                                         .created_at_            = revision.created_at_,
+                                         .availability_stale_ =
+                                             revision.source_ == store::model_catalog_revision_source::refresh_failed};
+      if (!sink(value))
+        return std::unexpected(
+            console_error(console_error_code::resource_exhausted,
+                          std::format("model catalog consumer buffer is exhausted; resume after_revision={}", cursor)));
+      cursor = revision.sequence_;
+    }
+    if (!revisions->empty())
+      continue;
+    if (request.replay_only_)
+      return {};
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
 }
 
 auto console_engine::create(const console_principal& principal, const create_console_request& request)
@@ -1144,6 +1516,97 @@ auto console_engine::submit(const console_principal& principal, const submit_con
           "{{\"catalog_version\":{},\"command_key\":\"session.list\",\"status\":\"ok\",\"sessions\":{},"
           "\"next_page_token\":{}}}",
           daemon_command_catalog().version_, items, has_more ? json_string(std::to_string(command_page_size)) : "null"));
+    }
+
+    if (command.key_ == "models.list") {
+      if (parsed->arguments_.size() > 3U)
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "models.list accepts provider, state, and page token"));
+      auto page = list_models(
+          principal,
+          {.page_size_  = default_page_size,
+           .page_token_ = parsed->arguments_.size() == 3U ? parsed->arguments_[2] : std::string{},
+           .provider_   = parsed->arguments_.empty() ? std::nullopt : std::optional<std::string>{parsed->arguments_[0]},
+           .state_      = parsed->arguments_.size() < 2U ? std::nullopt : std::optional<std::string>{parsed->arguments_[1]}});
+      if (!page)
+        return durable_error(std::move(page.error()));
+      std::string entries{"["};
+      for (std::size_t index = 0U; index < page->entries_.size(); ++index) {
+        if (index != 0U)
+          entries.push_back(',');
+        entries += catalog_entry_json(page->entries_[index]);
+      }
+      entries.push_back(']');
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"models.list\",\"status\":\"ok\","
+                                          "\"models\":{},\"next_page_token\":{},\"snapshot\":{}}}",
+                                          catalog.version_, entries,
+                                          page->next_page_token_ ? json_string(*page->next_page_token_) : "null",
+                                          catalog_snapshot_json(page->snapshot_)));
+    }
+
+    if (command.key_ == "models.explain") {
+      if (parsed->arguments_.size() != 1U)
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "models.explain requires one exact provider/model identity"));
+      const auto identity = exact_model_identity(parsed->arguments_.front());
+      if (!identity)
+        return durable_error(
+            console_error(console_error_code::invalid_argument, "models.explain requires one exact provider/model identity"));
+      auto explanation = explain_model(principal, {.provider_                       = identity->first,
+                                                   .model_                          = identity->second,
+                                                   .console_session_id_             = request.console_session_id_,
+                                                   .include_historical_frozen_uses_ = true,
+                                                   .historical_frozen_use_limit_    = 32U});
+      if (!explanation)
+        return durable_error(std::move(explanation.error()));
+      std::string uses{"["};
+      for (std::size_t index = 0U; index < explanation->historical_frozen_uses_.size(); ++index) {
+        if (index != 0U)
+          uses.push_back(',');
+        const auto& use = explanation->historical_frozen_uses_[index];
+        uses += std::format("{{\"turn_id\":{},\"selection_revision\":{},\"selection_mode\":{},\"route_generation_id\":{},"
+                            "\"registry_entry_id\":{},\"registry_entry_version\":{},\"registry_generation\":{},"
+                            "\"discovery_snapshot_id\":{},\"qualification_hash\":{}}}",
+                            json_string(use.turn_id_), use.selection_revision_, json_string(use.selection_mode_),
+                            json_string(use.route_generation_id_), json_string(use.registry_entry_id_),
+                            json_string(use.registry_entry_version_), json_string(use.registry_generation_),
+                            json_string(use.discovery_snapshot_id_), json_string(use.qualification_hash_));
+      }
+      uses.push_back(']');
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"models.explain\",\"status\":\"ok\","
+                                          "\"model\":{},\"snapshot\":{},\"historical_frozen_uses\":{}}}",
+                                          catalog.version_, catalog_entry_json(explanation->entry_),
+                                          catalog_snapshot_json(explanation->snapshot_), uses));
+    }
+
+    if (command.key_ == "models.select") {
+      if (parsed->arguments_.size() != 1U)
+        return durable_error(console_error(console_error_code::invalid_argument,
+                                           "models.select requires auto or one exact provider/model identity"));
+      const auto current = current_model_selection(principal, request.console_session_id_);
+      if (!current)
+        return durable_error(std::move(current.error()));
+      select_console_model_call selection{.request_id_         = nested_control_request_id(request.request_id_, command.key_),
+                                          .console_session_id_ = request.console_session_id_,
+                                          .expected_revision_  = current->revision_,
+                                          .mode_               = "auto",
+                                          .provider_           = std::nullopt,
+                                          .model_              = std::nullopt};
+      if (parsed->arguments_.front() != "auto") {
+        const auto identity = exact_model_identity(parsed->arguments_.front());
+        if (!identity)
+          return durable_error(console_error(console_error_code::invalid_argument,
+                                             "models.select requires auto or one exact provider/model identity"));
+        selection.mode_     = "pinned";
+        selection.provider_ = identity->first;
+        selection.model_    = identity->second;
+      }
+      auto selected = select_model(principal, selection);
+      if (!selected)
+        return durable_error(std::move(selected.error()));
+      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"models.select\",\"status\":\"ok\","
+                                          "\"selection\":{}}}",
+                                          catalog.version_, model_selection_json(*selected)));
     }
 
     if (command.key_ == "models.refresh") {

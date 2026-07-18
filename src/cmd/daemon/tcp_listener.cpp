@@ -45,35 +45,40 @@ import centurion.store;
 namespace centurion::service {
 namespace {
 
-constexpr std::size_t  frame_header_size                 = 5;
-constexpr std::size_t  token_prefix_size                 = 64;
-constexpr std::uint8_t method_start_run                  = 1;
-constexpr std::uint8_t method_get_run                    = 2;
-constexpr std::uint8_t method_watch_run                  = 3;
-constexpr std::uint8_t method_create_console             = 4;
-constexpr std::uint8_t method_get_console                = 5;
-constexpr std::uint8_t method_list_consoles              = 6;
-constexpr std::uint8_t method_close_console              = 7;
-constexpr std::uint8_t method_check_health               = 8;
-constexpr std::uint8_t method_submit_console             = 9;
-constexpr std::uint8_t method_watch_console              = 10;
-constexpr std::uint8_t method_command_catalog            = 11;
-constexpr std::uint8_t method_refresh_models             = 12;
-constexpr std::uint8_t method_prepare_run_follow         = 13;
-constexpr std::uint8_t method_pause_run                  = 14;
-constexpr std::uint8_t method_resume_run                 = 15;
-constexpr std::uint8_t method_cancel_run                 = 16;
-constexpr std::uint8_t method_list_interactions          = 17;
-constexpr std::uint8_t method_answer_interaction         = 18;
-constexpr std::uint8_t method_register_workspace         = 19;
-constexpr std::uint8_t method_unregister_workspace       = 20;
-constexpr std::uint8_t method_list_workspaces            = 21;
-constexpr std::uint8_t method_show_workspace             = 22;
-constexpr std::uint8_t method_select_workspace           = 23;
-constexpr std::uint8_t frame_message                     = 1;
-constexpr std::uint8_t frame_end                         = 2;
-constexpr std::uint8_t frame_error                       = 3;
-constexpr std::size_t  maximum_serialized_response_bytes = 1024U * 1024U;
+constexpr std::size_t  frame_header_size                  = 5;
+constexpr std::size_t  token_prefix_size                  = 64;
+constexpr std::uint8_t method_start_run                   = 1;
+constexpr std::uint8_t method_get_run                     = 2;
+constexpr std::uint8_t method_watch_run                   = 3;
+constexpr std::uint8_t method_create_console              = 4;
+constexpr std::uint8_t method_get_console                 = 5;
+constexpr std::uint8_t method_list_consoles               = 6;
+constexpr std::uint8_t method_close_console               = 7;
+constexpr std::uint8_t method_check_health                = 8;
+constexpr std::uint8_t method_submit_console              = 9;
+constexpr std::uint8_t method_watch_console               = 10;
+constexpr std::uint8_t method_command_catalog             = 11;
+constexpr std::uint8_t method_refresh_models              = 12;
+constexpr std::uint8_t method_prepare_run_follow          = 13;
+constexpr std::uint8_t method_pause_run                   = 14;
+constexpr std::uint8_t method_resume_run                  = 15;
+constexpr std::uint8_t method_cancel_run                  = 16;
+constexpr std::uint8_t method_list_interactions           = 17;
+constexpr std::uint8_t method_answer_interaction          = 18;
+constexpr std::uint8_t method_register_workspace          = 19;
+constexpr std::uint8_t method_unregister_workspace        = 20;
+constexpr std::uint8_t method_list_workspaces             = 21;
+constexpr std::uint8_t method_show_workspace              = 22;
+constexpr std::uint8_t method_select_workspace            = 23;
+constexpr std::uint8_t method_list_models                 = 24;
+constexpr std::uint8_t method_explain_model               = 25;
+constexpr std::uint8_t method_get_console_model_selection = 26;
+constexpr std::uint8_t method_select_console_model        = 27;
+constexpr std::uint8_t method_watch_models                = 28;
+constexpr std::uint8_t frame_message                      = 1;
+constexpr std::uint8_t frame_end                          = 2;
+constexpr std::uint8_t frame_error                        = 3;
+constexpr std::size_t  maximum_serialized_response_bytes  = 1024U * 1024U;
 
 auto decode_length(const unsigned char* header) -> std::uint32_t {
   return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
@@ -345,7 +350,7 @@ struct tcp_listener::impl {
     // A live WatchRun must keep its loop-owned read watcher active while the
     // blocking follower waits, so EOF/reset cancels it without a helper
     // thread. Unary calls pause reads until their completion returns.
-    if (method != method_watch_run && method != method_watch_console) {
+    if (method != method_watch_run && method != method_watch_console && method != method_watch_models) {
       uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
     }
     ++active_jobs_;
@@ -353,7 +358,7 @@ struct tcp_listener::impl {
                           method == method_submit_console || method == method_refresh_models || method == method_pause_run ||
                           method == method_resume_run || method == method_cancel_run || method == method_answer_interaction ||
                           method == method_register_workspace || method == method_unregister_workspace ||
-                          method == method_select_workspace;
+                          method == method_select_workspace || method == method_select_console_model;
     auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                    : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted =
@@ -687,6 +692,64 @@ struct tcp_listener::impl {
         } else {
           output.push_back(encode_message(*result));
           output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_list_models) {
+        ::centurion::v1::ListModelsRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.list_models(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_explain_model) {
+        ::centurion::v1::ExplainModelRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.explain_model(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_get_console_model_selection) {
+        ::centurion::v1::GetConsoleModelSelectionRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.current_model_selection(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_select_console_model) {
+        ::centurion::v1::SelectConsoleModelRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = consoles.select_model(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_watch_models) {
+        ::centurion::v1::WatchModelsRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else {
+          const auto sink = [this, entry_ptr = std::addressof(entry)](const ::centurion::v1::WatchModelsResponse& response) {
+            auto encoded = encode_stream_message(response);
+            return encoded && post_output(*entry_ptr, std::move(*encoded), false);
+          };
+          if (auto result = consoles.watch_models(request, principal, sink, entry.stop_.get_token()); !result) {
+            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+              output.push_back(encode_error(result.error()));
+            }
+          } else if (!entry.stop_.stop_requested()) {
+            output.push_back(encode_frame(frame_end, {}));
+          }
+          close_after = !request.replay_only();
         }
       } else {
         output.push_back(encode_error(error_code::invalid_argument, "unknown method tag"));

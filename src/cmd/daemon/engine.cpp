@@ -36,6 +36,26 @@ import std;
 namespace centurion::daemon {
 namespace {
 
+auto catalog_source_name(store::model_catalog_revision_source value) -> std::string_view {
+  switch (value) {
+  case store::model_catalog_revision_source::manifest_reconciled:
+    return "manifest_reconciled";
+  case store::model_catalog_revision_source::refresh_succeeded:
+    return "refresh_succeeded";
+  case store::model_catalog_revision_source::refresh_failed:
+    return "refresh_failed";
+  }
+  std::unreachable();
+}
+
+auto refresh_readiness_detail(const model_refresh_result& result) -> std::string {
+  if (result.readiness_state_ == "executable_generation")
+    return "qualified bounded streaming chat routes are executable";
+  if (result.readiness_state_ == "no_qualified_routes")
+    return "model discovery returned no exact trusted registry match";
+  return result.readiness_reason_;
+}
+
 struct chat_activity_input {
   struct routing_authority {
     std::string snapshot_id_;
@@ -1671,7 +1691,6 @@ auto engine::initialize() -> std::expected<void, error> {
           return std::unexpected(
               service::console_error(service::console_error_code::internal, "model refresh could not be completed"));
         }
-        const auto health = runtime._model_refresh->health();
         return service::model_refresh_value{.snapshot_id_       = refreshed->snapshot_id_,
                                             .generation_id_     = refreshed->generation_id_,
                                             .succeeded_         = refreshed->status_ == store::model_discovery_status::succeeded,
@@ -1680,11 +1699,16 @@ auto engine::initialize() -> std::expected<void, error> {
                                             .unqualified_count_ = refreshed->unqualified_count_,
                                             .completed_at_      = refreshed->completed_at_,
                                             .replayed_          = refreshed->replayed_,
-                                            .admission_ready_   = health.ready_,
-                                            .readiness_detail_  = health.detail_,
+                                            .admission_ready_   = refreshed->readiness_state_ == "executable_generation",
+                                            .readiness_detail_  = refresh_readiness_detail(*refreshed),
                                             .error_category_    = refreshed->failure_class_,
-                                            .error_detail_ =
-                                                refreshed->failure_class_ ? std::optional(health.detail_) : std::nullopt};
+                                            .error_detail_      = refreshed->failure_class_,
+                                            .catalog_revision_  = refreshed->catalog_revision_,
+                                            .catalog_revision_source_ =
+                                                std::string(catalog_source_name(refreshed->catalog_revision_source_)),
+                                            .availability_stale_ = refreshed->availability_stale_,
+                                            .readiness_state_    = refreshed->readiness_state_,
+                                            .readiness_reason_   = refreshed->readiness_reason_};
       };
     }
     auto control_run = service::make_console_run_control_operation(

@@ -3,6 +3,7 @@ syntax = "proto3";
 package centurion.v1;
 
 import "centurion/v1/common.proto";
+import "centurion/v1/model.proto";
 import "google/protobuf/struct.proto";
 import "google/protobuf/timestamp.proto";
 
@@ -188,6 +189,11 @@ message ModelRefreshResult {
   optional string error_category = 10;
   optional string error_detail = 11;
   optional string generation_id = 12;
+  optional uint64 catalog_revision = 13;
+  optional ModelCatalogRevisionSource catalog_revision_source = 14;
+  optional ModelAvailabilityEvidence availability_evidence = 15;
+  optional string readiness_state = 16;
+  optional string readiness_reason = 17;
 }
 
 // RefreshModelsResponse contains the original stable result or exact replay.
@@ -253,4 +259,9 @@ service ConsoleService {
   rpc WatchConsole(WatchConsoleRequest) returns (stream WatchConsoleResponse);
   rpc GetConsoleCommandCatalog(GetConsoleCommandCatalogRequest) returns (GetConsoleCommandCatalogResponse);
   rpc RefreshModels(RefreshModelsRequest) returns (RefreshModelsResponse);
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  rpc ExplainModel(ExplainModelRequest) returns (ExplainModelResponse);
+  rpc GetConsoleModelSelection(GetConsoleModelSelectionRequest) returns (GetConsoleModelSelectionResponse);
+  rpc SelectConsoleModel(SelectConsoleModelRequest) returns (SelectConsoleModelResponse);
+  rpc WatchModels(WatchModelsRequest) returns (stream WatchModelsResponse);
 }

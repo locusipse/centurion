@@ -3,6 +3,7 @@
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
+#include <centurion/v1/model.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workflow.pb.h>
 #include <centurion/v1/workspace.pb.h>
@@ -29,6 +30,8 @@ extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const
     return ::centurion::v1::Interaction::descriptor()->file()->name().data();
   case 7:
     return ::centurion::v1::Workspace::descriptor()->file()->name().data();
+  case 8:
+    return ::centurion::v1::ModelCatalogEntry::descriptor()->file()->name().data();
   default:
     return "";
   }

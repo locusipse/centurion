@@ -82,6 +82,9 @@ auto manual_request(std::string request_id, char hash) -> centurion::daemon::mod
 TEST_CASE("manual model refresh replays one durable result after service restart", "[daemon][model][refresh][replay]") {
   refresh_workspace workspace;
   std::string       snapshot;
+  std::uint64_t     catalog_revision{};
+  std::string       readiness_state;
+  std::string       readiness_reason;
   {
     service_fixture fixture(workspace.database_path());
     auto            result = fixture.service_.refresh(manual_request("019d0000-0000-7000-8000-000000000941", 'a'), [] {
@@ -92,13 +95,27 @@ TEST_CASE("manual model refresh replays one durable result after service restart
     REQUIRE(result->generation_id_.has_value());
     CHECK(result->unqualified_count_ == 1U);
     CHECK_FALSE(result->replayed_);
-    snapshot = result->snapshot_id_;
+    CHECK(result->catalog_revision_source_ == centurion::store::model_catalog_revision_source::refresh_succeeded);
+    CHECK_FALSE(result->availability_stale_);
+    catalog_revision = result->catalog_revision_;
+    readiness_state  = result->readiness_state_;
+    readiness_reason = result->readiness_reason_;
+    snapshot         = result->snapshot_id_;
     REQUIRE(fixture.gate_.runtime_evidence().has_value());
   }
 
   service_fixture restarted(workspace.database_path());
-  bool            discovered = false;
-  auto            replayed   = restarted.service_.refresh(manual_request("019d0000-0000-7000-8000-000000000941", 'a'), [&]() {
+  restarted.next_id_.store(950U);
+  auto later = restarted.service_.refresh(
+      startup_request(), []() -> std::expected<std::string, centurion::daemon::model_discovery_failure> {
+        return std::unexpected(centurion::daemon::model_discovery_failure{.failure_class_ = "transport_failure",
+                                                                          .detail_        = "later redacted provider outage"});
+      });
+  REQUIRE(later.has_value());
+  CHECK(later->catalog_revision_ > catalog_revision);
+  CHECK(later->availability_stale_);
+  bool discovered = false;
+  auto replayed   = restarted.service_.refresh(manual_request("019d0000-0000-7000-8000-000000000941", 'a'), [&]() {
     discovered = true;
     return std::expected<std::string, centurion::daemon::model_discovery_failure>{catalog};
   });
@@ -106,6 +123,11 @@ TEST_CASE("manual model refresh replays one durable result after service restart
   CHECK(replayed->replayed_);
   CHECK(replayed->snapshot_id_ == snapshot);
   REQUIRE(replayed->generation_id_.has_value());
+  CHECK(replayed->catalog_revision_ == catalog_revision);
+  CHECK(replayed->catalog_revision_source_ == centurion::store::model_catalog_revision_source::refresh_succeeded);
+  CHECK_FALSE(replayed->availability_stale_);
+  CHECK(replayed->readiness_state_ == readiness_state);
+  CHECK(replayed->readiness_reason_ == readiness_reason);
   CHECK_FALSE(discovered);
   auto conflict = restarted.service_.refresh(manual_request("019d0000-0000-7000-8000-000000000941", 'b'), [] {
     return std::expected<std::string, centurion::daemon::model_discovery_failure>{catalog};

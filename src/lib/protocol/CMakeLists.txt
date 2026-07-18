@@ -15,6 +15,7 @@ set(_centurion_proto_files
     "${_centurion_proto_root}/centurion/v1/run.proto"
     "${_centurion_proto_root}/centurion/v1/interaction.proto"
     "${_centurion_proto_root}/centurion/v1/workspace.proto"
+    "${_centurion_proto_root}/centurion/v1/model.proto"
     "${_centurion_proto_root}/centurion/v1/console.proto"
     "${_centurion_proto_root}/centurion/v1/health.proto")
 
@@ -25,6 +26,7 @@ set(_centurion_proto_sources
     "${_centurion_proto_generated}/centurion/v1/run.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/interaction.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/workspace.pb.cc"
+    "${_centurion_proto_generated}/centurion/v1/model.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/console.pb.cc"
     "${_centurion_proto_generated}/centurion/v1/health.pb.cc")
 set(_centurion_proto_headers
@@ -34,6 +36,7 @@ set(_centurion_proto_headers
     "${_centurion_proto_generated}/centurion/v1/run.pb.h"
     "${_centurion_proto_generated}/centurion/v1/interaction.pb.h"
     "${_centurion_proto_generated}/centurion/v1/workspace.pb.h"
+    "${_centurion_proto_generated}/centurion/v1/model.pb.h"
     "${_centurion_proto_generated}/centurion/v1/console.pb.h"
     "${_centurion_proto_generated}/centurion/v1/health.pb.h")
 
@@ -51,6 +54,7 @@ add_custom_command(
     "centurion/v1/run.proto"
     "centurion/v1/interaction.proto"
     "centurion/v1/workspace.proto"
+    "centurion/v1/model.proto"
     "centurion/v1/console.proto"
     "centurion/v1/health.proto"
   WORKING_DIRECTORY "${_centurion_proto_root}"

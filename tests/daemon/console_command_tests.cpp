@@ -7,8 +7,8 @@
 
 TEST_CASE("daemon command catalog has stable sorted keys and explicit availability", "[daemon][console][command][catalog]") {
   const auto& catalog = centurion::service::daemon_command_catalog();
-  CHECK(catalog.version_ == 8U);
-  REQUIRE(catalog.commands_.size() == 17U);
+  CHECK(catalog.version_ == 9U);
+  REQUIRE(catalog.commands_.size() == 20U);
   CHECK(std::ranges::is_sorted(catalog.commands_, {}, &centurion::service::command_descriptor::key_));
   const auto help = std::ranges::find(catalog.commands_, std::string{"help"}, &centurion::service::command_descriptor::key_);
   REQUIRE(help != catalog.commands_.end());
@@ -32,6 +32,11 @@ TEST_CASE("daemon command catalog has stable sorted keys and explicit availabili
   CHECK(refresh->mutating_);
   CHECK_FALSE(refresh->available_);
   CHECK(refresh->required_capability_ == "centurion.console.models_refresh");
+  for (const auto key : {"models.list", "models.explain", "models.select"}) {
+    const auto command = std::ranges::find(catalog.commands_, std::string{key}, &centurion::service::command_descriptor::key_);
+    REQUIRE(command != catalog.commands_.end());
+    CHECK_FALSE(command->available_);
+  }
 
   const auto follow =
       std::ranges::find(catalog.commands_, std::string{"run.follow"}, &centurion::service::command_descriptor::key_);
@@ -82,6 +87,26 @@ TEST_CASE("models refresh command is exact and takes no arguments", "[daemon][co
   CHECK(parsed->descriptor_->key_ == "models.refresh");
   CHECK(parsed->arguments_.empty());
   CHECK_FALSE(centurion::service::parse_daemon_command("/models refresh now").has_value());
+}
+
+TEST_CASE("models commands preserve exact identities and bounded grammar", "[daemon][console][command][models]") {
+  auto list = centurion::service::parse_daemon_command("/models list openai qualified opaque-page");
+  REQUIRE(list.has_value());
+  CHECK(list->descriptor_->key_ == "models.list");
+  CHECK(list->arguments_ == std::vector<std::string>{"openai", "qualified", "opaque-page"});
+  CHECK_FALSE(centurion::service::parse_daemon_command("/models list openai qualified page extra").has_value());
+
+  auto explain = centurion::service::parse_daemon_command("/models explain openai/gpt-5.4-mini");
+  REQUIRE(explain.has_value());
+  CHECK(explain->descriptor_->key_ == "models.explain");
+  CHECK_FALSE(centurion::service::parse_daemon_command("/models explain").has_value());
+
+  for (const auto input : {"/models select auto", "/models select openai/gpt-5.4-mini"}) {
+    auto select = centurion::service::parse_daemon_command(input);
+    REQUIRE(select.has_value());
+    CHECK(select->descriptor_->key_ == "models.select");
+  }
+  CHECK_FALSE(centurion::service::parse_daemon_command("/models select auto extra").has_value());
 }
 
 TEST_CASE("workflow list accepts at most one optional opaque continuation token", "[daemon][console][command][workflow]") {

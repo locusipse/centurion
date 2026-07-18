@@ -12876,7 +12876,8 @@ auto read_console_model_selection(sqlite3_stmt* row) -> std::expected<console_mo
                                  .model_                      = optional_text(row, 5),
                                  .selected_registry_entry_id_ = optional_text(row, 6),
                                  .principal_                  = std::move(*principal),
-                                 .created_at_                 = from_milliseconds(sqlite3_column_int64(row, 8))};
+                                 .created_at_                 = from_milliseconds(sqlite3_column_int64(row, 8)),
+                                 .replayed_                   = false};
 }
 
 auto find_console_model_selection(sqlite3* connection, std::string_view principal, std::string_view console,
@@ -12954,6 +12955,7 @@ auto model_registry_repository::select_console_model(const select_console_model_
     if (!replayed || !*replayed)
       return std::unexpected(replayed ? error(error_code::sqlite, "selection ledger references a missing selection")
                                       : std::move(replayed.error()));
+    (**replayed).replayed_ = true;
     return std::move(**replayed);
   }
   const auto durable_failure = [&](error_code code, std::string stable_code,
@@ -13652,6 +13654,43 @@ FROM model_catalog_revisions WHERE sequence > ?1 ORDER BY sequence LIMIT ?2
                       .reason_                = *required_text(query.get(), 6, "model_catalog_revisions.reason"),
                       .created_at_            = from_milliseconds(sqlite3_column_int64(query.get(), 7))});
   }
+  return result;
+}
+
+auto model_registry_repository::catalog_revision_for_snapshot(std::string_view snapshot_id) const
+    -> std::expected<std::optional<model_catalog_revision>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read catalog revision from a closed database"));
+  if (!is_canonical_uuid_v7(snapshot_id))
+    return std::unexpected(error(error_code::invalid_data, "model discovery snapshot identity is invalid"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT sequence, source_kind, registry_generation, discovery_snapshot_id,
+       route_generation_id, readiness_state, reason, created_at
+FROM model_catalog_revisions WHERE discovery_snapshot_id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(_database->_impl->connection, query.get(), 1, snapshot_id, "bind catalog revision snapshot"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read catalog revision by snapshot"));
+  const auto             source = *required_text(query.get(), 1, "model_catalog_revisions.source_kind");
+  model_catalog_revision result{.sequence_ = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 0)),
+                                .source_   = source == "refresh_succeeded" ? model_catalog_revision_source::refresh_succeeded
+                                                                           : model_catalog_revision_source::refresh_failed,
+                                .registry_generation_ =
+                                    *required_text(query.get(), 2, "model_catalog_revisions.registry_generation"),
+                                .discovery_snapshot_id_ = optional_text(query.get(), 3),
+                                .route_generation_id_   = optional_text(query.get(), 4),
+                                .readiness_state_ = *required_text(query.get(), 5, "model_catalog_revisions.readiness_state"),
+                                .reason_          = *required_text(query.get(), 6, "model_catalog_revisions.reason"),
+                                .created_at_      = from_milliseconds(sqlite3_column_int64(query.get(), 7))};
+  if (sqlite3_step(query.get()) != SQLITE_DONE)
+    return std::unexpected(error(error_code::sqlite, "refresh snapshot has multiple catalog revisions"));
   return result;
 }
 

@@ -40,6 +40,9 @@ auto protobuf_timestamp(console_engine::timestamp value) -> ::google::protobuf::
   return result;
 }
 
+auto protobuf_catalog_source(std::string_view value) -> ::centurion::v1::ModelCatalogRevisionSource;
+auto protobuf_evidence(bool stale) -> ::centurion::v1::ModelAvailabilityEvidence;
+
 auto protobuf_refresh(const model_refresh_value& value) -> ::centurion::v1::ModelRefreshResult {
   ::centurion::v1::ModelRefreshResult result;
   result.set_snapshot_id(value.snapshot_id_);
@@ -58,6 +61,139 @@ auto protobuf_refresh(const model_refresh_value& value) -> ::centurion::v1::Mode
     result.set_error_detail(*value.error_detail_);
   if (value.generation_id_)
     result.set_generation_id(*value.generation_id_);
+  result.set_catalog_revision(value.catalog_revision_);
+  result.set_catalog_revision_source(protobuf_catalog_source(value.catalog_revision_source_));
+  result.set_availability_evidence(protobuf_evidence(value.availability_stale_));
+  result.set_readiness_state(value.readiness_state_);
+  result.set_readiness_reason(value.readiness_reason_);
+  return result;
+}
+
+auto protobuf_catalog_state(std::string_view value) -> ::centurion::v1::ModelCatalogState {
+  if (value == "qualified")
+    return ::centurion::v1::MODEL_CATALOG_STATE_QUALIFIED;
+  if (value == "unavailable")
+    return ::centurion::v1::MODEL_CATALOG_STATE_UNAVAILABLE;
+  if (value == "inventory_only")
+    return ::centurion::v1::MODEL_CATALOG_STATE_INVENTORY_ONLY;
+  if (value == "unsupported")
+    return ::centurion::v1::MODEL_CATALOG_STATE_UNSUPPORTED;
+  return ::centurion::v1::MODEL_CATALOG_STATE_RETIRED;
+}
+
+auto protobuf_catalog_source(std::string_view value) -> ::centurion::v1::ModelCatalogRevisionSource {
+  if (value == "manifest_reconciled")
+    return ::centurion::v1::MODEL_CATALOG_REVISION_SOURCE_MANIFEST_RECONCILED;
+  if (value == "refresh_succeeded")
+    return ::centurion::v1::MODEL_CATALOG_REVISION_SOURCE_REFRESH_SUCCEEDED;
+  return ::centurion::v1::MODEL_CATALOG_REVISION_SOURCE_REFRESH_FAILED;
+}
+
+auto protobuf_selection_mode(std::string_view value) -> ::centurion::v1::ConsoleModelSelectionMode {
+  return value == "auto" ? ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_AUTO
+                         : ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED;
+}
+
+auto protobuf_evidence(bool stale) -> ::centurion::v1::ModelAvailabilityEvidence {
+  return stale ? ::centurion::v1::MODEL_AVAILABILITY_EVIDENCE_STALE : ::centurion::v1::MODEL_AVAILABILITY_EVIDENCE_CURRENT;
+}
+
+auto protobuf_catalog_entry(const model_catalog_value& value) -> ::centurion::v1::ModelCatalogEntry {
+  ::centurion::v1::ModelCatalogEntry result;
+  result.set_provider(value.provider_);
+  result.set_model(value.model_);
+  result.set_state(protobuf_catalog_state(value.state_));
+  result.set_reason(value.reason_);
+  result.set_availability_evidence(protobuf_evidence(value.availability_stale_));
+  if (value.registry_entry_id_)
+    result.set_registry_entry_id(*value.registry_entry_id_);
+  if (value.discovery_snapshot_id_)
+    result.set_discovery_snapshot_id(*value.discovery_snapshot_id_);
+  if (value.model_family_)
+    result.set_model_family(*value.model_family_);
+  if (value.chat_support_status_)
+    result.set_chat_support_status(*value.chat_support_status_ == "supported"
+                                       ? ::centurion::v1::MODEL_CHAT_SUPPORT_STATUS_SUPPORTED
+                                       : ::centurion::v1::MODEL_CHAT_SUPPORT_STATUS_UNSUPPORTED);
+  if (value.interaction_mode_)
+    result.set_interaction_mode(*value.interaction_mode_ == "text_chat" ? ::centurion::v1::MODEL_INTERACTION_MODE_TEXT_CHAT
+                                                                        : ::centurion::v1::MODEL_INTERACTION_MODE_IMAGE);
+  const auto review = [](std::string_view state) {
+    return state == "supported" ? ::centurion::v1::MODEL_CAPABILITY_REVIEW_SUPPORTED
+                                : ::centurion::v1::MODEL_CAPABILITY_REVIEW_UNSUPPORTED;
+  };
+  if (value.streaming_review_)
+    result.set_streaming_review(review(*value.streaming_review_));
+  if (value.tool_calls_review_)
+    result.set_tool_calls_review(review(*value.tool_calls_review_));
+  if (value.structured_output_review_)
+    result.set_structured_output_review(review(*value.structured_output_review_));
+  if (value.context_limit_)
+    result.set_context_limit(*value.context_limit_);
+  if (value.output_limit_)
+    result.set_output_limit(*value.output_limit_);
+  if (value.priority_)
+    result.set_priority(*value.priority_);
+  result.set_selection_eligible(value.selection_eligible_);
+  result.set_selection_reason(value.selection_reason_);
+  if (value.registry_generation_)
+    result.set_registry_generation(*value.registry_generation_);
+  if (value.registry_entry_version_)
+    result.set_registry_entry_version(*value.registry_entry_version_);
+  if (value.discovery_provider_)
+    result.set_discovery_provider(*value.discovery_provider_);
+  if (value.discovery_model_)
+    result.set_discovery_model(*value.discovery_model_);
+  if (value.discovery_qualification_status_)
+    result.set_discovery_qualification_status(*value.discovery_qualification_status_ == "qualified"
+                                                  ? ::centurion::v1::MODEL_QUALIFICATION_STATUS_QUALIFIED
+                                                  : ::centurion::v1::MODEL_QUALIFICATION_STATUS_UNQUALIFIED);
+  if (value.discovery_qualification_reason_)
+    result.set_discovery_qualification_reason(*value.discovery_qualification_reason_);
+  if (value.route_generation_id_)
+    result.set_route_generation_id(*value.route_generation_id_);
+  if (value.qualification_hash_)
+    result.set_qualification_hash(*value.qualification_hash_);
+  result.set_selected_in_console(value.selected_in_console_);
+  if (value.console_selection_mode_)
+    result.set_console_selection_mode(protobuf_selection_mode(*value.console_selection_mode_));
+  if (value.console_selection_revision_)
+    result.set_console_selection_revision(*value.console_selection_revision_);
+  return result;
+}
+
+auto protobuf_catalog_snapshot(const model_catalog_snapshot_value& value) -> ::centurion::v1::ModelCatalogSnapshot {
+  ::centurion::v1::ModelCatalogSnapshot result;
+  result.set_catalog_revision(value.catalog_revision_);
+  result.set_catalog_revision_source(protobuf_catalog_source(value.catalog_source_));
+  result.set_registry_generation(value.registry_generation_);
+  if (value.catalog_discovery_snapshot_id_)
+    result.set_catalog_discovery_snapshot_id(*value.catalog_discovery_snapshot_id_);
+  result.set_refresh_revision(value.refresh_revision_);
+  result.set_refresh_outcome(protobuf_catalog_source(value.refresh_outcome_));
+  if (value.refresh_discovery_snapshot_id_)
+    result.set_refresh_discovery_snapshot_id(*value.refresh_discovery_snapshot_id_);
+  if (value.last_successful_discovery_snapshot_id_)
+    result.set_last_successful_discovery_snapshot_id(*value.last_successful_discovery_snapshot_id_);
+  result.set_readiness_state(value.readiness_state_);
+  result.set_readiness_reason(value.readiness_reason_);
+  result.set_availability_evidence(protobuf_evidence(value.availability_stale_));
+  return result;
+}
+
+auto protobuf_selection(const console_model_selection_value& value) -> ::centurion::v1::ConsoleModelSelection {
+  ::centurion::v1::ConsoleModelSelection result;
+  result.set_id(value.id_);
+  result.set_console_session_id(value.console_session_id_);
+  result.set_revision(value.revision_);
+  result.set_mode(protobuf_selection_mode(value.mode_));
+  if (value.provider_)
+    result.set_provider(*value.provider_);
+  if (value.model_)
+    result.set_model(*value.model_);
+  if (value.selected_registry_entry_id_)
+    result.set_selected_registry_entry_id(*value.selected_registry_entry_id_);
+  *result.mutable_created_at() = protobuf_timestamp(value.created_at_);
   return result;
 }
 
@@ -282,6 +418,144 @@ auto console_service::refresh_models(const ::centurion::v1::RefreshModelsRequest
   return response;
 }
 
+auto console_service::list_models(const ::centurion::v1::ListModelsRequest& request, std::string_view principal) const
+    -> std::expected<::centurion::v1::ListModelsResponse, error> {
+  std::optional<std::string> provider;
+  if (request.has_provider())
+    provider = request.provider();
+  std::optional<std::string> state;
+  if (request.has_state()) {
+    switch (request.state()) {
+    case ::centurion::v1::MODEL_CATALOG_STATE_QUALIFIED:
+      state = "qualified";
+      break;
+    case ::centurion::v1::MODEL_CATALOG_STATE_UNAVAILABLE:
+      state = "unavailable";
+      break;
+    case ::centurion::v1::MODEL_CATALOG_STATE_INVENTORY_ONLY:
+      state = "inventory_only";
+      break;
+    case ::centurion::v1::MODEL_CATALOG_STATE_UNSUPPORTED:
+      state = "unsupported";
+      break;
+    case ::centurion::v1::MODEL_CATALOG_STATE_RETIRED:
+      state = "retired";
+      break;
+    default:
+      return std::unexpected(error(error_code::invalid_argument, "model catalog state is invalid"));
+    }
+  }
+  auto page = _engine->list_models({.id_ = std::string(principal)}, {.page_size_  = request.page().page_size(),
+                                                                     .page_token_ = request.page().page_token(),
+                                                                     .provider_   = std::move(provider),
+                                                                     .state_      = std::move(state)});
+  if (!page)
+    return std::unexpected(adapter_error(std::move(page.error())));
+  ::centurion::v1::ListModelsResponse response;
+  for (const auto& entry : page->entries_)
+    *response.add_models() = protobuf_catalog_entry(entry);
+  if (page->next_page_token_)
+    response.mutable_page()->set_next_page_token(*page->next_page_token_);
+  *response.mutable_snapshot() = protobuf_catalog_snapshot(page->snapshot_);
+  return response;
+}
+
+auto console_service::explain_model(const ::centurion::v1::ExplainModelRequest& request, std::string_view principal) const
+    -> std::expected<::centurion::v1::ExplainModelResponse, error> {
+  std::optional<std::string> console;
+  if (request.has_console_session_id())
+    console = request.console_session_id();
+  auto explained = _engine->explain_model({.id_ = std::string(principal)},
+                                          {.provider_                       = request.provider(),
+                                           .model_                          = request.model(),
+                                           .console_session_id_             = std::move(console),
+                                           .include_historical_frozen_uses_ = request.include_historical_frozen_uses(),
+                                           .historical_frozen_use_limit_    = request.historical_frozen_use_limit()});
+  if (!explained)
+    return std::unexpected(adapter_error(std::move(explained.error())));
+  ::centurion::v1::ExplainModelResponse response;
+  auto*                                 target = response.mutable_explanation();
+  *target->mutable_entry()                     = protobuf_catalog_entry(explained->entry_);
+  *target->mutable_snapshot()                  = protobuf_catalog_snapshot(explained->snapshot_);
+  for (const auto& use : explained->historical_frozen_uses_) {
+    auto* converted = target->add_historical_frozen_uses();
+    converted->set_turn_id(use.turn_id_);
+    converted->set_selection_revision(use.selection_revision_);
+    converted->set_selection_mode(protobuf_selection_mode(use.selection_mode_));
+    converted->set_route_generation_id(use.route_generation_id_);
+    converted->set_registry_entry_id(use.registry_entry_id_);
+    converted->set_registry_entry_version(use.registry_entry_version_);
+    converted->set_registry_generation(use.registry_generation_);
+    converted->set_discovery_snapshot_id(use.discovery_snapshot_id_);
+    converted->set_qualification_hash(use.qualification_hash_);
+  }
+  return response;
+}
+
+auto console_service::current_model_selection(const ::centurion::v1::GetConsoleModelSelectionRequest& request,
+                                              std::string_view                                        principal) const
+    -> std::expected<::centurion::v1::GetConsoleModelSelectionResponse, error> {
+  auto selection = _engine->current_model_selection({.id_ = std::string(principal)}, request.console_session_id());
+  if (!selection)
+    return std::unexpected(adapter_error(std::move(selection.error())));
+  ::centurion::v1::GetConsoleModelSelectionResponse response;
+  *response.mutable_selection() = protobuf_selection(*selection);
+  return response;
+}
+
+auto console_service::select_model(const ::centurion::v1::SelectConsoleModelRequest& request, std::string_view principal)
+    -> std::expected<::centurion::v1::SelectConsoleModelResponse, error> {
+  std::optional<std::string> provider;
+  std::optional<std::string> model;
+  if (request.has_provider())
+    provider = request.provider();
+  if (request.has_model())
+    model = request.model();
+  const auto mode = request.mode() == ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_AUTO     ? "auto"
+                    : request.mode() == ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED ? "pinned"
+                                                                                             : "";
+  auto selection  = _engine->select_model({.id_ = std::string(principal)}, {.request_id_         = request.request_id(),
+                                                                            .console_session_id_ = request.console_session_id(),
+                                                                            .expected_revision_  = request.expected_revision(),
+                                                                            .mode_               = mode,
+                                                                            .provider_           = std::move(provider),
+                                                                            .model_              = std::move(model)});
+  if (!selection)
+    return std::unexpected(adapter_error(std::move(selection.error())));
+  ::centurion::v1::SelectConsoleModelResponse response;
+  *response.mutable_selection() = protobuf_selection(*selection);
+  response.set_replayed(selection->replayed_);
+  return response;
+}
+
+auto console_service::watch_models(const ::centurion::v1::WatchModelsRequest& request, std::string_view principal,
+                                   const model_watch_sink& sink, std::stop_token stop) const -> std::expected<void, error> {
+  if (!sink)
+    return std::unexpected(error(error_code::invalid_argument, "model watch sink is required"));
+  auto watched = _engine->watch_models(
+      {.id_ = std::string(principal)}, {.after_revision_ = request.after_revision(), .replay_only_ = request.replay_only()},
+      [&sink](const model_catalog_revision_value& revision) {
+        ::centurion::v1::WatchModelsResponse response;
+        auto*                                target = response.mutable_revision();
+        target->set_sequence(revision.sequence_);
+        target->set_source(protobuf_catalog_source(revision.source_));
+        target->set_registry_generation(revision.registry_generation_);
+        if (revision.discovery_snapshot_id_)
+          target->set_discovery_snapshot_id(*revision.discovery_snapshot_id_);
+        if (revision.route_generation_id_)
+          target->set_route_generation_id(*revision.route_generation_id_);
+        target->set_readiness_state(revision.readiness_state_);
+        target->set_reason(revision.reason_);
+        *target->mutable_created_at() = protobuf_timestamp(revision.created_at_);
+        target->set_availability_evidence(protobuf_evidence(revision.availability_stale_));
+        return sink(response);
+      },
+      stop);
+  if (!watched)
+    return std::unexpected(adapter_error(std::move(watched.error())));
+  return {};
+}
+
 auto console_service::watch(const ::centurion::v1::WatchConsoleRequest& request, std::string_view principal,
                             const watch_sink& sink, std::stop_token stop) const -> std::expected<void, error> {
   if (!sink) {
@@ -360,6 +634,11 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   (*response.mutable_capabilities())["centurion.console.command_catalog"] = catalog.version_;
   (*response.mutable_capabilities())["centurion.console.models_refresh"] =
       refresh != catalog.commands_.end() && refresh->available_ ? 1U : 0U;
+  const auto catalog_probe                                               = _engine->list_models({.id_ = "capability-probe"}, {});
+  const auto model_catalog_ready                                         = catalog_probe.has_value();
+  (*response.mutable_capabilities())["centurion.console.models_catalog"] = model_catalog_ready ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.console.models_watch"]   = model_catalog_ready ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.console.models_selection"] = model_catalog_ready ? 1U : 0U;
   (*response.mutable_capabilities())["centurion.console.workflow_list"] =
       workflow_list != catalog.commands_.end() && workflow_list->available_ ? 1U : 0U;
   (*response.mutable_capabilities())["centurion.console.run_query"] =

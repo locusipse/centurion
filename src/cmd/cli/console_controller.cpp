@@ -119,6 +119,43 @@ auto console_controller::connect() -> std::expected<void, ingress_error> {
   return {};
 }
 
+auto console_controller::refresh_model_completions() -> void {
+  if (!_endpoint) {
+    return;
+  }
+  auto catalog = list_model_completion_records_over_tcp(*_endpoint);
+  if (!catalog) {
+    return;
+  }
+  _state.model_identities_.clear();
+  _state.selectable_model_identities_.clear();
+  _state.model_identities_.reserve(catalog->size());
+  _state.selectable_model_identities_.reserve(catalog->size());
+  const auto contains_terminal_control = [](std::string_view value) {
+    return std::ranges::any_of(value, [](char byte) {
+      const auto code = static_cast<unsigned char>(byte);
+      return code < 0x20U || code == 0x7fU;
+    });
+  };
+  for (const auto& model : *catalog) {
+    if (contains_terminal_control(model.provider_) || contains_terminal_control(model.model_)) {
+      continue;
+    }
+    const auto identity = std::format("{}/{}", model.provider_, model.model_);
+    _state.model_identities_.push_back(identity);
+    if (model.selection_eligible_) {
+      _state.selectable_model_identities_.push_back(identity);
+    }
+  }
+  auto sort_unique = [](auto& values) {
+    std::ranges::sort(values);
+    const auto duplicates = std::ranges::unique(values);
+    values.erase(duplicates.begin(), duplicates.end());
+  };
+  sort_unique(_state.model_identities_);
+  sort_unique(_state.selectable_model_identities_);
+}
+
 auto console_completions(std::span<const console_command_view> commands, std::string_view input) -> std::vector<std::string> {
   if (!input.starts_with('/')) {
     return {};
@@ -148,9 +185,29 @@ auto console_completions(std::span<const console_command_view> commands, std::st
   return result;
 }
 
-auto console_controller::completions(std::string_view input) const -> std::vector<std::string> {
-  auto result = console_completions(_state.commands_, input);
-  auto local  = local_control_completions(input);
+auto console_controller::completions(std::string_view input) -> std::vector<std::string> {
+  if (input.starts_with("/models explain ") || input.starts_with("/models select ")) {
+    refresh_model_completions();
+  }
+  auto       result          = console_completions(_state.commands_, input);
+  const auto complete_models = [&result, input](std::string_view prefix, std::span<const std::string> identities) {
+    if (!input.starts_with(prefix)) {
+      return;
+    }
+    const auto identity_prefix = input.substr(prefix.size());
+    for (const auto& identity : identities) {
+      if (identity.starts_with(identity_prefix)) {
+        result.push_back(identity);
+      }
+    }
+  };
+  complete_models("/models explain ", _state.model_identities_);
+  complete_models("/models select ", _state.selectable_model_identities_);
+  constexpr std::string_view select_prefix = "/models select ";
+  if (input.starts_with(select_prefix) && std::string_view("auto").starts_with(input.substr(select_prefix.size()))) {
+    result.emplace_back("auto");
+  }
+  auto local = local_control_completions(input);
   result.insert(result.end(), std::make_move_iterator(local.begin()), std::make_move_iterator(local.end()));
   auto workspace = workspace_control_completions(input);
   result.insert(result.end(), std::make_move_iterator(workspace.begin()), std::make_move_iterator(workspace.end()));

@@ -218,9 +218,15 @@ availability-only, while pins, refusal, authentication, identity/protocol
 failure, and ambiguous dispatch stop without provider shopping. Existing
 response checkpoint recovery remains authoritative, workflow-owned routing
 continues to ignore console selection, and committed catalog revision hints
-remain backed by durable cursor replay. Additive model list/explain/selection/
-watch wire operations, REPL commands, and the floating TUI picker remain the
-next milestones and are not yet advertised as runtime capabilities.
+remain backed by durable cursor replay. M4 is complete: additive model list,
+explain, current-selection, selection-mutation, and catalog-watch wire/service
+operations have landed alongside catalog-v9 daemon-owned `/models list`,
+`/models explain`, `/models select`, and `/models refresh` commands. The REPL
+now completes exact identities and renders their structured results safely.
+Health advertises catalog, selection, and watch capabilities only when the
+authoritative catalog is readable. The floating TUI picker, its client state,
+and its integration coverage remain M5 work and are not yet advertised as a
+picker capability.
 
 Accepted
 [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) now freezes the
@@ -915,9 +921,17 @@ Catalog list and explain results share the same atomic revision, refresh,
 registry, inventory, and readiness envelope, including failed/stale refresh and
 manifest-only boundaries, so command layers cannot explain an entry against a
 different authority snapshot.
-Catalog/selection wire operations, selection-aware
-admission, provider-specific runtime dispatch, and the picker remain pending;
-schema presence alone advertises no capability.
+M3 is complete: selection-aware admission and provider-specific runtime
+dispatch consume frozen candidates under the accepted Auto/pin fallback rules.
+M4 is also complete: additive catalog list/explain, current-selection,
+selection-mutation, and catalog-watch operations are mapped through the daemon
+service and loopback transport; catalog-v9 exposes the four daemon-owned model
+commands; the REPL completes and safely renders their structured outcomes; and
+catalog, selection, and watch capabilities are readiness-gated. M5 still owns
+the floating TUI picker, reducer/controller state, and picker integration. M6
+still owns the broader deterministic fixtures, end-to-end scenarios,
+documentation closeout, and release-gate verification; durable schema presence
+alone advertises no capability.
 
 ### Deliverables
 

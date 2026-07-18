@@ -15,6 +15,7 @@ protos/
       run.proto
       interaction.proto
       workspace.proto
+      model.proto
       console.proto
       health.proto
 ```
@@ -165,7 +166,8 @@ compatibility order. The original six positions remain `common`, `workflow`,
 `activity`, `run`, `console`, and `health`; additive schemas append, so
 `interaction` occupies position 6. This order is an API compatibility contract,
 not a dependency-topological ordering. The workspace schema appends at position
-7 without renumbering any earlier entry.
+7 and the model schema appends at position 8 without renumbering any earlier
+entry.
 
 ## ConsoleService v1 contract
 
@@ -189,9 +191,19 @@ Clients render this metadata; they do not infer or execute command semantics.
 exact `/models refresh` command. Both surfaces invoke the daemon's shared
 startup/manual refresh application service. The response reports one stable
 snapshot identity, discovered/qualified/unqualified counts, completion time,
-replay and admission readiness, plus only bounded redacted error category and
-detail. `centurion.console.models_refresh = 1` and the current command-catalog
-version negotiate support; clients only transport and render these outcomes.
+replay and admission readiness, the exact committed catalog revision and
+source, current-versus-stale availability evidence, and stable readiness state
+and reason, plus only bounded redacted error category and detail. Exact request
+replay returns that original committed evidence rather than a later catalog
+snapshot.
+
+`ConsoleService` also adds bounded model list and exact explain queries,
+current-selection read, revision-fenced idempotent selection mutation, and
+durable catalog-revision watch operations from `model.proto`. Capability keys
+independently negotiate refresh, catalog, selection, and watch readiness;
+clients only transport and render daemon-authoritative outcomes. The daemon
+command catalog and REPL commands are implemented; the floating TUI picker
+remains a later client slice.
 
 Both shipped terminal adapters consume this contract through the same
 CLI-private controller. For example:

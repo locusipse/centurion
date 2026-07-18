@@ -109,9 +109,12 @@ export struct console_view_state {
   std::optional<std::string>                 last_error_;                /**< Latest transport or reducer diagnostic. */
   std::uint32_t                              command_catalog_version_{}; /**< Daemon command-catalog compatibility version. */
   std::vector<console_command_view>          commands_;                  /**< Authoritative daemon help/completion metadata. */
-  std::vector<console_session_view>          sessions_;           /**< Latest explicitly requested authorized session list. */
-  std::vector<console_workspace_view>        workspaces_;         /**< Latest explicitly requested safe workspace list. */
-  std::optional<console_workspace_view>      selected_workspace_; /**< Last successful selection for this selected console. */
+  std::vector<console_session_view>          sessions_;   /**< Latest explicitly requested authorized session list. */
+  std::vector<console_workspace_view>        workspaces_; /**< Latest explicitly requested safe workspace list. */
+  std::vector<std::string> model_identities_;             /**< Exact daemon-projected identities for non-mutating completion. */
+  std::vector<std::string>
+      selectable_model_identities_; /**< Exact daemon-projected identities eligible for selection completion. */
+  std::optional<console_workspace_view> selected_workspace_; /**< Last successful selection for this selected console. */
 };
 
 /** @brief Bounded reconnect timing used after a lost console watch. */
@@ -158,6 +161,7 @@ export class console_controller {
 
   auto require_endpoint() -> std::expected<std::reference_wrapper<const tcp_endpoint>, ingress_error>;
   auto apply_session(const console_session_record& session, bool selecting) -> std::expected<void, ingress_error>;
+  auto refresh_model_completions() -> void;
   auto apply_record(const console_entry_record& entry) -> std::expected<void, ingress_error>;
   auto commit_entry(console_entry_view entry) -> std::expected<void, ingress_error>;
 
@@ -290,7 +294,7 @@ public:
    * @param input Partial terminal input.
    * @return Sorted canonical command usages or fixed argument candidates.
    */
-  [[nodiscard]] auto completions(std::string_view input) const -> std::vector<std::string>;
+  [[nodiscard]] auto completions(std::string_view input) -> std::vector<std::string>;
 
   /** @brief Stop the local controller without changing daemon work. */
   auto stop() noexcept -> void;

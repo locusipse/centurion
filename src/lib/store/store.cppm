@@ -1541,6 +1541,7 @@ export struct console_model_selection {
   std::optional<std::string>   selected_registry_entry_id_; /**< Mutation-time reviewed entry. */
   std::string                  principal_;                  /**< Authorized owner. */
   timestamp                    created_at_;                 /**< Commit time. */
+  bool                         replayed_;                   /**< Whether the request ledger supplied this projection. */
 };
 
 /** @brief Request to append one revision-fenced console selection. */
@@ -1933,6 +1934,14 @@ public:
    */
   [[nodiscard]] auto catalog_revisions_after(std::uint64_t sequence, std::size_t limit) const
       -> std::expected<std::vector<model_catalog_revision>, error>;
+
+  /**
+   * @brief Read the committed catalog revision produced by one refresh snapshot.
+   * @param snapshot_id Exact durable discovery snapshot identity.
+   * @return Matching refresh revision, empty when absent, or a classified error.
+   */
+  [[nodiscard]] auto catalog_revision_for_snapshot(std::string_view snapshot_id) const
+      -> std::expected<std::optional<model_catalog_revision>, error>;
 
   /** @brief Detach the post-commit model-catalog wake-up hook. */
   auto clear_catalog_revision_hook() noexcept -> void;

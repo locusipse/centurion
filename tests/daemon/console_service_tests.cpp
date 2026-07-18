@@ -320,7 +320,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
   REQUIRE(health.capabilities().contains("centurion.console.command_catalog"));
-  CHECK(health.capabilities().at("centurion.console.command_catalog") == 8U);
+  CHECK(health.capabilities().at("centurion.console.command_catalog") == 9U);
   CHECK(health.capabilities().at("centurion.console.models_refresh") == 0U);
   CHECK(health.capabilities().at("centurion.console.workflow_list") == 1U);
   CHECK(health.capabilities().at("centurion.console.run_query") == 1U);
@@ -341,8 +341,8 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   auto                                             catalog = adapter.command_catalog(catalog_request);
   REQUIRE(catalog.has_value());
-  CHECK(catalog->catalog().version() == 8U);
-  REQUIRE(catalog->catalog().commands_size() == 17);
+  CHECK(catalog->catalog().version() == 9U);
+  REQUIRE(catalog->catalog().commands_size() == 20);
   CHECK(catalog->catalog().commands(0).key() == "help");
   const auto refresh =
       std::ranges::find(catalog->catalog().commands(), std::string{"models.refresh"}, &::centurion::v1::ConsoleCommand::key);
@@ -434,18 +434,23 @@ TEST_CASE("typed and catalog model refresh surfaces preserve replay conflict red
       first_call = call;
       ++discoveries;
     }
-    return centurion::service::model_refresh_value{.snapshot_id_       = "01990000-0000-7000-8000-0000000051f0",
-                                                   .generation_id_     = "01990000-0000-7000-8000-0000000051ef",
-                                                   .succeeded_         = true,
-                                                   .discovered_count_  = 3,
-                                                   .qualified_count_   = 2,
-                                                   .unqualified_count_ = 1,
-                                                   .completed_at_      = now(),
-                                                   .replayed_          = replayed,
-                                                   .admission_ready_   = true,
-                                                   .readiness_detail_  = "qualified routes are executable",
-                                                   .error_category_    = std::nullopt,
-                                                   .error_detail_      = std::nullopt};
+    return centurion::service::model_refresh_value{.snapshot_id_             = "01990000-0000-7000-8000-0000000051f0",
+                                                   .generation_id_           = "01990000-0000-7000-8000-0000000051ef",
+                                                   .succeeded_               = true,
+                                                   .discovered_count_        = 3,
+                                                   .qualified_count_         = 2,
+                                                   .unqualified_count_       = 1,
+                                                   .completed_at_            = now(),
+                                                   .replayed_                = replayed,
+                                                   .admission_ready_         = true,
+                                                   .readiness_detail_        = "qualified routes are executable",
+                                                   .error_category_          = std::nullopt,
+                                                   .error_detail_            = std::nullopt,
+                                                   .catalog_revision_        = 42U,
+                                                   .catalog_revision_source_ = "refresh_succeeded",
+                                                   .availability_stale_      = false,
+                                                   .readiness_state_         = "executable_generation",
+                                                   .readiness_reason_        = "refresh_succeeded"};
   };
   centurion::service::console_engine operations(
       target.database_path(), gate, operation, [](std::string_view principal) { return principal == alice; }, now);
@@ -472,11 +477,21 @@ TEST_CASE("typed and catalog model refresh surfaces preserve replay conflict red
   CHECK(refreshed->result().unqualified_count() == 1U);
   CHECK(refreshed->result().generation_id() == "01990000-0000-7000-8000-0000000051ef");
   CHECK(refreshed->result().admission_ready());
+  CHECK(refreshed->result().catalog_revision() == 42U);
+  CHECK(refreshed->result().catalog_revision_source() == ::centurion::v1::MODEL_CATALOG_REVISION_SOURCE_REFRESH_SUCCEEDED);
+  CHECK(refreshed->result().availability_evidence() == ::centurion::v1::MODEL_AVAILABILITY_EVIDENCE_CURRENT);
+  CHECK(refreshed->result().readiness_state() == "executable_generation");
+  CHECK(refreshed->result().readiness_reason() == "refresh_succeeded");
   CHECK_FALSE(refreshed->result().replayed());
   auto replayed = adapter.refresh_models(typed, alice);
   REQUIRE(replayed.has_value());
   CHECK(replayed->result().replayed());
   CHECK(replayed->result().snapshot_id() == refreshed->result().snapshot_id());
+  CHECK(replayed->result().catalog_revision() == refreshed->result().catalog_revision());
+  CHECK(replayed->result().catalog_revision_source() == refreshed->result().catalog_revision_source());
+  CHECK(replayed->result().availability_evidence() == refreshed->result().availability_evidence());
+  CHECK(replayed->result().readiness_state() == refreshed->result().readiness_state());
+  CHECK(replayed->result().readiness_reason() == refreshed->result().readiness_reason());
   CHECK(discoveries == 1U);
 
   auto conflict = operations.refresh_models({.id_ = std::string(alice)}, typed.request_id(), std::string(64U, 'a'));
@@ -498,18 +513,23 @@ TEST_CASE("models refresh command renders a stable bounded redacted result and r
       [&](const centurion::service::model_refresh_call&) {
         ++calls;
         return std::expected<centurion::service::model_refresh_value, centurion::service::console_error>{
-            centurion::service::model_refresh_value{.snapshot_id_       = "01990000-0000-7000-8000-0000000051f2",
-                                                    .generation_id_     = std::nullopt,
-                                                    .succeeded_         = false,
-                                                    .discovered_count_  = 0,
-                                                    .qualified_count_   = 0,
-                                                    .unqualified_count_ = 0,
-                                                    .completed_at_      = now(),
-                                                    .replayed_          = calls > 1U,
-                                                    .admission_ready_   = false,
-                                                    .readiness_detail_  = "model discovery transport failed",
-                                                    .error_category_    = "transport_failure",
-                                                    .error_detail_      = "redacted provider outage"}};
+            centurion::service::model_refresh_value{.snapshot_id_             = "01990000-0000-7000-8000-0000000051f2",
+                                                    .generation_id_           = std::nullopt,
+                                                    .succeeded_               = false,
+                                                    .discovered_count_        = 0,
+                                                    .qualified_count_         = 0,
+                                                    .unqualified_count_       = 0,
+                                                    .completed_at_            = now(),
+                                                    .replayed_                = calls > 1U,
+                                                    .admission_ready_         = false,
+                                                    .readiness_detail_        = "model discovery transport failed",
+                                                    .error_category_          = "transport_failure",
+                                                    .error_detail_            = "redacted provider outage",
+                                                    .catalog_revision_        = 43U,
+                                                    .catalog_revision_source_ = "refresh_failed",
+                                                    .availability_stale_      = true,
+                                                    .readiness_state_         = "refresh_failed",
+                                                    .readiness_reason_        = "transport_failure"}};
       },
       [](std::string_view) { return true; }, now);
   centurion::service::console_service          adapter(operations);
@@ -527,10 +547,104 @@ TEST_CASE("models refresh command renders a stable bounded redacted result and r
   const auto first_json = result->result().result_entry().content().DebugString();
   CHECK(first_json.contains("transport_failure"));
   CHECK(first_json.contains("redacted provider outage"));
+  CHECK(first_json.contains("catalog_revision"));
+  CHECK(first_json.contains("refresh_failed"));
+  CHECK(first_json.contains("availability_evidence"));
+  CHECK(first_json.contains("stale"));
+  CHECK(first_json.contains("readiness_state"));
+  CHECK(first_json.contains("readiness_reason"));
   CHECK_FALSE(first_json.contains("Bearer secret"));
   auto replay = adapter.submit(submit, alice);
   REQUIRE(replay.has_value());
   CHECK(replay->result().result_entry().content().DebugString() == first_json);
+}
+
+TEST_CASE("models commands persist renderer-neutral catalog selection and explanation transcripts",
+          "[daemon][console][models][command]") {
+  workspace target("models-command-catalog");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000051f5");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+
+  const auto submit = [&](std::string_view request_id, std::string_view input) {
+    ::centurion::v1::SubmitConsoleInputRequest request;
+    request.set_request_id(std::string(request_id));
+    request.set_console_session_id(session->session().id());
+    request.set_input(std::string(input));
+    auto result = adapter.submit(request, alice);
+    REQUIRE(result.has_value());
+    REQUIRE(result->result().has_result_entry());
+    return *result;
+  };
+
+  auto        listed      = submit("01990000-0000-7000-8000-0000000051f6", "/models list");
+  const auto& list_fields = listed.result().result_entry().content().fields();
+  CHECK(list_fields.at("command_key").string_value() == "models.list");
+  CHECK(list_fields.at("status").string_value() == "ok");
+  CHECK_FALSE(list_fields.at("models").list_value().values().empty());
+  CHECK(list_fields.at("snapshot").struct_value().fields().contains("catalog_revision"));
+
+  auto        explained      = submit("01990000-0000-7000-8000-0000000051f7", "/models explain openai/gpt-5.4-mini");
+  const auto& explain_fields = explained.result().result_entry().content().fields();
+  CHECK(explain_fields.at("command_key").string_value() == "models.explain");
+  CHECK(explain_fields.at("model").struct_value().fields().at("provider").string_value() == "openai");
+  CHECK(explain_fields.at("model").struct_value().fields().at("model").string_value() == "gpt-5.4-mini");
+
+  auto        selected  = submit("01990000-0000-7000-8000-0000000051f8", "/models select openai/gpt-5.4-mini");
+  const auto& selection = selected.result().result_entry().content().fields().at("selection").struct_value().fields();
+  CHECK(selection.at("mode").string_value() == "pinned");
+  CHECK(selection.at("revision").number_value() == 2.0);
+  CHECK(selection.at("provider").string_value() == "openai");
+  CHECK(selection.at("model").string_value() == "gpt-5.4-mini");
+}
+
+TEST_CASE("typed console model selection reports exact replay without appending another revision",
+          "[daemon][console][models][selection][replay]") {
+  workspace target("typed-model-selection-replay");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000051f9");
+  auto session = adapter.create(create, alice);
+  REQUIRE(session.has_value());
+
+  ::centurion::v1::GetConsoleModelSelectionRequest current;
+  current.set_console_session_id(session->session().id());
+  auto initial = adapter.current_model_selection(current, alice);
+  REQUIRE(initial.has_value());
+  CHECK(initial->selection().revision() == 1U);
+  CHECK(initial->selection().mode() == ::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_AUTO);
+  CHECK_FALSE(initial->selection().has_provider());
+  CHECK_FALSE(initial->selection().has_model());
+
+  ::centurion::v1::SelectConsoleModelRequest select;
+  select.set_request_id("01990000-0000-7000-8000-0000000051fa");
+  select.set_console_session_id(session->session().id());
+  select.set_expected_revision(1U);
+  select.set_mode(::centurion::v1::CONSOLE_MODEL_SELECTION_MODE_PINNED);
+  select.set_provider("openai");
+  select.set_model("gpt-5.4-mini");
+
+  auto selected = adapter.select_model(select, alice);
+  REQUIRE(selected.has_value());
+  CHECK_FALSE(selected->replayed());
+  CHECK(selected->selection().revision() == 2U);
+  CHECK(selected->selection().provider() == "openai");
+  CHECK(selected->selection().model() == "gpt-5.4-mini");
+  CHECK(row_count(target, "console_model_selections") == 2);
+
+  auto replayed = adapter.select_model(select, alice);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->replayed());
+  CHECK(replayed->selection().SerializeAsString() == selected->selection().SerializeAsString());
+  CHECK(row_count(target, "console_model_selections") == 2);
 }
 
 TEST_CASE("each missing conversational prerequisite rejects before durable admission",
@@ -783,7 +897,7 @@ TEST_CASE("console run control authorizes selected lineage and invokes the share
     auto result = adapter.submit(submit, alice);
     REQUIRE(result.has_value());
     const auto& fields = result->result().result_entry().content().fields();
-    CHECK(fields.at("catalog_version").number_value() == 8.0);
+    CHECK(fields.at("catalog_version").number_value() == 9.0);
     CHECK(fields.at("command_key").string_value() == std::format("run.{}", action));
     const auto& controlled = fields.at("control").struct_value().fields();
     CHECK(controlled.at("run_id").string_value() == run_id);
