@@ -43,7 +43,9 @@ set(expected_migrations
     0014_workflow_agent_context.down.sql
     0014_workflow_agent_context.up.sql
     0015_trusted_model_console_selection.down.sql
-    0015_trusted_model_console_selection.up.sql)
+    0015_trusted_model_console_selection.up.sql
+    0016_generalized_agent_turns.down.sql
+    0016_generalized_agent_turns.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -77,4 +79,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 13 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 16 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
