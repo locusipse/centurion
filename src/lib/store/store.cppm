@@ -1769,6 +1769,10 @@ export struct model_attempt {
   timestamp                             started_at_;          /**< Dispatch preparation time. */
   std::optional<timestamp>              completed_at_;        /**< Terminal time. */
   std::optional<model_route_provenance> provenance_{};        /**< Frozen qualified route evidence, when registry-admitted. */
+  std::optional<std::string>
+      turn_routing_snapshot_id_{}; /**< Interactive turn-routing snapshot, absent for workflow-owned routing. */
+  std::optional<std::size_t>
+      turn_route_candidate_ordinal_{}; /**< Exact frozen candidate ordinal, absent for workflow-owned routing. */
 };
 
 /** @brief Input for atomically starting an attempt and recording dispatch. */
@@ -1783,6 +1787,10 @@ export struct start_model_attempt_request {
   std::optional<std::string>            provider_request_id_; /**< Known provider correlation identity. */
   timestamp                             started_at_;          /**< Shared attempt/effect start time. */
   std::optional<model_route_provenance> provenance_{};        /**< Qualified route evidence to freeze atomically. */
+  std::optional<std::string>
+      turn_routing_snapshot_id_{}; /**< Interactive turn-routing snapshot, absent for workflow-owned routing. */
+  std::optional<std::size_t>
+      turn_route_candidate_ordinal_{}; /**< Exact frozen candidate ordinal, absent for workflow-owned routing. */
 };
 
 /** @brief Typed transactional access to trusted model registry and discovery state. */
@@ -2107,9 +2115,15 @@ public:
   /** @brief Link an existing run to an authorized session. @param principal Caller principal. @param request Link input. @return Committed or matching link. */
   auto link_run(std::string_view principal, const console_run_link& request) -> std::expected<console_run_link, error>;
 
-  /** @brief Atomically admit input, run, history, link, turn, and ledger outcome. @param request Admission input. @param rpc_request Required ledger identity. @return Created or replayed turn. */
-  auto admit_turn(const console_turn_admission& request, const rpc_request_identity& rpc_request)
-      -> std::expected<console_turn, error>;
+  /**
+   * @brief Atomically admit input, run, history, link, turn, optional frozen routing, and ledger outcome.
+   * @param request Admission input.
+   * @param rpc_request Required ledger identity.
+   * @param routing_snapshot Optional complete interactive routing snapshot; required by new interactive admissions.
+   * @return Created or replayed turn.
+   */
+  auto admit_turn(const console_turn_admission& request, const rpc_request_identity& rpc_request,
+                  const console_turn_routing_snapshot* routing_snapshot = nullptr) -> std::expected<console_turn, error>;
 
   /**
    * @brief Replay a completed chat-turn admission without creating a ledger row.

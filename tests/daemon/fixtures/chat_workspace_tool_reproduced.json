@@ -11,7 +11,7 @@
         "status": 200,
         "headers": {"Content-Type":"text/event-stream"},
         "stream": [
-          {"id":"provider-tool-request-before-admission","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-reproduced","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}},
+          {"id":"provider-tool-request-before-admission","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-reproduced","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}},
           "[DONE]"
         ]
       }
@@ -22,7 +22,7 @@
         "status": 200,
         "headers": {"Content-Type":"text/event-stream"},
         "stream": [
-          {"id":"provider-tool-request-reproduced","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-reproduced","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}},
+          {"id":"provider-tool-request-reproduced","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-reproduced","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}},
           "[DONE]"
         ]
       }
@@ -33,7 +33,7 @@
         "status": 200,
         "headers": {"Content-Type":"text/event-stream"},
         "stream": [
-          {"id":"provider-final-reproduced","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"content":"grounded after reproduced call"},"finish_reason":"stop"}],"usage":{"prompt_tokens":16,"completion_tokens":4,"total_tokens":20}},
+          {"id":"provider-final-reproduced","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"grounded after reproduced call"},"finish_reason":"stop"}],"usage":{"prompt_tokens":16,"completion_tokens":4,"total_tokens":20}},
           "[DONE]"
         ]
       }

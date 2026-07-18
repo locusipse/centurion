@@ -235,6 +235,25 @@ TEST_CASE("libcurl classifies a truncated fake response as transport failure", "
                                                    });
   REQUIRE_FALSE(result.has_value());
   CHECK(result.error().code_ == centurion::http::error_code::transport);
+  CHECK(result.error().effect_ == centurion::http::external_effect::ambiguous);
+}
+
+TEST_CASE("HTTP connect failure proves that no request bytes were dispatched", "[http][transport][pre-effect]") {
+  centurion::async::io_executor executor;
+  centurion::http::client       client(executor);
+  auto                          result = run_fetch(client, executor,
+                                                   centurion::http::request{
+                                                       .method_             = centurion::http::method::post,
+                                                       .url_                = "http://127.0.0.1:1/v1/chat/completions",
+                                                       .headers_            = {},
+                                                       .body_               = "{}",
+                                                       .timeout_            = std::chrono::seconds(1),
+                                                       .max_response_bytes_ = 1024U,
+                                                       .max_header_bytes_   = 1024U,
+                                                   });
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code_ == centurion::http::error_code::transport);
+  CHECK(result.error().effect_ == centurion::http::external_effect::not_dispatched);
 }
 
 TEST_CASE("HTTP transport rejects non-loopback endpoints before dispatch", "[http][policy]") {
@@ -252,6 +271,7 @@ TEST_CASE("HTTP transport rejects non-loopback endpoints before dispatch", "[htt
                                                    });
   REQUIRE_FALSE(result.has_value());
   CHECK(result.error().code_ == centurion::http::error_code::invalid_request);
+  CHECK(result.error().effect_ == centurion::http::external_effect::not_dispatched);
 }
 
 TEST_CASE("HTTP transport resolves only explicitly trusted hostnames", "[http][policy][hostname]") {
@@ -322,6 +342,7 @@ TEST_CASE("HTTP transport enforces response body and header limits", "[http][lim
                                   });
   REQUIRE_FALSE(header_limited.has_value());
   CHECK(header_limited.error().code_ == centurion::http::error_code::response_too_large);
+  CHECK(header_limited.error().effect_ == centurion::http::external_effect::ambiguous);
 }
 
 TEST_CASE("HTTP transport observes structured cancellation before dispatch", "[http][cancellation]") {
@@ -355,6 +376,7 @@ TEST_CASE("HTTP transport observes structured cancellation before dispatch", "[h
   REQUIRE(result.has_value());
   REQUIRE_FALSE(result->has_value());
   CHECK(result->error().code_ == centurion::http::error_code::cancelled);
+  CHECK(result->error().effect_ == centurion::http::external_effect::not_dispatched);
 }
 
 TEST_CASE("streamed HTTP responses pause and resume within their byte bound", "[http][stream][backpressure]") {

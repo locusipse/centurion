@@ -123,8 +123,9 @@ auto chat_prerequisite_gate::install_runtime_evidence(chat_runtime_evidence evid
     return std::unexpected("chat runtime evidence must describe the bounded interactive profile");
   }
   if (std::ranges::any_of(evidence.routes_, [](const auto& route) {
-        return route.provider_.empty() || route.model_.empty() || route.endpoint_adapter_.empty() ||
-               route.registry_entry_version_.empty() || route.registry_generation_.empty() ||
+        return route.qualified_generation_id_.empty() || route.qualified_route_ordinal_ == 0U ||
+               route.registry_entry_id_.empty() || route.provider_.empty() || route.model_.empty() ||
+               route.endpoint_adapter_.empty() || route.registry_entry_version_.empty() || route.registry_generation_.empty() ||
                route.discovery_snapshot_id_.empty() || route.qualification_version_.empty() ||
                route.qualification_hash_.size() != 64U || route.qualification_set_digest_.size() != 64U;
       })) {

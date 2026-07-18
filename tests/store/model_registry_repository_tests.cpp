@@ -683,7 +683,6 @@ TEST_CASE("turn routing snapshots persist complete same-console selection and qu
 
   auto admitted = turn_admission("019d0000-0000-7000-8000-000000000850", "019d0000-0000-7000-8000-000000000860",
                                  "019d0000-0000-7000-8000-000000000861", "019d0000-0000-7000-8000-000000000862", 3);
-  REQUIRE(consoles.admit_turn(admitted, submit_identity("019d0000-0000-7000-8000-000000000863")).has_value());
   centurion::store::console_turn_routing_snapshot snapshot{
       .id_                     = "019d0000-0000-7000-8000-000000000864",
       .turn_id_                = admitted.turn_id_,
@@ -697,8 +696,12 @@ TEST_CASE("turn routing snapshots persist complete same-console selection and qu
       .candidates_             = *candidates};
   auto mismatched_digest                  = snapshot;
   mismatched_digest.candidate_set_digest_ = std::string(digest);
-  CHECK_FALSE(models.create_turn_routing_snapshot(mismatched_digest).has_value());
-  REQUIRE(models.create_turn_routing_snapshot(snapshot).has_value());
+  const auto submit                       = submit_identity("019d0000-0000-7000-8000-000000000863");
+  CHECK_FALSE(consoles.admit_turn(admitted, submit, &mismatched_digest).has_value());
+  auto absent_after_rollback = consoles.replay_turn(submit, admitted.input_entry_.console_session_id_);
+  REQUIRE(absent_after_rollback.has_value());
+  CHECK_FALSE(absent_after_rollback->has_value());
+  REQUIRE(consoles.admit_turn(admitted, submit, &snapshot).has_value());
   auto persisted = models.turn_routing_snapshot(admitted.turn_id_);
   REQUIRE(persisted.has_value());
   REQUIRE(persisted->has_value());

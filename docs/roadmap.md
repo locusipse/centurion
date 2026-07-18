@@ -205,6 +205,23 @@ qualified generation replacement, chat admission, restart rediscovery, frozen
 route provenance, `tools: []`, and tool-request rejection without provider
 credentials.
 
+The trusted multi-provider model-picker slice has now completed its daemon
+routing milestone. Exact compiled OpenAI, Anthropic, and Antigravity adapter
+profiles gate qualification and response identity. New interactive admission
+reads the durable console `Auto` or exact pin, filters the active generation for
+the frozen profile requirements, and atomically commits the turn with its
+immutable ordered candidates; an unavailable pin or empty compatible set
+leaves no input, run, turn, link, or snapshot. Interactive attempts can be
+created only from that snapshot, cite the matching candidate ordinal, and
+share the three-attempt ceiling. Cross-identity fallback is Auto-only and
+availability-only, while pins, refusal, authentication, identity/protocol
+failure, and ambiguous dispatch stop without provider shopping. Existing
+response checkpoint recovery remains authoritative, workflow-owned routing
+continues to ignore console selection, and committed catalog revision hints
+remain backed by durable cursor replay. Additive model list/explain/selection/
+watch wire operations, REPL commands, and the floating TUI picker remain the
+next milestones and are not yet advertised as runtime capabilities.
+
 Accepted
 [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) now freezes the
 next run-control architecture increment: request intent is distinct from proven

@@ -650,10 +650,32 @@ the same registry, refresh, inventory, qualification, and readiness boundary;
 authorized explain requests may add current selection relevance and redacted
 historical frozen-use provenance. Revision replay from a durable cursor lets a
 later command or watch layer reduce every committed manifest reconciliation or
-terminal refresh after restart. These APIs do not themselves expose a picker or
-wire capability. Selection-aware chat admission, provider-specific adapters and
-dispatch, and cross-provider fallback remain M3 work; catalog and selection wire
-operations plus CLI/TUI model picking remain M4 work.
+terminal refresh after restart. Post-commit notifier hints never replace that
+durable replay source.
+
+The third milestone makes this state authoritative at runtime. OpenAI,
+Anthropic, and Antigravity each resolve through an exact compiled adapter
+profile, even where the reviewed profiles share the provider-neutral
+OpenAI-compatible transport and stream normalizer. Qualification requires the
+active lifecycle, supported text-chat classification, reviewed capabilities,
+exact discovery identity, exact provider/profile pairing, and an executable
+compatibility fixture. Conversational admission derives `Auto` candidates or
+one exact pin, revalidates the latest selection and active generation, and
+commits the input, run, turn, routing snapshot, candidates, and ledger outcome
+in one writer transaction. No-route admission rolls that transaction back.
+
+Interactive workers reload the immutable turn snapshot and prove every attempt
+against its exact candidate ordinal and frozen registry/discovery qualification
+lineage. All attempts share the frozen ceiling of three. Only `Auto` can cross
+identity, and only after quota exhaustion, a policy-classified long rate limit,
+provider unavailability, or transport failure proven to precede an external
+effect. Pins, authentication/permission failures, refusals, malformed or
+identity/tool/protocol failures, and ambiguous dispatch never provider-shop.
+ADR-0015's exact response checkpoint and terminal ambiguous-effect behavior
+remain unchanged. Workflow-owned agents continue to consume definition/profile
+routes and persist no console routing-snapshot reference. These APIs do not yet
+expose a picker or new wire capability; catalog and selection wire operations
+plus CLI/TUI model picking remain M4 work.
 
 Every startup or manual discovery attempt is durably recorded with a stable,
 redacted outcome. Successful catalogs retain their exact bounded identities;
@@ -686,10 +708,13 @@ version and generation, discovery snapshot ID, and canonical qualification
 hash in workflow/model-attempt lineage. Manual refresh uses the authenticated
 principal and durable request ID; identical retries reconstruct the same
 bounded snapshot/count/status result and conflicting semantic reuse fails.
-An OpenAI-compatible response may report either that exact requested model or
-the same identity with one strict `-YYYY-MM-DD` provider snapshot suffix. The
-suffix is response evidence only and never rewrites frozen route provenance;
-an unrelated reported identity fails closed.
+An OpenAI-compatible response must report the exact requested model or one
+explicit immutable response form enumerated by that exact adapter fixture. The
+initial OpenAI fixtures admit their reviewed 2026-07-17 snapshot forms;
+Anthropic and Antigravity initially admit only exact identities. Date-shaped,
+family-like, mutable, empty, and otherwise unreviewed aliases fail closed. An
+accepted response form is evidence only and never rewrites frozen route
+provenance.
 Readiness distinguishes transport failure, no exact registry match, invalid
 seed state, unsupported adapter, stale/failed refresh, and an executable
 qualified generation.

@@ -186,6 +186,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
       .trusted_http_hostnames_     = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_              = std::move(configuration.model_api_key_),
       .model_child_fault_          = to_engine_model_child_fault(configuration.model_child_fault_),
+      .model_http_fetch_           = std::move(configuration.model_http_fetch_),
       .tool_turn_fault_hook_       = std::move(configuration.tool_turn_fault_hook_),
       .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,

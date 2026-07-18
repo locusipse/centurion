@@ -16,6 +16,7 @@
 #include <vector>
 
 import centurion.store;
+import centurion.daemon.model_qualification;
 
 namespace {
 
@@ -51,6 +52,18 @@ auto prepare(const workspace& target) -> void {
   centurion::store::workflow_repository workflows(*database);
   REQUIRE(centurion::store::ensure_builtin_workflow_definition(workflows, now()).has_value());
   REQUIRE(centurion::store::ensure_interactive_chat_workflow_definition(workflows, now()).has_value());
+  centurion::store::model_registry_repository models(*database);
+  REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(models, now()).has_value());
+  auto entries = models.registry_entries(centurion::daemon::interactive_chat_registry_generation());
+  REQUIRE(entries.has_value());
+  auto qualified =
+      centurion::daemon::qualify_model_catalog(R"json({"data":[{"id":"gpt-5.4-mini","owned_by":"openai"}]})json", *entries,
+                                               {.snapshot_id_   = "01990000-0000-7000-8000-0000000050a1",
+                                                .generation_id_ = "01990000-0000-7000-8000-0000000050a2",
+                                                .started_at_    = now(),
+                                                .completed_at_  = now()});
+  REQUIRE(qualified.has_value());
+  REQUIRE(models.activate_refresh(*qualified).has_value());
 }
 
 auto row_count(const workspace& target, std::string_view table) -> std::int64_t {
@@ -82,15 +95,20 @@ constexpr auto chat_prerequisites = std::array{
 auto register_ready_probes(centurion::service::chat_prerequisite_gate&          gate,
                            std::optional<centurion::service::chat_prerequisite> omitted = std::nullopt) -> void {
   REQUIRE(gate.install_runtime_evidence({.profile_            = "interactive.chat.default",
-                                         .routes_             = {{.provider_                 = "openai",
-                                                                  .model_                    = "gpt-5.4-mini",
-                                                                  .endpoint_adapter_         = "openai-chat-completions-v1",
-                                                                  .registry_entry_version_   = "1",
-                                                                  .registry_generation_      = "centurion-interactive-chat-v1",
-                                                                  .discovery_snapshot_id_    = "snapshot-test",
-                                                                  .qualification_version_    = "exact-intersection-v1",
-                                                                  .qualification_hash_       = std::string(64U, 'a'),
-                                                                  .qualification_set_digest_ = std::string(64U, 'b')}},
+                                         .routes_             = {{.qualified_generation_id_      = "generation-test",
+                                                                  .qualified_route_ordinal_      = 1U,
+                                                                  .registry_entry_id_            = "entry-test",
+                                                                  .provider_                     = "openai",
+                                                                  .model_                        = "gpt-5.4-mini",
+                                                                  .endpoint_adapter_             = "openai-chat-completions-v1",
+                                                                  .registry_entry_version_       = "1",
+                                                                  .registry_generation_          = "centurion-interactive-chat-v1",
+                                                                  .discovery_snapshot_id_        = "snapshot-test",
+                                                                  .qualification_version_        = "exact-intersection-v1",
+                                                                  .qualification_hash_           = std::string(64U, 'a'),
+                                                                  .qualification_set_digest_     = std::string(64U, 'b'),
+                                                                  .turn_routing_snapshot_id_     = std::nullopt,
+                                                                  .turn_route_candidate_ordinal_ = std::nullopt}},
                                          .maximum_tool_calls_ = 8U})
               .has_value());
   for (const auto capability : chat_prerequisites) {
@@ -586,6 +604,8 @@ TEST_CASE("all-ready test seam admits one durable conversational run", "[daemon]
   CHECK(row_count(target, "rpc_requests") == 2);
   CHECK(row_count(target, "console_entries") == 1);
   CHECK(row_count(target, "workflow_runs") == 1);
+  CHECK(row_count(target, "console_turn_routing_snapshots") == 1);
+  CHECK(row_count(target, "console_turn_route_candidates") == 1);
   auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
   REQUIRE(database.has_value());
   centurion::store::workflow_repository workflows(*database);

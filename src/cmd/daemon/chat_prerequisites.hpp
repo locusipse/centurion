@@ -48,15 +48,20 @@ struct chat_readiness_report {
 
 /** @brief One capability-qualified route frozen into each admitted chat run. */
 struct chat_model_route {
-  std::string provider_;                 /**< Stable provider identity. */
-  std::string model_;                    /**< Concrete model identity. */
-  std::string endpoint_adapter_;         /**< Compiled endpoint adapter identity and version. */
-  std::string registry_entry_version_;   /**< Trusted registry entry version. */
-  std::string registry_generation_;      /**< Trusted registry generation. */
-  std::string discovery_snapshot_id_;    /**< Exact discovery snapshot evidence. */
-  std::string qualification_version_;    /**< Deterministic qualification algorithm version. */
-  std::string qualification_hash_;       /**< Canonical route qualification digest. */
-  std::string qualification_set_digest_; /**< Canonical complete ordered-route-set digest. */
+  std::string                qualified_generation_id_;      /**< Exact qualified generation identity. */
+  std::size_t                qualified_route_ordinal_{};    /**< Exact route ordinal in that generation. */
+  std::string                registry_entry_id_;            /**< Exact trusted registry row identity. */
+  std::string                provider_;                     /**< Stable provider identity. */
+  std::string                model_;                        /**< Concrete model identity. */
+  std::string                endpoint_adapter_;             /**< Compiled endpoint adapter identity and version. */
+  std::string                registry_entry_version_;       /**< Trusted registry entry version. */
+  std::string                registry_generation_;          /**< Trusted registry generation. */
+  std::string                discovery_snapshot_id_;        /**< Exact discovery snapshot evidence. */
+  std::string                qualification_version_;        /**< Deterministic qualification algorithm version. */
+  std::string                qualification_hash_;           /**< Canonical route qualification digest. */
+  std::string                qualification_set_digest_;     /**< Canonical complete ordered-route-set digest. */
+  std::optional<std::string> turn_routing_snapshot_id_;     /**< Interactive snapshot identity; absent for workflow routes. */
+  std::optional<std::size_t> turn_route_candidate_ordinal_; /**< Exact interactive candidate; absent for workflow routes. */
 };
 
 /** @brief Executable routing and tool-capability evidence for the built-in profile. */

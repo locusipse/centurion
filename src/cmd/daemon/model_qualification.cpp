@@ -5,6 +5,8 @@ module;
 module centurion.daemon.model_qualification;
 
 import centurion.crypto;
+import centurion.daemon.model_adapter_profiles;
+import centurion.daemon.model_compatibility_contract;
 import centurion.daemon.reviewed_model_manifest;
 import std;
 
@@ -200,8 +202,7 @@ auto compile_reviewed_model_seed(const reviewed_model_manifest_entry& reviewed, 
 }
 
 auto compiled_model_adapter(std::string_view adapter) noexcept -> bool {
-  return adapter == "openai-chat-completions-v1" || adapter == "anthropic-via-openai-chat-completions-v1" ||
-         adapter == "antigravity-via-openai-chat-completions-v1";
+  return compiled_adapter_profile_for(adapter).has_value();
 }
 
 auto reconcile_interactive_chat_seeds(store::model_registry_repository& repository, store::timestamp created_at)
@@ -241,7 +242,17 @@ auto qualify_model_catalog(std::string_view catalog_json, std::span<const store:
       return std::unexpected("trusted model registry generations are mixed");
     if (entry.status_ == store::model_registry_status::retired)
       continue;
-    if (entry.chat_support_status_ == store::model_chat_support::supported && !compiled_model_adapter(entry.endpoint_adapter_))
+    const auto adapter = compiled_adapter_profile_for(entry.endpoint_adapter_);
+    const auto fixture = std::ranges::find_if(model_compatibility_fixtures, [&](const auto& candidate) {
+      return candidate.provider_ == entry.provider_ && candidate.model_ == entry.model_ &&
+             candidate.adapter_profile_ == entry.endpoint_adapter_;
+    });
+    if (entry.chat_support_status_ == store::model_chat_support::supported &&
+        (!adapter || adapter->provider_ != entry.provider_ || !adapter->openai_compatible_transport_ ||
+         !adapter->streaming_chat_ || entry.streaming_review_ != store::model_capability_review::supported ||
+         entry.tool_calls_review_ != store::model_capability_review::supported ||
+         entry.structured_output_review_ != store::model_capability_review::supported ||
+         fixture == model_compatibility_fixtures.end()))
       return std::unexpected("trusted model registry references an unsupported compiled adapter");
     if (entry.provider_.empty() || entry.model_.empty() || entry.seed_digest_.size() != 64U)
       return std::unexpected("trusted model registry contains invalid seeded state");
@@ -262,18 +273,24 @@ auto qualify_model_catalog(std::string_view catalog_json, std::span<const store:
     const auto& identity = (*inventory)[index];
     const auto  found    = std::ranges::find_if(
         trusted, [&](const auto* entry) { return entry->provider_ == identity.provider_ && entry->model_ == identity.model_; });
-    const auto qualified = found != trusted.end() && (*found)->streaming_chat_ &&
+    const auto adapter   = found == trusted.end() ? std::optional<compiled_adapter_profile>{}
+                                                  : compiled_adapter_profile_for((*found)->endpoint_adapter_);
+    const auto qualified = found != trusted.end() && adapter && adapter->provider_ == identity.provider_ &&
+                           adapter->openai_compatible_transport_ && adapter->streaming_chat_ && (*found)->streaming_chat_ &&
                            (*found)->chat_support_status_ == store::model_chat_support::supported &&
-                           (*found)->interaction_mode_ == store::model_interaction_mode::text_chat;
+                           (*found)->interaction_mode_ == store::model_interaction_mode::text_chat &&
+                           (*found)->streaming_review_ == store::model_capability_review::supported &&
+                           (*found)->tool_calls_review_ == store::model_capability_review::supported &&
+                           (*found)->structured_output_review_ == store::model_capability_review::supported;
     refresh.entries_.push_back({.snapshot_id_          = context.snapshot_id_,
                                 .ordinal_              = index + 1U,
                                 .provider_             = identity.provider_,
                                 .model_                = identity.model_,
                                 .qualification_status_ = qualified ? store::model_qualification_status::qualified
                                                                    : store::model_qualification_status::unqualified,
-                                .qualification_reason_ = found == trusted.end()       ? "unknown_model"
-                                                         : !(*found)->streaming_chat_ ? "unsupported_profile"
-                                                                                      : "registry_match"});
+                                .qualification_reason_ = found == trusted.end() ? "unknown_model"
+                                                         : !qualified           ? "unsupported_profile"
+                                                                                : "registry_match"});
     if (qualified)
       matches.emplace_back(*found, index + 1U);
   }

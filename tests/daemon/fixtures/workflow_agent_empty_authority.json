@@ -8,31 +8,31 @@
     {
       "request": {"method": "POST", "path": "/v1/chat/completions"},
       "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "stream": [
-        {"id":"empty-release","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
+        {"id":"empty-release","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
       ]}
     },
     {
       "request": {"method": "POST", "path": "/v1/chat/completions"},
       "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "stream": [
-        {"id":"empty-revoke","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
+        {"id":"empty-revoke","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
       ]}
     },
     {
       "request": {"method": "POST", "path": "/v1/chat/completions"},
       "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "stream": [
-        {"id":"empty-expiry","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
+        {"id":"empty-expiry","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
       ]}
     },
     {
       "request": {"method": "POST", "path": "/v1/chat/completions"},
       "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "stream": [
-        {"id":"empty-removal","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
+        {"id":"empty-removal","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
       ]}
     },
     {
       "request": {"method": "POST", "path": "/v1/chat/completions"},
       "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "stream": [
-        {"id":"empty-drift","model":"gpt-5.4-mini-2026-03-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
+        {"id":"empty-drift","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"no authority"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}, "[DONE]"
       ]}
     }
   ]

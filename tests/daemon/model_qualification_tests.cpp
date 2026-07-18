@@ -2,7 +2,9 @@
 
 import centurion.daemon.model_qualification;
 import centurion.daemon.model_compatibility_contract;
+import centurion.daemon.model_adapter_profiles;
 import centurion.daemon.reviewed_model_manifest;
+import centurion.model;
 import centurion.store;
 import std;
 
@@ -540,38 +542,21 @@ TEST_CASE("preferred route and seeded fallback ordering remain deterministic for
   auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
 
-  auto provider_tie      = entries->at(1);
-  provider_tie.id_       = "019d0000-0000-7000-8000-000000000904";
-  provider_tie.provider_ = "another-openai-compatible";
-  provider_tie.model_    = "provider-tie";
-  auto model_tie         = entries->at(1);
-  model_tie.id_          = "019d0000-0000-7000-8000-000000000905";
-  model_tie.model_       = "gpt-5.4-z";
-  entries->push_back(provider_tie);
-  entries->push_back(model_tie);
-
   const auto all_catalog = R"json({"data":[
-    {"id":"gpt-5.4-z","owned_by":"openai"},
-    {"id":"provider-tie","owned_by":"another-openai-compatible"},
     {"id":"gpt-5.4-mini","owned_by":"openai","capabilities":{"tool_calls":false}},
     {"id":"gpt-5.4","owned_by":"openai"}
   ]})json";
   auto       all         = centurion::daemon::qualify_model_catalog(all_catalog, *entries, context("2"));
   REQUIRE(all.has_value());
-  REQUIRE(all->routes_.size() == 4U);
+  REQUIRE(all->routes_.size() == 2U);
   CHECK(all->routes_.at(0).model_ == "gpt-5.4-mini");
-  CHECK(all->routes_.at(1).provider_ == "another-openai-compatible");
-  CHECK(all->routes_.at(2).model_ == "gpt-5.4");
-  CHECK(all->routes_.at(3).model_ == "gpt-5.4-z");
+  CHECK(all->routes_.at(1).model_ == "gpt-5.4");
 
-  const auto fallback_catalog =
-      R"json({"data":[{"id":"gpt-5.4-z","owned_by":"openai"},{"id":"provider-tie","owned_by":"another-openai-compatible"},{"id":"gpt-5.4","owned_by":"openai"}]})json";
-  auto fallback = centurion::daemon::qualify_model_catalog(fallback_catalog, *entries, context("3"));
+  const auto fallback_catalog = R"json({"data":[{"id":"gpt-5.4","owned_by":"openai"}]})json";
+  auto       fallback         = centurion::daemon::qualify_model_catalog(fallback_catalog, *entries, context("3"));
   REQUIRE(fallback.has_value());
-  REQUIRE(fallback->routes_.size() == 3U);
-  CHECK(fallback->routes_.at(0).provider_ == "another-openai-compatible");
-  CHECK(fallback->routes_.at(1).model_ == "gpt-5.4");
-  CHECK(fallback->routes_.at(2).model_ == "gpt-5.4-z");
+  REQUIRE(fallback->routes_.size() == 1U);
+  CHECK(fallback->routes_.front().model_ == "gpt-5.4");
   CHECK(fallback->generation_.qualification_set_digest_.size() == 64U);
 
   auto empty = centurion::daemon::qualify_model_catalog(R"json({"data":[]})json", *entries, context("6"));
@@ -602,4 +587,37 @@ TEST_CASE("unknown compiled adapter and duplicate discovery identity fail closed
       context("5"));
   REQUIRE_FALSE(duplicate.has_value());
   CHECK(duplicate.error().find("duplicate identity") != std::string::npos);
+}
+
+TEST_CASE("compiled provider adapters enforce exact fixture-proven response identity",
+          "[daemon][model][adapter][identity][security]") {
+  using centurion::daemon::validate_reported_model_identity;
+
+  CHECK(validate_reported_model_identity("openai-chat-completions-v1", "openai", "gpt-5.4-mini", "gpt-5.4-mini"));
+  CHECK(validate_reported_model_identity("openai-chat-completions-v1", "openai", "gpt-5.4-mini", "gpt-5.4-mini-2026-07-17"));
+  CHECK_FALSE(validate_reported_model_identity("openai-chat-completions-v1", "openai", "gpt-5.4-mini", ""));
+  CHECK_FALSE(validate_reported_model_identity("openai-chat-completions-v1", "openai", "gpt-5.4-mini", "gpt-5.4-mini-latest"));
+  CHECK_FALSE(validate_reported_model_identity("anthropic-via-openai-chat-completions-v1", "openai", "claude-opus-4-6",
+                                               "claude-opus-4-6"));
+  CHECK(validate_reported_model_identity("anthropic-via-openai-chat-completions-v1", "anthropic", "claude-opus-4-6",
+                                         "claude-opus-4-6"));
+  CHECK(validate_reported_model_identity("antigravity-via-openai-chat-completions-v1", "antigravity", "gemini-3-flash",
+                                         "gemini-3-flash"));
+}
+
+TEST_CASE("cross-identity fallback is Auto-only and availability-only", "[daemon][model][routing][fallback][policy]") {
+  using centurion::daemon::cross_identity_fallback_allowed;
+  using centurion::model::failure_class;
+  using centurion::model::recovery_hint;
+
+  CHECK(cross_identity_fallback_allowed(true, failure_class::quota_exhausted, recovery_hint::failover, false));
+  CHECK(cross_identity_fallback_allowed(true, failure_class::unavailable, recovery_hint::failover, false));
+  CHECK(cross_identity_fallback_allowed(true, failure_class::rate_limited, recovery_hint::policy_rate_limit, false));
+  CHECK(cross_identity_fallback_allowed(true, failure_class::transport, recovery_hint::failover, true));
+  CHECK_FALSE(cross_identity_fallback_allowed(false, failure_class::quota_exhausted, recovery_hint::failover, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::authentication, recovery_hint::stop, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::safety_refusal, recovery_hint::stop, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::invalid_response, recovery_hint::failover, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::transport, recovery_hint::failover, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::rate_limited, recovery_hint::retry_then_failover, false));
 }

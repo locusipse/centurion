@@ -244,14 +244,38 @@ auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string
       routes.push_back(',');
     const auto& route = evidence.routes_[index];
     routes += std::format(
-        R"json({{"discovery_snapshot_id":{},"endpoint_adapter":{},"model":{},"provider":{},"qualification_hash":{},"qualification_set_digest":{},"qualification_version":{},"registry_entry_version":{},"registry_generation":{}}})json",
+        R"json({{"discovery_snapshot_id":{},"endpoint_adapter":{},"model":{},"provider":{},"qualification_hash":{},"qualification_set_digest":{},"qualification_version":{},"qualified_generation_id":{},"qualified_route_ordinal":{},"registry_entry_id":{},"registry_entry_version":{},"registry_generation":{}}})json",
         json_string(route.discovery_snapshot_id_), json_string(route.endpoint_adapter_), json_string(route.model_),
         json_string(route.provider_), json_string(route.qualification_hash_), json_string(route.qualification_set_digest_),
-        json_string(route.qualification_version_), json_string(route.registry_entry_version_),
+        json_string(route.qualification_version_), json_string(route.qualified_generation_id_), route.qualified_route_ordinal_,
+        json_string(route.registry_entry_id_), json_string(route.registry_entry_version_),
         json_string(route.registry_generation_));
   }
   routes.push_back(']');
   return routes;
+}
+
+auto routing_snapshot_evidence(const store::model_route_generation&                 generation,
+                               std::span<const store::console_turn_route_candidate> candidates) -> chat_runtime_evidence {
+  chat_runtime_evidence evidence{.profile_ = "interactive.chat.default", .routes_ = {}, .maximum_tool_calls_ = 8U};
+  evidence.routes_.reserve(candidates.size());
+  for (const auto& candidate : candidates) {
+    evidence.routes_.push_back({.qualified_generation_id_      = candidate.qualified_generation_id_,
+                                .qualified_route_ordinal_      = candidate.qualified_route_ordinal_,
+                                .registry_entry_id_            = candidate.registry_entry_id_,
+                                .provider_                     = candidate.provider_,
+                                .model_                        = candidate.model_,
+                                .endpoint_adapter_             = candidate.endpoint_adapter_,
+                                .registry_entry_version_       = candidate.registry_entry_version_,
+                                .registry_generation_          = candidate.registry_generation_,
+                                .discovery_snapshot_id_        = candidate.discovery_snapshot_id_,
+                                .qualification_version_        = generation.qualification_version_,
+                                .qualification_hash_           = candidate.qualification_hash_,
+                                .qualification_set_digest_     = generation.qualification_set_digest_,
+                                .turn_routing_snapshot_id_     = std::nullopt,
+                                .turn_route_candidate_ordinal_ = std::nullopt});
+  }
+  return evidence;
 }
 
 auto blank(std::string_view value) noexcept -> bool {
@@ -1416,20 +1440,61 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                     .created_at_         = admitted->link_.created_at_}}};
   }
 
-  const auto input_entry_id = identifiers();
-  const auto turn_id        = identifiers();
-  const auto run_id         = identifiers();
-  const auto response_key   = std::format("chat-response:{}", turn_id);
-  const auto notice_key     = std::format("chat-notice:{}", turn_id);
-  const auto evidence       = _chat_gate->runtime_evidence();
-  if (!evidence) {
-    return std::unexpected(
-        console_error(console_error_code::unavailable, "interactive.chat.turn executable routing evidence is unavailable"));
+  const auto                       input_entry_id = identifiers();
+  const auto                       turn_id        = identifiers();
+  const auto                       run_id         = identifiers();
+  const auto                       response_key   = std::format("chat-response:{}", turn_id);
+  const auto                       notice_key     = std::format("chat-notice:{}", turn_id);
+  store::model_registry_repository models(*database);
+  auto                             selection = models.current_console_selection(principal.id_, request.console_session_id_);
+  if (!selection)
+    return durable_error(domain_error(std::move(selection.error())));
+  auto generation = models.active_generation();
+  if (!generation)
+    return std::unexpected(domain_error(std::move(generation.error())));
+  if (!*generation)
+    return durable_error(console_error(console_error_code::unavailable, "no active qualified model generation"));
+  store::model_route_requirements requirements{
+      .tools_required_            = true,
+      .context_tokens_            = 8U * 1024U,
+      .output_tokens_             = 8U * 1024U,
+      .allowed_endpoint_adapters_ = {"openai-chat-completions-v1", "anthropic-via-openai-chat-completions-v1",
+                                     "antigravity-via-openai-chat-completions-v1"},
+      .pinned_provider_           = selection->provider_,
+      .pinned_model_              = selection->model_,
+  };
+  auto candidates = models.compatible_routes((**generation).id_, requirements);
+  if (!candidates)
+    return std::unexpected(domain_error(std::move(candidates.error())));
+  if (candidates->empty()) {
+    const auto reason = selection->mode_ == store::console_model_selection_mode::pinned
+                            ? "selected model is not currently qualified and compatible"
+                            : "no qualified model is compatible with the interactive profile";
+    return durable_error(console_error(console_error_code::unavailable, reason));
   }
+  const auto routing_snapshot_id = identifiers();
+  const auto evidence            = routing_snapshot_evidence(**generation, *candidates);
+  const auto candidate_digest    = store::console_turn_route_candidate_set_digest(*candidates);
+  const auto routing_snapshot    = store::console_turn_routing_snapshot{.id_                     = routing_snapshot_id,
+                                                                        .turn_id_                = turn_id,
+                                                                        .selection_id_           = selection->id_,
+                                                                        .selection_revision_     = selection->revision_,
+                                                                        .selection_mode_         = selection->mode_,
+                                                                        .route_generation_id_    = (**generation).id_,
+                                                                        .routing_policy_version_ = "interactive-auto-pin-v1",
+                                                                        .candidate_set_digest_   = candidate_digest,
+                                                                        .created_at_             = now,
+                                                                        .candidates_             = *candidates};
+  const auto routing_authority   = std::format(
+      R"json({{"candidate_set_digest":{},"qualification_set_digest":{},"qualification_version":{},"registry_generation":{},"route_generation_id":{},"routing_policy_version":{},"snapshot_id":{},"turn_id":{}}})json",
+      json_string(candidate_digest), json_string((**generation).qualification_set_digest_),
+      json_string((**generation).qualification_version_), json_string((**generation).registry_generation_),
+      json_string((**generation).id_), json_string(routing_snapshot.routing_policy_version_), json_string(routing_snapshot_id),
+      json_string(turn_id));
   const auto workflow_input = std::format(
-      R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
+      R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_authority":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
       json_string(request.console_session_id_), json_string(input_entry_id), json_string(principal.id_),
-      json_string(response_key), routing_snapshot_json(*evidence), json_string(turn_id));
+      json_string(response_key), routing_authority, routing_snapshot_json(evidence), json_string(turn_id));
   store::workflow_repository workflows(*database);
   auto                       definition = workflows.definition(store::interactive_chat_workflow_definition_id);
   if (!definition)
@@ -1464,7 +1529,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                 .correlation_id_       = run_id,
                 .started_payload_json_ = started_payload(**definition, workflow_input),
                 .created_at_           = now}},
-      ledger);
+      ledger, &routing_snapshot);
   if (!admitted)
     return durable_error(domain_error(std::move(admitted.error())));
   auto result = turn_result(*admitted);

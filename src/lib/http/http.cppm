@@ -26,10 +26,17 @@ export enum class error_code {
   transport,          /**< libcurl or the peer ended the transfer unsuccessfully. */
 };
 
+/** @brief Trustworthy observation of whether an HTTP request may have produced an external effect. */
+export enum class external_effect {
+  not_dispatched, /**< The transport observed that no request bytes were sent. */
+  ambiguous,      /**< Dispatch occurred or the transport cannot prove that it did not occur. */
+};
+
 /** @brief Classified HTTP transport failure without provider semantics. */
 export struct error {
-  error_code  code_;    /**< Stable transport classification. */
-  std::string message_; /**< Redacted diagnostic suitable for logs. */
+  error_code      code_;                               /**< Stable transport classification. */
+  std::string     message_;                            /**< Redacted diagnostic suitable for logs. */
+  external_effect effect_{external_effect::ambiguous}; /**< Conservative external-effect observation. */
 };
 
 /** @brief Bounded HTTP request accepted by the loopback-only initial client. */

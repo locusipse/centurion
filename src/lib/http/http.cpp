@@ -57,19 +57,26 @@ auto validate(const request& value, const trusted_hostname_profile& profile) -> 
                           });
     if (!trusted) {
       return error{.code_    = error_code::invalid_request,
-                   .message_ = "HTTP transport requires numeric loopback or an explicitly trusted hostname"};
+                   .message_ = "HTTP transport requires numeric loopback or an explicitly trusted hostname",
+                   .effect_  = external_effect::not_dispatched};
     }
   }
   if (value.timeout_ <= std::chrono::milliseconds::zero() || value.max_response_bytes_ == 0U || value.max_header_bytes_ == 0U) {
-    return error{.code_ = error_code::invalid_request, .message_ = "HTTP request limits must be positive"};
+    return error{.code_    = error_code::invalid_request,
+                 .message_ = "HTTP request limits must be positive",
+                 .effect_  = external_effect::not_dispatched};
   }
   if (value.method_ == method::get && !value.body_.empty()) {
-    return error{.code_ = error_code::invalid_request, .message_ = "GET request cannot contain a body"};
+    return error{.code_    = error_code::invalid_request,
+                 .message_ = "GET request cannot contain a body",
+                 .effect_  = external_effect::not_dispatched};
   }
   for (const auto& header : value.headers_) {
     if (header.name_.empty() || header.name_.find_first_of("\r\n:") != std::string::npos ||
         header.value_.find_first_of("\r\n") != std::string::npos) {
-      return error{.code_ = error_code::invalid_request, .message_ = "HTTP request contains an invalid header"};
+      return error{.code_    = error_code::invalid_request,
+                   .message_ = "HTTP request contains an invalid header",
+                   .effect_  = external_effect::not_dispatched};
     }
   }
   return std::nullopt;
@@ -177,6 +184,23 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     bool                                                               cancelled_{};
     std::unique_ptr<std::stop_callback<std::function<void()>>>         cancellation_;
   };
+
+  static auto observed_external_effect(const transfer& state) noexcept -> external_effect {
+    if (!state.easy_)
+      return external_effect::not_dispatched;
+    long       request_bytes{};
+    curl_off_t uploaded_bytes{};
+    const auto request_status = curl_easy_getinfo(state.easy_, CURLINFO_REQUEST_SIZE, std::addressof(request_bytes));
+    const auto upload_status  = curl_easy_getinfo(state.easy_, CURLINFO_SIZE_UPLOAD_T, std::addressof(uploaded_bytes));
+    if (request_status == CURLE_OK && upload_status == CURLE_OK && request_bytes == 0L && uploaded_bytes == 0)
+      return external_effect::not_dispatched;
+    return external_effect::ambiguous;
+  }
+
+  static auto with_observed_effect(const transfer& state, error failure) -> error {
+    failure.effect_ = observed_external_effect(state);
+    return failure;
+  }
 
   struct socket_watch {
     uv_poll_t                poll_{};
@@ -384,17 +408,22 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     if (state->stream_ && (state->stream_->buffer_capacity_ < static_cast<std::size_t>(CURL_MAX_WRITE_SIZE) ||
                            state->stream_->resume_threshold_ >= state->stream_->buffer_capacity_)) {
       return error{.code_    = error_code::invalid_request,
-                   .message_ = "HTTP stream capacity must fit one curl chunk and exceed its resume threshold"};
+                   .message_ = "HTTP stream capacity must fit one curl chunk and exceed its resume threshold",
+                   .effect_  = external_effect::not_dispatched};
     }
     state->easy_ = curl_easy_init();
     if (!state->easy_) {
-      return error{.code_ = error_code::transport, .message_ = "libcurl transfer initialization failed"};
+      return error{.code_    = error_code::transport,
+                   .message_ = "libcurl transfer initialization failed",
+                   .effect_  = external_effect::not_dispatched};
     }
     for (const auto& field : state->request_.headers_) {
       const auto line = std::format("{}: {}", field.name_, field.value_);
       auto*      next = curl_slist_append(state->request_headers_, line.c_str());
       if (!next) {
-        return error{.code_ = error_code::transport, .message_ = "libcurl header allocation failed"};
+        return error{.code_    = error_code::transport,
+                     .message_ = "libcurl header allocation failed",
+                     .effect_  = external_effect::not_dispatched};
       }
       state->request_headers_ = next;
     }
@@ -467,7 +496,9 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
       std::terminate();
     }
     if (shutting_down_ || token.stop_requested()) {
-      fail(state, error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"});
+      fail(state, error{.code_    = error_code::cancelled,
+                        .message_ = "HTTP request cancelled",
+                        .effect_  = external_effect::not_dispatched});
       return;
     }
     if (auto failure = configure(state)) {
@@ -506,7 +537,9 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     const auto added     = curl_multi_add_handle(multi_, state->easy_);
     if (added != CURLM_OK) {
       transfers_.erase(state->easy_);
-      fail(state, error{.code_ = error_code::transport, .message_ = "libcurl rejected the transfer"});
+      fail(state, error{.code_    = error_code::transport,
+                        .message_ = "libcurl rejected the transfer",
+                        .effect_  = external_effect::not_dispatched});
       return;
     }
     drive(CURL_SOCKET_TIMEOUT, 0);
@@ -519,7 +552,7 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
     state->cancelled_ = true;
     curl_multi_remove_handle(multi_, state->easy_);
     transfers_.erase(state->easy_);
-    fail(state, error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"});
+    fail(state, with_observed_effect(*state, error{.code_ = error_code::cancelled, .message_ = "HTTP request cancelled"}));
   }
 
   auto resume_stream(const std::shared_ptr<transfer>& state) -> void {
@@ -579,9 +612,10 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
         } else if (state->failure_) {
           failure = std::move(*state->failure_);
         } else if (message->data.result == CURLE_OPERATION_TIMEDOUT) {
-          failure = error{.code_ = error_code::deadline_exceeded, .message_ = "HTTP request deadline exceeded"};
+          failure = with_observed_effect(
+              *state, error{.code_ = error_code::deadline_exceeded, .message_ = "HTTP request deadline exceeded"});
         } else if (message->data.result != CURLE_OK) {
-          failure = error{.code_ = error_code::transport, .message_ = "HTTP transfer failed"};
+          failure = with_observed_effect(*state, error{.code_ = error_code::transport, .message_ = "HTTP transfer failed"});
         }
         if (!failure && !state->stream_->head_ready_ && status >= 200L) {
           publish_stream_head(*state, status);
@@ -594,9 +628,11 @@ struct client::runtime : std::enable_shared_from_this<runtime> {
       if (state->failure_) {
         result = std::unexpected(std::move(*state->failure_));
       } else if (message->data.result == CURLE_OPERATION_TIMEDOUT) {
-        result = std::unexpected(error{.code_ = error_code::deadline_exceeded, .message_ = "HTTP request deadline exceeded"});
+        result = std::unexpected(with_observed_effect(
+            *state, error{.code_ = error_code::deadline_exceeded, .message_ = "HTTP request deadline exceeded"}));
       } else if (message->data.result != CURLE_OK) {
-        result = std::unexpected(error{.code_ = error_code::transport, .message_ = "HTTP transfer failed"});
+        result = std::unexpected(
+            with_observed_effect(*state, error{.code_ = error_code::transport, .message_ = "HTTP transfer failed"}));
       }
       cleanup(*state);
       finish(state, std::move(result));

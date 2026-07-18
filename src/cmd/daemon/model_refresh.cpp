@@ -140,15 +140,20 @@ auto model_refresh_service::refresh(const model_refresh_request& request, model_
     const auto entry = std::ranges::find(*registry, route.registry_entry_id_, &store::model_registry_entry::id_);
     if (entry == registry->end())
       return fail("invalid_registry", "qualified route lost its trusted registry provenance");
-    evidence.routes_.push_back({.provider_                 = route.provider_,
-                                .model_                    = route.model_,
-                                .endpoint_adapter_         = route.endpoint_adapter_,
-                                .registry_entry_version_   = entry->entry_version_,
-                                .registry_generation_      = refresh->generation_.registry_generation_,
-                                .discovery_snapshot_id_    = refresh->snapshot_.id_,
-                                .qualification_version_    = refresh->generation_.qualification_version_,
-                                .qualification_hash_       = route.qualification_hash_,
-                                .qualification_set_digest_ = refresh->generation_.qualification_set_digest_});
+    evidence.routes_.push_back({.qualified_generation_id_      = refresh->generation_.id_,
+                                .qualified_route_ordinal_      = route.ordinal_,
+                                .registry_entry_id_            = route.registry_entry_id_,
+                                .provider_                     = route.provider_,
+                                .model_                        = route.model_,
+                                .endpoint_adapter_             = route.endpoint_adapter_,
+                                .registry_entry_version_       = entry->entry_version_,
+                                .registry_generation_          = refresh->generation_.registry_generation_,
+                                .discovery_snapshot_id_        = refresh->snapshot_.id_,
+                                .qualification_version_        = refresh->generation_.qualification_version_,
+                                .qualification_hash_           = route.qualification_hash_,
+                                .qualification_set_digest_     = refresh->generation_.qualification_set_digest_,
+                                .turn_routing_snapshot_id_     = std::nullopt,
+                                .turn_route_candidate_ordinal_ = std::nullopt});
   }
   if (evidence.routes_.empty()) {
     _chat_prerequisites->clear_runtime_evidence();

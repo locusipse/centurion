@@ -1,6 +1,8 @@
 export module centurion.daemon.model_tool_protocol;
 
 import centurion.model.openai_chat;
+import centurion.async;
+import centurion.http;
 import centurion.store;
 import std;
 
@@ -9,6 +11,7 @@ namespace centurion::daemon {
 /** @brief Test-only durable model/tool boundary observed by an inert-by-default fault hook. */
 export enum class tool_turn_fault_point {
   after_provider_response_received,   /**< Provider response received before any durable terminal interpretation. */
+  after_provider_failure_commit,      /**< Classified provider failure committed before retry/fallback selection. */
   before_call_admission,              /**< Provider call normalized but no logical call committed. */
   after_call_admission,               /**< Accepted logical call committed before pending transition. */
   after_pending_transition,           /**< Pending logical call committed before dispatch. */
@@ -23,6 +26,10 @@ export using tool_turn_fault_hook = std::function<void(tool_turn_fault_point)>;
 
 /** @brief Optional monotonic clock seam for deterministic hard turn-budget tests. */
 export using agent_turn_clock = std::function<std::chrono::steady_clock::time_point()>;
+
+/** @brief Optional scripted model HTTP seam with the same effect-aware outcome as the production client. */
+export using model_http_fetch =
+    std::function<async::task<std::expected<http::response, http::error>>(http::client&, http::request)>;
 
 /** @brief Stable fail-closed classification for the daemon-owned model/tool codec. */
 export enum class model_tool_protocol_error {

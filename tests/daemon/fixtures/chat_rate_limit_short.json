@@ -1,0 +1,19 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"},
+    {"id": "gpt-5.4", "object": "model", "owned_by": "openai"}
+  ],
+  "responses": [
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {"status": 429, "headers": {"Retry-After": "1"},
+                   "json": {"error": {"type": "rate_limit_error", "message": "short limit"}}}
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"},
+                   "stream": [{"id":"short-2","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"same route"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}, "[DONE]"]}
+    }
+  ]
+}

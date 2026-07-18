@@ -19,7 +19,10 @@
 // pattern documented in src/cmd/cli/ingress.cpp). This import is NOT unused;
 // removing it causes a linker error.
 import centurion.daemon;
+import centurion.daemon.model_catalog_subscription;
 import centurion.daemon.model_tool_protocol;
+import centurion.async;
+import centurion.http;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -77,13 +80,156 @@ auto active_routing_snapshot_json(centurion::store::database& database) -> std::
     if (result.size() != 1U)
       result.push_back(',');
     result += std::format(
-        R"json({{"provider":"{}","model":"{}","endpoint_adapter":"{}","registry_entry_version":"{}","registry_generation":"{}","discovery_snapshot_id":"{}","qualification_version":"{}","qualification_hash":"{}","qualification_set_digest":"{}"}})json",
-        route.provider_, route.model_, route.endpoint_adapter_, entry->entry_version_, (**generation).registry_generation_,
-        (**generation).snapshot_id_, (**generation).qualification_version_, route.qualification_hash_,
-        (**generation).qualification_set_digest_);
+        R"json({{"provider":"{}","model":"{}","endpoint_adapter":"{}","qualified_generation_id":"{}","qualified_route_ordinal":{},"registry_entry_id":"{}","registry_entry_version":"{}","registry_generation":"{}","discovery_snapshot_id":"{}","qualification_version":"{}","qualification_hash":"{}","qualification_set_digest":"{}"}})json",
+        route.provider_, route.model_, route.endpoint_adapter_, route.generation_id_, route.ordinal_, route.registry_entry_id_,
+        entry->entry_version_, (**generation).registry_generation_, (**generation).snapshot_id_,
+        (**generation).qualification_version_, route.qualification_hash_, (**generation).qualification_set_digest_);
   }
   result.push_back(']');
   return result;
+}
+
+auto replace_json_string_field(std::string value, std::string_view field, std::string_view replacement,
+                               std::size_t occurrence = 0U) -> std::string {
+  const auto prefix = std::format("\"{}\":\"", field);
+  auto       start  = std::size_t{};
+  for (std::size_t index = 0; index <= occurrence; ++index) {
+    start = value.find(prefix, start);
+    REQUIRE(start != std::string::npos);
+    start += prefix.size();
+  }
+  const auto end = value.find('"', start);
+  REQUIRE(end != std::string::npos);
+  value.replace(start, end - start, replacement);
+  return value;
+}
+
+auto replace_json_integer_field(std::string value, std::string_view field, std::string_view replacement) -> std::string {
+  const auto prefix = std::format("\"{}\":", field);
+  const auto start  = value.find(prefix);
+  REQUIRE(start != std::string::npos);
+  const auto value_start = start + prefix.size();
+  const auto end         = value.find_first_not_of("0123456789", value_start);
+  REQUIRE(end != std::string::npos);
+  value.replace(value_start, end - value_start, replacement);
+  return value;
+}
+
+auto admit_mutated_v2_turn(const std::filesystem::path& path, const std::function<std::string(std::string)>& mutate) -> void {
+  auto                                        database = open_database(path);
+  centurion::store::console_repository        consoles(database);
+  centurion::store::model_registry_repository models(database);
+  centurion::store::workflow_repository       workflows(database);
+  constexpr std::string_view                  principal  = "principal:mutated-v2";
+  constexpr std::string_view                  session_id = "019c0000-0000-7000-8000-00000000a101";
+  constexpr std::string_view                  turn_id    = "019c0000-0000-7000-8000-00000000a102";
+  constexpr std::string_view                  run_id     = "019c0000-0000-7000-8000-00000000a103";
+  REQUIRE(consoles
+              .create_session({.id_              = std::string(session_id),
+                               .owner_principal_ = std::string(principal),
+                               .title_           = "Mutated v2",
+                               .created_at_      = daemon_time(100)})
+              .has_value());
+  auto selection = models.current_console_selection(principal, session_id);
+  REQUIRE(selection.has_value());
+  auto generation = models.active_generation();
+  REQUIRE(generation.has_value());
+  REQUIRE(generation->has_value());
+  auto qualified = models.qualified_routes((**generation).id_);
+  REQUIRE(qualified.has_value());
+  REQUIRE_FALSE(qualified->empty());
+  auto entries = models.registry_entries((**generation).registry_generation_);
+  REQUIRE(entries.has_value());
+  std::vector<centurion::store::console_turn_route_candidate> candidates;
+  for (const auto& route : *qualified) {
+    const auto entry = std::ranges::find(*entries, route.registry_entry_id_, &centurion::store::model_registry_entry::id_);
+    REQUIRE(entry != entries->end());
+    candidates.push_back({.ordinal_                 = candidates.size() + 1U,
+                          .qualified_generation_id_ = route.generation_id_,
+                          .qualified_route_ordinal_ = route.ordinal_,
+                          .registry_entry_id_       = route.registry_entry_id_,
+                          .provider_                = route.provider_,
+                          .model_                   = route.model_,
+                          .endpoint_adapter_        = route.endpoint_adapter_,
+                          .registry_entry_version_  = entry->entry_version_,
+                          .registry_generation_     = (**generation).registry_generation_,
+                          .discovery_snapshot_id_   = (**generation).snapshot_id_,
+                          .qualification_hash_      = route.qualification_hash_});
+  }
+  const auto candidate_digest = centurion::store::console_turn_route_candidate_set_digest(candidates);
+  const auto snapshot = centurion::store::console_turn_routing_snapshot{.id_           = "019c0000-0000-7000-8000-00000000a104",
+                                                                        .turn_id_      = std::string(turn_id),
+                                                                        .selection_id_ = selection->id_,
+                                                                        .selection_revision_     = selection->revision_,
+                                                                        .selection_mode_         = selection->mode_,
+                                                                        .route_generation_id_    = (**generation).id_,
+                                                                        .routing_policy_version_ = "interactive-auto-pin-v1",
+                                                                        .candidate_set_digest_   = candidate_digest,
+                                                                        .created_at_             = daemon_time(101),
+                                                                        .candidates_             = candidates};
+  const auto routes   = active_routing_snapshot_json(database);
+  auto       input    = std::format(
+      R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":"{}","input_entry_id":"019c0000-0000-7000-8000-00000000a105","model_profile":"interactive.chat.default","principal":"{}","response_commit_key":"chat-response:{}","routing_authority":{{"candidate_set_digest":"{}","qualification_set_digest":"{}","qualification_version":"{}","registry_generation":"{}","route_generation_id":"{}","routing_policy_version":"{}","snapshot_id":"{}","turn_id":"{}"}},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":"{}"}})json",
+      session_id, principal, turn_id, candidate_digest, (**generation).qualification_set_digest_,
+      (**generation).qualification_version_, (**generation).registry_generation_, (**generation).id_,
+      snapshot.routing_policy_version_, snapshot.id_, turn_id, routes, turn_id);
+  input           = mutate(std::move(input));
+  auto definition = workflows.definition(centurion::store::interactive_chat_workflow_definition_id);
+  REQUIRE(definition.has_value());
+  REQUIRE(definition->has_value());
+  const auto started_payload = std::format(
+      R"json({{"workflow":{{"id":"{}","name":"{}","version":2,"source_sha256":"{}","origin":"WORKFLOW_ORIGIN_BUILTIN","lua_version":"5.5","engine_version":"lua-5.5-v1"}},"input":{}}})json",
+      centurion::store::interactive_chat_workflow_definition_id, centurion::store::interactive_chat_workflow_name,
+      centurion::store::interactive_chat_workflow_source_sha256, input);
+  auto admitted = consoles.admit_turn(
+      {.principal_                  = std::string(principal),
+       .input_entry_                = {.id_                 = "019c0000-0000-7000-8000-00000000a105",
+                                       .console_session_id_ = std::string(session_id),
+                                       .kind_               = centurion::store::console_entry_kind::user_input,
+                                       .commit_key_         = std::nullopt,
+                                       .content_json_       = R"json({"text":"mutated authority"})json",
+                                       .created_at_         = daemon_time(102)},
+       .turn_id_                    = std::string(turn_id),
+       .response_commit_key_        = std::format("chat-response:{}", turn_id),
+       .terminal_notice_commit_key_ = std::format("chat-notice:{}", turn_id),
+       .run_ = {.id_                    = std::string(run_id),
+                .definition_id_         = std::string(centurion::store::interactive_chat_workflow_definition_id),
+                .parent_run_id_         = std::nullopt,
+                .root_run_id_           = std::nullopt,
+                .continued_from_run_id_ = std::nullopt,
+                .history_generation_    = 0,
+                .parent_command_key_    = std::nullopt,
+                .input_json_            = input,
+                .policy_snapshot_json_  = std::string(centurion::store::interactive_chat_workflow_default_policy),
+                .budget_snapshot_json_ =
+                    R"json({"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8})json",
+                .auto_resume_          = true,
+                .event_id_             = "019c0000-0000-7000-8000-00000000a106",
+                .correlation_id_       = std::string(run_id),
+                .started_payload_json_ = started_payload,
+                .created_at_           = daemon_time(103)}},
+      {.principal_      = std::string(principal),
+       .request_id_     = "019c0000-0000-7000-8000-00000000a107",
+       .api_version_    = "centurion.v1",
+       .service_        = "centurion.v1.ConsoleService",
+       .method_         = "SubmitConsoleInput",
+       .request_sha256_ = std::string(64, 'a')},
+      &snapshot);
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+}
+
+auto pre_effect_transport_once() -> centurion::daemon::model_http_fetch {
+  auto calls = std::make_shared<std::size_t>();
+  return [calls](centurion::http::client& client, centurion::http::request request)
+             -> centurion::async::task<std::expected<centurion::http::response, centurion::http::error>> {
+    if ((*calls)++ == 0U) {
+      co_return std::unexpected(centurion::http::error{.code_    = centurion::http::error_code::transport,
+                                                       .message_ = "scripted connect failure before request bytes",
+                                                       .effect_  = centurion::http::external_effect::not_dispatched});
+    }
+    co_return co_await client.fetch(std::move(request));
+  };
 }
 
 auto ledger_run_id(const std::filesystem::path& path, std::string_view request_id,
@@ -609,6 +755,83 @@ TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[dae
   CHECK((**definition).name_ == centurion::store::workspace_read_file_tool_name);
   CHECK((**definition).capability_ == centurion::store::workspace_read_file_capability);
   CHECK((**definition).definition_sha256_ == centurion::store::workspace_read_file_definition_sha256);
+}
+
+TEST_CASE("catalog revision feed crosses replay to post-commit live delivery and resumes by durable cursor",
+          "[daemon][model][catalog][watch][recovery][backpressure]") {
+  using namespace std::chrono_literals;
+  daemon_workspace workspace;
+  REQUIRE(
+      centurion::daemon::run({.database_path_ = workspace.database_path(), .mode_ = centurion::daemon::run_mode::migrate_only})
+          .has_value());
+  centurion::daemon::model_catalog_subscription feed(workspace.database_path(), 1U);
+  std::promise<void>                            replay_seen;
+  std::promise<void>                            release_replay;
+  auto                                          release = release_replay.get_future().share();
+  std::stop_source                              stop;
+  std::vector<std::uint64_t>                    delivered;
+  auto                                          watcher = std::async(std::launch::async, [&] {
+    return feed.follow(
+        0U,
+        [&](const centurion::store::model_catalog_revision& revision) {
+          delivered.push_back(revision.sequence_);
+          if (revision.sequence_ == 1U) {
+            replay_seen.set_value();
+            release.wait();
+          } else {
+            stop.request_stop();
+          }
+          return true;
+        },
+        stop.get_token());
+  });
+  replay_seen.get_future().wait();
+  auto                                        database = open_database(workspace.database_path());
+  centurion::store::model_registry_repository models(database, [&](std::uint64_t sequence) { feed.publish_hint(sequence); });
+  REQUIRE(models
+              .record_failed_refresh({.id_                = "019c0000-0000-7000-8000-0000000000c1",
+                                      .source_            = centurion::store::model_discovery_source::manual,
+                                      .principal_         = std::string{"catalog-test"},
+                                      .request_id_        = std::string{"019c0000-0000-7000-8000-0000000000c2"},
+                                      .status_            = centurion::store::model_discovery_status::failed,
+                                      .failure_class_     = "transport_failure",
+                                      .catalog_digest_    = std::nullopt,
+                                      .discovered_count_  = 0U,
+                                      .qualified_count_   = 0U,
+                                      .unqualified_count_ = 0U,
+                                      .started_at_        = daemon_time(1),
+                                      .completed_at_      = daemon_time(2)})
+              .has_value());
+  release_replay.set_value();
+  REQUIRE(watcher.wait_for(2s) == std::future_status::ready);
+  REQUIRE(watcher.get().has_value());
+  CHECK(delivered == std::vector<std::uint64_t>{1U, 2U});
+
+  std::vector<std::uint64_t> resumed;
+  auto                       replayed = feed.follow(
+      1U,
+      [&](const auto& revision) {
+        resumed.push_back(revision.sequence_);
+        return true;
+      },
+      {}, true);
+  REQUIRE(replayed.has_value());
+  CHECK(*replayed == 2U);
+  CHECK(resumed == std::vector<std::uint64_t>{2U});
+  auto slow = feed.follow(1U, [](const auto&) { return false; }, {}, true);
+  REQUIRE_FALSE(slow.has_value());
+  CHECK(slow.error().find("resume after_sequence=1") != std::string::npos);
+
+  std::stop_source capacity_stop;
+  auto occupied = std::async(std::launch::async,
+                             [&] { return feed.follow(2U, [](const auto&) { return true; }, capacity_stop.get_token()); });
+  std::this_thread::sleep_for(20ms);
+  auto saturated = feed.follow(2U, [](const auto&) { return true; }, {}, true);
+  REQUIRE_FALSE(saturated.has_value());
+  CHECK(saturated.error() == "catalog revision consumer capacity exhausted");
+  capacity_stop.request_stop();
+  REQUIRE(occupied.wait_for(2s) == std::future_status::ready);
+  REQUIRE(occupied.get().has_value());
 }
 
 TEST_CASE("daemon upgrades a version-13 database while preserving builtin chat version 1 and seeding version 2",
@@ -2261,6 +2484,336 @@ TEST_CASE("malformed CLIProxyAPI catalog leaves non-chat console operations serv
   verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47978);
 }
 
+TEST_CASE("interactive Auto distinguishes short and long rate limits and proven pre-effect transport",
+          "[daemon][console][chat][model][routing][fallback][recovery]") {
+  struct routing_case {
+    std::string_view                     fixture_;
+    centurion::daemon::model_child_fault fault_;
+    bool                                 pre_effect_transport_{};
+    std::string_view                     expected_failures_;
+    std::string_view                     expected_routes_;
+  };
+  constexpr std::array cases{
+      routing_case{"chat_rate_limit_short.json", centurion::daemon::model_child_fault::none, false, "rate_limited_short",
+                   "openai/gpt-5.4-mini,openai/gpt-5.4-mini"},
+      routing_case{"chat_success.json", centurion::daemon::model_child_fault::none, false, "rate_limited_long",
+                   "openai/gpt-5.4-mini,openai/gpt-5.4"},
+      routing_case{"chat_multi_success.json", centurion::daemon::model_child_fault::none, true,
+                   "transport_unreachable_pre_effect", "openai/gpt-5.4-mini,openai/gpt-5.4"},
+  };
+  std::uint16_t port = 48090U;
+  for (const auto& test : cases) {
+    DYNAMIC_SECTION(test.fixture_) {
+      daemon_workspace                                workspace;
+      fake_model_server                               provider(test.fixture_);
+      std::optional<std::expected<void, std::string>> outcome;
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome =
+            centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                    .mode_                     = centurion::daemon::run_mode::continuous,
+                                    .max_activity_concurrency_ = 1U,
+                                    .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                    .shutdown_token_           = token,
+                                    .enable_listener_          = true,
+                                    .listener_port_            = port,
+                                    .listener_token_           = std::string(tcp_test_token),
+                                    .model_base_url_           = std::string(provider.base_url()),
+                                    .model_api_key_            = "test-key",
+                                    .model_child_fault_        = test.fault_,
+                                    .model_http_fetch_ = test.pre_effect_transport_ ? pre_effect_transport_once()
+                                                                                    : centurion::daemon::model_http_fetch{}});
+      });
+      const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000901");
+      static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000902", session, "route me"));
+      wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT group_concat(provider || '/' || model) FROM model_attempts ORDER BY ordinal") ==
+            test.expected_routes_);
+      CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY ordinal LIMIT 1") ==
+            test.expected_failures_);
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+      ++port;
+    }
+  }
+}
+
+TEST_CASE("pinned interactive route never crosses identity after a long rate limit",
+          "[daemon][console][chat][model][routing][pin][recovery]") {
+  daemon_workspace                                workspace;
+  fake_model_server                               provider("chat_success.json");
+  constexpr auto                                  port = std::uint16_t{48093};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                      .mode_                     = centurion::daemon::run_mode::continuous,
+                                      .max_activity_concurrency_ = 1U,
+                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                      .shutdown_token_           = token,
+                                      .enable_listener_          = true,
+                                      .listener_port_            = port,
+                                      .listener_token_           = std::string(tcp_test_token),
+                                      .model_base_url_           = std::string(provider.base_url()),
+                                      .model_api_key_            = "test-key"});
+  });
+  const auto                                      session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000911");
+  const auto principal = database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions LIMIT 1");
+  REQUIRE(principal.has_value());
+  {
+    auto                                        database = open_database(workspace.database_path());
+    centurion::store::model_registry_repository models(database);
+    auto                                        current = models.current_console_selection(*principal, session);
+    REQUIRE(current.has_value());
+    REQUIRE(models
+                .select_console_model({.selection_id_       = "019c0000-0000-7000-8000-000000000914",
+                                       .console_session_id_ = session,
+                                       .expected_revision_  = current->revision_,
+                                       .mode_               = centurion::store::console_model_selection_mode::pinned,
+                                       .provider_           = std::string{"openai"},
+                                       .model_              = std::string{"gpt-5.4-mini"},
+                                       .created_at_         = daemon_time(1)},
+                                      {.principal_      = *principal,
+                                       .request_id_     = "019c0000-0000-7000-8000-000000000912",
+                                       .api_version_    = "centurion.v1",
+                                       .service_        = "ConsoleService",
+                                       .method_         = "SelectConsoleModel",
+                                       .request_sha256_ = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"})
+                .has_value());
+  }
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000913", session, "stay pinned"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "failed");
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
+  CHECK(database_text(workspace.database_path(), "SELECT provider || '/' || model FROM model_attempts") == "openai/gpt-5.4-mini");
+  CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts") == "rate_limited_long");
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("interactive failure classification survives daemon restart before route selection",
+          "[daemon][console][chat][model][routing][restart][recovery]") {
+  using fault_point = centurion::daemon::tool_turn_fault_point;
+  struct recovery_case {
+    std::string_view                     fixture_;
+    centurion::daemon::model_child_fault fault_;
+    bool                                 pre_effect_transport_{};
+    std::string_view                     first_failure_;
+    std::string_view                     expected_routes_;
+  };
+  constexpr std::array cases{
+      recovery_case{"chat_rate_limit_short.json", centurion::daemon::model_child_fault::none, false, "rate_limited_short",
+                    "openai/gpt-5.4-mini,openai/gpt-5.4-mini"},
+      recovery_case{"chat_success.json", centurion::daemon::model_child_fault::none, false, "rate_limited_long",
+                    "openai/gpt-5.4-mini,openai/gpt-5.4"},
+      recovery_case{"chat_multi_success.json", centurion::daemon::model_child_fault::none, true,
+                    "transport_unreachable_pre_effect", "openai/gpt-5.4-mini,openai/gpt-5.4"},
+  };
+  std::uint16_t port = 48094U;
+  for (const auto& test : cases) {
+    DYNAMIC_SECTION(test.fixture_) {
+      daemon_workspace  workspace;
+      fake_model_server provider(test.fixture_);
+      const auto        child = ::fork();
+      REQUIRE(child >= 0);
+      if (child == 0) {
+        const auto result = centurion::daemon::run({
+            .database_path_            = workspace.database_path(),
+            .mode_                     = centurion::daemon::run_mode::continuous,
+            .max_activity_concurrency_ = 1U,
+            .activity_poll_interval_   = std::chrono::milliseconds(1),
+            .enable_listener_          = true,
+            .listener_port_            = port,
+            .listener_token_           = std::string(tcp_test_token),
+            .model_base_url_           = std::string(provider.base_url()),
+            .model_api_key_            = "test-key",
+            .model_child_fault_        = test.fault_,
+            .model_http_fetch_ = test.pre_effect_transport_ ? pre_effect_transport_once() : centurion::daemon::model_http_fetch{},
+            .tool_turn_fault_hook_ =
+                [](fault_point point) {
+                  if (point == fault_point::after_provider_failure_commit)
+                    std::_Exit(87);
+                },
+        });
+        std::_Exit(result ? 0 : 2);
+      }
+      const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000921");
+      static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000922", session, "recover route"));
+      const auto status = wait_for_child_exit(child);
+      REQUIRE(WIFEXITED(status));
+      REQUIRE(WEXITSTATUS(status) == 87);
+      CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY ordinal LIMIT 1") ==
+            test.first_failure_);
+      expire_activity_leases(workspace.database_path());
+      std::optional<std::expected<void, std::string>> outcome;
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                          .mode_                     = centurion::daemon::run_mode::continuous,
+                                          .max_activity_concurrency_ = 1U,
+                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                          .shutdown_token_           = token,
+                                          .enable_listener_          = true,
+                                          .listener_port_            = port,
+                                          .listener_token_           = std::string(tcp_test_token),
+                                          .model_base_url_           = std::string(provider.base_url()),
+                                          .model_api_key_            = "test-key"});
+      });
+      wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT group_concat(provider || '/' || model) FROM model_attempts ORDER BY ordinal") ==
+            test.expected_routes_);
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+      ++port;
+    }
+  }
+}
+
+TEST_CASE("interactive v2 rejects every mutated frozen routing authority before attempts after restart",
+          "[daemon][console][chat][model][routing][authority][mutation][restart]") {
+  struct mutation_case {
+    std::string_view                        name_;
+    std::function<std::string(std::string)> mutate_;
+  };
+  const std::array cases{
+      mutation_case{"snapshot_id",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "snapshot_id", "019c0000-0000-7000-8000-00000000aff1");
+                    }},
+      mutation_case{"turn_id",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "turn_id", "019c0000-0000-7000-8000-00000000aff2");
+                    }},
+      mutation_case{"route_generation_id",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "route_generation_id",
+                                                       "019c0000-0000-7000-8000-00000000aff3");
+                    }},
+      mutation_case{"routing_policy_version",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "routing_policy_version", "mutated-policy-v1");
+                    }},
+      mutation_case{"candidate_set_digest",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "candidate_set_digest", std::string(64U, 'c'));
+                    }},
+      mutation_case{"registry_generation",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "registry_generation", "mutated-registry");
+                    }},
+      mutation_case{"qualification_version",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "qualification_version", "mutated-qualification");
+                    }},
+      mutation_case{"qualification_set_digest",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "qualification_set_digest", std::string(64U, 'd'));
+                    }},
+      mutation_case{"qualified_generation_id",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "qualified_generation_id",
+                                                       "019c0000-0000-7000-8000-00000000aff4");
+                    }},
+      mutation_case{
+          "qualified_route_ordinal",
+          [](std::string value) { return replace_json_integer_field(std::move(value), "qualified_route_ordinal", "99"); }},
+      mutation_case{"registry_entry_id",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "registry_entry_id",
+                                                       "019c0000-0000-7000-8000-00000000aff5");
+                    }},
+      mutation_case{
+          "provider",
+          [](std::string value) { return replace_json_string_field(std::move(value), "provider", "mutated-provider"); }},
+      mutation_case{"model",
+                    [](std::string value) { return replace_json_string_field(std::move(value), "model", "mutated-model"); }},
+      mutation_case{"endpoint_adapter",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "endpoint_adapter",
+                                                       "anthropic-via-openai-chat-completions-v1");
+                    }},
+      mutation_case{
+          "registry_entry_version",
+          [](std::string value) { return replace_json_string_field(std::move(value), "registry_entry_version", "999"); }},
+      mutation_case{"candidate_registry_generation",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "registry_generation", "mutated-candidate", 1U);
+                    }},
+      mutation_case{"discovery_snapshot_id",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "discovery_snapshot_id",
+                                                       "019c0000-0000-7000-8000-00000000aff6");
+                    }},
+      mutation_case{"qualification_hash",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "qualification_hash", std::string(64U, 'e'));
+                    }},
+      mutation_case{"candidate_qualification_version",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "qualification_version", "mutated-candidate", 1U);
+                    }},
+      mutation_case{"candidate_qualification_set_digest",
+                    [](std::string value) {
+                      return replace_json_string_field(std::move(value), "qualification_set_digest", std::string(64U, 'f'), 1U);
+                    }},
+  };
+  for (const auto& test : cases) {
+    DYNAMIC_SECTION(test.name_) {
+      daemon_workspace  workspace;
+      fake_model_server provider("chat_multi_success.json");
+      REQUIRE(centurion::daemon::run({.database_path_  = workspace.database_path(),
+                                      .mode_           = centurion::daemon::run_mode::migrate_only,
+                                      .model_base_url_ = std::string(provider.base_url()),
+                                      .model_api_key_  = "test-key"})
+                  .has_value());
+      std::optional<std::expected<void, std::string>> initializer_outcome;
+      std::jthread                                    initializer([&](std::stop_token token) {
+        initializer_outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                                      .mode_                     = centurion::daemon::run_mode::continuous,
+                                                      .max_activity_concurrency_ = 1U,
+                                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                                      .shutdown_token_           = token,
+                                                      .model_base_url_           = std::string(provider.base_url()),
+                                                      .model_api_key_            = "test-key"});
+      });
+      wait_for_database_text(workspace.database_path(),
+                             "SELECT CAST(count(*) AS TEXT) FROM model_route_generations WHERE active = 1", "1");
+      initializer.request_stop();
+      initializer.join();
+      REQUIRE(initializer_outcome.has_value());
+      REQUIRE(initializer_outcome->has_value());
+      admit_mutated_v2_turn(workspace.database_path(), test.mutate_);
+
+      std::optional<std::expected<void, std::string>> outcome;
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                          .mode_                     = centurion::daemon::run_mode::continuous,
+                                          .max_activity_concurrency_ = 1U,
+                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                          .shutdown_token_           = token,
+                                          .model_base_url_           = std::string(provider.base_url()),
+                                          .model_api_key_            = "test-key"});
+      });
+      wait_for_database_text(workspace.database_path(),
+                             "SELECT status FROM workflow_runs WHERE id = '019c0000-0000-7000-8000-00000000a103'", "failed");
+      CHECK(table_row_count(workspace.database_path(), "model_attempts") == 0);
+      const auto error_class =
+          database_text(workspace.database_path(),
+                        "SELECT json_extract(error_json, '$.code') FROM activities WHERE activity_type = 'agent.run' LIMIT 1");
+      CHECK((error_class == "invalid_agent_input" || error_class == "turn_routing_snapshot_mismatch"));
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+      CHECK(provider.chat_request_count() == 0U);
+    }
+  }
+}
+
 TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays committed submission admission",
           "[daemon][console][chat][model][checkpoint][degraded][restart][recovery]") {
   daemon_workspace  workspace;
@@ -2551,8 +3104,9 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
       database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions ORDER BY created_at LIMIT 1");
   REQUIRE(principal.has_value());
   {
-    auto                                   database = open_database(workspace.database_path());
-    centurion::store::workspace_repository workspaces(database);
+    auto                                        database = open_database(workspace.database_path());
+    centurion::store::workspace_repository      workspaces(database);
+    centurion::store::model_registry_repository models(database);
     auto registered = workspaces.register_root({.id_                    = "019c0000-0000-7000-8000-00000000e410",
                                                 .grant_id_              = "019c0000-0000-7000-8000-00000000e411",
                                                 .workspace_key_         = "host-native:tool-project",
@@ -2599,6 +3153,9 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
                       "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
                       "WHERE activity_type = 'agent.run'") == "grounded answer");
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM model_attempts "
+                      "WHERE turn_routing_snapshot_id IS NOT NULL AND turn_route_candidate_ordinal IS NOT NULL") == "2");
 
   daemon.request_stop();
   daemon.join();
@@ -2645,8 +3202,9 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
       database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions ORDER BY created_at LIMIT 1");
   REQUIRE(principal.has_value());
   {
-    auto                                   database = open_database(workspace.database_path());
-    centurion::store::workspace_repository workspaces(database);
+    auto                                        database = open_database(workspace.database_path());
+    centurion::store::workspace_repository      workspaces(database);
+    centurion::store::model_registry_repository models(database);
     auto registered = workspaces.register_root({.id_                    = "019c0000-0000-7000-8000-00000000e510",
                                                 .grant_id_              = "019c0000-0000-7000-8000-00000000e511",
                                                 .workspace_key_         = "host-native:workflow-agent-project",
@@ -2659,6 +3217,23 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
                                                 .created_at_        = daemon_time(500)});
     REQUIRE(registered.has_value());
     REQUIRE(workspaces.select(*principal, session, registered->workspace_.id_, registered->workspace_.revision_, daemon_time(501))
+                .has_value());
+    auto current = models.current_console_selection(*principal, session);
+    REQUIRE(current.has_value());
+    REQUIRE(models
+                .select_console_model({.selection_id_       = "019c0000-0000-7000-8000-00000000e514",
+                                       .console_session_id_ = session,
+                                       .expected_revision_  = current->revision_,
+                                       .mode_               = centurion::store::console_model_selection_mode::pinned,
+                                       .provider_           = std::string{"openai"},
+                                       .model_              = std::string{"gpt-5.4"},
+                                       .created_at_         = daemon_time(501)},
+                                      {.principal_      = *principal,
+                                       .request_id_     = "019c0000-0000-7000-8000-00000000e512",
+                                       .api_version_    = "centurion.v1",
+                                       .service_        = "ConsoleService",
+                                       .method_         = "SelectConsoleModel",
+                                       .request_sha256_ = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
                 .has_value());
   }
 
@@ -2683,14 +3258,37 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
                       "SELECT sessions.maximum_model_attempts || '|' || sessions.maximum_model_tokens || '|' || "
                       "activities.command_key FROM agent_sessions AS sessions JOIN activities ON activities.id = "
                       "sessions.activity_id") == "2|4096|workflow.agent.run");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM model_attempts "
+                      "WHERE turn_routing_snapshot_id IS NOT NULL OR turn_route_candidate_ordinal IS NOT NULL") == "0");
   CHECK(table_row_count(workspace.database_path(), "console_turns") == 0);
+  CHECK(database_text(workspace.database_path(), "SELECT group_concat(DISTINCT provider || '/' || model) FROM model_attempts") ==
+        "openai/gpt-5.4-mini");
 
   {
-    auto                                   database = open_database(workspace.database_path());
-    centurion::store::workspace_repository workspaces(database);
-    auto                                   released = workspaces.release_selection(*principal, session, daemon_time(502));
+    auto                                        database = open_database(workspace.database_path());
+    centurion::store::workspace_repository      workspaces(database);
+    centurion::store::model_registry_repository models(database);
+    auto                                        released = workspaces.release_selection(*principal, session, daemon_time(502));
     REQUIRE(released.has_value());
     REQUIRE(released->has_value());
+    auto current = models.current_console_selection(*principal, session);
+    REQUIRE(current.has_value());
+    REQUIRE(models
+                .select_console_model({.selection_id_       = "019c0000-0000-7000-8000-00000000e515",
+                                       .console_session_id_ = session,
+                                       .expected_revision_  = current->revision_,
+                                       .mode_               = centurion::store::console_model_selection_mode::automatic,
+                                       .provider_           = std::nullopt,
+                                       .model_              = std::nullopt,
+                                       .created_at_         = daemon_time(502)},
+                                      {.principal_      = *principal,
+                                       .request_id_     = "019c0000-0000-7000-8000-00000000e513",
+                                       .api_version_    = "centurion.v1",
+                                       .service_        = "ConsoleService",
+                                       .method_         = "SelectConsoleModel",
+                                       .request_sha256_ = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
+                .has_value());
   }
   const auto second_command =
       std::format("/workflow run {} '{{\"prompt\":\"after-release\"}}'", centurion::store::workflow_agent_run_definition_id);
@@ -2712,6 +3310,11 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
                       "SELECT CAST(count(*) AS TEXT) FROM console_run_links WHERE relationship = 'workflow_command'") == "2");
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM activities WHERE activity_type = 'console.response.commit'") == "0");
+  CHECK(database_text(workspace.database_path(), "SELECT group_concat(DISTINCT provider || '/' || model) FROM model_attempts") ==
+        "openai/gpt-5.4-mini");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM model_attempts WHERE turn_routing_snapshot_id IS NOT NULL OR "
+                      "turn_route_candidate_ordinal IS NOT NULL") == "0");
 
   daemon.request_stop();
   daemon.join();

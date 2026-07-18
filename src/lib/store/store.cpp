@@ -8870,14 +8870,20 @@ VALUES (?1, ?2, ?3, ?4, ?5)
   return request;
 }
 
-auto console_repository::admit_turn(const console_turn_admission& request, const rpc_request_identity& rpc_request)
-    -> std::expected<console_turn, error> {
+auto console_repository::admit_turn(const console_turn_admission& request, const rpc_request_identity& rpc_request,
+                                    const console_turn_routing_snapshot* routing_snapshot) -> std::expected<console_turn, error> {
   if (!_database->is_open()) {
     return std::unexpected(error(error_code::closed, "cannot admit a console turn in a closed database"));
   }
   if (request.principal_ != rpc_request.principal_ || request.input_entry_.kind_ != console_entry_kind::user_input ||
       request.input_entry_.console_session_id_.empty() || request.response_commit_key_.empty() ||
-      request.terminal_notice_commit_key_.empty() || request.response_commit_key_ == request.terminal_notice_commit_key_) {
+      request.terminal_notice_commit_key_.empty() || request.response_commit_key_ == request.terminal_notice_commit_key_ ||
+      (routing_snapshot &&
+       (routing_snapshot->turn_id_ != request.turn_id_ || !is_canonical_uuid_v7(routing_snapshot->id_) ||
+        routing_snapshot->candidates_.empty() ||
+        (routing_snapshot->selection_mode_ == console_model_selection_mode::pinned &&
+         routing_snapshot->candidates_.size() != 1U) ||
+        routing_snapshot->candidate_set_digest_ != console_turn_route_candidate_set_digest(routing_snapshot->candidates_)))) {
     return std::unexpected(error(error_code::invalid_data, "console turn admission identity is invalid"));
   }
   auto*              connection = _database->_impl->connection;
@@ -8972,6 +8978,102 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'accepted', ?7, ?7)
       return std::unexpected(error(error_code::conflict, "console session already has an active turn"));
     }
     return std::unexpected(constraint_error(connection, "insert console turn"));
+  }
+  if (routing_snapshot) {
+    for (std::size_t index = 0; index < routing_snapshot->candidates_.size(); ++index) {
+      if (routing_snapshot->candidates_[index].ordinal_ != index + 1U)
+        return std::unexpected(error(error_code::invalid_data, "turn routing candidate ordinals must be gap-free"));
+    }
+    statement authority;
+    if (auto prepared = authority.prepare(connection, R"sql(
+SELECT 1
+FROM console_model_selections AS selections
+INNER JOIN model_route_generations AS generations ON generations.id = ?5 AND generations.active = 1
+WHERE selections.id = ?1 AND selections.console_session_id = ?2
+  AND selections.revision = ?3 AND selections.mode = ?4
+  AND selections.revision = (
+    SELECT max(latest.revision) FROM console_model_selections AS latest
+    WHERE latest.console_session_id = ?2
+  )
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    for (const auto& [index, value] :
+         std::array{std::pair{1, std::string_view(routing_snapshot->selection_id_)},
+                    std::pair{2, std::string_view(request.input_entry_.console_session_id_)},
+                    std::pair{4, routing_snapshot->selection_mode_ == console_model_selection_mode::automatic
+                                     ? std::string_view("auto")
+                                     : std::string_view("pinned")},
+                    std::pair{5, std::string_view(routing_snapshot->route_generation_id_)}}) {
+      if (auto bound = bind_text(connection, authority.get(), index, value, "bind routing admission authority"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(authority.get(), 3, static_cast<sqlite3_int64>(routing_snapshot->selection_revision_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind routing selection revision"));
+    if (sqlite3_step(authority.get()) != SQLITE_ROW)
+      return std::unexpected(
+          error(error_code::conflict, "console selection or active route generation changed during admission"));
+
+    statement snapshot_insert;
+    if (auto prepared = snapshot_insert.prepare(connection, R"sql(
+INSERT INTO console_turn_routing_snapshots (
+ id, turn_id, selection_id, selection_revision, selection_mode, route_generation_id,
+ routing_policy_version, candidate_set_digest, candidate_count, created_at
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    for (const auto& [index, value] :
+         std::array{std::pair{1, std::string_view(routing_snapshot->id_)}, std::pair{2, std::string_view(request.turn_id_)},
+                    std::pair{3, std::string_view(routing_snapshot->selection_id_)},
+                    std::pair{5, routing_snapshot->selection_mode_ == console_model_selection_mode::automatic
+                                     ? std::string_view("auto")
+                                     : std::string_view("pinned")},
+                    std::pair{6, std::string_view(routing_snapshot->route_generation_id_)},
+                    std::pair{7, std::string_view(routing_snapshot->routing_policy_version_)},
+                    std::pair{8, std::string_view(routing_snapshot->candidate_set_digest_)}}) {
+      if (auto bound = bind_text(connection, snapshot_insert.get(), index, value, "bind admitted routing snapshot"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(snapshot_insert.get(), 4, static_cast<sqlite3_int64>(routing_snapshot->selection_revision_)) !=
+            SQLITE_OK ||
+        sqlite3_bind_int64(snapshot_insert.get(), 9, static_cast<sqlite3_int64>(routing_snapshot->candidates_.size())) !=
+            SQLITE_OK ||
+        sqlite3_bind_int64(snapshot_insert.get(), 10, to_milliseconds(routing_snapshot->created_at_)) != SQLITE_OK ||
+        sqlite3_step(snapshot_insert.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "insert admitted routing snapshot"));
+
+    statement candidate_insert;
+    if (auto prepared = candidate_insert.prepare(connection, R"sql(
+INSERT INTO console_turn_route_candidates (
+ routing_snapshot_id, ordinal, qualified_route_generation_id, qualified_route_ordinal,
+ registry_entry_id, provider, model, endpoint_adapter, registry_entry_version,
+ registry_generation, discovery_snapshot_id, qualification_hash
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    for (const auto& candidate : routing_snapshot->candidates_) {
+      sqlite3_reset(candidate_insert.get());
+      sqlite3_clear_bindings(candidate_insert.get());
+      for (const auto& [index, value] : std::array{
+               std::pair{1, std::string_view(routing_snapshot->id_)},
+               std::pair{3, std::string_view(candidate.qualified_generation_id_)},
+               std::pair{5, std::string_view(candidate.registry_entry_id_)}, std::pair{6, std::string_view(candidate.provider_)},
+               std::pair{7, std::string_view(candidate.model_)}, std::pair{8, std::string_view(candidate.endpoint_adapter_)},
+               std::pair{9, std::string_view(candidate.registry_entry_version_)},
+               std::pair{10, std::string_view(candidate.registry_generation_)},
+               std::pair{11, std::string_view(candidate.discovery_snapshot_id_)},
+               std::pair{12, std::string_view(candidate.qualification_hash_)}}) {
+        if (auto bound = bind_text(connection, candidate_insert.get(), index, value, "bind admitted route candidate"); !bound)
+          return std::unexpected(std::move(bound.error()));
+      }
+      if (sqlite3_bind_int64(candidate_insert.get(), 2, static_cast<sqlite3_int64>(candidate.ordinal_)) != SQLITE_OK ||
+          sqlite3_bind_int64(candidate_insert.get(), 4, static_cast<sqlite3_int64>(candidate.qualified_route_ordinal_)) !=
+              SQLITE_OK ||
+          sqlite3_step(candidate_insert.get()) != SQLITE_DONE)
+        return std::unexpected(constraint_error(connection, "insert admitted route candidate"));
+    }
   }
   if (auto completed = complete_ledger(connection, ledger->row_id, "centurion.store.ConsoleTurn", request.turn_id_,
                                        request.input_entry_.created_at_);
@@ -10798,10 +10900,14 @@ auto read_model_attempt_row(sqlite3_stmt* row) -> std::expected<model_attempt, e
   auto parsed_status = parse_model_attempt_status(*status);
   if (!parsed_reason || !parsed_status)
     return std::unexpected(error(error_code::sqlite, "model attempt enum is malformed"));
-  const auto                            registry_entry_version = optional_text(row, 12);
-  const auto                            registry_generation    = optional_text(row, 13);
-  const auto                            discovery_snapshot_id  = optional_text(row, 14);
-  const auto                            qualification_hash     = optional_text(row, 15);
+  const auto registry_entry_version = optional_text(row, 12);
+  const auto registry_generation    = optional_text(row, 13);
+  const auto discovery_snapshot_id  = optional_text(row, 14);
+  const auto qualification_hash     = optional_text(row, 15);
+  const auto routing_snapshot_id    = optional_text(row, 16);
+  const auto candidate_ordinal      = sqlite3_column_type(row, 17) == SQLITE_NULL
+                                          ? std::nullopt
+                                          : std::optional{static_cast<std::size_t>(sqlite3_column_int64(row, 17))};
   std::optional<model_route_provenance> provenance;
   if (registry_entry_version && registry_generation && discovery_snapshot_id && qualification_hash) {
     provenance = model_route_provenance{
@@ -10812,19 +10918,21 @@ auto read_model_attempt_row(sqlite3_stmt* row) -> std::expected<model_attempt, e
     };
   }
   return model_attempt{
-      .id_                  = std::move(*id),
-      .session_id_          = std::move(*session),
-      .ordinal_             = static_cast<std::size_t>(sqlite3_column_int64(row, 2)),
-      .provider_            = std::move(*provider),
-      .model_               = std::move(*model),
-      .endpoint_adapter_    = std::move(*adapter),
-      .routing_reason_      = *parsed_reason,
-      .status_              = *parsed_status,
-      .failure_class_       = optional_text(row, 8),
-      .provider_request_id_ = optional_text(row, 9),
-      .started_at_          = from_milliseconds(sqlite3_column_int64(row, 10)),
-      .completed_at_        = column_timestamp(row, 11),
-      .provenance_          = std::move(provenance),
+      .id_                           = std::move(*id),
+      .session_id_                   = std::move(*session),
+      .ordinal_                      = static_cast<std::size_t>(sqlite3_column_int64(row, 2)),
+      .provider_                     = std::move(*provider),
+      .model_                        = std::move(*model),
+      .endpoint_adapter_             = std::move(*adapter),
+      .routing_reason_               = *parsed_reason,
+      .status_                       = *parsed_status,
+      .failure_class_                = optional_text(row, 8),
+      .provider_request_id_          = optional_text(row, 9),
+      .started_at_                   = from_milliseconds(sqlite3_column_int64(row, 10)),
+      .completed_at_                 = column_timestamp(row, 11),
+      .provenance_                   = std::move(provenance),
+      .turn_routing_snapshot_id_     = routing_snapshot_id,
+      .turn_route_candidate_ordinal_ = candidate_ordinal,
   };
 }
 
@@ -10877,7 +10985,8 @@ auto select_model_attempt(sqlite3* connection, std::string_view id) -> std::expe
   if (auto prepared = query.prepare(connection, R"sql(
 SELECT id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason,
        status, failure_class, provider_request_id, started_at, completed_at,
-       registry_entry_version, registry_generation, discovery_snapshot_id, qualification_hash
+       registry_entry_version, registry_generation, discovery_snapshot_id, qualification_hash,
+       turn_routing_snapshot_id, turn_route_candidate_ordinal
 FROM model_attempts WHERE id = ?1
 )sql");
       !prepared)
@@ -11989,7 +12098,9 @@ auto console_repository::start_model_attempt(const start_model_attempt_request& 
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot start model attempt on a closed database"));
   if (request.attempt_id_.empty() || request.dispatch_effect_id_.empty() || request.session_id_.empty() ||
-      request.provider_.empty() || request.model_.empty() || request.endpoint_adapter_.empty())
+      request.provider_.empty() || request.model_.empty() || request.endpoint_adapter_.empty() ||
+      request.turn_routing_snapshot_id_.has_value() != request.turn_route_candidate_ordinal_.has_value() ||
+      (request.turn_route_candidate_ordinal_ && *request.turn_route_candidate_ordinal_ == 0U))
     return std::unexpected(error(error_code::invalid_data, "model attempt route fields must be non-empty"));
   auto* connection = _database->_impl->connection;
   if (auto existing = select_model_attempt(connection, request.attempt_id_); !existing) {
@@ -12005,7 +12116,9 @@ auto console_repository::start_model_attempt(const start_model_attempt_request& 
     if (const auto& value = **existing;
         value.session_id_ != request.session_id_ || value.provider_ != request.provider_ || value.model_ != request.model_ ||
         value.endpoint_adapter_ != request.endpoint_adapter_ || value.routing_reason_ != request.routing_reason_ ||
-        value.provider_request_id_ != request.provider_request_id_ || !same_provenance(value.provenance_, request.provenance_)) {
+        value.provider_request_id_ != request.provider_request_id_ || !same_provenance(value.provenance_, request.provenance_) ||
+        value.turn_routing_snapshot_id_ != request.turn_routing_snapshot_id_ ||
+        value.turn_route_candidate_ordinal_ != request.turn_route_candidate_ordinal_) {
       return std::unexpected(error(error_code::conflict, "model attempt replay disagrees with durable route"));
     } else {
       return value;
@@ -12019,9 +12132,9 @@ auto console_repository::start_model_attempt(const start_model_attempt_request& 
 INSERT INTO model_attempts
   (id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason, status,
    provider_request_id, started_at, registry_entry_version, registry_generation,
-   discovery_snapshot_id, qualification_hash)
+   discovery_snapshot_id, qualification_hash, turn_routing_snapshot_id, turn_route_candidate_ordinal)
 SELECT ?1, id, coalesce((SELECT max(ordinal) + 1 FROM model_attempts WHERE session_id = ?2), 1),
-       ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12
+       ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
 FROM agent_sessions
 WHERE id = ?2 AND status = 'running'
   AND (SELECT count(*) FROM model_attempts WHERE session_id = ?2) < maximum_model_attempts
@@ -12057,6 +12170,12 @@ WHERE id = ?2 AND status = 'running'
                          request.provenance_ ? std::optional{request.provenance_->qualification_hash_} : std::nullopt,
                          "bind model attempt qualification hash")
               .has_value() == false ||
+      bind_optional_text(connection, insert.get(), 13, request.turn_routing_snapshot_id_,
+                         "bind model attempt turn routing snapshot")
+              .has_value() == false ||
+      (request.turn_route_candidate_ordinal_
+           ? sqlite3_bind_int64(insert.get(), 14, static_cast<sqlite3_int64>(*request.turn_route_candidate_ordinal_))
+           : sqlite3_bind_null(insert.get(), 14)) != SQLITE_OK ||
       sqlite3_step(insert.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert model attempt"));
   if (sqlite3_changes(connection) != 1)
@@ -12403,7 +12522,9 @@ WHERE activities.id = ?1 AND activities.activity_type = 'agent.run'
   statement attempts;
   if (auto prepared = attempts.prepare(connection, R"sql(
 SELECT id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason,
-       status, failure_class, provider_request_id, started_at, completed_at
+       status, failure_class, provider_request_id, started_at, completed_at,
+       registry_entry_version, registry_generation, discovery_snapshot_id, qualification_hash,
+       turn_routing_snapshot_id, turn_route_candidate_ordinal
 FROM model_attempts WHERE session_id = ?1 ORDER BY ordinal
 )sql");
       !prepared)
@@ -12559,7 +12680,9 @@ WHERE run_id = ?1 AND command_key = 'interactive.chat.turn.agent' AND activity_t
     statement attempts;
     if (auto prepared = attempts.prepare(connection, R"sql(
 SELECT id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason,
-       status, failure_class, provider_request_id, started_at, completed_at
+       status, failure_class, provider_request_id, started_at, completed_at,
+       registry_entry_version, registry_generation, discovery_snapshot_id, qualification_hash,
+       turn_routing_snapshot_id, turn_route_candidate_ordinal
 FROM model_attempts WHERE session_id = ?1 ORDER BY ordinal
 )sql");
         !prepared)
