@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "4bf532af2c9e7761",
+  "root": "056dd77d45455564",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -9,10 +9,11 @@
       "sources": {
         "dev/cliproxyapi/": "6f63c491a9479a6f",
         "scripts/check-release-matrix.sh": "8f40b891cfa33bd1",
-        "scripts/compose.sh": "2f44edce86582e5d"
+        "scripts/compose.sh": "2f44edce86582e5d",
+        "src/lib/argparse/": "70446d3c67048598"
       },
-      "sources_hash": "94c080025fbf7cad",
-      "entry_hash": "b2112a6d610423b6"
+      "sources_hash": "e3e1d1be20abb296",
+      "entry_hash": "754ade9b064a5a56"
     },
     "docs/adr/0003-containerized-dev-stack-topology.md": {
       "doc_hash": "adc3490b1949db7d",
@@ -72,6 +73,14 @@
       "sources_hash": "d796626f538df747",
       "entry_hash": "bf098ee047199677"
     },
+    "docs/adr/0024-vendored-crypto-module.md": {
+      "doc_hash": "2475bab1ee87378f",
+      "sources": {
+        "src/lib/crypto/": "66681190278985fc"
+      },
+      "sources_hash": "fe8fc530264ef7d7",
+      "entry_hash": "7ef08afe8e0293dc"
+    },
     "docs/adr/README.md": {
       "doc_hash": "842109d201501a5d",
       "sources": {
@@ -94,11 +103,12 @@
         "docs/adr/0021-console-bound-workflow-agent-context.md": "be1bebccb36e0162",
         "docs/adr/0022-versioned-builtin-workflow-evolution.md": "3ddb285911407312",
         "docs/adr/0023-checked-deferred-foreign-key-rebuilds.md": "249550ac567d80bb",
+        "docs/adr/0024-vendored-crypto-module.md": "2475bab1ee87378f",
         "docs/adr/0025-exact-multi-provider-model-trust.md": "f1dbbfe93bdc289a",
         "docs/adr/0026-durable-console-model-selection-and-frozen-routing.md": "e82b31dd4bae20c4"
       },
-      "sources_hash": "1340185edd93bcae",
-      "entry_hash": "13e971cc3d9ff0a7"
+      "sources_hash": "2a53dd6698d7f5dd",
+      "entry_hash": "e22bde0c83a8c388"
     },
     "docs/data-model.md": {
       "doc_hash": "85b0fe90105072c9",
@@ -209,12 +219,12 @@
     }
   },
   "nodoc": {
-    "AGENTS.md": "db61adf5abfabd99",
-    "CLAUDE.md": "db61adf5abfabd99",
+    "AGENTS.md": "0bd2dc8a4ce40b4b",
+    "CLAUDE.md": "0bd2dc8a4ce40b4b",
     "cmake/CPM.cmake": "5e01f3854031f37e",
-    "docs/gap-analysis.md": "061e2e5385f3e9ad",
+    "docs/gap-analysis.md": "13484e5b1a27a2e7",
     "docs/product-spec.md": "acc446025d930963",
     "docs/style_guide.md": "142074ee245dd28b",
-    "vendor/": "308dcf19c07bfb73"
+    "vendor/": "adee733ae3276781"
   }
 }
