@@ -50,6 +50,13 @@ auto context(std::string suffix = "1") -> centurion::daemon::model_qualification
           .completed_at_  = at(2)};
 }
 
+auto fixture_text(std::string_view name) -> std::string {
+  const auto    path = std::filesystem::path(CENTURION_MODEL_FIXTURES) / name;
+  std::ifstream stream(path);
+  REQUIRE(stream.is_open());
+  return std::string(std::istreambuf_iterator<char>(stream), {});
+}
+
 auto legacy_seed(std::string id, std::string model, std::size_t priority) -> centurion::store::model_registry_entry {
   return {.id_                       = std::move(id),
           .provider_                 = "openai",
@@ -445,6 +452,87 @@ TEST_CASE("compiled model seeds reconcile idempotently with exact preferred and 
                            &centurion::store::model_catalog_entry::state_) == 26);
 }
 
+TEST_CASE("checked-in catalog fixtures drive exact paged refresh, removal, alias-like inventory, and empty states",
+          "[daemon][model][qualification][fixture][catalog][pagination][refresh]") {
+  qualification_workspace                     workspace;
+  auto                                        database = open_migrated(workspace.database_path());
+  centurion::store::model_registry_repository repository(database);
+  REQUIRE(centurion::daemon::reconcile_interactive_chat_seeds(repository, at()).has_value());
+  auto entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
+  REQUIRE(entries.has_value());
+
+  const auto full = centurion::daemon::qualify_model_catalog(fixture_text("model_catalog_34.json"), *entries, context("7"));
+  REQUIRE(full.has_value());
+  REQUIRE(full->entries_.size() == 34U);
+  REQUIRE(full->routes_.size() == 5U);
+  std::set<std::pair<std::string_view, std::string_view>> expected;
+  for (const auto& entry : centurion::daemon::reviewed_model_manifest)
+    expected.emplace(entry.provider_, entry.model_);
+  std::set<std::pair<std::string, std::string>> discovered;
+  for (const auto& entry : full->entries_)
+    discovered.emplace(entry.provider_, entry.model_);
+  CHECK(std::ranges::equal(expected, discovered));
+  REQUIRE(repository.activate_refresh(*full).has_value());
+
+  std::vector<centurion::store::model_catalog_entry> paged;
+  std::optional<std::string>                         token;
+  do {
+    auto page = repository.catalog(7U, token);
+    REQUIRE(page.has_value());
+    paged.insert(paged.end(), page->entries_.begin(), page->entries_.end());
+    token = page->next_page_token_;
+  } while (token);
+  REQUIRE(paged.size() == 34U);
+  CHECK(std::ranges::count(paged, centurion::store::model_catalog_state::qualified,
+                           &centurion::store::model_catalog_entry::state_) == 5);
+  CHECK(std::ranges::count(paged, centurion::store::model_catalog_state::unsupported,
+                           &centurion::store::model_catalog_entry::state_) == 3);
+  CHECK(std::ranges::count(paged, centurion::store::model_catalog_state::inventory_only,
+                           &centurion::store::model_catalog_entry::state_) == 26);
+
+  const auto changed =
+      centurion::daemon::qualify_model_catalog(fixture_text("model_catalog_changed.json"), *entries, context("8"));
+  REQUIRE(changed.has_value());
+  REQUIRE(changed->entries_.size() == 34U);
+  REQUIRE(changed->routes_.size() == 4U);
+  REQUIRE(repository.activate_refresh(*changed).has_value());
+  auto changed_page = repository.catalog(64U);
+  REQUIRE(changed_page.has_value());
+  REQUIRE(changed_page->entries_.size() == 35U);
+  CHECK(std::ranges::count(changed_page->entries_, centurion::store::model_catalog_state::qualified,
+                           &centurion::store::model_catalog_entry::state_) == 4);
+  CHECK(std::ranges::count(changed_page->entries_, centurion::store::model_catalog_state::unavailable,
+                           &centurion::store::model_catalog_entry::state_) == 1);
+  CHECK(std::ranges::count(changed_page->entries_, centurion::store::model_catalog_state::unsupported,
+                           &centurion::store::model_catalog_entry::state_) == 3);
+  CHECK(std::ranges::count(changed_page->entries_, centurion::store::model_catalog_state::inventory_only,
+                           &centurion::store::model_catalog_entry::state_) == 27);
+  const auto alias_like = std::ranges::find_if(changed_page->entries_, [](const auto& entry) {
+    return entry.provider_ == "openai" && entry.model_ == "gpt-5.4-mini-latest";
+  });
+  REQUIRE(alias_like != changed_page->entries_.end());
+  CHECK(alias_like->state_ == centurion::store::model_catalog_state::inventory_only);
+  const auto wrong_provider = std::ranges::find_if(
+      changed_page->entries_, [](const auto& entry) { return entry.provider_ == "other" && entry.model_ == "gpt-5.4-mini"; });
+  REQUIRE(wrong_provider != changed_page->entries_.end());
+  CHECK(wrong_provider->state_ == centurion::store::model_catalog_state::inventory_only);
+
+  const auto empty = centurion::daemon::qualify_model_catalog(fixture_text("model_catalog_empty.json"), *entries, context("9"));
+  REQUIRE(empty.has_value());
+  CHECK(empty->entries_.empty());
+  CHECK(empty->routes_.empty());
+  REQUIRE(repository.activate_refresh(*empty).has_value());
+  auto empty_page = repository.catalog(64U);
+  REQUIRE(empty_page.has_value());
+  REQUIRE(empty_page->entries_.size() == entries->size());
+  CHECK(empty_page->snapshot_.readiness_state_ == "no_qualified_routes");
+  CHECK(empty_page->snapshot_.readiness_reason_ == "empty_catalog");
+  CHECK(std::ranges::count(empty_page->entries_, centurion::store::model_catalog_state::unavailable,
+                           &centurion::store::model_catalog_entry::state_) == 5);
+  CHECK(std::ranges::count(empty_page->entries_, centurion::store::model_catalog_state::unsupported,
+                           &centurion::store::model_catalog_entry::state_) == 3);
+}
+
 TEST_CASE("manifest generation upgrades two populated legacy seeds and preserves exact pin intent",
           "[daemon][model][registry][seed][migration]") {
   qualification_workspace                     workspace;
@@ -582,9 +670,7 @@ TEST_CASE("unknown compiled adapter and duplicate discovery identity fail closed
 
   entries = repository.registry_entries(centurion::daemon::interactive_chat_registry_generation());
   REQUIRE(entries.has_value());
-  auto duplicate = centurion::daemon::qualify_model_catalog(
-      R"json({"data":[{"id":"gpt-5.4-mini","owned_by":"openai"},{"id":"gpt-5.4-mini","owned_by":"openai"}]})json", *entries,
-      context("5"));
+  auto duplicate = centurion::daemon::qualify_model_catalog(fixture_text("model_catalog_duplicate.json"), *entries, context("5"));
   REQUIRE_FALSE(duplicate.has_value());
   CHECK(duplicate.error().find("duplicate identity") != std::string::npos);
 }

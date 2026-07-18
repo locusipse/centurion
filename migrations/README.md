@@ -209,3 +209,13 @@ to `not_reviewed`. Re-upgrade never invents `unsupported` review evidence. Immut
 entry IDs and the prior boolean execution behavior remain intact, while the
 daemon's compiled reconciliation must append the reviewed generation again to
 restore any explicit `unsupported` facts.
+
+The migration-0015 runtime composition is implemented beyond schema presence:
+the daemon exposes bounded catalog/explain, current-selection, mutation, and
+watch services; interactive admission freezes Auto or one exact pin; attempts
+consume only frozen candidates under the accepted fallback rules; and the REPL
+and TUI picker use those same authorities. Credential-free host-native and
+installed scenarios cover refresh, selection, fallback, pin blocking,
+reconnect, and workflow-selection isolation. Those runtime gates do not change
+the downgrade contract and do not close generalized workflow routing or
+multi-tool turn work.

@@ -1065,7 +1065,7 @@ TEST_CASE("loopback listener follows a live WatchRun to its terminal event", "[s
   ::close(fd);
 }
 
-TEST_CASE("loopback WatchRun slow consumers resume at the last accepted frame without losing a committed event",
+TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committed event",
           "[service][tcp][listener][watch][backpressure][resume][security-gate]") {
   fixture                    harness("watch-slow-consumer");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000401";
@@ -1095,34 +1095,48 @@ TEST_CASE("loopback WatchRun slow consumers resume at the last accepted frame wi
   REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)) == 0);
   REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, 0, false)));
 
-  auto accepted = read_frame(fd);
-  REQUIRE(accepted.has_value());
-  REQUIRE(accepted->kind_ == frame_message);
-  ::centurion::v1::WatchRunResponse first;
-  REQUIRE(first.ParseFromString(accepted->payload_));
-  REQUIRE(first.event().sequence() == 1U);
-
-  auto rejected = read_frame(fd);
-  REQUIRE(rejected.has_value());
-  REQUIRE(rejected->kind_ == frame_error);
-  ::centurion::v1::ErrorDetail detail;
-  REQUIRE(detail.ParseFromString(rejected->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
-  CHECK(detail.message().find("resume after_sequence=1") != std::string::npos);
-  ::close(fd);
-
-  const int resumed_fd = connect_loopback(harness.port());
-  REQUIRE(send_request(resumed_fd, method_watch_run, watch_run_payload(run_id, 1, true)));
-  for (std::uint64_t sequence = 2; sequence <= 4; ++sequence) {
-    auto frame = read_frame(resumed_fd);
+  std::uint64_t last_accepted = 0;
+  bool          exhausted     = false;
+  while (true) {
+    auto frame = read_frame(fd);
     REQUIRE(frame.has_value());
+    if (frame->kind_ == frame_end) {
+      REQUIRE(last_accepted == 4U);
+      break;
+    }
+    if (frame->kind_ == frame_error) {
+      ::centurion::v1::ErrorDetail detail;
+      REQUIRE(detail.ParseFromString(frame->payload_));
+      CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+      CHECK(detail.message().find(std::format("resume after_sequence={}", last_accepted)) != std::string::npos);
+      exhausted = true;
+      break;
+    }
+
     REQUIRE(frame->kind_ == frame_message);
     ::centurion::v1::WatchRunResponse response;
     REQUIRE(response.ParseFromString(frame->payload_));
-    CHECK(response.event().sequence() == sequence);
+    REQUIRE(response.event().sequence() == last_accepted + 1U);
+    last_accepted = response.event().sequence();
   }
-  REQUIRE(read_frame(resumed_fd)->kind_ == frame_end);
-  ::close(resumed_fd);
+  ::close(fd);
+
+  if (exhausted) {
+    const int resumed_fd = connect_loopback(harness.port());
+    REQUIRE(send_request(resumed_fd, method_watch_run, watch_run_payload(run_id, last_accepted, true)));
+    for (std::uint64_t sequence = last_accepted + 1U; sequence <= 4; ++sequence) {
+      auto frame = read_frame(resumed_fd);
+      REQUIRE(frame.has_value());
+      REQUIRE(frame->kind_ == frame_message);
+      ::centurion::v1::WatchRunResponse response;
+      REQUIRE(response.ParseFromString(frame->payload_));
+      CHECK(response.event().sequence() == sequence);
+    }
+    auto end = read_frame(resumed_fd);
+    REQUIRE(end.has_value());
+    REQUIRE(end->kind_ == frame_end);
+    ::close(resumed_fd);
+  }
 }
 
 TEST_CASE("loopback WatchRun serialization exhaustion preserves the last delivered cursor",

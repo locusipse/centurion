@@ -1,0 +1,7 @@
+{
+  "object": "list",
+  "data": [
+    {"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"},
+    {"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"}
+  ]
+}

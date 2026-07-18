@@ -22,7 +22,9 @@ namespace {
 // This remains the redirected no-argument and unknown-verb byte contract.
 // Interactive terminals select the TUI before reaching this parser so existing
 // automation diagnostics and input-consumption behavior remain unchanged.
-constexpr std::string_view usage_line = "usage: centurion run <start|show|watch> [--config-dir <path>] [flags]";
+constexpr std::string_view usage_line      = "usage: centurion run <start|show|watch> [--config-dir <path>] [flags]";
+constexpr std::string_view repl_usage_line = "usage: centurion repl [--config-dir <path>] [--session <id>]";
+constexpr std::string_view tui_usage_line  = "usage: centurion tui [--config-dir <path>] [--session <id>]";
 
 // The int-valued exit-code mapping lives in ingress.{hpp,cpp} as the
 // exported, documented `exit_code_for(ingress_error_code)` function — the single
@@ -50,6 +52,15 @@ auto request_watch_stop() -> void {
 }
 
 auto parse_arguments(std::span<const std::string_view> arguments) -> std::expected<parsed_command, std::string> {
+  if (arguments.size() == 2U && arguments[1] == "--centurion-install-probe") {
+    if (arguments.front() == "repl") {
+      return std::unexpected(std::string(repl_usage_line));
+    }
+    if (arguments.front() == "tui") {
+      return std::unexpected(std::string(tui_usage_line));
+    }
+  }
+
   // Preserved byte contract (see usage_line above): no arguments, an unknown
   // verb, and a bare `run` answer with the exact pre-REPL usage diagnostic.
   // Everything else is the argparse grammar's own diagnostics and help.
@@ -94,6 +105,7 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
   workspace_register.add_option("--path", result.workspace_path_, "host-native workspace root").required();
   workspace_register.add_option("--name", result.workspace_name_, "optional safe display name");
   workspace_register.add_option("--daemon-path", result.workspace_daemon_path_, "stack-authority daemon mount target");
+  workspace_register.add_option("--id", result.workspace_id_, "stack-authority workspace identity");
   workspace_register.add_option("--request-id", result.workspace_request_id_, "durable request identity");
 
   auto& workspace_unregister = workspace.add_subcommand("unregister", "unregister a workspace");

@@ -181,7 +181,7 @@ is shown with identity, revision, and status for that client process; an
 explicit console switch clears it because the five-method v1 contract has no
 selection query. No client infers a workspace from its current directory.
 
-The current daemon catalog is version 8. Availability is negotiated per
+The current daemon catalog is version 9. Availability is negotiated per
 command; a command shown as unavailable remains visible in help and completion
 with the capability needed to enable it.
 
@@ -191,22 +191,27 @@ with the capability needed to enable it.
 | `/session list`, `/session show` | Always available for the authenticated principal. |
 | `/workflow show <definition-id>`, `/workflow run <definition-id> [input-json]` | Always available; `run` starts and links the frozen definition. |
 | `/workflow list [page-token]` | `centurion.console.workflow_list`; returns bounded definition summaries. |
+| `/models list [provider] [state] [page-token]` | `centurion.console.models_catalog`; lists bounded daemon-authoritative catalog rows and continuation state. |
+| `/models explain <provider>/<model>` | `centurion.console.models_catalog`; explains one exact identity, readiness, eligibility, and safe provenance. |
+| `/models select auto\|<provider>/<model>` | `centurion.console.models_selection`; revision-fences the durable selection for this console. |
 | `/models refresh` | `centurion.console.models_refresh`; reruns authenticated discovery and exact trusted-route qualification. |
 | `/run list [page-token]`, `/run show <run-id>` | `centurion.console.run_query`; only selected-console-linked runs are visible. |
 | `/run follow <run-id> <after-sequence>` | `centurion.console.run_query`; the cursor is required and exclusive. |
 | `/run pause <run-id>`, `/run resume <run-id>`, `/run cancel <run-id>` | `centurion.console.run_control`; selected-console authorization and durable control semantics apply. |
 | `/interaction list [status] [page-token]` | `centurion.interactions`; status is `pending`, `answered`, `expired`, or `cancelled`. |
 | `/interaction answer <interaction-id> <answer>` | `centurion.interactions`; the complete remaining text is one answer. |
-| `/model explain`, `/session close` | Reserved catalog entries; currently unavailable. Use `:close` for the implemented local close path. |
+| `/model explain`, `/session close` | Reserved catalog entries; currently unavailable. Use plural `/models explain` and `:close` for the implemented paths. |
 
 `/models refresh` is the operator recovery command after provider login,
 provider restart, or a failed discovery generation. Success replaces readiness
 atomically; failure records a redacted failed snapshot and disables new chat
 admission until a later successful refresh. It does not erase the last
 successful generation retained for audit. Ordinary text is admitted as chat
-only after health reports an executable qualified route. The current profile
-selects exact `openai/gpt-5.4-mini`, sends `tools: []`, and rejects any returned
-tool request. Chat degradation never disables session, workflow, run, or
+only after health reports an executable qualified route. Auto freezes an
+ordered compatible candidate set; it may cross identity only for a pre-effect
+availability-class failure and shares a maximum of three attempts. An exact
+pin freezes one identity and never provider-shops. Chat degradation never
+disables session, workflow, run, or
 interaction inspection commands whose own capabilities remain available.
 
 In both clients, exact `/quit` and `/exit` input detaches without changing the
@@ -235,8 +240,13 @@ completion and Shift-Tab reverses it. Authorized
 sessions, linked runs, pending interaction identifiers, and daemon/turn status
 remain visible without restoring a diagnostic sidebar. Ctrl-F/Ctrl-B move focus,
 arrows select or scroll, Page Up/Down
-scroll the transcript, Tab completes, and Enter selects/submits. Ctrl-P,
-Ctrl-R, and Ctrl-K request pause, resume, and cancel for the selected linked run
+scroll the transcript, Tab completes, and Enter selects/submits. Ctrl-P opens
+the model picker; typing searches exact variants, Ctrl-V/Ctrl-N cycle provider
+and state filters, Right Arrow opens details, Ctrl-D refreshes, Enter applies
+Auto or an eligible exact pin, and Escape cancels. Disabled catalog rows remain
+visible for explanation. The open picker reloads on durable catalog watch
+revisions, and reconnect rehydrates daemon-owned selection. Ctrl-R and Ctrl-K
+request resume and cancel for the selected linked run
 only when the daemon catalog advertises those capabilities. Ctrl-L lists linked
 runs, Ctrl-O shows the selected run, Ctrl-G follows it from sequence zero, and
 Ctrl-U lists interactions. Enter on the run pane shows the selection; Enter on
@@ -357,6 +367,9 @@ REPL or TUI before submitting chat:
 
 ```text
 centurion> /models refresh
+centurion> /models list
+centurion> /models explain openai/gpt-5.4-mini
+centurion> /models select auto
 centurion> /help models.refresh
 centurion> hello from the qualified route
 ```
@@ -445,7 +458,8 @@ isolated candidate cannot be created, inspected, or cleaned up.
 |---|---|
 | `centurion` cannot connect | Run `centurion-stack status`, then `centurion-stack logs centuriond`. Confirm `CENTURION_PORT` or the `port` in `~/.centurion/config` matches the published loopback port; rerun `centurion-stack up` after a config change. |
 | Chat says prerequisites or routing are unavailable | Confirm the proxy is running, finish `centurion-stack auth <provider>`, then run `/models refresh`. `/help` shows whether refresh and other commands are available. Provider failure does not prevent durable inspection. |
-| Refresh discovers models but qualifies none | The discovered identity must exactly match Centurion's trusted registry. The initial supported route is `openai/gpt-5.4-mini`; unknown inventory remains unqualified evidence and cannot be forced executable from proxy metadata. |
+| Refresh discovers models but qualifies none | The discovered identity must exactly match one reviewed registry entry and its compiled adapter fixtures. Use `/models list` and `/models explain <provider>/<model>` to inspect row state. The supported chat set is `openai/gpt-5.4`, `openai/gpt-5.4-mini`, `openai/gpt-5.5`, `anthropic/claude-opus-4-6`, and `antigravity/gemini-3-flash`; unknown inventory remains non-executable evidence. |
+| A selected model is unavailable | Inspect it with `/models explain <provider>/<model>`, authenticate or restore that exact provider route, and run `/models refresh`; or deliberately return to `/models select auto`. An unavailable pin stays durable and blocks chat rather than silently changing identity. |
 | Startup reports a release digest, image-ID, or tag mismatch | Do not retag over the recorded release. Restore its recorded local image or install a new clean committed revision, then run `centurion-stack up`. |
 | Provider authentication was interrupted | Re-run the same `centurion-stack auth <provider>` command. If ownership could not be proven, inspect the retained one-shot container and auth lock before removing anything; the launcher deliberately refuses uncertain cleanup. |
 | A REPL/TUI disconnects | Reattach with `centurion repl --session <id>` or `centurion tui --session <id>`. Following resumes from committed cursors; disconnect does not close the console or cancel work. |
@@ -723,12 +737,17 @@ For a release candidate, run the credential-free release matrix:
 scripts/check-release-matrix.sh
 ```
 
-It runs debug, unsuppressed ASan/UBSan, release, Doxygen, installed-stack, and
-pinned Linux container build/test/install gates. The installed interactive
-scenario uses a CLIProxyAPI-compatible fake with the real Compose topology,
-authenticated discovery/chat shapes, `tools: []`, restart/reattach, and
-persistent synthetic state. It never opens the canonical provider auth tree,
-never invokes browser authentication, and never spends provider quota.
+It runs the debug, unsuppressed ASan/UBSan, and release preset tests before
+Doxygen, the host-native model-picker gate, installed-stack, and pinned Linux
+container build/test/install gates. The deterministic CLIProxyAPI-compatible
+fake supports exact multi-provider catalogs and scripted responses,
+fragmentation/disconnects,
+bounded generated responses, catalog sequences, and request-ledger inspection.
+The installed interactive scenarios use the real installer and Compose
+topology to cover model commands and picker refresh, Auto availability
+fallback, unavailable-pin blocking, restart/reattach, workflow-selection
+isolation, and persistent synthetic state. They never open the canonical
+provider auth tree, invoke browser authentication, or spend provider quota.
 
 A paid-provider smoke is intentionally manual and opt-in. Run it only after
 explicitly choosing an authenticated provider account and accepting its cost:

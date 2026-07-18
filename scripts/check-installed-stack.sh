@@ -63,8 +63,8 @@ for command in ("repl", "tui"):
             and 'for interactive_command in repl tui' in installer,
             f"installer no longer proves the installed {command} entry point")
 require('io.centurion.capability.console="1"' in dockerfile and
-        'io.centurion.capability.console.command-catalog="8"' in dockerfile and
-        'does not advertise command catalog version 8' in installer,
+        'io.centurion.capability.console.command-catalog="9"' in dockerfile and
+        'does not advertise command catalog version 9' in installer,
         "installed daemon console capability metadata is not published and verified")
 expected_commands = {
     "/help [command]",
@@ -88,8 +88,8 @@ expected_commands = {
 for usage in expected_commands:
     require(f'.usage_               = "{usage}"' in command_catalog,
             f"daemon command catalog is missing {usage!r}")
-require('.version_  = 8U' in command_catalog,
-        "daemon command catalog no longer reports version 8")
+require('.version_  = 9U' in command_catalog,
+        "daemon command catalog no longer reports version 9")
 for control in ('"/exit"', '"/quit"', '":quit"'):
     require(control in local_controls,
             f"CLI local detach controls are missing {control}")
@@ -129,7 +129,7 @@ require(not re.search(r"(?m)^\s*(build|context|dockerfile):", compose),
 print("OK: installer, launcher, Compose, and operator documentation share one installed-layout contract")
 print("OK: exact image selection, provider auth persistence, ordinary shutdown, and explicit purge remain distinct")
 print("OK: installed REPL/TUI entry points and daemon console capability are publication requirements")
-print("OK: installed command catalog version 8 and all documented daemon/local controls are asserted")
+print("OK: installed command catalog version 9 and all documented daemon/local controls are asserted")
 print("OK: authentication uses one-shot provider-fixed callbacks without a persistent callback publication")
 print("OK: aggregate validation uses synthetic install roots and never opens or mutates canonical Centurion state")
 PY

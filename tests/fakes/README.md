@@ -4,13 +4,18 @@
 and orchestration tests. It uses only the Python standard library and never
 contacts a real provider.
 
-A scenario contains an optional model catalog, an optional required bearer
+A scenario contains an optional fallback model catalog, optional successive
+`model_catalogs` consumed by `/v1/models` refreshes, an optional required bearer
 token, and an ordered response script:
 
 ```json
 {
   "required_api_key": "test-key",
   "models": [{"id": "gpt-coder-test", "object": "model"}],
+  "model_catalogs": [
+    [{"id": "gpt-coder-test", "object": "model"}],
+    []
+  ],
   "responses": [
     {
       "request": {
@@ -32,6 +37,12 @@ and optional header expectations match. A mismatch returns HTTP 409 and leaves
 the entry queued. Responses can contain exactly one of `json`, `body`, or
 `stream`; stream entries are encoded as server-sent `data:` events.
 
+Successive `model_catalogs` make add/remove and empty-refresh transitions
+deterministic. After that sequence is exhausted, `/v1/models` returns the
+fallback `models` array. An explicitly scripted matching `/v1/models` response
+takes precedence, so transport, authentication, malformed-catalog, and other
+classified failures can be interleaved with successful refreshes.
+
 For a future process-level test, start the fake with an ephemeral port:
 
 ```sh
@@ -43,3 +54,10 @@ python3 tests/fakes/cliproxyapi.py \
 The ready file contains the selected `/v1` base URL. Test-only health and
 request-ledger endpoints are available at `/__fake/health` and
 `/__fake/requests`.
+
+The checked-in `fixtures/` corpus is shared by the fake contract and daemon
+qualification tests. `model_catalog_34.json` freezes the reviewed evidence
+inventory, while the changed, empty, and duplicate catalogs exercise refresh
+and fail-closed transitions. `model_adapter_profiles.json` covers the three
+compiled adapter profiles with fragmented content, tool calls, structured
+output, exact/alias/mismatched identities, and stable provider failure shapes.

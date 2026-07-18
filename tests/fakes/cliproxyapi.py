@@ -33,12 +33,17 @@ class ScenarioError(ValueError):
 
 
 def _validate_scenario(scenario: JsonObject) -> None:
-    allowed = {"models", "ordered", "required_api_key", "responses"}
+    allowed = {"model_catalogs", "models", "ordered", "required_api_key", "responses"}
     unknown = set(scenario) - allowed
     if unknown:
         raise ScenarioError(f"unknown scenario fields: {sorted(unknown)}")
     if not isinstance(scenario.get("models", []), list):
         raise ScenarioError("models must be an array")
+    if not isinstance(scenario.get("model_catalogs", []), list):
+        raise ScenarioError("model_catalogs must be an array")
+    for index, catalog in enumerate(scenario.get("model_catalogs", [])):
+        if not isinstance(catalog, list):
+            raise ScenarioError(f"model_catalogs[{index}] must be an array")
     if not isinstance(scenario.get("responses", []), list):
         raise ScenarioError("responses must be an array")
     for index, response in enumerate(scenario.get("responses", [])):
@@ -86,6 +91,7 @@ class ScriptedCLIProxyAPIServer(ThreadingHTTPServer):
             raise ScenarioError("the fake CLIProxyAPI may bind only to loopback")
         super().__init__((host, port), _CLIProxyAPIHandler)
         self.models = scenario.get("models", [])
+        self.model_catalogs = collections.deque(scenario.get("model_catalogs", []))
         self.required_api_key = scenario.get("required_api_key")
         self.ordered = scenario.get("ordered", True)
         self.responses = collections.deque(scenario.get("responses", []))
@@ -115,6 +121,14 @@ class ScriptedCLIProxyAPIServer(ThreadingHTTPServer):
 
         with self.state_lock:
             return list(self.requests)
+
+    def take_model_catalog(self) -> list[JsonObject] | None:
+        """Consume the next scripted discovery catalog, if one remains."""
+
+        with self.state_lock:
+            if not self.model_catalogs:
+                return None
+            return copy.deepcopy(self.model_catalogs.popleft())
 
     def take_response(self, request: JsonObject) -> tuple[JsonObject | None, str | None]:
         """Consume the next response only when its request expectation matches."""
@@ -188,6 +202,10 @@ class _CLIProxyAPIHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/models":
             if self.server.next_matches(request):
                 self._dispatch_script(request)
+                return
+            catalog = self.server.take_model_catalog()
+            if catalog is not None:
+                self._send_json(HTTPStatus.OK, {"object": "list", "data": catalog})
                 return
             self._send_json(
                 HTTPStatus.OK,

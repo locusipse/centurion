@@ -13363,41 +13363,39 @@ LEFT JOIN last_success ON 1 = 1
 
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
-WITH current_registry AS (
- SELECT * FROM model_registry_entries WHERE registry_generation = ?1
-), retired_ranked AS (
- SELECT retired.*, row_number() over (
-   partition by retired.provider, retired.model
-   order by retired.created_at desc, retired.registry_generation desc, retired.id desc
- ) AS retired_rank
- FROM model_registry_entries AS retired
- WHERE retired.status = 'retired'
-   AND NOT EXISTS (
-     SELECT 1 FROM model_registry_entries AS active
-     WHERE active.provider = retired.provider AND active.model = retired.model AND active.status = 'active'
-   )
-), registry AS (
-	 SELECT id, provider, model, registry_generation, entry_version, endpoint_adapter,
-	        streaming_chat, tool_calls, structured_output,
-	        streaming_review, tool_calls_review, structured_output_review,
-	        context_limit, output_limit,
-	        priority, status, chat_support_status, interaction_mode, model_family,
-        support_reason, seed_digest, created_at, retired_at
- FROM current_registry
- UNION ALL
-	 SELECT id, provider, model, registry_generation, entry_version, endpoint_adapter,
-	        streaming_chat, tool_calls, structured_output,
-	        streaming_review, tool_calls_review, structured_output_review,
-	        context_limit, output_limit,
-        priority, status, chat_support_status, interaction_mode, model_family,
-        support_reason, seed_digest, created_at, retired_at
- FROM retired_ranked WHERE retired_rank = 1
+WITH registry AS (
+ SELECT candidate.*
+ FROM model_registry_entries AS candidate
+ WHERE candidate.registry_generation = ?1
+    OR (
+      candidate.status = 'retired'
+      AND NOT EXISTS (
+        SELECT 1 FROM model_registry_entries AS active
+        WHERE active.provider = candidate.provider
+          AND active.model = candidate.model
+          AND active.status = 'active'
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM model_registry_entries AS newer
+        WHERE newer.provider = candidate.provider
+          AND newer.model = candidate.model
+          AND newer.status = 'retired'
+          AND (
+            newer.created_at > candidate.created_at
+            OR (newer.created_at = candidate.created_at AND newer.registry_generation > candidate.registry_generation)
+            OR (
+              newer.created_at = candidate.created_at
+              AND newer.registry_generation = candidate.registry_generation
+              AND newer.id > candidate.id
+            )
+          )
+      )
+    )
 ), inventory AS (
  SELECT * FROM model_discovery_entries WHERE snapshot_id = ?2
-), identities AS (
- SELECT provider, model FROM registry UNION SELECT provider, model FROM inventory
 )
-	SELECT identities.provider, identities.model, registry.id, registry.status,
+	SELECT coalesce(registry.provider, inventory.provider), coalesce(registry.model, inventory.model),
+   registry.id, registry.status,
 	 registry.chat_support_status, registry.interaction_mode, registry.support_reason,
 	 inventory.snapshot_id,
 	 CASE WHEN routes.provider IS NOT NULL AND generations.active = 1 THEN 1 ELSE 0 END AS qualified,
@@ -13406,14 +13404,13 @@ WITH current_registry AS (
 	 registry.priority, registry.registry_generation, registry.entry_version,
 	 inventory.provider, inventory.model, inventory.qualification_status,
 	 inventory.qualification_reason, generations.id, routes.qualification_hash
-FROM identities
-LEFT JOIN registry ON registry.provider = identities.provider AND registry.model = identities.model
-LEFT JOIN inventory ON inventory.provider = identities.provider AND inventory.model = identities.model
+FROM registry
+FULL OUTER JOIN inventory ON inventory.provider = registry.provider AND inventory.model = registry.model
 LEFT JOIN model_route_generations AS generations ON generations.active = 1
 LEFT JOIN model_qualified_routes AS routes ON routes.generation_id = generations.id
  AND routes.registry_entry_id = registry.id
-WHERE (?3 IS NULL OR identities.provider = ?3)
-ORDER BY identities.provider, identities.model
+WHERE (?3 IS NULL OR coalesce(registry.provider, inventory.provider) = ?3)
+ORDER BY coalesce(registry.provider, inventory.provider), coalesce(registry.model, inventory.model)
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));

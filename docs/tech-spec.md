@@ -8,8 +8,10 @@ implemented incrementally. The durable kernel subsystems (`centurion.store`,
 `centurion.async`, activity and workflow workers/supervisors, and daemon
 lifecycle) are implemented. Implemented vertical slices also include
 authenticated loopback run and console services, a bounded chat agent/model
-path with an optional frozen read-tool snapshot, authority-preserving console
-context snapshots, and CLI-private REPL/TUI clients. Paragraphs beginning "The implemented …"
+path with an optional frozen read-tool snapshot, an exact trusted
+multi-provider registry with durable interactive selection and frozen routing,
+authority-preserving console context snapshots, and CLI-private REPL/TUI
+clients. Paragraphs beginning "The implemented …"
 describe the current slice of each subsystem. General tools, skills, context
 capsules, broader model/tool behavior, and gRPC/local-socket/remote
 transports remain design or later roadmap work.
@@ -677,7 +679,22 @@ routes and persist no console routing-snapshot reference. The additive model
 catalog, explanation, selection, refresh, and watch wire operations are now
 implemented with the daemon-owned `/models list`, `/models explain`, `/models
 select`, and `/models refresh` commands and safe REPL rendering. The floating
-TUI model picker and picker state remain M5 work.
+TUI model picker is also implemented. Its reducer/controller state rehydrates
+the daemon's catalog and current selection, searches exact variations, filters
+by provider and catalog state, exposes disabled-row explanations, applies Auto
+or eligible exact pins with revision fencing, refreshes on demand, and reloads
+an open picker after durable catalog-watch revisions. Cancel, late refresh,
+reconnect, resize, and terminal-safe rendering are covered without making
+client memory authoritative.
+
+Credential-free M6 fixtures now script exact multi-provider catalogs and
+responses, request fragmentation/disconnects, availability-class fallback, and
+request-ledger observations. Host-native and real installed-stack scenarios
+exercise catalog commands, picker refresh/watch, Auto fallback, unavailable-pin
+blocking, reconnect, and workflow-selection isolation. These gates establish
+the interactive model-picker slice; they do not establish generalized
+multi-turn tools, provider-neutral workflow checkpoints, or workflow-profile
+failover.
 
 Every startup or manual discovery attempt is durably recorded with a stable,
 redacted outcome. Successful catalogs retain their exact bounded identities;
@@ -1250,7 +1267,9 @@ frozen into the immutable tool definition and each admitted agent snapshot:
 Policy may lower these values but cannot raise them for an already-admitted
 session. These keys and defaults are accepted design. The workspace tool
 runtime has landed; the corresponding `~/.centurion/config` parser entries and
-M5 durable tool-loop/provider wiring remain.
+health advertisement remain. The first bounded read-tool loop and provider
+wiring have landed, but generalized multi-tool/multi-turn behavior remains
+roadmap work.
 
 ## Persistence and concurrency
 

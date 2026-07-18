@@ -130,7 +130,8 @@ also implemented under the same selected-console authorization used by
 and identifier; `wf1` continuation tokens identify an immutable boundary, and
 malformed, missing-boundary, or exhausted tokens fail explicitly. List never
 selects or returns source, policy, capability, or authoring-session columns.
-The command catalog is version 7 and health advertises
+The command catalog is now version 9 (version 7 introduced this operational
+slice), and health advertises
 `centurion.console.workflow_list = 1`. Console-linked run query execution is
 also implemented: `/run list [page-token]` returns at most 100 safe durable
 projections ordered by link creation time and run identifier, and `/run show
@@ -156,10 +157,10 @@ result before invoking the typed boundary again. Health advertises
 executable. `RunEvent` field 28
 also exposes authoritative pending-retry `timer.cancelled` facts so every event
 produced by cancellation remains replayable through the typed stream.
-Interaction production, recovery, typed application-service execution, and
-loopback dispatch are implemented. Console command execution remains
-unimplemented, so `centurion.interactions` remains unavailable until that safe
-client surface lands.
+Interaction production, recovery, typed application-service execution,
+loopback dispatch, catalog-v8 console commands, and safe REPL/TUI rendering are
+implemented. Health advertises `centurion.interactions = 1` only when that
+complete composition is executable.
 
 `centurion::protocol::schema_files()` exposes generated schemas in stable
 compatibility order. The original six positions remain `common`, `workflow`,
@@ -202,8 +203,12 @@ current-selection read, revision-fenced idempotent selection mutation, and
 durable catalog-revision watch operations from `model.proto`. Capability keys
 independently negotiate refresh, catalog, selection, and watch readiness;
 clients only transport and render daemon-authoritative outcomes. The daemon
-command catalog and REPL commands are implemented; the floating TUI picker
-remains a later client slice.
+catalog-v9 commands and REPL rendering are implemented. The floating TUI picker
+uses the same operations and controller: it loads bounded catalog pages and the
+current selection, watches durable catalog revisions while open, requests
+authenticated refresh, and submits revision-fenced Auto or exact-pin changes.
+Its search, filters, details, and cancel state remain client-private and confer
+no wire authority.
 
 Both shipped terminal adapters consume this contract through the same
 CLI-private controller. For example:

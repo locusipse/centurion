@@ -48,7 +48,7 @@ than optimistic retry.
 | GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
 | GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
 
-## Implementation status snapshot (2026-07-16)
+## Implementation status snapshot (2026-07-18)
 
 Design-level closure (contract present in the specs above) is distinct from
 implementation. Where the P0 contracts stand in code today: GAP-004's topology
@@ -190,17 +190,20 @@ closing them:
   current-selection, selection-mutation, and watch operations,
   readiness-gated capability/degraded-state reporting, selection-aware trusted
   route admission and provider dispatch, safe REPL completion/rendering, and
-  credential-free installed-stack proof have landed. The floating TUI picker
-  and the broader multi-turn/tool-loop work remain open, so this accepted slice
-  does not close GAP-009.
+  credential-free installed-stack proof have landed. The floating TUI picker,
+  reducer/controller state, durable selection rehydration, exact search and
+  filters, explanation, refresh/watch reload, and revision-fenced apply/cancel
+  behavior have now landed too. The broader generalized multi-turn/tool-loop
+  and workflow-profile routing work remain open, so this accepted slice does
+  not close GAP-009.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
   committed-result reuse, and fail-closed post-dispatch ambiguity. Canonical
-  call/attempt persistence, synchronous filesystem primitive, and bounded
-  cancellation-aware blocking execution runtime are implemented, but provider
-  rendering, durable dispatch/recovery, startup recovery, and exact-result
-  model continuation are not. The broader
+  call/attempt persistence, synchronous filesystem primitive, bounded
+  cancellation-aware blocking execution, provider rendering, durable
+  dispatch/recovery, startup recovery, and exact-result model continuation are
+  implemented for that one bounded read-tool loop. The broader
   multi-turn state machine, fallback handoff/checkpoint rules, and complete
   per-attempt capability/prompt-adapter snapshotting remain open, so GAP-009 is
   not closed.
@@ -516,6 +519,18 @@ qualification hash. A failed refresh keeps prior success for audit but makes new
 chat admission unavailable until a later complete success. Capability support
 is distinct from the turn's separately frozen tool authorization.
 
+[ADR-0025](adr/0025-exact-multi-provider-model-trust.md) and
+[ADR-0026](adr/0026-durable-console-model-selection-and-frozen-routing.md)
+define the implemented interactive expansion. An exact reviewed 34-identity
+manifest exposes five fixture-proven chat identities across OpenAI, Anthropic,
+and Antigravity. Per-console Auto or exact pins are durable; admission freezes
+selection, qualification lineage, and ordered candidates; and only Auto may
+cross identities after a pre-effect availability-class failure. Catalog-v9
+commands and the Ctrl-P picker are presentation adapters over the same daemon
+selection, catalog, refresh, and watch authority. This does not define or
+complete generalized workflow-profile handoff, arbitrary multi-tool turns, or
+complete per-attempt prompt/adapter checkpointing.
+
 ### GAP-010 — Context correctness
 
 Context records add authority, trust, sensitivity, source revision, validity,
@@ -571,6 +586,15 @@ service, loopback transport dispatch, and catalog-v8 console execution have
 also landed. Canonical authorization errors, general field-mask/deadline rules,
 keepalives, bounded general streams, artifact transport, and the fuller gRPC
 socket transport remain unimplemented, so GAP-013 remains open.
+
+The additive `model.proto` catalog, explanation, current-selection,
+revision-fenced mutation, and durable catalog-watch messages are also
+implemented through the authenticated loopback service. Their bounded pages,
+opaque continuations, durable revision cursors, cancellation, capability
+negotiation, REPL commands, and TUI picker/watch consumer cover this model
+slice. They do not supply the remaining canonical authorization codes, general
+field masks and deadlines, keepalives, artifact streaming, or gRPC/socket
+transport, so GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 

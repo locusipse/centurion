@@ -1554,6 +1554,19 @@ TEST_CASE("workspace CLI parsing requires explicit authority, identity, session,
   const std::array implicit_register{std::string_view("workspace"), std::string_view("register"), std::string_view("--path"),
                                      std::string_view(".")};
   CHECK_FALSE(parse_arguments(implicit_register).has_value());
+
+  const std::array installed_register{
+      std::string_view("workspace"),     std::string_view("register"),
+      std::string_view("--mode"),        std::string_view("installed-stack"),
+      std::string_view("--path"),        std::string_view("/tmp/project"),
+      std::string_view("--daemon-path"), std::string_view("/workspaces/019b0000-0000-7000-8000-000000000003"),
+      std::string_view("--id"),          std::string_view("019b0000-0000-7000-8000-000000000003"),
+      std::string_view("--request-id"),  std::string_view("019b0000-0000-7000-8000-000000000004"),
+  };
+  const auto installed = parse_arguments(installed_register);
+  REQUIRE(installed.has_value());
+  CHECK(installed->command_ == subcommand::workspace_register);
+  CHECK(installed->workspace_id_ == "019b0000-0000-7000-8000-000000000003");
 }
 
 TEST_CASE("workspace CLI routes installed mapping mutations to centurion-stack without contacting the daemon",
@@ -1712,6 +1725,20 @@ TEST_CASE("CLI compatibility diagnostics preserve their pre-REPL bytes and exit 
   CHECK(run_cli({"run", "start", "--input"}, out, err) == 2);
   CHECK(out.empty());
   CHECK(err == "--input: 1 required TEXT missing\nRun with --help for more information.\n");
+}
+
+TEST_CASE("CLI installer probes preserve stable interactive usage diagnostics", "[cli][compatibility][installer]") {
+  for (const auto& [verb, expected] : std::array{
+           std::pair{std::string_view("repl"),
+                     std::string_view("usage: centurion repl [--config-dir <path>] [--session <id>]\n")},
+           std::pair{std::string_view("tui"), std::string_view("usage: centurion tui [--config-dir <path>] [--session <id>]\n")},
+       }) {
+    std::string out;
+    std::string err;
+    CHECK(run_cli({verb, "--centurion-install-probe"}, out, err) == 2);
+    CHECK(out.empty());
+    CHECK(err == expected);
+  }
 }
 
 TEST_CASE("CLI run operations round-trip exclusively through the daemon protocol", "[cli][tcp][integration]") {

@@ -83,10 +83,10 @@ not-found result, enforce UUIDv7/title/page bounds, and advertise
 bounded `WatchConsole` replay-then-follow now use committed session sequences,
 subscribe-before-replay notification handoff, resumable slow-consumer errors,
 and cooperative disconnect cancellation. The daemon now owns command catalog
-version 8, bounded deterministic slash-command lexing, catalog-derived help and
+version 9, bounded deterministic slash-command lexing, catalog-derived help and
 completion metadata, and atomic transcript admission for read-only results and
 workflow-start commands. Health advertises
-`centurion.console.command_catalog = 8`, and the additive catalog RPC exposes
+`centurion.console.command_catalog = 9`, and the additive catalog RPC exposes
 stable keys plus explicit availability requirements. Bounded workflow summary
 pages are ordered by name/version/id, use immutable-boundary continuation
 tokens, omit source and internal authoring data, and execute `/workflow list`
@@ -224,9 +224,20 @@ operations have landed alongside catalog-v9 daemon-owned `/models list`,
 `/models explain`, `/models select`, and `/models refresh` commands. The REPL
 now completes exact identities and renders their structured results safely.
 Health advertises catalog, selection, and watch capabilities only when the
-authoritative catalog is readable. The floating TUI picker, its client state,
-and its integration coverage remain M5 work and are not yet advertised as a
-picker capability.
+authoritative catalog is readable. M5 is complete: Ctrl-P opens the floating
+TUI picker backed by the same controller, durable current selection, and
+catalog-watch authority. It supports exact search, provider/state filters,
+disabled-row explanations, Auto and eligible exact pins, authenticated refresh,
+cancel fencing, reconnect, compact layouts, and terminal-safe rendering.
+
+The M6 deterministic fake, host-native model-picker gate, and installed
+interactive scenarios now cover reviewed multi-provider qualification, exact
+scripted responses, Auto availability fallback, pinned-route blocking,
+ambiguous recovery, command/picker parity, live picker refresh, reconnect, and
+workflow-selection isolation without real credentials or provider quota. The
+documentation closeout is part of that slice. Final aggregate release-gate
+verification remains the next closeout task; these results do not close the
+broader workflow model-routing or generalized tool-loop roadmap.
 
 Accepted
 [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) now freezes the
@@ -294,10 +305,11 @@ both clients locally, compatibility `:quit` remains available, and `:close`
 closes the selected daemon session before detaching. Other slash commands come
 from the daemon catalog, not a CLI-owned parser. TUI Escape/Ctrl-Q detaches,
 Ctrl-C cancels the local client, Tab completes, Ctrl-F/Ctrl-B move pane focus,
-and Ctrl-P/Ctrl-R/Ctrl-K prepare catalog-gated pause/resume/cancel intents for a
-selected linked run. Ctrl-L/Ctrl-O/Ctrl-G list, show, and follow runs, while
+and Ctrl-P opens the model picker. Ctrl-R/Ctrl-K prepare catalog-gated
+resume/cancel intents for a selected linked run. Ctrl-L/Ctrl-O/Ctrl-G list,
+show, and follow runs, while
 Ctrl-U lists interactions; Enter uses the selected run or pending interaction.
-Those shortcuts execute only when catalog version 8 advertises the corresponding
+Those shortcuts execute only when catalog version 9 advertises the corresponding
 query, run-control, or interaction command and otherwise display the required
 capability without submitting an intent.
 
@@ -927,11 +939,16 @@ M4 is also complete: additive catalog list/explain, current-selection,
 selection-mutation, and catalog-watch operations are mapped through the daemon
 service and loopback transport; catalog-v9 exposes the four daemon-owned model
 commands; the REPL completes and safely renders their structured outcomes; and
-catalog, selection, and watch capabilities are readiness-gated. M5 still owns
-the floating TUI picker, reducer/controller state, and picker integration. M6
-still owns the broader deterministic fixtures, end-to-end scenarios,
-documentation closeout, and release-gate verification; durable schema presence
-alone advertises no capability.
+catalog, selection, and watch capabilities are readiness-gated. M5 is complete:
+the floating TUI picker, reducer/controller state, daemon selection/catalog
+rehydration, watch-driven reload, filters, explanations, refresh, apply/cancel,
+reconnect, and picker integration coverage have landed. The M6 deterministic
+fake plus host-native and installed interactive scenarios have also landed,
+covering multi-provider qualification, commands, picker refresh, Auto fallback,
+pin blocking, ambiguous recovery, reconnect, and workflow isolation. This
+documentation closeout records those results. Final aggregate release-gate
+verification remains, and durable schema or client presence alone still
+advertises no capability.
 
 ### Deliverables
 

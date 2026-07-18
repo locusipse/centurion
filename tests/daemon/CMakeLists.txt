@@ -26,7 +26,8 @@ set_target_properties(centurion_model_qualification_tests PROPERTIES CXX_MODULE_
 
 target_compile_definitions(
   centurion_model_qualification_tests
-  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations"
+          CENTURION_MODEL_FIXTURES="${PROJECT_SOURCE_DIR}/tests/fakes/fixtures")
 
 target_link_libraries(
   centurion_model_qualification_tests

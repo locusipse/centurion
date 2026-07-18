@@ -49,6 +49,58 @@ auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int
   return result;
 }
 
+auto execute_raw_sql(const std::filesystem::path& path, std::string_view sql) -> void {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char*      message{};
+  const auto result = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  INFO((message == nullptr ? std::string_view{} : std::string_view(message)));
+  sqlite3_free(message);
+  REQUIRE(result == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+}
+
+auto raw_sql_is_rejected(const std::filesystem::path& path, std::string_view sql) -> bool {
+  sqlite3* connection{};
+  if (sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) != SQLITE_OK) {
+    if (connection != nullptr) {
+      sqlite3_close(connection);
+    }
+    return false;
+  }
+  char*      message{};
+  const auto result = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &message);
+  sqlite3_free(message);
+  const auto closed = sqlite3_close(connection) == SQLITE_OK;
+  return result != SQLITE_OK && closed;
+}
+
+class sqlite_trigger_fault {
+  std::filesystem::path _path;
+  std::string           _name;
+  bool                  _armed{true};
+
+public:
+  sqlite_trigger_fault(std::filesystem::path path, std::string name, std::string_view sql)
+      : _path(std::move(path)), _name(std::move(name)) {
+    execute_raw_sql(_path, sql);
+  }
+
+  ~sqlite_trigger_fault() {
+    if (_armed) {
+      execute_raw_sql(_path, std::format("DROP TRIGGER {}", _name));
+    }
+  }
+
+  sqlite_trigger_fault(const sqlite_trigger_fault&)                    = delete;
+  auto operator=(const sqlite_trigger_fault&) -> sqlite_trigger_fault& = delete;
+
+  auto disarm() -> void {
+    execute_raw_sql(_path, std::format("DROP TRIGGER {}", _name));
+    _armed = false;
+  }
+};
+
 auto at(std::int64_t offset = 0) -> centurion::store::timestamp {
   return centurion::store::timestamp{std::chrono::milliseconds{1'800'000'000'000LL + offset}};
 }
@@ -459,6 +511,213 @@ TEST_CASE("console model selections are durable owner-authorized revision-fenced
   CHECK(durable_replay.error().message() == closed_failure.error().message());
 }
 
+TEST_CASE("selection faults roll back the request ledger and replay exactly after restart",
+          "[store][model-registry][selection][fault-matrix][restart]") {
+  struct fault_case {
+    std::string_view name_;
+    std::string_view trigger_name_;
+    std::string_view trigger_sql_;
+  };
+  constexpr auto faults = std::array{
+      fault_case{"selection append", "fault_selection_append",
+                 R"sql(CREATE TRIGGER fault_selection_append BEFORE INSERT ON console_model_selections
+                       BEGIN SELECT RAISE(ABORT, 'injected selection append fault'); END)sql"},
+      fault_case{"request completion", "fault_selection_ledger",
+                 R"sql(CREATE TRIGGER fault_selection_ledger BEFORE UPDATE ON rpc_requests
+                       WHEN NEW.status = 'completed'
+                       BEGIN SELECT RAISE(ABORT, 'injected selection ledger fault'); END)sql"},
+  };
+
+  for (const auto& fault : faults) {
+    DYNAMIC_SECTION(fault.name_) {
+      registry_workspace                          workspace;
+      auto                                        database = open_migrated(workspace.database_path());
+      centurion::store::console_repository        consoles(database);
+      centurion::store::model_registry_repository models(database);
+      REQUIRE(consoles
+                  .create_session({.id_              = "019d0000-0000-7000-8000-000000000850",
+                                   .owner_principal_ = "centurion:test:owner",
+                                   .title_           = std::nullopt,
+                                   .created_at_      = at()})
+                  .has_value());
+      const auto trusted = seed();
+      REQUIRE(models.reconcile(std::span{&trusted, 1}).has_value());
+      const centurion::store::rpc_request_identity         rpc{.principal_      = "centurion:test:owner",
+                                                               .request_id_     = "019d0000-0000-7000-8000-000000000851",
+                                                               .api_version_    = "centurion.v1",
+                                                               .service_        = "ConsoleService",
+                                                               .method_         = "SelectConsoleModel",
+                                                               .request_sha256_ = std::string(digest)};
+      const centurion::store::select_console_model_request request{.selection_id_       = "019d0000-0000-7000-8000-000000000852",
+                                                                   .console_session_id_ = "019d0000-0000-7000-8000-000000000850",
+                                                                   .expected_revision_  = 1U,
+                                                                   .mode_ =
+                                                                       centurion::store::console_model_selection_mode::pinned,
+                                                                   .provider_   = trusted.provider_,
+                                                                   .model_      = trusted.model_,
+                                                                   .created_at_ = at(2)};
+      sqlite_trigger_fault injected(workspace.database_path(), std::string(fault.trigger_name_), fault.trigger_sql_);
+      const auto           failed = models.select_console_model(request, rpc);
+      REQUIRE_FALSE(failed.has_value());
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_model_selections") == 1);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM rpc_requests") == 0);
+
+      injected.disarm();
+      REQUIRE(database.close().has_value());
+      auto                                        restarted_database = open_migrated(workspace.database_path());
+      centurion::store::model_registry_repository restarted(restarted_database);
+      const auto                                  selected = restarted.select_console_model(request, rpc);
+      REQUIRE(selected.has_value());
+      CHECK(selected->revision_ == 2U);
+      const auto replayed = restarted.select_console_model(request, rpc);
+      REQUIRE(replayed.has_value());
+      CHECK(replayed->id_ == selected->id_);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_model_selections") == 2);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM rpc_requests") == 1);
+    }
+  }
+}
+
+TEST_CASE("concurrent selection writers admit one revision and durably replay both outcomes",
+          "[store][model-registry][selection][concurrency][replay]") {
+  registry_workspace                          workspace;
+  auto                                        owner = open_migrated(workspace.database_path());
+  centurion::store::console_repository        consoles(owner);
+  centurion::store::model_registry_repository models(owner);
+  REQUIRE(consoles
+              .create_session({.id_              = "019d0000-0000-7000-8000-000000000850",
+                               .owner_principal_ = "centurion:test:owner",
+                               .title_           = std::nullopt,
+                               .created_at_      = at()})
+              .has_value());
+  const auto trusted = seed();
+  REQUIRE(models.reconcile(std::span{&trusted, 1}).has_value());
+  auto first_connection  = centurion::store::database::open({.path_ = workspace.database_path(), .create_ = false});
+  auto second_connection = centurion::store::database::open({.path_ = workspace.database_path(), .create_ = false});
+  REQUIRE(first_connection.has_value());
+  REQUIRE(second_connection.has_value());
+  std::barrier             start(3);
+  std::atomic<std::size_t> successes{};
+  std::atomic<std::size_t> conflicts{};
+  const auto               writer = [&](centurion::store::database& connection, std::string selection_id, std::string request_id,
+                                        centurion::store::console_model_selection_mode mode) {
+    centurion::store::model_registry_repository          repository(connection);
+    const centurion::store::rpc_request_identity         rpc{.principal_      = "centurion:test:owner",
+                                                             .request_id_     = std::move(request_id),
+                                                             .api_version_    = "centurion.v1",
+                                                             .service_        = "ConsoleService",
+                                                             .method_         = "SelectConsoleModel",
+                                                             .request_sha256_ = std::string(digest)};
+    const centurion::store::select_console_model_request request{
+        .selection_id_       = std::move(selection_id),
+        .console_session_id_ = "019d0000-0000-7000-8000-000000000850",
+        .expected_revision_  = 1U,
+        .mode_               = mode,
+        .provider_           = mode == centurion::store::console_model_selection_mode::pinned
+                                   ? std::optional<std::string>{trusted.provider_}
+                                   : std::nullopt,
+        .model_      = mode == centurion::store::console_model_selection_mode::pinned ? std::optional<std::string>{trusted.model_}
+                                                                                      : std::nullopt,
+        .created_at_ = at(2)};
+    start.arrive_and_wait();
+    const auto result = repository.select_console_model(request, rpc);
+    if (result) {
+      successes.fetch_add(1);
+    } else if (result.error().code() == centurion::store::error_code::conflict) {
+      conflicts.fetch_add(1);
+    }
+    const auto replayed = repository.select_console_model(request, rpc);
+    CHECK(replayed.has_value() == result.has_value());
+    if (result && replayed) {
+      CHECK(replayed->id_ == result->id_);
+    } else if (!result && !replayed) {
+      CHECK(replayed.error().message() == result.error().message());
+    }
+  };
+  std::jthread first(writer, std::ref(*first_connection), "019d0000-0000-7000-8000-000000000851",
+                     "019d0000-0000-7000-8000-000000000852", centurion::store::console_model_selection_mode::pinned);
+  std::jthread second(writer, std::ref(*second_connection), "019d0000-0000-7000-8000-000000000853",
+                      "019d0000-0000-7000-8000-000000000854", centurion::store::console_model_selection_mode::automatic);
+  start.arrive_and_wait();
+  first.join();
+  second.join();
+  CHECK(successes.load() == 1U);
+  CHECK(conflicts.load() == 1U);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_model_selections") == 2);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM rpc_requests") == 2);
+  auto current = models.current_console_selection("centurion:test:owner", "019d0000-0000-7000-8000-000000000850");
+  REQUIRE(current.has_value());
+  CHECK(current->revision_ == 2U);
+}
+
+TEST_CASE("registry and refresh catalog commit faults preserve the prior projection",
+          "[store][model-registry][catalog][fault-matrix][rollback]") {
+  registry_workspace                          workspace;
+  auto                                        database = open_migrated(workspace.database_path());
+  centurion::store::model_registry_repository repository(database);
+  const auto                                  trusted = seed();
+  {
+    sqlite_trigger_fault fault(workspace.database_path(), "fault_manifest_revision",
+                               R"sql(CREATE TRIGGER fault_manifest_revision BEFORE INSERT ON model_catalog_revisions
+                                     BEGIN SELECT RAISE(ABORT, 'injected manifest revision fault'); END)sql");
+    CHECK_FALSE(repository.reconcile(std::span{&trusted, 1}).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_registry_entries") == 0);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_catalog_revisions") == 0);
+  }
+  REQUIRE(repository.reconcile(std::span{&trusted, 1}).has_value());
+
+  const auto succeeded = refresh();
+  {
+    sqlite_trigger_fault fault(workspace.database_path(), "fault_refresh_revision",
+                               R"sql(CREATE TRIGGER fault_refresh_revision BEFORE INSERT ON model_catalog_revisions
+                                     BEGIN SELECT RAISE(ABORT, 'injected refresh revision fault'); END)sql");
+    CHECK_FALSE(repository.activate_refresh(succeeded).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_discovery_snapshots") == 0);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_route_generations") == 0);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_catalog_revisions") == 1);
+  }
+  REQUIRE(repository.activate_refresh(succeeded).has_value());
+  auto active = repository.active_generation();
+  REQUIRE(active.has_value());
+  REQUIRE(active->has_value());
+  CHECK((*active)->id_ == succeeded.generation_.id_);
+
+  const centurion::store::model_discovery_snapshot failed{.id_                = "019d0000-0000-7000-8000-000000000899",
+                                                          .source_            = centurion::store::model_discovery_source::startup,
+                                                          .principal_         = std::nullopt,
+                                                          .request_id_        = std::nullopt,
+                                                          .status_            = centurion::store::model_discovery_status::failed,
+                                                          .failure_class_     = "transport_unavailable",
+                                                          .catalog_digest_    = std::nullopt,
+                                                          .discovered_count_  = 0,
+                                                          .qualified_count_   = 0,
+                                                          .unqualified_count_ = 0,
+                                                          .started_at_        = at(3),
+                                                          .completed_at_      = at(4)};
+  {
+    sqlite_trigger_fault fault(workspace.database_path(), "fault_failed_refresh_revision",
+                               R"sql(CREATE TRIGGER fault_failed_refresh_revision BEFORE INSERT ON model_catalog_revisions
+                                     BEGIN SELECT RAISE(ABORT, 'injected failed-refresh revision fault'); END)sql");
+    CHECK_FALSE(repository.record_failed_refresh(failed).has_value());
+    active = repository.active_generation();
+    REQUIRE(active.has_value());
+    REQUIRE(active->has_value());
+    CHECK((*active)->id_ == succeeded.generation_.id_);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_discovery_snapshots") == 1);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_catalog_revisions") == 2);
+  }
+  REQUIRE(repository.record_failed_refresh(failed).has_value());
+  active = repository.active_generation();
+  REQUIRE(active.has_value());
+  CHECK_FALSE(active->has_value());
+  auto stale = repository.explain_model("unknown", "inventory-only");
+  REQUIRE(stale.has_value());
+  REQUIRE(stale->has_value());
+  CHECK((*stale)->entry_.availability_stale_);
+  CHECK((*stale)->snapshot_.last_successful_discovery_snapshot_id_ == succeeded.snapshot_.id_);
+  CHECK(repository.qualified_routes(succeeded.generation_.id_)->size() == 1U);
+}
+
 TEST_CASE("catalog union retains exact inventory and durable revision replay across failure",
           "[store][model-registry][catalog]") {
   registry_workspace                          workspace;
@@ -627,6 +886,107 @@ TEST_CASE("catalog union retains exact inventory and durable revision replay acr
   CHECK_FALSE(repository.catalog(1U, *stale_page->next_page_token_).has_value());
 }
 
+TEST_CASE("exact pins survive registry generations while turns freeze the executing entry",
+          "[store][model-registry][selection][generation][routing-snapshot][restart]") {
+  registry_workspace                          workspace;
+  auto                                        database = open_migrated(workspace.database_path());
+  centurion::store::workflow_repository       workflows(database);
+  centurion::store::console_repository        consoles(database);
+  centurion::store::model_registry_repository models(database);
+  REQUIRE(workflows.insert_definition(interactive_definition()).has_value());
+  REQUIRE(consoles
+              .create_session({.id_              = "019d0000-0000-7000-8000-000000000850",
+                               .owner_principal_ = "centurion:test:owner",
+                               .title_           = std::nullopt,
+                               .created_at_      = at()})
+              .has_value());
+  const auto first_entry = seed();
+  REQUIRE(models.reconcile(std::span{&first_entry, 1}).has_value());
+  const auto first_refresh = refresh("1");
+  REQUIRE(models.activate_refresh(first_refresh).has_value());
+  const centurion::store::rpc_request_identity         select_rpc{.principal_      = "centurion:test:owner",
+                                                                  .request_id_     = "019d0000-0000-7000-8000-000000000851",
+                                                                  .api_version_    = "centurion.v1",
+                                                                  .service_        = "ConsoleService",
+                                                                  .method_         = "SelectConsoleModel",
+                                                                  .request_sha256_ = std::string(digest)};
+  const centurion::store::select_console_model_request pin{.selection_id_       = "019d0000-0000-7000-8000-000000000852",
+                                                           .console_session_id_ = "019d0000-0000-7000-8000-000000000850",
+                                                           .expected_revision_  = 1U,
+                                                           .mode_       = centurion::store::console_model_selection_mode::pinned,
+                                                           .provider_   = first_entry.provider_,
+                                                           .model_      = first_entry.model_,
+                                                           .created_at_ = at(2)};
+  const auto                                           selected = models.select_console_model(pin, select_rpc);
+  REQUIRE(selected.has_value());
+  CHECK(selected->selected_registry_entry_id_ == first_entry.id_);
+
+  auto replacement                 = first_entry;
+  replacement.id_                  = "019d0000-0000-7000-8000-000000000853";
+  replacement.registry_generation_ = "centurion-2";
+  replacement.entry_version_       = "2";
+  replacement.seed_digest_         = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  replacement.created_at_          = at(3);
+  REQUIRE(models.reconcile(std::span{&replacement, 1}).has_value());
+  auto second_refresh                               = refresh("2");
+  second_refresh.generation_.registry_generation_   = replacement.registry_generation_;
+  second_refresh.routes_.front().registry_entry_id_ = replacement.id_;
+  REQUIRE(models.activate_refresh(second_refresh).has_value());
+  auto candidates =
+      models.compatible_routes(second_refresh.generation_.id_, {.tools_required_            = false,
+                                                                .context_tokens_            = 1'024U,
+                                                                .output_tokens_             = 512U,
+                                                                .allowed_endpoint_adapters_ = {"openai-chat-completions-v1"},
+                                                                .pinned_provider_           = first_entry.provider_,
+                                                                .pinned_model_              = first_entry.model_});
+  REQUIRE(candidates.has_value());
+  REQUIRE(candidates->size() == 1U);
+  CHECK(candidates->front().registry_entry_id_ == replacement.id_);
+
+  auto admission = turn_admission(pin.console_session_id_, "019d0000-0000-7000-8000-000000000854",
+                                  "019d0000-0000-7000-8000-000000000855", "019d0000-0000-7000-8000-000000000856", 4);
+  centurion::store::console_turn_routing_snapshot snapshot{
+      .id_                     = "019d0000-0000-7000-8000-000000000857",
+      .turn_id_                = admission.turn_id_,
+      .selection_id_           = selected->id_,
+      .selection_revision_     = selected->revision_,
+      .selection_mode_         = selected->mode_,
+      .route_generation_id_    = second_refresh.generation_.id_,
+      .routing_policy_version_ = "interactive-v1",
+      .candidate_set_digest_   = centurion::store::console_turn_route_candidate_set_digest(*candidates),
+      .created_at_             = at(4),
+      .candidates_             = *candidates};
+  REQUIRE(consoles.admit_turn(admission, submit_identity("019d0000-0000-7000-8000-000000000858"), &snapshot).has_value());
+  REQUIRE(database.close().has_value());
+  auto                                        restarted_database = open_migrated(workspace.database_path());
+  centurion::store::model_registry_repository restarted(restarted_database);
+  const auto durable_selection = restarted.current_console_selection("centurion:test:owner", pin.console_session_id_);
+  REQUIRE(durable_selection.has_value());
+  CHECK(durable_selection->selected_registry_entry_id_ == first_entry.id_);
+  const auto durable_snapshot = restarted.turn_routing_snapshot(admission.turn_id_);
+  REQUIRE(durable_snapshot.has_value());
+  REQUIRE(durable_snapshot->has_value());
+  REQUIRE((**durable_snapshot).candidates_.size() == 1U);
+  CHECK((**durable_snapshot).candidates_.front().registry_entry_id_ == replacement.id_);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_registry_entries") == 2);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_catalog_revisions") == 4);
+  CHECK(
+      raw_sql_is_rejected(workspace.database_path(),
+                          "UPDATE console_model_selections SET revision = 99 WHERE id = '019d0000-0000-7000-8000-000000000852'"));
+  CHECK(raw_sql_is_rejected(workspace.database_path(),
+                            "DELETE FROM console_model_selections WHERE id = '019d0000-0000-7000-8000-000000000852'"));
+  CHECK(raw_sql_is_rejected(workspace.database_path(),
+                            "UPDATE console_turn_routing_snapshots SET routing_policy_version = 'forged' WHERE id = "
+                            "'019d0000-0000-7000-8000-000000000857'"));
+  CHECK(raw_sql_is_rejected(workspace.database_path(),
+                            "DELETE FROM console_turn_routing_snapshots WHERE id = '019d0000-0000-7000-8000-000000000857'"));
+  CHECK(raw_sql_is_rejected(workspace.database_path(),
+                            "UPDATE console_turn_route_candidates SET qualification_hash = '"
+                            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc' WHERE routing_snapshot_id = "
+                            "'019d0000-0000-7000-8000-000000000857'"));
+  CHECK(raw_sql_is_rejected(workspace.database_path(), "DELETE FROM model_catalog_revisions WHERE sequence = 4"));
+}
+
 TEST_CASE("turn routing snapshots persist complete same-console selection and qualified parent lineage",
           "[store][model-registry][routing-snapshot]") {
   registry_workspace                          workspace;
@@ -701,6 +1061,26 @@ TEST_CASE("turn routing snapshots persist complete same-console selection and qu
   auto absent_after_rollback = consoles.replay_turn(submit, admitted.input_entry_.console_session_id_);
   REQUIRE(absent_after_rollback.has_value());
   CHECK_FALSE(absent_after_rollback->has_value());
+  constexpr auto routing_faults = std::array{
+      std::pair{"fault_routing_snapshot",
+                R"sql(CREATE TRIGGER fault_routing_snapshot BEFORE INSERT ON console_turn_routing_snapshots
+                      BEGIN SELECT RAISE(ABORT, 'injected routing snapshot fault'); END)sql"},
+      std::pair{"fault_routing_candidate",
+                R"sql(CREATE TRIGGER fault_routing_candidate BEFORE INSERT ON console_turn_route_candidates
+                      BEGIN SELECT RAISE(ABORT, 'injected routing candidate fault'); END)sql"},
+  };
+  for (const auto& [name, sql] : routing_faults) {
+    DYNAMIC_SECTION(name) {
+      sqlite_trigger_fault fault(workspace.database_path(), name, sql);
+      CHECK_FALSE(consoles.admit_turn(admitted, submit, &snapshot).has_value());
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM rpc_requests") == 0);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_entries") == 0);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM workflow_runs") == 0);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_turns") == 0);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_turn_routing_snapshots") == 0);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM console_turn_route_candidates") == 0);
+    }
+  }
   REQUIRE(consoles.admit_turn(admitted, submit, &snapshot).has_value());
   auto persisted = models.turn_routing_snapshot(admitted.turn_id_);
   REQUIRE(persisted.has_value());
@@ -935,4 +1315,34 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   CHECK(restored_unsupported->streaming_review_ == centurion::store::model_capability_review::not_reviewed);
   CHECK(restored_unsupported->tool_calls_review_ == centurion::store::model_capability_review::not_reviewed);
   CHECK(restored_unsupported->structured_output_review_ == centurion::store::model_capability_review::not_reviewed);
+}
+
+TEST_CASE("migration 0015 checked rebuild rolls back an injected populated-child mismatch",
+          "[store][model-registry][migration][populated][fault-matrix]") {
+  registry_workspace                          workspace;
+  auto                                        database = open_migrated(workspace.database_path());
+  centurion::store::model_registry_repository repository(database);
+  const auto                                  trusted   = seed();
+  const auto                                  succeeded = refresh();
+  REQUIRE(repository.reconcile(std::span{&trusted, 1}).has_value());
+  REQUIRE(repository.activate_refresh(succeeded).has_value());
+  execute_raw_sql(workspace.database_path(),
+                  R"sql(PRAGMA foreign_keys = OFF;
+                        DROP TRIGGER model_qualified_routes_are_not_updated;
+                        UPDATE model_qualified_routes
+                        SET registry_entry_id = '019d0000-0000-7000-8000-0000000008ff'
+                        WHERE generation_id = '019d0000-0000-7000-8000-000000000821';)sql");
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM pragma_foreign_key_check") == 1);
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  const auto reverted = migrations->revert(database);
+  REQUIRE_FALSE(reverted.has_value());
+  CHECK(reverted.error().code() == centurion::store::error_code::invalid_migration);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM _sqlx_migrations WHERE version = 15") == 1);
+  CHECK(scalar(workspace.database_path(),
+               "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'console_model_selections'") == 1);
+  CHECK(scalar(workspace.database_path(),
+               "SELECT count(*) FROM pragma_table_info('model_registry_entries') WHERE name = 'streaming_review'") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_route_generations") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_qualified_routes") == 1);
 }

@@ -4,13 +4,16 @@
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
-in [roadmap.md](roadmap.md). As of 2026-07-16 the durable kernel, authenticated
+in [roadmap.md](roadmap.md). As of 2026-07-18 the durable kernel, authenticated
 loopback run and console services, versioned bounded interactive-chat turns,
 and daemon-backed `centurion repl` and `centurion tui` clients are implemented.
 The clients share one durable console contract and never execute workflows or
-models locally. General tools, skills, typed context/capsules, multi-turn tool
-loops, broad model failover, remote gRPC/TLS, and the complete workflow-command
-surface remain roadmap work.
+models locally. The interactive path now has a reviewed exact multi-provider
+registry, durable per-console Auto or exact-pin selection, frozen turn routing,
+availability-only Auto fallback, four daemon-owned model commands, and a
+floating TUI model picker. General tools, skills, typed context/capsules,
+generalized multi-turn tool loops, workflow-profile failover, remote gRPC/TLS,
+and the complete workflow-command surface remain roadmap work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive
@@ -391,12 +394,12 @@ terminal defaults to the TUI; `centurion tui` remains a compatibility spelling,
 while redirected bare invocations retain the noninteractive usage contract. A REPL or TUI may create a durable
 console or attach with `--session <uuidv7>`; ordinary text starts the builtin
 chat workflow when chat readiness is available, and slash-prefixed input is
-classified by daemon command catalog version 8. That catalog implements
-session list/show, workflow list/show/run, model refresh, linked-run
+classified by daemon command catalog version 9. That catalog implements
+session list/show, workflow list/show/run, model list/explain/select/refresh, linked-run
 list/show/follow/pause/resume/cancel, and durable interaction list/answer.
 Catalog entries remain visible with their required capability when degraded;
-model explanation and daemon-catalog session close remain reserved but
-unavailable. Exact `/quit` and `/exit` plus compatibility `:quit` detach
+the older singular `/model explain` reservation and daemon-catalog session
+close remain unavailable. Exact `/quit` and `/exit` plus compatibility `:quit` detach
 locally, while `:close` durably closes the selected console before detaching.
 Protocol Buffers are the canonical contract; the implemented local adapter is
 authenticated loopback TCP, while gRPC, Unix-domain sockets, and remote TLS
@@ -414,6 +417,17 @@ Night, including their light variants. Selection previews immediately; apply
 persists a CLI-only preference under the Centurion configuration directory,
 while cancel restores the prior theme. Theme selection never crosses the daemon
 wire contract and never changes console or workflow state.
+
+Ctrl-P opens the floating model picker over the daemon-authoritative catalog
+and current console selection. Typing searches exact provider/model variants;
+Ctrl-V and Ctrl-N cycle provider and row-state filters, Right Arrow opens the
+selected row's explanation, and Ctrl-D invokes authenticated refresh. Auto and
+eligible exact pins apply through the same revision-fenced selection service as
+`/models select`; unsupported or inventory-only rows remain visible for
+explanation but cannot be selected. Catalog watch revisions reload an open
+picker from durable daemon state. Escape cancels without changing selection,
+and reconnect rehydrates the committed choice rather than trusting client
+memory.
 
 ## Success criteria
 

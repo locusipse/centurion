@@ -46,6 +46,7 @@ case "$*" in
     cat >build/release/bin/centurion <<'CLI'
 #!/bin/sh
 case "${1:-}" in
+  --help) exit 0 ;;
   repl) echo 'usage: centurion repl [--config-dir <path>] [--session <id>]' >&2 ;;
   tui) echo 'usage: centurion tui [--config-dir <path>] [--session <id>]' >&2 ;;
   *) echo "centurion integration fixture" ;;
@@ -105,7 +106,7 @@ if args[:2] == ["image", "inspect"]:
     value = image_for(args[-1])
     if not value: raise SystemExit(1)
     if any("io.centurion.capability.console.command-catalog" in argument for argument in args):
-        print(8)
+        print(9)
     elif any("io.centurion.capability.console" in argument for argument in args):
         print(1)
     else:

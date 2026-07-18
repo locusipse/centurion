@@ -179,17 +179,24 @@ RUN set -eu; \
       0006_agent_context_snapshots 0007_chat_agent_lineage \
       0008_model_registry_discovery 0009_run_control 0010_interactions \
       0011_workspace_registry_tools 0012_tool_call_retention_invariants \
-      0013_agent_tool_snapshot_authority 0014_workflow_agent_context; do \
+      0013_agent_tool_snapshot_authority 0014_workflow_agent_context \
+      0015_trusted_model_console_selection; do \
       test -f "$migration_dir/${migration}.up.sql"; \
       test -f "$migration_dir/${migration}.down.sql"; \
     done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 28; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 30; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \
     set -e; \
-    test "$cli_status" = 2; \
-    grep -F "usage: centurion" /tmp/centurion-cli-probe.out >/dev/null; \
+    test "$cli_status" = 0; \
+    grep -F "workflow agent runner CLI" /tmp/centurion-cli-probe.out >/dev/null; \
+    set +e; \
+    /opt/centurion-smoke/bin/centurion >/tmp/centurion-cli-usage.out 2>&1; \
+    usage_status=$?; \
+    set -e; \
+    test "$usage_status" = 2; \
+    grep -F "usage: centurion run" /tmp/centurion-cli-usage.out >/dev/null; \
     /opt/centurion-smoke/bin/centuriond --database /tmp/centurion-smoke.db \
       --migrations "$migration_dir" --migrate-only; \
     test -s /tmp/centurion-smoke.db
@@ -200,7 +207,7 @@ connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
 rows = connection.execute(
     "SELECT version, success FROM _sqlx_migrations ORDER BY version"
 ).fetchall()
-expected = [(version, 1) for version in range(1, 15)]
+expected = [(version, 1) for version in range(1, 16)]
 if rows != expected:
     raise SystemExit(f"unexpected installed migration history: {rows!r}")
 failed = connection.execute(
@@ -260,7 +267,7 @@ ARG TARGETARCH
 # daemon; runtime readiness (including model-provider availability) continues
 # to come from HealthService.Check.
 LABEL io.centurion.capability.console="1" \
-      io.centurion.capability.console.command-catalog="8"
+      io.centurion.capability.console.command-catalog="9"
 
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends util-linux \

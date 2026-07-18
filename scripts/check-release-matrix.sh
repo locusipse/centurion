@@ -14,9 +14,10 @@ for preset in debug asan release; do
 done
 
 doxygen "$repo_root/Doxyfile.lint"
+"$repo_root/scripts/check-model-picker-host-e2e.sh"
 "$repo_root/scripts/check-installed-stack.sh"
 "$repo_root/scripts/check-linux-container-release.sh"
 
 echo "OK: debug, unsuppressed ASan/UBSan, release, and Doxygen gates passed"
-echo "OK: installed-stack and Linux-container gates used only credential-free isolated fixtures"
+echo "OK: host-native, installed-stack, and Linux-container gates used only credential-free isolated fixtures"
 echo "All release matrix gates passed"

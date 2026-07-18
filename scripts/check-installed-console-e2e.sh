@@ -55,7 +55,7 @@ cleanup() {
     docker image rm "$daemon_tag" >/dev/null 2>&1 || :
   fi
   if [ "$status" -ne 0 ]; then
-    for diagnostic in "$tmp/install.log" "$tmp/stack-up.log" "$tmp/repl.log" \
+    for diagnostic in "$tmp/install.log" "$tmp/stack-up.log" "$tmp/preflight-repl.log" "$tmp/repl.log" \
       "$tmp/tui.log" "$tmp/restart-repl.log" "$tmp/final-repl.log"; do
       if [ -f "$diagnostic" ]; then
         echo "--- $(basename "$diagnostic") ---" >&2
@@ -114,6 +114,16 @@ for raw in listed.split(b"\0"):
     destination = target / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / relative, destination)
+
+# The repository's legacy unanchored build-* ignore pattern also matches
+# Botan's upstream src/build-data directory. Preserve that required vendored
+# configure input in the synthetic committed checkout used by this gate.
+botan_build_data = pathlib.Path("vendor/botan/d9ea/src/build-data")
+shutil.copytree(
+    source / botan_build_data,
+    target / botan_build_data,
+    dirs_exist_ok=True,
+)
 PY
 # Harness-only edits must not invalidate the expensive daemon compile layer.
 # The installer still commits and executes this script from the fixture; only
@@ -192,20 +202,26 @@ cat >"$provider_context/scenario.json" <<'JSON'
 {
   "required_api_key": "centurion-dev",
   "models": [
-    {"id":"gpt-5.4-mini","object":"model","owned_by":"openai"}
+    {"id":"gpt-5.4-mini","object":"model","owned_by":"openai"},
+    {"id":"claude-opus-4-6","object":"model","owned_by":"anthropic"},
+    {"id":"gemini-3-flash","object":"model","owned_by":"antigravity"}
   ],
   "responses": [
     {
       "request":{"method":"POST","path":"/v1/chat/completions"},
+      "response":{"status":429,"headers":{"Content-Type":"application/json","Retry-After":"60"},"json":{"error":{"type":"rate_limit_error","message":"credential fixture quota"}}}
+    },
+    {
+      "request":{"method":"POST","path":"/v1/chat/completions"},
       "response":{"status":200,"headers":{"Content-Type":"text/event-stream"},"stream":[
-        {"id":"installed-tool-request","model":"gpt-5.4-mini","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"installed_read_once","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\",\"offset\":0}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
+        {"id":"installed-tool-request","model":"claude-opus-4-6","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"installed_read_once","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\",\"offset\":0}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}},
         "[DONE]"
       ]}
     },
     {
       "request":{"method":"POST","path":"/v1/chat/completions"},
       "response":{"status":200,"headers":{"Content-Type":"text/event-stream"},"stream":[
-        {"id":"installed-grounded-answer","model":"gpt-5.4-mini","choices":[{"index":0,"delta":{"content":"installed grounded answer: installed workspace evidence"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":6,"total_tokens":14}},
+        {"id":"installed-grounded-answer","model":"claude-opus-4-6","choices":[{"index":0,"delta":{"content":"installed grounded answer: installed workspace evidence"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":6,"total_tokens":14}},
         "[DONE]"
       ]}
     },
@@ -341,8 +357,21 @@ cli, config, log_path = sys.argv[1:]
 pid, descriptor = pty.fork()
 if pid == 0:
     os.execv(cli, ["centurion", "repl", "--config-dir", config])
-output = bytearray(); deadline = time.monotonic() + 45
-help_sent = refresh_sent = quit_sent = False
+output = bytearray(); deadline = time.monotonic() + 60
+steps = [
+    (b"connected session", b"/help\r"),
+    (b"/interaction answer <interaction-id> <answer>", b"/models list\r"),
+    (b"catalog revision", b"/models explain anthropic/claude-opus-4-6\r"),
+    (b"model explanation:", b"/models select openai/gpt-5.4\r"),
+    (b"model selection: pinned (openai/gpt-5.4)", b"blocked pin probe\r"),
+    # A recoverable chat rejection deliberately restores the submitted editor
+    # line. Ctrl-C clears it before the next independent command.
+    (b"chat is blocked by the daemon's current model readiness", b"\x03/models select anthropic/claude-opus-4-6\r"),
+    (b"model selection: pinned (anthropic/claude-opus-4-6)", b"/models select auto\r"),
+    (b"model selection: auto", b"/models refresh\r"),
+    (b"model refresh: succeeded (3 discovered, 3 qualified)", b"/quit\r"),
+]
+sent = 0
 try:
     while time.monotonic() < deadline:
         readable, _, _ = select.select([descriptor], [], [], 0.1)
@@ -351,16 +380,9 @@ try:
             except OSError: break
             if not chunk: break
             output.extend(chunk)
-        if b"connected session" in output and b"centurion> " in output and not help_sent:
-            os.write(descriptor, b"/help\r"); help_sent = True
-        catalog_ready = (b"/models refresh" in output and
-                         b"/interaction answer <interaction-id> <answer>" in output and
-                         b"/quit, /exit, :quit" in output)
-        if catalog_ready and not refresh_sent:
-            os.write(descriptor, b"/models refresh\r"); refresh_sent = True
-        if refresh_sent and b"refresh.qualified_count: 1" in output and not quit_sent:
-            os.write(descriptor, b"/quit\r"); quit_sent = True
-        if quit_sent:
+        if sent < len(steps) and steps[sent][0] in output:
+            os.write(descriptor, steps[sent][1]); sent += 1
+        if sent == len(steps):
             ended, status = os.waitpid(pid, os.WNOHANG)
             if ended:
                 if os.waitstatus_to_exitcode(status) != 0:
@@ -372,7 +394,18 @@ finally:
     pathlib.Path(log_path).write_bytes(output)
     try: os.close(descriptor)
     except OSError: pass
-if not (help_sent and refresh_sent and quit_sent):
+required = [
+    b"/models refresh",
+    b"] models:",
+    b"anthropic/claude-opus-4-6",
+    b"model explanation:",
+    b"model selection: pinned (openai/gpt-5.4)",
+    b"chat is blocked by the daemon's current model readiness",
+    b"model selection: pinned (anthropic/claude-opus-4-6)",
+    b"model selection: auto",
+    b"model refresh: succeeded (3 discovered, 3 qualified)",
+]
+if sent != len(steps) or any(needle not in output for needle in required):
     raise SystemExit("installed catalog/model-refresh preflight was incomplete")
 PY
 
@@ -422,7 +455,9 @@ cli, config, session_id, log_path = sys.argv[1:]
 pid, descriptor = pty.fork()
 if pid == 0: os.execv(cli, ["centurion", "tui", "--config-dir", config, "--session", session_id])
 fcntl.ioctl(descriptor, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
-output = bytearray(); deadline = time.monotonic() + 30
+output = bytearray(); deadline = time.monotonic() + 45
+picker_opened = picker_refreshed = picker_closed = False
+refresh_offset = 0
 detached = completed = reaped = stream_closed = False
 try:
     while time.monotonic() < deadline:
@@ -433,7 +468,13 @@ try:
                 chunk = b""; stream_closed = True
             if chunk: output.extend(chunk)
             else: stream_closed = True
-        if b"/workflow run" in output and b"RUN_STATUS_COMPLETED" in output and not detached:
+        if b"Ctrl-P models" in output and not picker_opened:
+            os.write(descriptor, b"\x10"); picker_opened = True
+        if picker_opened and b"Ctrl-D refresh" in output and not picker_refreshed:
+            os.write(descriptor, b"\x04"); picker_refreshed = True; refresh_offset = len(output)
+        if picker_refreshed and b"ready" in output[refresh_offset:] and not picker_closed:
+            os.write(descriptor, b"\x10"); picker_closed = True
+        if picker_closed and b"/workflow run" in output and b"RUN_STATUS_COMPLETED" in output and not detached:
             # Ctrl-Q is the shipped/documented dedicated TUI detach control.
             os.write(descriptor, b"\x11"); detached = True
         ended, status = os.waitpid(pid, os.WNOHANG)
@@ -441,7 +482,7 @@ try:
             reaped = True
             if os.waitstatus_to_exitcode(status) != 0:
                 raise SystemExit("installed TUI failed")
-            if not detached:
+            if not (picker_opened and picker_refreshed and picker_closed and detached):
                 raise SystemExit("installed TUI exited before the handoff was requested")
             completed = True
             break
@@ -546,22 +587,24 @@ provider = [request for request in requests if request["path"].startswith("/v1/"
 if len([request for request in provider if request["path"] == "/v1/models"]) < 2:
     raise SystemExit("installed daemon did not rediscover models after restart")
 chat = [request for request in provider if request["path"] == "/v1/chat/completions"]
-if len(chat) != 6:
-    raise SystemExit(f"expected six installed chat requests, observed {len(chat)}")
+if len(chat) != 7:
+    raise SystemExit(f"expected seven installed chat requests, observed {len(chat)}")
 if any(request["headers"].get("authorization") != "<redacted>" for request in provider):
     raise SystemExit("installed discovery or chat request was not authenticated")
-if any(request["json"].get("model") != "gpt-5.4-mini" for request in chat):
-    raise SystemExit("installed chat did not freeze the qualified model")
+expected_models = ["gpt-5.4-mini", "claude-opus-4-6", "claude-opus-4-6",
+                   "gpt-5.4-mini", "gpt-5.4-mini", "gpt-5.4-mini", "gpt-5.4-mini"]
+if [request["json"].get("model") for request in chat] != expected_models:
+    raise SystemExit("installed Auto fallback or later frozen model sequence changed")
 for request in chat:
     tools = request["json"].get("tools")
     names = [item.get("function", {}).get("name") for item in tools or []]
     if names != ["workspace.read_file.v1"]:
         raise SystemExit(f"installed model authority was not exactly the read tool: {names!r}")
-continuation = chat[1]["json"].get("messages", [])
+continuation = chat[2]["json"].get("messages", [])
 tool_messages = [item for item in continuation if item.get("role") == "tool"]
 if len(tool_messages) != 1 or "installed workspace evidence" not in tool_messages[0].get("content", ""):
     raise SystemExit("installed continuation omitted the exact grounded tool result")
-workflow_continuation = chat[5]["json"].get("messages", [])
+workflow_continuation = chat[6]["json"].get("messages", [])
 workflow_tool_messages = [item for item in workflow_continuation if item.get("role") == "tool"]
 if len(workflow_tool_messages) != 1 or "installed workspace evidence" not in workflow_tool_messages[0].get("content", ""):
     raise SystemExit("installed workflow continuation omitted the exact grounded tool result")
@@ -582,27 +625,34 @@ FROM model_route_generations AS generation
 JOIN model_discovery_snapshots AS snapshot ON snapshot.id = generation.snapshot_id
 WHERE generation.active = 1
   AND snapshot.status = 'succeeded'
-  AND snapshot.discovered_count = 1
-  AND snapshot.qualified_count = 1
+  AND snapshot.discovered_count = 3
+  AND snapshot.qualified_count = 3
   AND snapshot.unqualified_count = 0
 """).fetchall()
 if len(active) != 1:
     raise SystemExit("installed restart did not publish exactly one complete active generation")
 generation_id, active_snapshot = active[0]
-if one(f"SELECT count(*) FROM model_qualified_routes WHERE generation_id = '{generation_id}'") != 1:
-    raise SystemExit("active installed generation does not contain one complete qualified route")
+if one(f"SELECT count(*) FROM model_qualified_routes WHERE generation_id = '{generation_id}'") != 3:
+    raise SystemExit("active installed generation does not contain three complete provider routes")
+providers = one(f"SELECT count(DISTINCT provider) FROM model_qualified_routes WHERE generation_id = '{generation_id}'")
+if providers != 3:
+    raise SystemExit("installed qualification did not retain OpenAI, Anthropic, and Antigravity")
 attempts = database.execute("""
 SELECT status, failure_class, endpoint_adapter, registry_entry_version,
        registry_generation, discovery_snapshot_id, qualification_hash
 FROM model_attempts ORDER BY started_at, ordinal
 """).fetchall()
-if len(attempts) != 6:
-    raise SystemExit(f"expected six installed model attempts, observed {len(attempts)}")
-if any(row["endpoint_adapter"] != "openai-chat-completions-v1" or
-       row["registry_entry_version"] != "1" or
-       row["registry_generation"] != "centurion-interactive-chat-v1" or
+if len(attempts) != 7:
+    raise SystemExit(f"expected seven installed model attempts, observed {len(attempts)}")
+if any(row["registry_entry_version"] != "1" or
+       not row["registry_generation"].startswith("centurion-interactive-chat-sha256-") or
+       len(row["registry_generation"]) != len("centurion-interactive-chat-sha256-") + 64 or
        len(row["qualification_hash"] or "") != 64 for row in attempts):
     raise SystemExit("installed model attempt lost frozen qualification provenance")
+if attempts[0]["status"] != "failed" or attempts[0]["failure_class"] != "rate_limited_long":
+    raise SystemExit("installed preferred route did not retain the Auto fallback cause")
+if attempts[1]["endpoint_adapter"] != "anthropic-via-openai-chat-completions-v1":
+    raise SystemExit("installed Auto fallback did not cross to the frozen Anthropic route")
 if not any(row["discovery_snapshot_id"] != active_snapshot for row in attempts[:-1]):
     raise SystemExit("pre-restart attempts did not retain their historical discovery generation")
 if attempts[-1]["discovery_snapshot_id"] != active_snapshot or attempts[-1]["status"] != "completed":
@@ -614,6 +664,10 @@ if one("SELECT count(*) FROM console_turns WHERE status = 'failed' AND response_
     raise SystemExit("rejected tool turn produced a durable transcript response")
 if one("SELECT count(*) FROM console_entries WHERE kind = 'assistant_output'") != 2:
     raise SystemExit("installed transcript response count does not match the two successful turns")
+if one("SELECT count(*) FROM console_model_selections WHERE mode = 'pinned' AND provider = 'openai' AND model = 'gpt-5.4'") != 1:
+    raise SystemExit("installed unavailable trusted pin was not durably retained")
+if one("SELECT count(*) FROM console_model_selections WHERE mode = 'pinned' AND provider = 'anthropic' AND model = 'claude-opus-4-6'") != 1:
+    raise SystemExit("installed selectable multi-provider pin was not durably retained")
 workspace = database.execute("""
 SELECT registration_mode, mount_mode, status FROM workspaces
 WHERE registration_mode = 'installed_stack'
@@ -663,10 +717,17 @@ if len(workflow_parity) != 1 or tuple(workflow_parity[0]) != (
     "workflow_run", None, 0, "workflow-activity-input", 2, 4096, "workflow.agent.run", 1
 ):
     raise SystemExit(f"installed workflow agent lost console-bound context/tool parity: {workflow_parity!r}")
+if one("SELECT count(*) FROM model_attempts WHERE turn_routing_snapshot_id IS NULL") != 2:
+    raise SystemExit("installed workflow routing gained console selection provenance")
 if one("SELECT count(*) FROM workflow_runs AS run JOIN workflow_definitions AS definition ON definition.id = run.definition_id WHERE definition.name = 'builtin.fake-echo' AND run.status = 'completed'") != 1:
     raise SystemExit("existing non-chat workflow capability did not remain available")
 database.close()
 PY
+
+if grep -F 'credential fixture quota' "$tmp"/*.log >/dev/null 2>&1 ||
+   grep -F 'centurion-dev' "$tmp"/*.log >/dev/null 2>&1; then
+  fail "installed model surfaces leaked a raw provider error or bearer credential"
+fi
 
 # Closing the console released the selection fence. Bring the stopped daemon
 # back, remove through the same launcher-owned lifecycle, and prove both the
@@ -715,5 +776,6 @@ echo "OK: installed workspace add/select/remove uses an exact isolated read/writ
 echo "OK: installed chat advertises only the read tool, grounds its answer in workspace bytes, and rejects a write tool"
 echo "OK: workflow-owned admission, exact snapshots, retained results, and non-chat workflow execution remain durable"
 echo "OK: REPL/TUI handoff, abrupt disconnect, Compose restart, reattach, and later-generation chat succeed"
+echo "OK: installed model list/explain/select, pin blocking, open-picker refresh, three-provider qualification, and Auto fallback are credential-free and redacted"
 echo "OK: ordinary down and asset removal preserve synthetic provider/database state and canonical Centurion identities"
 echo "All 6 installed interactive workspace scenarios passed"

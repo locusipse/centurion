@@ -305,6 +305,7 @@ auto expire_activity_leases(const std::filesystem::path& path) -> void {
 auto execute_database_sql(const std::filesystem::path& path, std::string_view sql) -> void {
   sqlite3* connection = nullptr;
   REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_busy_timeout(connection, 5000) == SQLITE_OK);
   char*      error  = nullptr;
   const auto result = sqlite3_exec(connection, std::string(sql).c_str(), nullptr, nullptr, &error);
   INFO((error ? error : ""));

@@ -1027,20 +1027,34 @@ TEST_CASE("turn admission rolls back the loser and ledger replay is semantic", "
   CHECK(page->entries_.front().id_ == first.input_entry_.id_);
 }
 
-TEST_CASE("chat admission recovers atomically from submission and run-creation transaction faults",
+TEST_CASE("chat admission recovers atomically from every durable transaction boundary fault",
           "[store][console][transaction][fault-matrix][recovery]") {
   struct fault_case {
     std::string_view name_;
+    std::string_view trigger_name_;
     std::string_view trigger_;
   };
   constexpr auto cases = std::array{
-      fault_case{"submission entry",
+      fault_case{"submission entry", "fault_submission_entry",
                  R"sql(CREATE TRIGGER fault_submission_entry BEFORE INSERT ON console_entries
                        WHEN NEW.kind = 'user_input'
                        BEGIN SELECT RAISE(ABORT, 'injected submission entry fault'); END)sql"},
-      fault_case{"workflow run creation",
+      fault_case{"workflow run creation", "fault_workflow_run",
                  R"sql(CREATE TRIGGER fault_workflow_run BEFORE INSERT ON workflow_runs
                        BEGIN SELECT RAISE(ABORT, 'injected workflow run fault'); END)sql"},
+      fault_case{"workflow event creation", "fault_workflow_event",
+                 R"sql(CREATE TRIGGER fault_workflow_event BEFORE INSERT ON workflow_events
+                       BEGIN SELECT RAISE(ABORT, 'injected workflow event fault'); END)sql"},
+      fault_case{"console run link creation", "fault_console_run_link",
+                 R"sql(CREATE TRIGGER fault_console_run_link BEFORE INSERT ON console_run_links
+                       BEGIN SELECT RAISE(ABORT, 'injected console run link fault'); END)sql"},
+      fault_case{"console turn creation", "fault_console_turn",
+                 R"sql(CREATE TRIGGER fault_console_turn BEFORE INSERT ON console_turns
+                       BEGIN SELECT RAISE(ABORT, 'injected console turn fault'); END)sql"},
+      fault_case{"request ledger completion", "fault_request_completion",
+                 R"sql(CREATE TRIGGER fault_request_completion BEFORE UPDATE ON rpc_requests
+                       WHEN NEW.status = 'completed'
+                       BEGIN SELECT RAISE(ABORT, 'injected request completion fault'); END)sql"},
   };
 
   for (const auto& fault : cases) {
@@ -1055,9 +1069,7 @@ TEST_CASE("chat admission recovers atomically from submission and run-creation t
                                                "01990000-0000-7000-8000-000000000050", "01990000-0000-7000-8000-000000000051",
                                                "01990000-0000-7000-8000-000000000052", 10);
       const auto           rpc     = identity("01990000-0000-7000-8000-000000000090");
-      sqlite_trigger_fault injected(test.database_path(),
-                                    fault.name_ == "submission entry" ? "fault_submission_entry" : "fault_workflow_run",
-                                    fault.trigger_);
+      sqlite_trigger_fault injected(test.database_path(), std::string(fault.trigger_name_), fault.trigger_);
 
       const auto failed = repository.admit_turn(request, rpc);
       REQUIRE_FALSE(failed.has_value());
@@ -1070,9 +1082,12 @@ TEST_CASE("chat admission recovers atomically from submission and run-creation t
       CHECK(table_rows(test.database_path(), "console_turns") == 0);
 
       injected.disarm();
-      const auto retried = repository.admit_turn(request, rpc);
+      REQUIRE(database.close().has_value());
+      auto                                 restarted_database = open_and_migrate(test.database_path());
+      centurion::store::console_repository restarted(restarted_database);
+      const auto                           retried = restarted.admit_turn(request, rpc);
       REQUIRE(retried.has_value());
-      const auto replayed = repository.admit_turn(request, rpc);
+      const auto replayed = restarted.admit_turn(request, rpc);
       REQUIRE(replayed.has_value());
       CHECK(replayed->id_ == retried->id_);
       CHECK(table_rows(test.database_path(), "rpc_requests") == 1);

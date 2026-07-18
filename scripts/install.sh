@@ -762,8 +762,8 @@ PY
     "$stage/bin/centurion" --help >/dev/null 2>&1
     cli_probe_status=$?
     set -e
-    [ "$cli_probe_status" = 2 ] ||
-      fail "installed Linux CLI probe returned $cli_probe_status instead of its expected usage status"
+    [ "$cli_probe_status" = 0 ] ||
+      fail "installed Linux CLI probe returned $cli_probe_status instead of its expected help status"
   else
     (cd "$repo_root" && cmake --preset release)
     (cd "$repo_root" && cmake --build --preset release --target centurion-cli)
@@ -861,8 +861,8 @@ console_capability=$(docker image inspect --format '{{ index .Config.Labels "io.
   fail "installed daemon image $recorded_id does not advertise console capability version 1"
 catalog_capability=$(docker image inspect --format '{{ index .Config.Labels "io.centurion.capability.console.command-catalog" }}' "$recorded_id" 2>/dev/null) ||
   fail "could not inspect command-catalog capability metadata on installed daemon image $recorded_id"
-[ "$catalog_capability" = 8 ] ||
-  fail "installed daemon image $recorded_id does not advertise command catalog version 8"
+[ "$catalog_capability" = 9 ] ||
+  fail "installed daemon image $recorded_id does not advertise command catalog version 9"
 
 ln -s "releases/$revision" "$current_tmp"
 current_tmp_owned=1

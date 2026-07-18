@@ -128,6 +128,7 @@ case "$*" in
     cat >build/release/bin/centurion <<'CLI'
 #!/bin/sh
 case "${1:-}" in
+  --help) exit 0 ;;
   repl) echo 'usage: centurion repl [--config-dir <path>] [--session <id>]' >&2 ;;
   tui) echo 'usage: centurion tui [--config-dir <path>] [--session <id>]' >&2 ;;
 esac
@@ -200,7 +201,7 @@ case "${1:-} ${2:-}" in
     esac
     [ -n "$value" ] || exit 1
     case "$*" in
-      *io.centurion.capability.console.command-catalog*) echo "${TEST_DAEMON_COMMAND_CATALOG_CAPABILITY:-8}" ;;
+      *io.centurion.capability.console.command-catalog*) echo "${TEST_DAEMON_COMMAND_CATALOG_CAPABILITY:-9}" ;;
       *io.centurion.capability.console*) echo "${TEST_DAEMON_CONSOLE_CAPABILITY:-1}" ;;
       *) echo "$value" ;;
     esac
@@ -228,6 +229,7 @@ case "${1:-} ${2:-}" in
 test -f "$(dirname "$0")/../lib/libc++.so.1"
 : >"${TEST_CLI_INVOKED:?}"
 case "${1:-}" in
+  --help) exit 0 ;;
   repl) echo 'usage: centurion repl [--config-dir <path>] [--session <id>]' >&2 ;;
   tui) echo 'usage: centurion tui [--config-dir <path>] [--session <id>]' >&2 ;;
   *) echo centurion fixture ;;
@@ -261,7 +263,7 @@ run_installer() {
     TEST_STALE_RACE_ROLE=${TEST_STALE_RACE_ROLE:-} \
     TEST_DOCKER_REENTER_RESULT=${TEST_DOCKER_REENTER_RESULT:-} \
     TEST_DAEMON_CONSOLE_CAPABILITY=${TEST_DAEMON_CONSOLE_CAPABILITY:-1} \
-    TEST_DAEMON_COMMAND_CATALOG_CAPABILITY=${TEST_DAEMON_COMMAND_CATALOG_CAPABILITY:-8} \
+    TEST_DAEMON_COMMAND_CATALOG_CAPABILITY=${TEST_DAEMON_COMMAND_CATALOG_CAPABILITY:-9} \
     TEST_SWAP_DAEMON_TAG_ON_CAPABILITY=${TEST_SWAP_DAEMON_TAG_ON_CAPABILITY:-0} \
     TEST_REPLACEMENT_IMAGE_ID=$replacement_image_id \
     TEST_INSTALLER_SCRIPT=$fixture/scripts/install.sh \
@@ -394,12 +396,12 @@ grep -F "does not advertise console capability version 1" \
 test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: install selection fails closed when the exact daemon image lacks console capability metadata"
 
-if TEST_DAEMON_COMMAND_CATALOG_CAPABILITY=7 run_installer >"$tmp/stale-command-catalog-capability.out" 2>&1; then
+if TEST_DAEMON_COMMAND_CATALOG_CAPABILITY=8 run_installer >"$tmp/stale-command-catalog-capability.out" 2>&1; then
   echo "expected a daemon image with stale command-catalog metadata to fail" >&2
   exit 1
 fi
 unset TEST_DAEMON_COMMAND_CATALOG_CAPABILITY
-grep -F "does not advertise command catalog version 8" \
+grep -F "does not advertise command catalog version 9" \
   "$tmp/stale-command-catalog-capability.out" >/dev/null
 test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 echo "OK: install selection requires the complete daemon command catalog version"
@@ -656,7 +658,7 @@ TEST_CLI_INVOKED=$cli_invoked \
   "$home/.centurion/releases/$revision/bin/centurion" --help >/dev/null 2>&1
 manual_cli_status=$?
 set -e
-test "$manual_cli_status" = 2
+test "$manual_cli_status" = 0
 echo "OK: installed Linux CLI executes from bin with its sibling release lib directory"
 
 for malformed_target in 'releases/.' 'releases/..'; do
