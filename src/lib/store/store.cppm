@@ -73,6 +73,7 @@ export class model_registry_repository;
 export class workspace_repository;
 export class tool_registry_repository;
 export class tool_call_repository;
+export class agent_turn_repository;
 export class rpc_request_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
@@ -91,6 +92,7 @@ export class database {
   friend class workspace_repository;
   friend class tool_registry_repository;
   friend class tool_call_repository;
+  friend class agent_turn_repository;
   friend class rpc_request_repository;
 
 public:
@@ -1792,6 +1794,231 @@ export struct start_model_attempt_request {
       turn_routing_snapshot_id_{}; /**< Interactive turn-routing snapshot, absent for workflow-owned routing. */
   std::optional<std::size_t>
       turn_route_candidate_ordinal_{}; /**< Exact frozen candidate ordinal, absent for workflow-owned routing. */
+};
+
+/** @brief Durable lifecycle of one generalized logical agent turn. */
+export enum class agent_turn_status {
+  prepared,
+  model_pending,
+  model_streaming,
+  tool_calls_pending,
+  tool_results_recorded,
+  response_complete,
+  response_partial,
+  response_ambiguous,
+  failed,
+  cancelled,
+  deadline_exceeded,
+};
+
+/** @brief Accepted provider-neutral boundary represented by a turn checkpoint. */
+export enum class agent_turn_checkpoint_kind { input, tool_results, handoff, response };
+
+/** @brief Durable generalized logical turn projection. */
+export struct agent_turn {
+  std::string                id_;                       /**< Turn UUIDv7. */
+  std::string                session_id_;               /**< Owning logical agent session. */
+  std::size_t                ordinal_;                  /**< Gap-free session-local order. */
+  std::string                run_id_;                   /**< Owning workflow run. */
+  std::string                activity_id_;              /**< Owning `agent.run` activity. */
+  std::optional<std::string> console_turn_id_;          /**< Conversational publication lineage when present. */
+  agent_turn_status          status_;                   /**< Current generation-fenced lifecycle. */
+  std::uint64_t              generation_;               /**< Current turn mutation generation. */
+  std::string                initial_checkpoint_id_;    /**< Immutable authoritative input boundary. */
+  std::string                current_checkpoint_id_;    /**< Latest accepted append-only boundary. */
+  std::string                budget_json_;              /**< Canonical frozen global budget. */
+  std::string                budget_sha256_;            /**< Digest of exact frozen budget JSON. */
+  std::optional<std::string> accepted_response_sha256_; /**< Digest only for a complete response. */
+  std::optional<std::string> accepted_response_ref_;    /**< Authoritative publication reference. */
+  std::optional<std::string> failure_class_;            /**< Classified non-complete terminal outcome. */
+  std::uint64_t              run_control_generation_;   /**< Captured owning-run control fence. */
+  std::uint64_t              cancellation_generation_;  /**< Captured cancellation fence. */
+  std::optional<timestamp>   deadline_at_;              /**< Frozen logical deadline. */
+  timestamp                  created_at_;               /**< Admission time. */
+  timestamp                  updated_at_;               /**< Latest committed transition time. */
+  std::optional<timestamp>   completed_at_;             /**< Single terminal commitment time. */
+};
+
+/** @brief Input for one immutable provider-neutral checkpoint. */
+export struct new_agent_turn_checkpoint {
+  std::string                id_;                      /**< Fresh checkpoint UUIDv7. */
+  agent_turn_checkpoint_kind kind_;                    /**< Accepted boundary kind. */
+  std::string                checkpoint_json_;         /**< Canonical provider-neutral content. */
+  std::string                content_sha256_;          /**< Digest of exact checkpoint JSON. */
+  std::string                source_reference_sha256_; /**< Digest of the canonical source-reference manifest. */
+  std::vector<std::string>   context_references_;      /**< Ordered immutable context authorities. */
+  std::vector<std::string>   entry_references_;        /**< Ordered accepted transcript authorities. */
+  std::vector<std::string>   tool_call_references_;    /**< Ordered terminal generalized tool calls. */
+  std::vector<std::string>   artifact_references_;     /**< Ordered authorized published artifacts. */
+  std::string                remaining_budget_json_;   /**< Canonical remaining projection of the frozen budget. */
+  timestamp                  created_at_;              /**< Append time. */
+};
+
+/**
+ * @brief Compute the canonical digest binding all ordered checkpoint source references.
+ * @param context_references Ordered immutable context authorities.
+ * @param entry_references Ordered accepted transcript authorities.
+ * @param tool_call_references Ordered terminal generalized tool calls.
+ * @param artifact_references Ordered authorized published artifacts.
+ * @return Lowercase SHA-256 of the canonical source-reference manifest.
+ */
+export auto agent_turn_checkpoint_source_digest(std::span<const std::string> context_references,
+                                                std::span<const std::string> entry_references,
+                                                std::span<const std::string> tool_call_references,
+                                                std::span<const std::string> artifact_references) -> std::string;
+
+/** @brief Atomic generalized turn and authoritative input-checkpoint admission. */
+export struct new_agent_turn_admission {
+  std::string                id_;                      /**< Fresh turn UUIDv7. */
+  std::string                session_id_;              /**< Running owning agent session. */
+  std::optional<std::string> console_turn_id_;         /**< Conversational lineage when applicable. */
+  std::string                budget_json_;             /**< Canonical frozen global budget. */
+  std::string                budget_sha256_;           /**< Digest of exact budget JSON. */
+  std::uint64_t              run_control_generation_;  /**< Current owning-run control fence. */
+  std::uint64_t              cancellation_generation_; /**< Current cancellation fence. */
+  std::optional<timestamp>   deadline_at_;             /**< Frozen logical deadline. */
+  new_agent_turn_checkpoint  initial_checkpoint_;      /**< Required input checkpoint committed atomically. */
+  timestamp                  created_at_;              /**< Shared turn/checkpoint admission time. */
+};
+
+/** @brief Durable append-only generalized-turn checkpoint. */
+export struct agent_turn_checkpoint {
+  std::string                id_;                      /**< Checkpoint UUIDv7. */
+  std::string                turn_id_;                 /**< Owning logical turn. */
+  std::size_t                ordinal_;                 /**< Gap-free turn-local order. */
+  agent_turn_checkpoint_kind kind_;                    /**< Accepted boundary kind. */
+  std::string                checkpoint_json_;         /**< Canonical provider-neutral content. */
+  std::string                content_sha256_;          /**< Digest of exact checkpoint JSON. */
+  std::string                source_reference_sha256_; /**< Digest of the canonical reference manifest. */
+  std::vector<std::string>   context_references_;      /**< Ordered immutable context authorities. */
+  std::vector<std::string>   entry_references_;        /**< Ordered accepted transcript authorities. */
+  std::vector<std::string>   tool_call_references_;    /**< Ordered terminal generalized tool calls. */
+  std::vector<std::string>   artifact_references_;     /**< Ordered authorized published artifacts. */
+  std::string                remaining_budget_json_;   /**< Canonical remaining budget projection. */
+  timestamp                  created_at_;              /**< Append time. */
+};
+
+/** @brief Complete immutable executable interpretation frozen for one generalized attempt. */
+export struct model_attempt_adapter_snapshot {
+  std::string id_;                       /**< Snapshot UUIDv7. */
+  std::string attempt_id_;               /**< Unique owning generalized attempt. */
+  std::string turn_id_;                  /**< Owning logical turn. */
+  std::string provider_;                 /**< Exact provider identity. */
+  std::string model_;                    /**< Exact model identity. */
+  std::string adapter_profile_;          /**< Compiled adapter profile. */
+  std::string adapter_version_;          /**< Compiled adapter version. */
+  std::string adapter_sha256_;           /**< Compiled adapter digest. */
+  std::string capabilities_json_;        /**< Canonical executable capability set. */
+  std::string capabilities_sha256_;      /**< Digest of exact capability JSON. */
+  std::string prompt_compiler_version_;  /**< Frozen prompt compiler. */
+  std::string tokenizer_version_;        /**< Frozen tokenizer. */
+  std::string tool_presentation_sha256_; /**< Frozen rendered tool-contract digest. */
+  std::string response_schema_sha256_;   /**< Frozen response-schema digest. */
+  std::string identity_rules_json_;      /**< Canonical identity-validation rules. */
+  std::string routing_snapshot_id_;      /**< Frozen route-candidate set. */
+  std::size_t route_candidate_ordinal_;  /**< Exact selected candidate. */
+  std::string input_checkpoint_sha256_;  /**< Exact input checkpoint digest. */
+  timestamp   created_at_;               /**< Freeze time before dispatch. */
+};
+
+/** @brief Input for atomically creating a generalized attempt and its adapter snapshot. */
+export struct freeze_model_attempt_adapter_request {
+  std::string            attempt_id_;                       /**< Fresh generalized attempt UUIDv7. */
+  std::string            snapshot_id_;                      /**< Fresh adapter-snapshot UUIDv7. */
+  std::string            turn_id_;                          /**< Owning non-terminal turn. */
+  std::uint64_t          expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t          expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t          expected_cancellation_generation_; /**< Required cancellation fence. */
+  std::size_t            continuation_ordinal_;             /**< Gap-free turn continuation ordinal. */
+  std::string            provider_;                         /**< Exact frozen provider. */
+  std::string            model_;                            /**< Exact frozen model. */
+  std::string            endpoint_adapter_;                 /**< Existing endpoint-adapter lineage. */
+  model_routing_reason   routing_reason_;                   /**< Initial/retry/failover/repair reason. */
+  model_route_provenance provenance_;                       /**< Frozen qualified-route evidence. */
+  std::string            routing_snapshot_id_;              /**< Frozen candidate set. */
+  std::size_t            route_candidate_ordinal_;          /**< Exact selected candidate. */
+  std::string            input_checkpoint_id_;              /**< Accepted input checkpoint. */
+  std::string            adapter_profile_;                  /**< Compiled adapter profile. */
+  std::string            adapter_version_;                  /**< Compiled adapter version. */
+  std::string            adapter_sha256_;                   /**< Compiled adapter digest. */
+  std::string            capabilities_json_;                /**< Canonical executable capability set. */
+  std::string            capabilities_sha256_;              /**< Digest of exact capability JSON. */
+  std::string            prompt_compiler_version_;          /**< Frozen prompt compiler. */
+  std::string            tokenizer_version_;                /**< Frozen tokenizer. */
+  std::string            tool_presentation_sha256_;         /**< Frozen tool-presentation digest. */
+  std::string            response_schema_sha256_;           /**< Frozen response-schema digest. */
+  std::string            identity_rules_json_;              /**< Canonical identity-validation rules. */
+  std::string            input_checkpoint_sha256_;          /**< Exact input checkpoint digest. */
+  timestamp              created_at_;                       /**< Shared attempt/snapshot freeze time. */
+};
+
+/** @brief Generalized attempt plus immutable adapter interpretation. */
+export struct frozen_model_attempt {
+  model_attempt                  attempt_;              /**< Running attempt with no dispatch fact yet. */
+  std::size_t                    continuation_ordinal_; /**< Turn-local continuation order. */
+  std::string                    input_checkpoint_id_;  /**< Accepted dispatch input. */
+  model_attempt_adapter_snapshot adapter_snapshot_;     /**< Complete executable interpretation. */
+};
+
+/** @brief Generation-fenced non-terminal turn transition. */
+export struct agent_turn_transition {
+  std::string       turn_id_;                          /**< Target logical turn. */
+  agent_turn_status expected_status_;                  /**< Required current non-terminal state. */
+  agent_turn_status target_status_;                    /**< Legal next non-terminal state. */
+  std::uint64_t     expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t     expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t     expected_cancellation_generation_; /**< Required cancellation fence. */
+  timestamp         transitioned_at_;                  /**< Commit observation time. */
+};
+
+/** @brief Generation-fenced single-assignment terminal turn commitment. */
+export struct agent_turn_terminal_commit {
+  std::string                turn_id_;                          /**< Target logical turn. */
+  agent_turn_status          expected_status_;                  /**< Required current non-terminal state. */
+  agent_turn_status          status_;                           /**< Required terminal state. */
+  std::uint64_t              expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t              expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t              expected_cancellation_generation_; /**< Required cancellation fence. */
+  std::optional<std::string> accepted_response_sha256_;         /**< Complete-response digest only. */
+  std::optional<std::string> accepted_response_ref_;            /**< Complete-response authority only. */
+  std::optional<std::string> failure_class_;                    /**< Non-complete terminal classification only. */
+  timestamp                  completed_at_;                     /**< Single terminal commitment time. */
+};
+
+/** @brief Authorized durable generalized-turn aggregate for later service projection. */
+export struct agent_turn_aggregate {
+  agent_turn                         turn_;        /**< Current logical turn authority. */
+  std::vector<agent_turn_checkpoint> checkpoints_; /**< Accepted checkpoints in ordinal order. */
+  std::vector<frozen_model_attempt>  attempts_;    /**< Attempts and immutable adapter snapshots in continuation order. */
+};
+
+/** @brief Typed repository for generalized turn admission, recovery boundaries, and state fencing. */
+export class agent_turn_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit agent_turn_repository(database& target) noexcept;
+
+  /** @brief Atomically admit one turn and its authoritative input checkpoint. @param request Frozen lineage, budget, fences, and input checkpoint. @return Durable admitted turn or classified invariant error. */
+  auto admit(const new_agent_turn_admission& request) -> std::expected<agent_turn, error>;
+
+  /** @brief Append one validated gap-free checkpoint and advance the turn pointer atomically. @param turn_id Owning non-terminal turn. @param expected_generation Required current generation. @param checkpoint Accepted provider-neutral boundary. @return Durable appended checkpoint or stale/invariant error. */
+  auto append_checkpoint(std::string_view turn_id, std::uint64_t expected_generation, const new_agent_turn_checkpoint& checkpoint)
+      -> std::expected<agent_turn_checkpoint, error>;
+
+  /** @brief Atomically freeze one generalized attempt and complete adapter snapshot before dispatch. @param request Exact turn, route, checkpoint, and executable adapter interpretation. @return Frozen attempt or lineage/invariant error. */
+  auto freeze_model_attempt(const freeze_model_attempt_adapter_request& request) -> std::expected<frozen_model_attempt, error>;
+
+  /** @brief Commit one legal non-terminal transition under all durable generation fences. @param request Expected and target state plus turn/run/cancellation fences. @return Updated turn or stale/illegal-state error. */
+  auto transition(const agent_turn_transition& request) -> std::expected<agent_turn, error>;
+
+  /** @brief Commit exactly one terminal outcome under all durable generation fences. @param request Terminal response or classified failure authority. @return Terminal turn or stale/conflicting replay error. */
+  auto commit_terminal(const agent_turn_terminal_commit& request) -> std::expected<agent_turn, error>;
+
+  /** @brief Read a complete aggregate through its context console owner. @param principal Authenticated owner principal. @param turn_id Logical turn identity. @return Aggregate, empty for absent or unauthorized lineage, or a fail-closed store error. */
+  [[nodiscard]] auto inspect(std::string_view principal, std::string_view turn_id) const
+      -> std::expected<std::optional<agent_turn_aggregate>, error>;
 };
 
 /** @brief Typed transactional access to trusted model registry and discovery state. */
