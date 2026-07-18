@@ -1,19 +1,20 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "056dd77d45455564",
+  "root": "a133e2e4d9d864f1",
   "generated_at": "",
   "entries": {
     "README.md": {
-      "doc_hash": "1d7ca717dd8a18e5",
+      "doc_hash": "ed9d2e1964a6b641",
       "sources": {
         "dev/cliproxyapi/": "6f63c491a9479a6f",
-        "scripts/check-release-matrix.sh": "8f40b891cfa33bd1",
+        "scripts/check-model-picker-host-e2e.sh": "518c81120ea34a94",
+        "scripts/check-release-matrix.sh": "cb20b5ed9f2dc3b4",
         "scripts/compose.sh": "2f44edce86582e5d",
         "src/lib/argparse/": "70446d3c67048598"
       },
-      "sources_hash": "e3e1d1be20abb296",
-      "entry_hash": "754ade9b064a5a56"
+      "sources_hash": "4d639debde192a5b",
+      "entry_hash": "5f93f3de283cac37"
     },
     "docs/adr/0003-containerized-dev-stack-topology.md": {
       "doc_hash": "adc3490b1949db7d",
@@ -26,18 +27,18 @@
     "docs/adr/0004-container-namespace-bind.md": {
       "doc_hash": "1b26682d7169c794",
       "sources": {
-        "src/cmd/daemon/tcp_listener.cpp": "ce043ff5e944a652"
+        "src/cmd/daemon/tcp_listener.cpp": "9d0012767b590d7a"
       },
-      "sources_hash": "625c2295f9e2c928",
-      "entry_hash": "f34fa8b4c1f29016"
+      "sources_hash": "bdf7ff4df41ccc2e",
+      "entry_hash": "42417fd248811f1f"
     },
     "docs/adr/0005-durable-authenticated-request-ledger.md": {
       "doc_hash": "89f510ae5cf677b6",
       "sources": {
-        "src/cmd/daemon/run_service.cpp": "a76e55e696b6cc83"
+        "src/cmd/daemon/run_service.cpp": "4f5468b2158d39e4"
       },
-      "sources_hash": "2c9b2f91db4a26eb",
-      "entry_hash": "050e6c7610be46d3"
+      "sources_hash": "82854ef2e8150289",
+      "entry_hash": "0ba1d8cf903ae875"
     },
     "docs/adr/0006-container-runtime-identity.md": {
       "doc_hash": "d5d21a7579ec0b35",
@@ -54,16 +55,16 @@
         "packaging/installed/cli-proxy-api-config.yaml": "aee39dfef7b2dad9",
         "packaging/installed/compose.yaml": "5524219761f66f3e",
         "scripts/check-installed-compose-bundle.sh": "35d678ab1804b33b",
-        "scripts/check-installed-console-e2e.sh": "5e0b999aebcc3e05",
-        "scripts/check-installed-stack-integration.sh": "24d4f56750963711",
+        "scripts/check-installed-console-e2e.sh": "f207a4f3532a6e8a",
+        "scripts/check-installed-stack-integration.sh": "1b32eda874faa673",
         "scripts/check-installed-stack-launcher.sh": "9ff22f907122c1a4",
-        "scripts/check-installed-stack.sh": "1643aa81eb647613",
+        "scripts/check-installed-stack.sh": "d52cbbf3fcba5e65",
         "scripts/check-installed-workspace-mapping.sh": "76d2875ef16bbb03",
-        "scripts/check-installer.sh": "bba1119f4e59179f",
-        "scripts/install.sh": "2f1ad1655ac9238e"
+        "scripts/check-installer.sh": "975102a3292f7b12",
+        "scripts/install.sh": "6292f4ea3047567f"
       },
-      "sources_hash": "74a3fecc63aef89e",
-      "entry_hash": "60906a6cb2902e65"
+      "sources_hash": "634b60e70ca0547f",
+      "entry_hash": "442f2cbdc112d3d3"
     },
     "docs/adr/0009-dedicated-cliproxyapi-host-ports.md": {
       "doc_hash": "78d67a3e06148097",
@@ -82,7 +83,7 @@
       "entry_hash": "7ef08afe8e0293dc"
     },
     "docs/adr/README.md": {
-      "doc_hash": "842109d201501a5d",
+      "doc_hash": "7e9dd622dc127516",
       "sources": {
         "docs/adr/0001-versioned-lua-activity-host.md": "7b5672a179a7177c",
         "docs/adr/0002-libuv-libcurl-runtime-topology.md": "82f5a05494d4bec9",
@@ -108,52 +109,52 @@
         "docs/adr/0026-durable-console-model-selection-and-frozen-routing.md": "e82b31dd4bae20c4"
       },
       "sources_hash": "2a53dd6698d7f5dd",
-      "entry_hash": "e22bde0c83a8c388"
+      "entry_hash": "8df05e6580947748"
     },
     "docs/data-model.md": {
-      "doc_hash": "85b0fe90105072c9",
+      "doc_hash": "55770fda4b7f6631",
       "sources": {
-        "src/lib/store/": "4b41eb6f79694407"
+        "src/lib/store/": "9529ba149b132c23"
       },
-      "sources_hash": "3c7f3df9759d5ff3",
-      "entry_hash": "2c30c7c87158af08"
+      "sources_hash": "3ca251f1d9d3b237",
+      "entry_hash": "fdf1bd1a5223c4ed"
     },
     "docs/roadmap.md": {
-      "doc_hash": "473c10aaee07e1f9",
+      "doc_hash": "d9db025be221e395",
       "sources": {
-        "tests/": "64bcbb279014a1e3"
+        "tests/": "ba00365ec45682ec"
       },
-      "sources_hash": "04c4d352089e91f2",
-      "entry_hash": "13a6223acad1362e"
+      "sources_hash": "713da1c9734f451e",
+      "entry_hash": "cdfe6024a8d95404"
     },
     "docs/tech-spec.md": {
-      "doc_hash": "3c2839536fd38b21",
+      "doc_hash": "7cf893986da350d7",
       "sources": {
         "cmake/architecture.cmake": "679f0ee1f16b7d35",
-        "src/cmd/": "5d8a63b1f72e1cc1",
-        "src/lib/CMakeLists.txt": "0db2e80c6a747dda",
+        "src/cmd/": "47c3d772dbab603a",
+        "src/lib/CMakeLists.txt": "10cb78bee2438a86",
         "src/lib/activity/": "6a9ee1e128fe87e3",
         "src/lib/async/": "157370f90ff31789",
-        "src/lib/config/": "a1986f91be7205b3",
-        "src/lib/http/": "78929844f9d98dd7",
-        "src/lib/identity/": "1fb99c5f383a0016",
-        "src/lib/lua/": "c388bf6b5ac10333",
+        "src/lib/config/": "ad1897b40d4cb1c2",
+        "src/lib/http/": "c0c77f1b2317d552",
+        "src/lib/identity/": "7a9ee512ff8df906",
+        "src/lib/lua/": "ed823ddcfaafbfd9",
         "src/lib/model/": "d2fcc4cfa09fb00c",
         "src/lib/notify/": "4bc6a550e2123f32",
-        "src/lib/protocol/": "d927777599ae7ca8",
+        "src/lib/protocol/": "2aabfb30d19d94d3",
         "src/lib/workflow/": "8baebc7ce2614fbd"
       },
-      "sources_hash": "efc97bbe2c7153c8",
-      "entry_hash": "11df16eb03c0def8"
+      "sources_hash": "86333e9154cb0aed",
+      "entry_hash": "bdd20515c011fea8"
     },
     "docs/toolchain-parity.md": {
       "doc_hash": "b23fc8b889deb4df",
       "sources": {
-        "CMakeLists.txt": "d865825c79b59588",
+        "CMakeLists.txt": "0210fbd1f0f95b4c",
         "CMakePresets.json": "a0962a264a844861",
         "Doxyfile.lint": "83c6cce2f95b600f",
-        "cmake/dependencies.cmake": "0b2c87014f58573e",
-        "docker/centuriond.Dockerfile": "c19cee7b3925a045",
+        "cmake/dependencies.cmake": "20938e153d174e32",
+        "docker/centuriond.Dockerfile": "1b6bac436969e568",
         "scripts/check-compose-db-not-bind-mounted.sh": "0225c9a7718b1ff7",
         "scripts/check-compose-platform-identity.sh": "20304d6ef81e091e",
         "scripts/check-compose-port-override.sh": "29803d984724e5e5",
@@ -162,17 +163,17 @@
         "scripts/check-container-runtime-identity.sh": "b85874cc6a291635",
         "scripts/check-linux-cli-output-path.sh": "5203acb8c6a8c39b",
         "scripts/check-linux-cli-platform-gate.sh": "f7b30558a2b356c7",
-        "scripts/check-linux-container-release.sh": "dcf9c470cf45f060",
+        "scripts/check-linux-container-release.sh": "f7c2365daf20ade9",
         "scripts/check-runtime-missing-libcxx.sh": "181bb88a165b67a9",
         "scripts/check-toolchain-parity.sh": "77d53d28b031f098",
         "scripts/get_cpm.sh": "a3f2258d52943364",
         "scripts/install-container-cli.sh": "870517c8c7714425"
       },
-      "sources_hash": "587d3b86f07b22e6",
-      "entry_hash": "95f0f6c0c80f5267"
+      "sources_hash": "c84e8e9cf71bb78d",
+      "entry_hash": "195c106819ba68f0"
     },
     "migrations/README.md": {
-      "doc_hash": "703a324df6012faf",
+      "doc_hash": "aca3fd74ccd8be0c",
       "sources": {
         "migrations/0001_workflow_core.down.sql": "7814998e8e8c9147",
         "migrations/0001_workflow_core.up.sql": "bafd05a5ef227b91",
@@ -206,24 +207,24 @@
         "migrations/0015_trusted_model_console_selection.up.sql": "ddaf5af05192f578"
       },
       "sources_hash": "e31c2ad2e564f94c",
-      "entry_hash": "7e0e04368034fd7e"
+      "entry_hash": "ac77894d8a68f87c"
     },
     "protos/README.md": {
-      "doc_hash": "91bf6d05bb40f0a8",
+      "doc_hash": "fec844313a6d0e0c",
       "sources": {
         "buf.yaml": "529ad4aa8c91cd60",
-        "protos/centurion/v1/": "741f304672646cbb"
+        "protos/centurion/v1/": "c821359b5b5282cc"
       },
-      "sources_hash": "aff2b1b8345bf535",
-      "entry_hash": "087ac270bb3dbd31"
+      "sources_hash": "fb810d38f83d23be",
+      "entry_hash": "540232cb6b9cb382"
     }
   },
   "nodoc": {
     "AGENTS.md": "0bd2dc8a4ce40b4b",
     "CLAUDE.md": "0bd2dc8a4ce40b4b",
     "cmake/CPM.cmake": "5e01f3854031f37e",
-    "docs/gap-analysis.md": "13484e5b1a27a2e7",
-    "docs/product-spec.md": "acc446025d930963",
+    "docs/gap-analysis.md": "db825ebe94acefe0",
+    "docs/product-spec.md": "62a91150bf52c757",
     "docs/style_guide.md": "142074ee245dd28b",
     "vendor/": "adee733ae3276781"
   }
