@@ -1851,7 +1851,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         return std::unexpected(
             console_error(console_error_code::unavailable, "workflow agent executable routing evidence is unavailable"));
       workflow_input = std::format(
-          R"json({{"budget":{{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1}},"console_session_id":{},"context":[{{"content":{{"text":{}}},"role":"user"}}],"context_kind":"workflow_run","model_profile":"interactive.chat.default","principal":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"]}})json",
+          R"json({{"agent_turn_record_version":2,"budget":{{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1}},"console_session_id":{},"context":[{{"content":{{"text":{}}},"role":"user"}}],"context_kind":"workflow_run","model_profile":"interactive.chat.default","principal":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"]}})json",
           json_string(request.console_session_id_), json_string(*prompt), json_string(principal.id_),
           routing_snapshot_json(*evidence));
     }
@@ -1955,7 +1955,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       json_string((**generation).id_), json_string(routing_snapshot.routing_policy_version_), json_string(routing_snapshot_id),
       json_string(turn_id));
   const auto workflow_input = std::format(
-      R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_authority":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
+      R"json({{"agent_turn_record_version":2,"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_authority":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
       json_string(request.console_session_id_), json_string(input_entry_id), json_string(principal.id_),
       json_string(response_key), routing_authority, routing_snapshot_json(evidence), json_string(turn_id));
   store::workflow_repository workflows(*database);

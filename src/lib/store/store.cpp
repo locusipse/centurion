@@ -1301,9 +1301,11 @@ auto agent_turn_repository::admit(const new_agent_turn_admission& request) -> st
   if (auto valid = validate_checkpoint(connection, request.initial_checkpoint_); !valid)
     return std::unexpected(std::move(valid.error()));
 
+  const auto         owns_transaction = sqlite3_get_autocommit(connection) != 0;
   writer_transaction transaction(connection);
-  if (auto begun = transaction.begin("begin generalized agent turn admission"); !begun)
-    return std::unexpected(std::move(begun.error()));
+  if (owns_transaction)
+    if (auto begun = transaction.begin("begin generalized agent turn admission"); !begun)
+      return std::unexpected(std::move(begun.error()));
   if (auto deferred = execute_sql(connection, "PRAGMA defer_foreign_keys = ON", "defer generalized turn admission keys");
       !deferred)
     return std::unexpected(std::move(deferred.error()));
@@ -1335,8 +1337,9 @@ auto agent_turn_repository::admit(const new_agent_turn_admission& request) -> st
         input.remaining_budget_json_ != request.initial_checkpoint_.remaining_budget_json_) {
       return std::unexpected(error(error_code::conflict, "agent turn admission replay disagrees with durable authority"));
     }
-    if (auto committed = transaction.commit("commit generalized agent turn replay"); !committed)
-      return std::unexpected(std::move(committed.error()));
+    if (owns_transaction)
+      if (auto committed = transaction.commit("commit generalized agent turn replay"); !committed)
+        return std::unexpected(std::move(committed.error()));
     return turn;
   }
 
@@ -1411,8 +1414,9 @@ INSERT INTO agent_turn_checkpoints (
   if (sqlite3_bind_int64(insert_checkpoint.get(), 11, to_milliseconds(request.created_at_)) != SQLITE_OK ||
       sqlite3_step(insert_checkpoint.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert initial generalized turn checkpoint"));
-  if (auto committed = transaction.commit("commit generalized agent turn admission"); !committed)
-    return std::unexpected(std::move(committed.error()));
+  if (owns_transaction)
+    if (auto committed = transaction.commit("commit generalized agent turn admission"); !committed)
+      return std::unexpected(std::move(committed.error()));
   auto created = select_agent_turn(connection, request.id_);
   if (!created || !*created)
     return std::unexpected(created ? error(error_code::sqlite, "admitted generalized turn is missing")
@@ -10911,8 +10915,11 @@ WHERE activities.id = ?1
   AND activities.run_id = ?2
   AND activities.activity_type = 'agent.run'
   AND activities.command_key = 'workflow.agent.run'
-  AND workflow_definitions.id = '00000000-0000-7000-8000-0000000000c2'
-  AND workflow_definitions.version = 1
+  AND (
+    (workflow_definitions.id = ?5 AND workflow_definitions.version = ?6 AND workflow_definitions.default_policy_json = ?7)
+    OR
+    (workflow_definitions.id = ?8 AND workflow_definitions.version = ?9 AND workflow_definitions.default_policy_json = ?10)
+  )
   AND workflow_definitions.source_sha256 = '1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447'
   AND workflow_definitions.source = ?3
 )sql");
@@ -10923,6 +10930,26 @@ WHERE activities.id = ?1
     if (auto bound = bind_text(connection, source.get(), 2, snapshot.run_id_, "bind workflow context run"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (auto bound = bind_text(connection, source.get(), 3, workflow_agent_run_source, "bind workflow definition source"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, source.get(), 5, workflow_agent_run_v1_definition_id, "bind legacy workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(source.get(), 6, static_cast<sqlite3_int64>(workflow_agent_run_v1_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind legacy workflow definition version"));
+    if (auto bound = bind_text(connection, source.get(), 7, workflow_agent_run_v1_default_policy,
+                               "bind legacy workflow definition policy");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, source.get(), 8, workflow_agent_run_definition_id, "bind generalized workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(source.get(), 9, static_cast<sqlite3_int64>(workflow_agent_run_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized workflow definition version"));
+    if (auto bound = bind_text(connection, source.get(), 10, workflow_agent_run_default_policy,
+                               "bind generalized workflow definition policy");
+        !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_step(source.get()) != SQLITE_ROW)
       return std::unexpected(error(error_code::conflict, "workflow agent input source is missing"));
@@ -10990,8 +11017,11 @@ INNER JOIN console_entries ON console_entries.id = console_run_links.source_entr
 WHERE activities.id = ?1
   AND activities.activity_type = 'agent.run'
   AND activities.command_key = 'workflow.agent.run'
-  AND workflow_definitions.id = '00000000-0000-7000-8000-0000000000c2'
-  AND workflow_definitions.version = 1
+  AND (
+    (workflow_definitions.id = ?5 AND workflow_definitions.version = ?6 AND workflow_definitions.default_policy_json = ?7)
+    OR
+    (workflow_definitions.id = ?8 AND workflow_definitions.version = ?9 AND workflow_definitions.default_policy_json = ?10)
+  )
   AND workflow_definitions.source_sha256 = '1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447'
   AND workflow_definitions.source = ?4
   AND console_run_links.console_session_id = ?2
@@ -11010,6 +11040,26 @@ WHERE activities.id = ?1
     if (auto bound = bind_text(connection, authority.get(), 3, request.principal_, "bind workflow context principal"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (auto bound = bind_text(connection, authority.get(), 4, workflow_agent_run_source, "bind workflow definition source");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, authority.get(), 5, workflow_agent_run_v1_definition_id, "bind legacy workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(authority.get(), 6, static_cast<sqlite3_int64>(workflow_agent_run_v1_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind legacy workflow definition version"));
+    if (auto bound = bind_text(connection, authority.get(), 7, workflow_agent_run_v1_default_policy,
+                               "bind legacy workflow definition policy");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, authority.get(), 8, workflow_agent_run_definition_id,
+                               "bind generalized workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(authority.get(), 9, static_cast<sqlite3_int64>(workflow_agent_run_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized workflow definition version"));
+    if (auto bound = bind_text(connection, authority.get(), 10, workflow_agent_run_default_policy,
+                               "bind generalized workflow definition policy");
         !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_step(authority.get()) != SQLITE_ROW)
@@ -12550,6 +12600,21 @@ auto console_repository::admit_agent_session(const new_agent_admission& request)
     return std::unexpected(error(error_code::closed, "cannot admit an agent session on a closed database"));
   if (request.principal_.empty() || !is_canonical_uuid_v7(request.tool_snapshot_id_) || !valid_tool_limits(request.tool_limits_))
     return std::unexpected(error(error_code::invalid_data, "agent tool admission principal, identity, or limits are invalid"));
+  if (request.generalized_turn_) {
+    const auto& turn = *request.generalized_turn_;
+    if (!is_canonical_uuid_v7(turn.turn_id_) || !is_canonical_uuid_v7(turn.initial_checkpoint_id_) ||
+        (turn.console_turn_id_ && !is_canonical_uuid_v7(*turn.console_turn_id_)) || !valid_sha256(turn.budget_sha256_) ||
+        turn.budget_sha256_ != crypto::sha256_hex(turn.budget_json_))
+      return std::unexpected(error(error_code::invalid_data, "generalized agent admission identity or budget is invalid"));
+    if (auto valid = validate_canonical_json(_database->_impl->connection, turn.routing_authority_json_, 256U * 1024U, "object",
+                                             "generalized routing authority");
+        !valid)
+      return std::unexpected(std::move(valid.error()));
+    if (auto valid = validate_canonical_json(_database->_impl->connection, turn.budget_json_, 16384U, "object",
+                                             "generalized global budget");
+        !valid)
+      return std::unexpected(std::move(valid.error()));
+  }
 
   auto*              connection = _database->_impl->connection;
   writer_transaction transaction(connection);
@@ -12571,7 +12636,8 @@ SELECT contexts.console_session_id,
        workspaces.revision, workspaces.status,
        grants.workspace_id, grants.principal, grants.revision, grants.status, grants.expires_at,
        contexts.context_kind,
-       runs.definition_id, definitions.name, definitions.version, definitions.default_policy_json
+       runs.definition_id, definitions.name, definitions.version, definitions.default_policy_json,
+       runs.control_generation, runs.cancellation_generation
 FROM agent_context_snapshots contexts
 INNER JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
 INNER JOIN workflow_runs runs ON runs.id = contexts.run_id
@@ -12598,12 +12664,27 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   auto definition_policy = required_text(authority.get(), 16, "workflow_definitions.default_policy_json");
   if (!definition_id || !definition_name || !definition_policy)
     return std::unexpected(error(error_code::conflict, "agent tool admission definition ownership is incomplete"));
-  const auto definition_version = sqlite3_column_int64(authority.get(), 15);
-  const auto retained_zero_tool = *definition_id == interactive_chat_workflow_v1_definition_id &&
-                                  *definition_name == interactive_chat_workflow_name &&
-                                  definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v1_version) &&
-                                  *definition_policy == interactive_chat_workflow_v1_default_policy;
-  const auto read_tool_policy =
+  const auto definition_version   = sqlite3_column_int64(authority.get(), 15);
+  const auto retained_zero_tool   = *definition_id == interactive_chat_workflow_v1_definition_id &&
+                                    *definition_name == interactive_chat_workflow_name &&
+                                    definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v1_version) &&
+                                    *definition_policy == interactive_chat_workflow_v1_default_policy;
+  const auto chat_read_policy     = *definition_name == interactive_chat_workflow_name &&
+                                    ((*definition_id == interactive_chat_workflow_v2_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v2_version) &&
+                                      *definition_policy == interactive_chat_workflow_v2_default_policy) ||
+                                     (*definition_id == interactive_chat_workflow_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_version) &&
+                                      *definition_policy == interactive_chat_workflow_default_policy));
+  const auto workflow_read_policy = *definition_name == workflow_agent_run_name &&
+                                    ((*definition_id == workflow_agent_run_v1_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(workflow_agent_run_v1_version) &&
+                                      *definition_policy == workflow_agent_run_v1_default_policy) ||
+                                     (*definition_id == workflow_agent_run_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(workflow_agent_run_version) &&
+                                      *definition_policy == workflow_agent_run_default_policy));
+  const auto read_tool_policy     = chat_read_policy || workflow_read_policy;
+  const auto generalized_definition =
       (*definition_id == interactive_chat_workflow_definition_id && *definition_name == interactive_chat_workflow_name &&
        definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_version) &&
        *definition_policy == interactive_chat_workflow_default_policy) ||
@@ -12612,10 +12693,68 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
        *definition_policy == workflow_agent_run_default_policy);
   if (!retained_zero_tool && !read_tool_policy)
     return std::unexpected(error(error_code::conflict, "agent tool admission definition policy is not executable"));
+  if (generalized_definition != request.generalized_turn_.has_value())
+    return std::unexpected(error(error_code::conflict, "agent turn admission does not match the frozen definition version"));
 
   auto compiled = reconciled_workspace_read_definition(connection, request.session_.started_at_);
   if (!compiled)
     return std::unexpected(std::move(compiled.error()));
+
+  const auto admit_generalized_turn =
+      [&](const agent_tool_snapshot& tool_snapshot) -> std::expected<std::optional<agent_turn>, error> {
+    if (!request.generalized_turn_)
+      return std::nullopt;
+    auto context = load_agent_context_snapshot(connection, request.session_.activity_id_);
+    if (!context)
+      return std::unexpected(std::move(context.error()));
+    if (!*context || (**context).id_ != request.session_.context_snapshot_id_)
+      return std::unexpected(error(error_code::conflict, "generalized admission context snapshot is unavailable"));
+    const auto& turn = *request.generalized_turn_;
+    if (turn.console_turn_id_ != (**context).turn_id_)
+      return std::unexpected(error(error_code::conflict, "generalized turn and context lineage disagree"));
+    std::vector<std::string> entry_references;
+    entry_references.reserve((**context).entries_.size());
+    for (const auto& entry : (**context).entries_)
+      entry_references.push_back(entry.entry_id_);
+    const auto checkpoint_json = std::format(
+        R"json({{"context":{{"kind":{},"snapshot_id":{},"snapshot_sha256":{}}},"definition":{{"id":{},"policy_sha256":{},"version":{}}},"record_version":2,"routing":{},"tool":{{"snapshot_id":{},"snapshot_sha256":{}}}}})json",
+        tool_json_string(agent_context_kind_name((**context).context_kind_)), tool_json_string((**context).id_),
+        tool_json_string((**context).snapshot_sha256_), tool_json_string(*definition_id),
+        tool_json_string(crypto::sha256_hex(*definition_policy)), definition_version, turn.routing_authority_json_,
+        tool_json_string(tool_snapshot.id_), tool_json_string(tool_snapshot.snapshot_sha256_));
+    const std::vector              context_references{(**context).id_};
+    const std::vector<std::string> empty_references;
+    const auto                     checkpoint = new_agent_turn_checkpoint{
+        .id_              = turn.initial_checkpoint_id_,
+        .kind_            = agent_turn_checkpoint_kind::input,
+        .checkpoint_json_ = checkpoint_json,
+        .content_sha256_  = crypto::sha256_hex(checkpoint_json),
+        .source_reference_sha256_ =
+            agent_turn_checkpoint_source_digest(context_references, entry_references, empty_references, empty_references),
+        .context_references_    = context_references,
+        .entry_references_      = std::move(entry_references),
+        .tool_call_references_  = {},
+        .artifact_references_   = {},
+        .remaining_budget_json_ = turn.budget_json_,
+        .created_at_            = request.session_.started_at_,
+    };
+    agent_turn_repository turns(*_database);
+    auto                  admitted = turns.admit({
+        .id_                      = turn.turn_id_,
+        .session_id_              = request.session_.id_,
+        .console_turn_id_         = turn.console_turn_id_,
+        .budget_json_             = turn.budget_json_,
+        .budget_sha256_           = turn.budget_sha256_,
+        .run_control_generation_  = static_cast<std::uint64_t>(sqlite3_column_int64(authority.get(), 17)),
+        .cancellation_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(authority.get(), 18)),
+        .deadline_at_             = turn.deadline_at_,
+        .initial_checkpoint_      = checkpoint,
+        .created_at_              = request.session_.started_at_,
+    });
+    if (!admitted)
+      return std::unexpected(std::move(admitted.error()));
+    return std::optional<agent_turn>{std::move(*admitted)};
+  };
 
   if (*existing_session) {
     auto existing_snapshot = read_agent_tool_snapshot(connection, "session_id", session->id_);
@@ -12636,9 +12775,13 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
     auto frozen = freeze_tool_snapshot_row(connection, replay, *compiled);
     if (!frozen)
       return std::unexpected(std::move(frozen.error()));
+    auto generalized_turn = admit_generalized_turn(*frozen);
+    if (!generalized_turn)
+      return std::unexpected(std::move(generalized_turn.error()));
     if (auto committed = transaction.commit("commit exact agent admission replay"); !committed)
       return std::unexpected(std::move(committed.error()));
-    return admitted_agent_session{.session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen)};
+    return admitted_agent_session{
+        .session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen), .generalized_turn_ = std::move(*generalized_turn)};
   }
 
   std::optional<tool_snapshot_authority> frozen_authority;
@@ -12688,9 +12831,13 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   auto frozen = freeze_tool_snapshot_row(connection, snapshot_request, *compiled);
   if (!frozen)
     return std::unexpected(std::move(frozen.error()));
+  auto generalized_turn = admit_generalized_turn(*frozen);
+  if (!generalized_turn)
+    return std::unexpected(std::move(generalized_turn.error()));
   if (auto committed = transaction.commit("commit agent session and tool snapshot admission"); !committed)
     return std::unexpected(std::move(committed.error()));
-  return admitted_agent_session{.session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen)};
+  return admitted_agent_session{
+      .session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen), .generalized_turn_ = std::move(*generalized_turn)};
 }
 
 auto console_repository::start_model_attempt(const start_model_attempt_request& request) -> std::expected<model_attempt, error> {
@@ -13411,6 +13558,20 @@ auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows,
           .engine_version_        = "lua-5.5-v1",
           .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
           .default_policy_json_   = std::string(interactive_chat_workflow_v1_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
+      workflow_definition{
+          .id_                    = std::string(interactive_chat_workflow_v2_definition_id),
+          .name_                  = std::string(interactive_chat_workflow_name),
+          .version_               = interactive_chat_workflow_v2_version,
+          .source_                = std::string(interactive_chat_workflow_source),
+          .source_sha256_         = std::string(interactive_chat_workflow_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
+          .default_policy_json_   = std::string(interactive_chat_workflow_v2_default_policy),
           .origin_                = workflow_origin::builtin,
           .created_by_session_id_ = std::nullopt,
           .created_at_            = created_at,
@@ -14749,33 +14910,56 @@ auto agent_turn_checkpoint_source_digest(std::span<const std::string> context_re
 }
 
 auto ensure_workflow_agent_run_definition(workflow_repository& workflows, timestamp created_at) -> std::expected<void, error> {
-  const workflow_definition expected{
-      .id_                    = std::string(workflow_agent_run_definition_id),
-      .name_                  = std::string(workflow_agent_run_name),
-      .version_               = workflow_agent_run_version,
-      .source_                = std::string(workflow_agent_run_source),
-      .source_sha256_         = std::string(workflow_agent_run_source_sha256),
-      .lua_version_           = "5.5",
-      .engine_version_        = "lua-5.5-v1",
-      .capabilities_json_     = std::string(workflow_agent_run_capabilities),
-      .default_policy_json_   = std::string(workflow_agent_run_default_policy),
-      .origin_                = workflow_origin::builtin,
-      .created_by_session_id_ = std::nullopt,
-      .created_at_            = created_at,
+  const std::array expected_definitions{
+      workflow_definition{
+          .id_                    = std::string(workflow_agent_run_v1_definition_id),
+          .name_                  = std::string(workflow_agent_run_name),
+          .version_               = workflow_agent_run_v1_version,
+          .source_                = std::string(workflow_agent_run_source),
+          .source_sha256_         = std::string(workflow_agent_run_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(workflow_agent_run_capabilities),
+          .default_policy_json_   = std::string(workflow_agent_run_v1_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
+      workflow_definition{
+          .id_                    = std::string(workflow_agent_run_definition_id),
+          .name_                  = std::string(workflow_agent_run_name),
+          .version_               = workflow_agent_run_version,
+          .source_                = std::string(workflow_agent_run_source),
+          .source_sha256_         = std::string(workflow_agent_run_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(workflow_agent_run_capabilities),
+          .default_policy_json_   = std::string(workflow_agent_run_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
   };
-  auto existing = workflows.definition(workflow_agent_run_definition_id);
-  if (!existing)
-    return std::unexpected(std::move(existing.error()));
-  if (!*existing)
-    return workflows.insert_definition(expected);
-  const auto& frozen = **existing;
-  if (frozen.id_ != expected.id_ || frozen.name_ != expected.name_ || frozen.version_ != expected.version_ ||
-      frozen.source_ != expected.source_ || frozen.source_sha256_ != expected.source_sha256_ ||
-      frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
-      frozen.capabilities_json_ != expected.capabilities_json_ || frozen.default_policy_json_ != expected.default_policy_json_ ||
-      frozen.origin_ != expected.origin_ || frozen.created_by_session_id_)
-    return std::unexpected(
-        error(error_code::conflict, "builtin workflow agent.run version 1 does not match its frozen definition contract"));
+  for (const auto& expected : expected_definitions) {
+    auto existing = workflows.definition(expected.id_);
+    if (!existing)
+      return std::unexpected(std::move(existing.error()));
+    if (!*existing) {
+      if (auto inserted = workflows.insert_definition(expected); !inserted)
+        return inserted;
+      continue;
+    }
+    const auto& frozen = **existing;
+    if (frozen.id_ != expected.id_ || frozen.name_ != expected.name_ || frozen.version_ != expected.version_ ||
+        frozen.source_ != expected.source_ || frozen.source_sha256_ != expected.source_sha256_ ||
+        frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
+        frozen.capabilities_json_ != expected.capabilities_json_ ||
+        frozen.default_policy_json_ != expected.default_policy_json_ || frozen.origin_ != expected.origin_ ||
+        frozen.created_by_session_id_)
+      return std::unexpected(error(
+          error_code::conflict,
+          std::format("builtin workflow agent.run version {} does not match its frozen definition contract", expected.version_)));
+  }
   return {};
 }
 

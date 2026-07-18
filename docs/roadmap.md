@@ -27,7 +27,12 @@ with its immutable adapter snapshot, enforces generation-fenced transitions
 and single-assignment terminal outcomes, and reconstructs owner-authorized
 aggregates after reopen. Generalized execution, filesystem
 publication/reconciliation, service audit production, and readiness remain
-unimplemented.
+unimplemented. The admission slice is now complete: new immutable chat version
+3 and workflow-agent version 2 definitions atomically admit their logical turn
+and authoritative input checkpoint with exact context, empty/read-tool,
+routing, global-budget, deadline, and generation authority before model I/O.
+Legacy chat versions 1/2 and workflow-agent version 1 remain unchanged and
+acquire no generalized children during replay.
 
 Walking skeleton 3's M1-M4 foundations and its provider codec plus bounded
 sequential M5 loop, restart-boundary fault coverage, and isolated host-native
@@ -98,14 +103,17 @@ The accepted decisions are implemented only through later gated slices:
    logical-turn admission, checkpoint, adapter-freeze, transition, terminal, and
    authorized aggregate operations with restart and competing-terminal proof.
    Broader transaction-fault and runtime invariant proof remain in later tasks.
-3. Implement repeated bounded model/tool continuations, provider-neutral
+3. **Admission slice complete:** add explicit generalized definition versions
+   and atomically freeze turn/checkpoint, context, tool, routing, budget,
+   deadline, and generation authority while preserving legacy replay.
+4. Implement repeated bounded model/tool continuations, provider-neutral
    checkpoint compilation, and safe `Auto` handoff under one frozen budget.
-4. Complete canonical unary and bounded replay-to-live stream semantics and
+5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
-5. Add restart-bound secure service configuration, vendor the accepted gRPC
+6. Add restart-bound secure service configuration, vendor the accepted gRPC
    archive, integrate completion ownership, and deliver in-process, Unix, and
    optional mutual-TLS transports and protocol-only clients.
-6. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
+7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
 

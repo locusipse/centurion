@@ -30,7 +30,9 @@ agent-context authority. Migration 0015 adds reviewed registry classification,
 durable console model selections, frozen turn-route candidates, catalog
 revision cursors, and interactive-attempt candidate provenance. Migration 0016
 adds generalized model turns, checkpoints, attempt adapter snapshots, artifact
-and upload authority, and RPC audit classifications.
+and upload authority, and RPC audit classifications. Migration 0017 advances
+the workflow-context lineage trigger to accept the exact immutable generalized
+workflow-agent version 2 while preserving legacy version-1 admission.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -934,6 +936,19 @@ admission. Version 1 remains under ID
 `00000000-0000-7000-8000-0000000000c1`; existing runs retain that definition
 and cannot acquire version-2 authority during replay. Startup verifies both
 exact immutable definition rows and fails closed on either mismatch.
+
+Generalized new chat runs select immutable version 3 under definition ID
+`00000000-0000-7000-8000-0000000000c4`; console-bound workflow agents select
+immutable version 2 under ID `00000000-0000-7000-8000-0000000000c5`. Their
+policies and daemon-owned inputs carry `agent_turn_record_version = 2`.
+Admission commits the agent session, exact empty/read-tool snapshot, one
+`agent_turns` row, and its input checkpoint in the same writer transaction.
+The checkpoint cites the context snapshot and accepted entry references and
+binds definition/version plus policy digest, exact frozen route candidates and
+adapter requirements, and tool-snapshot identity/digest. Its remaining budget
+equals the turn's attempt, token, tool-call, wall-time, and fallback budget.
+Legacy chat versions 1/2 and workflow-agent version 1 never synthesize these
+children, including during recovery after upgrade.
 
 #### `model_attempts`
 
