@@ -74,6 +74,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0024 — Vendored cryptographic primitives behind one crypto module](0024-vendored-crypto-module.md) (accepted)
 - [0025 — Exact multi-provider model trust and catalog states](0025-exact-multi-provider-model-trust.md) (accepted)
 - [0026 — Durable console model selection and frozen turn routing](0026-durable-console-model-selection-and-frozen-routing.md) (accepted)
+- [0027 — Generalized durable agent turns and provider-neutral handoffs](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
+- [0028 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -119,6 +121,21 @@ Append-only evolution of shipped builtin workflow definitions is fixed by
 [ADR-0022](0022-versioned-builtin-workflow-evolution.md): interactive-chat
 version 1 remains an exact zero-tool replay contract, version 2 carries the
 accepted read-tool policy for new turns, and startup verifies both.
+
+Generalized logical turns, provider-neutral checkpoints, repeated bounded tool
+batches, complete attempt-adapter snapshots, safe `Auto` handoffs, one frozen
+global budget, and legacy replay are fixed by
+[ADR-0027](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md).
+The contract is accepted but remains unimplemented; no generalized-turn schema,
+runtime capability, or GAP-009 closure is implied.
+
+Canonical cross-transport RPC semantics, bounded replay-to-live and artifact
+streams, artifact staging and publication, secure Unix and optional mutual-TLS
+gRPC transports, completion ownership, and the pinned gRPC C++ 1.82.1
+dependency are fixed by
+[ADR-0028](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+The contract is accepted but its wire, schema, transport, configuration, and
+dependency delivery remains pending; GAP-013 remains open.
 
 Transactional table rebuilds with populated foreign-key children are fixed by
 [ADR-0023](0023-checked-deferred-foreign-key-rebuilds.md): the migration runner

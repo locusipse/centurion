@@ -15,6 +15,22 @@ floating TUI model picker. General tools, skills, typed context/capsules,
 generalized multi-turn tool loops, workflow-profile failover, remote gRPC/TLS,
 and the complete workflow-command surface remain roadmap work.
 
+[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+now accept the closing product boundaries for generalized agent work and the
+complete service plane. A generalized logical turn is daemon-owned, may span
+repeated bounded model/tool continuations, resumes only from provider-neutral
+accepted checkpoints, and may hand an `Auto` route to a compatible frozen
+candidate only at a proven safe boundary under one frozen global budget. The
+same daemon application authority supplies canonical errors, deadlines,
+cancellation, bounded replay-to-live streams, authorized artifact transfer,
+owner-only local gRPC, and default-off mutually authenticated remote gRPC.
+Acceptance is design evidence only: generalized-turn persistence/runtime,
+artifact staging, additive wire changes, gRPC transports and dependency, secure
+service configuration, capability readiness, and GAP-009/GAP-013 closure all
+remain pending.
+
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive
 `centurion.v1` workspace registration/selection messages are defined. The

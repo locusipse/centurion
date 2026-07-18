@@ -7,6 +7,16 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
+The closing-contract milestone has accepted
+[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+and indexed both decisions. This satisfies the architecture prerequisite for
+later generalized-turn and complete-service-plane work, but delivers no schema,
+wire field, golden compatibility fixture, runtime, artifact transfer, listener,
+configuration, vendored gRPC source, capability, or readiness change. GAP-009
+and GAP-013 remain open.
+
 Walking skeleton 3's M1-M4 foundations and its provider codec plus bounded
 sequential M5 loop, restart-boundary fault coverage, and isolated host-native
 plus installed end-to-end proof have landed. The credential-free final release
@@ -63,6 +73,30 @@ model authority, retention, and unchanged workflow/run operations. Final
 release validation is complete; configuration parsing remains, and health
 still advertises no filesystem capability.
 Those implementation slices remain ordered below.
+
+### Closing-contract delivery sequence
+
+The accepted decisions are implemented only through later gated slices:
+
+1. Freeze additive `centurion.v1` common, generalized-turn, and artifact schema
+   with golden descriptors and compatibility checks before runtime consumers.
+2. Add reversible generalized-turn/checkpoint, attempt-adapter, artifact-upload,
+   and RPC-audit persistence plus restart and invariant proof.
+3. Implement repeated bounded model/tool continuations, provider-neutral
+   checkpoint compilation, and safe `Auto` handoff under one frozen budget.
+4. Complete canonical unary and bounded replay-to-live stream semantics and
+   authorized artifact staging, transfer, publication, and reconciliation.
+5. Add restart-bound secure service configuration, vendor the accepted gRPC
+   archive, integrate completion ownership, and deliver in-process, Unix, and
+   optional mutual-TLS transports and protocol-only clients.
+6. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
+   crash, migration, compatibility, artifact, security, installed-distribution,
+   sanitizer, release, and Linux-container gates pass.
+
+At the present milestone only the two ADRs and their aligned documentation are
+complete. In particular, the golden schema fixtures in step 1 are still a
+prerequisite, so no dependent migration, wire, transport, dependency, or
+readiness work is eligible to claim delivery.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and
