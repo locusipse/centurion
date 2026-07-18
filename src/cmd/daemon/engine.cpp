@@ -7,7 +7,6 @@ module;
 
 #include <chat_prerequisites.hpp>
 #include <simdjson.h>
-#include <spdlog/spdlog.h>
 #include <tcp_listener.hpp>
 
 module centurion.daemon.engine;
@@ -25,6 +24,7 @@ import centurion.daemon.workspace_read;
 import centurion.http;
 import centurion.http.sse;
 import centurion.crypto;
+import centurion.log;
 import centurion.lua;
 import centurion.model;
 import centurion.model.openai_chat;
@@ -655,7 +655,7 @@ auto run_console_projection(service::console_engine& consoles, std::chrono::mill
   const auto cancellation = co_await async::current_stop_token();
   while (!cancellation.stop_requested()) {
     if (auto reconciled = consoles.reconcile(); !reconciled) {
-      spdlog::error("continuous console terminal projection failed: {}", reconciled.error().message());
+      log::error("continuous console terminal projection failed: {}", reconciled.error().message());
     }
     if (co_await async::sleep_for(poll_interval) == async::wait_status::cancelled)
       break;
@@ -1624,7 +1624,7 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!migrated) {
       return std::unexpected(error(std::string(migrated.error().message())));
     }
-    spdlog::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
+    log::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
     runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
     runtime._model_registry             = std::make_unique<store::model_registry_repository>(
         *runtime._database, [&runtime](std::uint64_t sequence) { runtime._model_catalog_subscription->publish_hint(sequence); });
@@ -1734,7 +1734,7 @@ auto engine::initialize() -> std::expected<void, error> {
                                                                                               std::uint64_t    sequence) {
       notifier->publish(run_id, sequence);
       if (auto reconciled = consoles->reconcile(); !reconciled) {
-        spdlog::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
+        log::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
                       reconciled.error().message());
       }
     };
@@ -1767,7 +1767,7 @@ auto engine::initialize() -> std::expected<void, error> {
       if (!started) {
         return std::unexpected(error(std::format("embedded start request failed: {}", started.error())));
       }
-      spdlog::info("Embedded service started run {} ({}) at event sequence {}", started->run_id, started->status,
+      log::info("Embedded service started run {} ({}) at event sequence {}", started->run_id, started->status,
                    started->last_event_sequence);
     }
 
@@ -1775,13 +1775,13 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!recovery) {
       return std::unexpected(error(std::string(recovery.error().message())));
     }
-    spdlog::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
+    log::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
                  recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
                  recovery->deferred_);
     if (auto reconciled = runtime._consoles->reconcile(); !reconciled) {
       return std::unexpected(error(std::format("reconcile console projections: {}", reconciled.error().message())));
     }
-    spdlog::info("Console projections reconciled before service readiness");
+    log::info("Console projections reconciled before service readiness");
 
     runtime._activities = std::make_unique<store::activity_repository>(*runtime._database, make_hook);
     runtime._evaluators = std::make_unique<workflow::evaluator_registry>();
@@ -1947,11 +1947,11 @@ auto engine::initialize() -> std::expected<void, error> {
           return std::move((*discovery)->body_);
         });
     if (!refreshed)
-      spdlog::warn("{}; daemon continuing without conversational chat", refreshed.error());
+      log::warn("{}; daemon continuing without conversational chat", refreshed.error());
     else if (refreshed->qualified_count_ == 0U)
-      spdlog::warn("{}; daemon continuing without conversational chat", runtime._model_refresh->health().detail_);
+      log::warn("{}; daemon continuing without conversational chat", runtime._model_refresh->health().detail_);
     else
-      spdlog::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", refreshed->qualified_count_);
+      log::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", refreshed->qualified_count_);
     activity_registered = runtime._registry->register_activity(activity::activity_registration{
         .activity_type_ = std::string(store::interactive_chat_agent_activity_type),
         .effect_        = store::activity_effect::pure,
@@ -2008,7 +2008,7 @@ auto engine::initialize() -> std::expected<void, error> {
     });
     runtime._workspace_reads =
         std::make_unique<workspace_read_runtime>(*runtime._blocking_executor, [](const workspace_read_telemetry& event) {
-          spdlog::info("workspace_read {}", workspace_read_telemetry_json(event));
+          log::info("workspace_read {}", workspace_read_telemetry_json(event));
         });
     auto activity_worker = activity::activity_worker::create(*runtime._activities, *runtime._registry,
                                                              activity::worker_config{
@@ -2150,7 +2150,7 @@ auto engine::initialize() -> std::expected<void, error> {
         return std::unexpected(error(std::format("start loopback TCP listener: {}", listener.error())));
       }
       runtime._listener = std::move(*listener);
-      spdlog::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
+      log::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
                    runtime._listener->loopback_only() ? "127.0.0.1" : "0.0.0.0", runtime._listener->port(),
                    runtime._listener->loopback_only());
     }

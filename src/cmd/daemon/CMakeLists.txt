@@ -59,8 +59,8 @@ target_link_libraries(
   centurion_daemon_app
   PUBLIC centurion::activity centurion::async centurion::protocol
          centurion::store centurion::workflow centurion::lua
-  PRIVATE centurion::daemon_service centurion::argparse centurion::config centurion::crypto centurion::identity
-          centurion::options centurion::http centurion::model centurion::warnings simdjson spdlog::spdlog)
+  PRIVATE centurion::daemon_service centurion::config centurion::crypto centurion::identity
+          centurion::log centurion::options centurion::http centurion::model centurion::warnings simdjson)
 
 add_executable(centuriond main.cpp)
 
@@ -72,6 +72,10 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centuriond
   PRIVATE centurion::daemon_app
+          centurion::argparse
+          centurion::config
+          centurion::log
+          centurion::protocol
           centurion::options
           centurion::warnings)
 

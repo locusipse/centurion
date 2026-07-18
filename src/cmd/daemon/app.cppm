@@ -11,7 +11,6 @@ export enum class run_mode {
   continuous,   /**< Poll and execute until a process shutdown signal arrives. */
   once,         /**< Drain currently claimable activities and then exit. */
   migrate_only, /**< Apply checked migrations and exit without starting workers. */
-  healthcheck,  /**< Socket-accept probe against an already-running daemon's listener, then exit (task daemon-healthcheck). */
 };
 
 /** @brief Deterministic model-child fault used to verify durable dispatch recovery. */
@@ -65,13 +64,5 @@ export struct configuration {
  * @return Success or a human-readable startup/runtime failure.
  */
 export auto run(configuration configuration) -> std::expected<void, std::string>;
-
-/**
- * @brief Parse command-line arguments and run the daemon.
- * @param argc Argument count, as received by `main`.
- * @param argv Argument vector, as received by `main`.
- * @return Process exit code.
- */
-export auto run(int argc, char** argv) -> int;
 
 } // namespace centurion::daemon
