@@ -134,8 +134,11 @@ streams, artifact staging and publication, secure Unix and optional mutual-TLS
 gRPC transports, completion ownership, and the pinned gRPC C++ 1.82.1
 dependency are fixed by
 [ADR-0028](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
-The contract is accepted but its wire, schema, transport, configuration, and
-dependency delivery remains pending; GAP-013 remains open.
+The additive common, generalized-turn inspection, and artifact service Protobuf
+schema and golden compatibility fixtures are delivered. Generalized-turn
+persistence and runtime semantics, artifact transfer implementation, listeners,
+secure service configuration, the vendored gRPC dependency, capabilities, and
+readiness remain pending; GAP-009 and GAP-013 remain open.
 
 Transactional table rebuilds with populated foreign-key children are fixed by
 [ADR-0023](0023-checked-deferred-foreign-key-rebuilds.md): the migration runner
