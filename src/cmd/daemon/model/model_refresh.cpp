@@ -2,9 +2,9 @@ module;
 
 #include "chat_prerequisites.hpp"
 
-module centurion.daemon.model_refresh;
+module centurion.daemon.model;
 
-import centurion.daemon.model_qualification;
+import :qualification;
 import std;
 
 namespace centurion::daemon {

@@ -226,24 +226,26 @@ auto run_healthcheck(const configuration& configuration) -> int {
 } // namespace
 
 auto main(int argc, char** argv) -> int {
+  using namespace centurion;
+
   auto invocation = load_invocation(argc, argv);
   if (!invocation) {
     if (invocation.error().help_) {
       std::println("{}", invocation.error().message_);
       return 0;
     }
-    centurion::log::error("{}", invocation.error().message_);
+    log::error("{}", invocation.error().message_);
     return 2;
   }
   if (invocation->healthcheck_) {
     return run_healthcheck(invocation->configuration_);
   }
-  centurion::log::info("centuriond starting (API {})", centurion::protocol::api_package());
+  log::info("centuriond starting (API {})", centurion::protocol::api_package());
   auto result = centurion::daemon::run(std::move(invocation->configuration_));
   if (!result) {
-    centurion::log::error("centuriond failed: {}", result.error());
+    log::error("centuriond failed: {}", result.error());
     return 1;
   }
-  centurion::log::info("centuriond stopped cleanly");
+  log::info("centuriond stopped cleanly");
   return 0;
 }

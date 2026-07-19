@@ -1,0 +1,52 @@
+# ------------------------------------------------------------------------------
+# centurion::daemon_service — the daemon's service layer: `centurion::service`
+# handlers, their console/workspace collaborators, and the transport adapter
+# that currently fronts them.
+#
+# This directory is the project's one documented exception to the modules-first
+# rule in docs/style_guide.md. Generated Protocol Buffer headers do not compile
+# inside a C++ module unit on the pinned toolchain — neither an interface unit
+# nor an implementation unit — because protobuf declares `VarintParseSlowArm`
+# with internal linkage in `parse_context.h` and Clang prunes internal-linkage
+# declarations from the global module fragment, leaving the `VarintParse`
+# template with no viable overload. Only a plain translation unit compiles. The
+# handlers therefore stay header + .cpp pairs, and the invariant to preserve is:
+#
+#     no generated Protobuf header is included outside this directory.
+#
+# That constraint is a property of Protobuf, not of the transport, so it
+# outlives the planned move to gRPC (see docs/adr/0027). The clean C++ modules
+# in this directory are ordinary module units and are here because they belong
+# to this library, not because of the exception.
+# ------------------------------------------------------------------------------
+add_library(centurion_daemon_service STATIC)
+add_library(centurion::daemon_service ALIAS centurion_daemon_service)
+
+target_sources(
+  centurion_daemon_service
+  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES workspace_read.cppm replay_follow.cppm
+  PUBLIC FILE_SET
+         HEADERS
+         BASE_DIRS
+         "${CMAKE_CURRENT_SOURCE_DIR}"
+         FILES
+         chat_prerequisites.hpp
+         console_command.hpp
+         console_engine.hpp
+         console_service.hpp
+         ingress.hpp
+         interaction_console_bridge.hpp
+         interaction_service.hpp
+         run_control_console_bridge.hpp
+         run_service.hpp
+         tcp_listener.hpp
+         workspace_service.hpp)
+
+set_target_properties(centurion_daemon_service PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_daemon_service
+  PUBLIC centurion_protocol_generated
+  PRIVATE centurion::crypto centurion::identity centurion::model centurion::options centurion::warnings
+          centurion::store centurion::notify centurion::async simdjson uv_a)

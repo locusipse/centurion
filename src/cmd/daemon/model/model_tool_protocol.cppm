@@ -1,4 +1,4 @@
-export module centurion.daemon.model_tool_protocol;
+export module centurion.daemon.model:tool_protocol;
 
 import centurion.model.openai_chat;
 import centurion.async;

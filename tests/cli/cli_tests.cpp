@@ -36,7 +36,7 @@ import centurion.cli.tui_controls;
 import centurion.cli.tui_state;
 import centurion.cli.tui_theme;
 import centurion.cli.tui_view;
-import centurion.daemon.model_qualification;
+import centurion.daemon.model;
 import centurion.notify;
 import centurion.store;
 import std;

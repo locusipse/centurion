@@ -1,26 +1,28 @@
 module;
 
-#include "console_engine.hpp"
-#include "ingress.hpp"
-#include "interaction_console_bridge.hpp"
-#include "run_control_console_bridge.hpp"
+#include <console_engine.hpp>
+#include <interaction_console_bridge.hpp>
+#include <run_control_console_bridge.hpp>
 
 #include <chat_prerequisites.hpp>
+#include <csignal>
+#include <ingress.hpp>
 #include <simdjson.h>
 #include <tcp_listener.hpp>
 
-module centurion.daemon.engine;
+module centurion.daemon;
+
+import :core;
+import :endpoint;
+import :error;
+import :support;
+import :supervision;
 
 import centurion.activity;
 import centurion.async;
 import centurion.config;
-import centurion.daemon.model_adapter_profiles;
-import centurion.daemon.model_catalog_subscription;
-import centurion.daemon.model_qualification;
-import centurion.daemon.model_refresh;
-import centurion.daemon.model_tool_protocol;
+import centurion.daemon.model;
 import centurion.daemon.workspace_read;
-import centurion.daemon.error;
 import centurion.http;
 import centurion.http.sse;
 import centurion.crypto;
@@ -138,9 +140,6 @@ auto json_string(std::string_view value) -> std::string {
   return result;
 }
 
-auto utc_now() -> store::timestamp {
-  return std::chrono::time_point_cast<std::chrono::milliseconds>(std::chrono::system_clock::now());
-}
 
 auto fake_echo(activity::activity_context context) -> async::task<activity::execution_result> {
   co_await async::reschedule();
@@ -496,171 +495,6 @@ auto fake_workflow(workflow::evaluation_context context) -> async::task<workflow
   };
 }
 
-struct recovery_summary {
-  std::size_t scanned_{};
-  std::size_t interrupted_{};
-  std::size_t resumed_{};
-  std::size_t admitted_{};
-  std::size_t runnable_{};
-  std::size_t deferred_{};
-};
-
-auto recover_workflows(store::workflow_repository& workflows, crypto::uuid_v7_source& identifiers)
-    -> std::expected<recovery_summary, store::error> {
-  auto runs = workflows.non_terminal_runs();
-  if (!runs) {
-    return std::unexpected(std::move(runs.error()));
-  }
-  recovery_summary summary{.scanned_ = runs->size()};
-  for (auto& run : *runs) {
-    if (run.control_intent_) {
-      ++summary.deferred_;
-      continue;
-    }
-    if (run.status_ == store::run_status::running) {
-      auto suspended = workflows.transition_run(store::run_transition{
-          .run_id_            = run.id_,
-          .expected_status_   = store::run_status::running,
-          .expected_sequence_ = run.last_event_sequence_,
-          .target_status_     = store::run_status::suspended,
-          .result_json_       = std::nullopt,
-          .error_json_ =
-              R"json({"class":"daemon_restart","message":"workflow evaluation was interrupted","schema_version":1})json",
-          .event_id_           = identifiers(),
-          .event_type_         = "workflow.suspended",
-          .command_key_        = std::nullopt,
-          .activity_id_        = std::nullopt,
-          .causation_event_id_ = std::nullopt,
-          .correlation_id_     = run.root_run_id_,
-          .payload_json_       = R"json({"reason":"daemon_restart","schema_version":1})json",
-          .created_at_         = utc_now(),
-      });
-      if (!suspended) {
-        return std::unexpected(std::move(suspended.error()));
-      }
-      run = std::move(*suspended);
-      ++summary.interrupted_;
-    }
-    if (run.status_ == store::run_status::suspended && run.auto_resume_) {
-      auto resumed = workflows.transition_run(store::run_transition{
-          .run_id_             = run.id_,
-          .expected_status_    = store::run_status::suspended,
-          .expected_sequence_  = run.last_event_sequence_,
-          .target_status_      = store::run_status::runnable,
-          .result_json_        = std::nullopt,
-          .error_json_         = std::nullopt,
-          .event_id_           = identifiers(),
-          .event_type_         = "workflow.resumed",
-          .command_key_        = std::nullopt,
-          .activity_id_        = std::nullopt,
-          .causation_event_id_ = std::nullopt,
-          .correlation_id_     = run.root_run_id_,
-          .payload_json_       = R"json({"reason":"daemon_restart","schema_version":1})json",
-          .created_at_         = utc_now(),
-      });
-      if (!resumed) {
-        return std::unexpected(std::move(resumed.error()));
-      }
-      run = std::move(*resumed);
-      ++summary.resumed_;
-    }
-    if (run.status_ == store::run_status::pending) {
-      auto admitted = workflows.transition_run(store::run_transition{
-          .run_id_             = run.id_,
-          .expected_status_    = store::run_status::pending,
-          .expected_sequence_  = run.last_event_sequence_,
-          .target_status_      = store::run_status::runnable,
-          .result_json_        = std::nullopt,
-          .error_json_         = std::nullopt,
-          .event_id_           = identifiers(),
-          .event_type_         = "workflow.status_changed",
-          .command_key_        = std::nullopt,
-          .activity_id_        = std::nullopt,
-          .causation_event_id_ = std::nullopt,
-          .correlation_id_     = run.root_run_id_,
-          .payload_json_       = "{}",
-          .created_at_         = utc_now(),
-      });
-      if (!admitted) {
-        return std::unexpected(std::move(admitted.error()));
-      }
-      run = std::move(*admitted);
-      ++summary.admitted_;
-    }
-    if (run.status_ == store::run_status::runnable) {
-      ++summary.runnable_;
-    } else {
-      ++summary.deferred_;
-    }
-  }
-  return summary;
-}
-
-auto reconcile_run_controls(store::run_control_repository& controls, workflow::workflow_worker& workflows,
-                            activity::activity_worker& activities, crypto::uuid_v7_source& identifiers)
-    -> std::expected<void, std::string> {
-  auto controlled = controls.controlled_runs();
-  if (!controlled)
-    return std::unexpected(std::string(controlled.error().message()));
-  std::set<std::string>           pause_roots;
-  std::unordered_set<std::string> evaluator_drained;
-  for (const auto& entry : *controlled) {
-    workflows.request_stop(entry.run_.id_);
-    if (workflows.evaluator_drained(entry.run_.id_))
-      evaluator_drained.insert(entry.run_.id_);
-    if (entry.run_.control_intent_ == store::run_control_intent::cancel) {
-      activities.request_stop_run(entry.run_.id_);
-    } else if (entry.run_.control_origin_run_id_) {
-      pause_roots.insert(*entry.run_.control_origin_run_id_);
-    }
-  }
-  for (const auto& root : pause_roots) {
-    auto quiesced = controls.quiesce(store::run_quiescence_request{
-        .run_id_                    = root,
-        .correlation_id_            = root,
-        .quiesced_at_               = utc_now(),
-        .evaluator_drained_run_ids_ = evaluator_drained,
-        .event_factory_ = [&identifiers, root](std::string_view, std::string_view event_type, std::optional<std::string_view>,
-                                               std::uint64_t control_generation,
-                                               std::uint64_t) -> std::expected<store::run_control_event_values, store::error> {
-          return store::run_control_event_values{
-              .id_           = identifiers(),
-              .payload_json_ = std::format(
-                  R"json({{"schema_version":1,"control_generation":{},"control_origin_run_id":"{}","event_type":"{}"}})json",
-                  control_generation, root, event_type)};
-        }});
-    if (!quiesced)
-      return std::unexpected(std::string(quiesced.error().message()));
-  }
-  return {};
-}
-
-auto run_supervisor(activity::activity_supervisor&                                       supervisor,
-                    std::shared_ptr<std::optional<std::expected<void, activity::error>>> outcome,
-                    std::shared_ptr<std::mutex>                                          outcome_mutex) -> async::task<void> {
-  auto             result = co_await supervisor.run();
-  std::scoped_lock lock(*outcome_mutex);
-  *outcome = std::move(result);
-}
-
-auto run_supervisor(workflow::workflow_supervisor&                                       supervisor,
-                    std::shared_ptr<std::optional<std::expected<void, workflow::error>>> outcome,
-                    std::shared_ptr<std::mutex>                                          outcome_mutex) -> async::task<void> {
-  auto             result = co_await supervisor.run();
-  std::scoped_lock lock(*outcome_mutex);
-  *outcome = std::move(result);
-}
-
-auto run_console_projection(service::console_engine& consoles, std::chrono::milliseconds poll_interval) -> async::task<void> {
-  const auto cancellation = co_await async::current_stop_token();
-  while (!cancellation.stop_requested()) {
-    if (auto reconciled = consoles.reconcile(); !reconciled) {
-      log::error("continuous console terminal projection failed: {}", reconciled.error().message());
-    }
-    if (co_await async::sleep_for(poll_interval) == async::wait_status::cancelled)
-      break;
-  }
-}
 
 auto discover_models(http::client& client, std::string url, std::optional<std::string> api_key,
                      std::optional<std::expected<http::response, http::error>>& outcome) -> async::task<void> {
@@ -1505,50 +1339,6 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   co_return agent_failure("model_routes_exhausted");
 }
 
-auto resolve_listener_port(const engine_configuration& configuration) -> std::expected<std::uint16_t, error> {
-  if (configuration.listener_port_) {
-    return *configuration.listener_port_;
-  }
-  auto layout = config::resolve_paths(configuration.config_directory_override_);
-  if (!layout) {
-    return std::unexpected(error(error_code::endpoint, std::format("resolve ~/.centurion layout: {}", layout.error().message())));
-  }
-  if (auto ensured = config::ensure_directory(*layout); !ensured) {
-    return std::unexpected(
-        error(error_code::endpoint, std::format("ensure ~/.centurion directory: {}", ensured.error().message())));
-  }
-  auto port = config::resolve_endpoint_port(*layout);
-  if (!port) {
-    return std::unexpected(
-        error(error_code::endpoint, std::format("resolve loopback endpoint port: {}", port.error().message())));
-  }
-  return *port;
-}
-
-auto resolve_listener_token(const engine_configuration& configuration) -> std::expected<std::string, error> {
-  if (configuration.listener_token_) {
-    return *configuration.listener_token_;
-  }
-  auto layout = config::resolve_paths(configuration.config_directory_override_);
-  if (!layout) {
-    return std::unexpected(error(error_code::endpoint, std::format("resolve ~/.centurion layout: {}", layout.error().message())));
-  }
-  if (auto ensured = config::ensure_directory(*layout); !ensured) {
-    return std::unexpected(
-        error(error_code::endpoint, std::format("ensure ~/.centurion directory: {}", ensured.error().message())));
-  }
-  auto token = config::ensure_bearer_token(*layout);
-  if (!token) {
-    return std::unexpected(
-        error(error_code::endpoint, std::format("resolve loopback bearer token: {}", token.error().message())));
-  }
-  return std::move(*token);
-}
-
-auto container_bind_opt_in() -> bool {
-  const char* value = std::getenv("CENTURION_CONTAINER_BIND");
-  return value != nullptr && std::string_view(value) == "1";
-}
 
 } // namespace
 
@@ -2263,6 +2053,88 @@ auto engine::shutdown() -> std::expected<void, error> {
 
   if (shutdown_error) {
     return std::unexpected(error(error_code::shutdown, std::move(*shutdown_error)));
+  }
+  return {};
+}
+
+namespace {
+
+volatile std::sig_atomic_t shutdown_requested = 0;
+
+extern "C" auto handle_shutdown_signal(int) -> void {
+  shutdown_requested = 1;
+}
+
+auto to_engine_mode(run_mode mode) -> engine_mode {
+  switch (mode) {
+  case run_mode::continuous:
+    return engine_mode::continuous;
+  case run_mode::once:
+    return engine_mode::once;
+  case run_mode::migrate_only:
+    return engine_mode::migrate_only;
+  }
+  std::unreachable();
+}
+
+auto to_engine_model_child_fault(model_child_fault fault) -> engine_model_child_fault {
+  switch (fault) {
+  case model_child_fault::none:
+    return engine_model_child_fault::none;
+  case model_child_fault::rejected:
+    return engine_model_child_fault::rejected;
+  case model_child_fault::exception:
+    return engine_model_child_fault::exception;
+  case model_child_fault::no_outcome:
+    return engine_model_child_fault::no_outcome;
+  }
+  std::unreachable();
+}
+
+} // namespace
+
+auto run(configuration configuration) -> std::expected<void, std::string> {
+  const auto migrations_path =
+      configuration.migrations_path_.empty() ? std::filesystem::path(CENTURION_MIGRATIONS) : configuration.migrations_path_;
+  engine runtime(engine_configuration{
+      .database_path_              = configuration.database_path_,
+      .migrations_path_            = migrations_path,
+      .mode_                       = to_engine_mode(configuration.mode_),
+      .max_activity_concurrency_   = configuration.max_activity_concurrency_,
+      .max_workflow_concurrency_   = configuration.max_workflow_concurrency_,
+      .poll_interval_              = configuration.activity_poll_interval_,
+      .start_run_                  = configuration.start_run_,
+      .start_input_json_           = std::move(configuration.start_input_json_),
+      .start_request_id_           = std::move(configuration.start_request_id_),
+      .enable_listener_            = configuration.enable_listener_,
+      .listener_port_              = configuration.listener_port_,
+      .config_directory_override_  = std::move(configuration.config_directory_override_),
+      .listener_token_             = std::move(configuration.listener_token_),
+      .model_base_url_             = std::move(configuration.model_base_url_),
+      .trusted_http_hostnames_     = std::move(configuration.trusted_http_hostnames_),
+      .model_api_key_              = std::move(configuration.model_api_key_),
+      .model_child_fault_          = to_engine_model_child_fault(configuration.model_child_fault_),
+      .model_http_fetch_           = std::move(configuration.model_http_fetch_),
+      .tool_turn_fault_hook_       = std::move(configuration.tool_turn_fault_hook_),
+      .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
+      .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
+  });
+  if (auto initialized = runtime.initialize(); !initialized) {
+    return std::unexpected(std::string(initialized.error().message()));
+  }
+
+  if (configuration.mode_ == run_mode::continuous) {
+    shutdown_requested            = 0;
+    const auto previous_interrupt = std::signal(SIGINT, handle_shutdown_signal);
+    const auto previous_terminate = std::signal(SIGTERM, handle_shutdown_signal);
+    while (shutdown_requested == 0 && !configuration.shutdown_token_.stop_requested() && runtime.running()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    std::signal(SIGINT, previous_interrupt);
+    std::signal(SIGTERM, previous_terminate);
+  }
+  if (auto stopped = runtime.shutdown(); !stopped) {
+    return std::unexpected(std::string(stopped.error().message()));
   }
   return {};
 }

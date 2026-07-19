@@ -1,8 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chat_prerequisites.hpp>
 
-import centurion.daemon.model_qualification;
-import centurion.daemon.model_refresh;
+import centurion.daemon.model;
 import centurion.store;
 import std;
 

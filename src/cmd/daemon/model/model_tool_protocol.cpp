@@ -2,7 +2,7 @@ module;
 
 #include <simdjson.h>
 
-module centurion.daemon.model_tool_protocol;
+module centurion.daemon.model;
 
 import centurion.daemon.workspace_read;
 import centurion.model.openai_chat;

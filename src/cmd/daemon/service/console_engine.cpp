@@ -14,6 +14,7 @@
 import centurion.crypto;
 import centurion.notify;
 import centurion.store;
+import centurion.daemon.replay_follow;
 
 namespace centurion::service {
 
@@ -2227,42 +2228,50 @@ auto console_engine::watch(const console_principal& principal, const watch_conso
     return std::unexpected(std::move(database.error()));
   }
   store::console_repository repository(*database);
-  std::uint64_t             cursor = request.after_sequence_;
-  while (true) {
-    if (stop.stop_requested()) {
-      return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
-    }
-    auto page = repository.watch_page(principal.id_, request.console_session_id_, cursor, watch_page_size);
-    if (!page) {
-      return std::unexpected(domain_error(std::move(page.error())));
-    }
-    for (const auto& entry : page->entries_) {
-      if (stop.stop_requested()) {
-        return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
-      }
-      auto value = hydrated_entry(repository, entry);
-      if (!value) {
-        return std::unexpected(std::move(value.error()));
-      }
-      if (!sink(*value)) {
-        return std::unexpected(
-            console_error(console_error_code::resource_exhausted,
-                          std::format("console consumer buffer is exhausted; resume after_sequence={}", cursor)));
-      }
-      cursor = entry.sequence_;
-    }
-    if (page->has_more_) {
-      continue;
-    }
-    if (request.replay_only_) {
-      return {};
-    }
+  auto watched = daemon::replay_to_live(
+      request.after_sequence_,
+      [&](std::uint64_t cursor) -> std::expected<daemon::replay_page<store::console_entry>, console_error> {
+        auto page = repository.watch_page(principal.id_, request.console_session_id_, cursor, watch_page_size);
+        if (!page) {
+          return std::unexpected(domain_error(std::move(page.error())));
+        }
+        return daemon::replay_page<store::console_entry>{.items = std::move(page->entries_), .has_more = page->has_more_};
+      },
+      [&](std::uint64_t cursor, const store::console_entry& entry) -> std::expected<void, console_error> {
+        auto value = hydrated_entry(repository, entry);
+        if (!value) {
+          return std::unexpected(std::move(value.error()));
+        }
+        if (!sink(*value)) {
+          return std::unexpected(
+              console_error(console_error_code::resource_exhausted,
+                            std::format("console consumer buffer is exhausted; resume after_sequence={}", cursor)));
+        }
+        return {};
+      },
+      [](const store::console_entry& entry) { return entry.sequence_; },
+      [](const store::console_entry&, std::uint64_t) { return true; },
+      [&](std::uint64_t cursor, std::stop_token stop_token) -> std::expected<bool, console_error> {
+        if (stop_token.stop_requested()) {
+          return false;
+        }
+        static constexpr auto durable_recheck_interval = std::chrono::milliseconds{250};
+        if (!_notifications->notifier_.wait_key_for(key, cursor, stop_token, durable_recheck_interval) &&
+            stop_token.stop_requested()) {
+          return false;
+        }
+        return true;
+      },
+      request.replay_only_,
+      stop);
 
-    static constexpr auto durable_recheck_interval = std::chrono::milliseconds{250};
-    if (!_notifications->notifier_.wait_key_for(key, cursor, stop, durable_recheck_interval) && stop.stop_requested()) {
-      return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
-    }
+  if (!watched) {
+    return std::unexpected(std::move(watched.error()));
   }
+  if (stop.stop_requested()) {
+    return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
+  }
+  return {};
 }
 
 } // namespace centurion::service

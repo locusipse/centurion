@@ -1,7 +1,7 @@
-export module centurion.daemon.model_compatibility_contract;
+export module centurion.daemon.model:compatibility_contract;
 
-import centurion.daemon.model_tool_protocol;
-import centurion.daemon.reviewed_model_manifest;
+import :tool_protocol;
+import :reviewed_manifest;
 import centurion.http.sse;
 import centurion.model;
 import centurion.model.openai_chat;

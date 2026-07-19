@@ -1,4 +1,4 @@
-export module centurion.daemon.reviewed_model_manifest;
+export module centurion.daemon.model:reviewed_manifest;
 
 import std;
 

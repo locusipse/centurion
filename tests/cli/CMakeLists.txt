@@ -9,7 +9,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_cli_tests
-  PRIVATE centurion::cli_app centurion::daemon_service centurion::async
+  PRIVATE centurion::cli_app centurion::daemon_service centurion::daemon_model centurion::async
           centurion::notify centurion::store
           centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)

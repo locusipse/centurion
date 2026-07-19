@@ -1,6 +1,6 @@
-export module centurion.daemon.model_adapter_profiles;
+export module centurion.daemon.model:adapter_profiles;
 
-import centurion.daemon.model_compatibility_contract;
+import :compatibility_contract;
 import centurion.model;
 import std;
 

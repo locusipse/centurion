@@ -19,8 +19,7 @@
 // pattern documented in src/cmd/cli/ingress.cpp). This import is NOT unused;
 // removing it causes a linker error.
 import centurion.daemon;
-import centurion.daemon.model_catalog_subscription;
-import centurion.daemon.model_tool_protocol;
+import centurion.daemon.model;
 import centurion.async;
 import centurion.http;
 import centurion.notify;

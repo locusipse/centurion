@@ -2,7 +2,7 @@ module;
 
 #include "chat_prerequisites.hpp"
 
-export module centurion.daemon.model_refresh;
+export module centurion.daemon.model:refresh;
 
 import centurion.store;
 import std;

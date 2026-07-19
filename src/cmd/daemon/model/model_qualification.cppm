@@ -1,7 +1,7 @@
-export module centurion.daemon.model_qualification;
+export module centurion.daemon.model:qualification;
 
 import centurion.store;
-import centurion.daemon.reviewed_model_manifest;
+import :reviewed_manifest;
 import std;
 
 namespace centurion::daemon {

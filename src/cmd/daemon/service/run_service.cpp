@@ -16,6 +16,8 @@ import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 
+import centurion.daemon.replay_follow;
+
 namespace centurion::service {
 namespace {
 
@@ -902,78 +904,64 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
     run_reg = _notifier->subscribe_run(request.run_id(), [](std::string_view, std::uint64_t) {});
   }
 
-  std::uint64_t cursor = request.after_sequence();
-
-  while (true) {
-    if (stop.stop_requested()) {
-      return {};
-    }
-
-    auto stored_events = _repository->events(request.run_id(), cursor);
-    if (!stored_events) {
-      return std::unexpected(service_error(std::move(stored_events.error())));
-    }
-
-    for (const auto& stored_event : *stored_events) {
-      if (stop.stop_requested()) {
+  auto consumed_events = daemon::replay_to_live(
+      request.after_sequence(),
+      [&](std::uint64_t cursor) -> std::expected<daemon::replay_page<store::workflow_event>, error> {
+        auto stored_events = _repository->events(request.run_id(), cursor);
+        if (!stored_events) {
+          return std::unexpected(service_error(std::move(stored_events.error())));
+        }
+        return daemon::replay_page<store::workflow_event>{.items = std::move(*stored_events), .has_more = false};
+      },
+      [&](std::uint64_t cursor, const store::workflow_event& stored_event) -> std::expected<void, error> {
+        auto event_proto = protobuf_event(stored_event);
+        if (!event_proto) {
+          return std::unexpected(std::move(event_proto.error()));
+        }
+        watch_run_response response;
+        *response.mutable_event() = std::move(*event_proto);
+        if (!sink(response)) {
+          return std::unexpected(error(error_code::resource_exhausted,
+                                       std::format("run consumer buffer is exhausted; resume after_sequence={}", cursor)));
+        }
         return {};
-      }
-      auto event_proto = protobuf_event(stored_event);
-      if (!event_proto) {
-        return std::unexpected(std::move(event_proto.error()));
-      }
-      watch_run_response response;
-      *response.mutable_event() = std::move(*event_proto);
-      if (!sink(response)) {
-        return std::unexpected(error(error_code::resource_exhausted,
-                                     std::format("run consumer buffer is exhausted; resume after_sequence={}", cursor)));
-      }
-      cursor = stored_event.sequence_;
-      if (is_terminal_event(stored_event.event_type_)) {
-        return {};
-      }
-    }
+      },
+      [](const store::workflow_event& stored_event) { return stored_event.sequence_; },
+      [](const store::workflow_event& stored_event, std::uint64_t) { return !is_terminal_event(stored_event.event_type_); },
+      [&](std::uint64_t cursor, std::stop_token stop_token) -> std::expected<bool, error> {
+        if (stop_token.stop_requested()) {
+          return false;
+        }
+        auto current = _repository->run(request.run_id());
+        if (!current) {
+          return std::unexpected(service_error(std::move(current.error())));
+        }
+        if (!*current) {
+          return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+        }
+        if (is_terminal_status((**current).status_) && (**current).last_event_sequence_ <= cursor) {
+          return false;
+        }
 
-    if (stop.stop_requested()) {
-      return {};
-    }
+        if (_notifier != nullptr) {
+          auto hint = _notifier->wait(request.run_id(), cursor, stop_token);
+          return hint.has_value();
+        }
+        auto remaining = _poll_interval;
+        while (remaining > std::chrono::milliseconds::zero() && !stop_token.stop_requested()) {
+          const auto chunk = std::min(remaining, std::chrono::milliseconds{5});
+          std::this_thread::sleep_for(chunk);
+          remaining -= chunk;
+        }
+        return !stop_token.stop_requested();
+      },
+      false,
+      stop);
 
-    // A caller may resume from a cursor that already includes the terminal
-    // event. In that case there is nothing to deliver and no future commit to
-    // wake a notifier or polling follower, so terminate from the projection.
-    auto current = _repository->run(request.run_id());
-    if (!current) {
-      return std::unexpected(service_error(std::move(current.error())));
-    }
-    if (!*current) {
-      return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
-    }
-    if (is_terminal_status((**current).status_) && (**current).last_event_sequence_ <= cursor) {
-      return {};
-    }
-
-    if (_notifier != nullptr) {
-      // Hint-driven: block until a hint arrives for this run or stop is requested.
-      auto hint = _notifier->wait(request.run_id(), cursor, stop);
-      if (!hint.has_value()) {
-        // Stop requested or notifier quiesced — exit cleanly.
-        return {};
-      }
-    } else {
-      // Poll fallback: sleep for the configured interval in short chunks so
-      // that stop requests are honoured promptly without requiring a
-      // condition-variable / stop_callback setup.
-      auto remaining = _poll_interval;
-      while (remaining > std::chrono::milliseconds::zero() && !stop.stop_requested()) {
-        const auto chunk = std::min(remaining, std::chrono::milliseconds{5});
-        std::this_thread::sleep_for(chunk);
-        remaining -= chunk;
-      }
-      if (stop.stop_requested()) {
-        return {};
-      }
-    }
+  if (!consumed_events) {
+    return std::unexpected(std::move(consumed_events.error()));
   }
+  return {};
 }
 
 } // namespace centurion::service

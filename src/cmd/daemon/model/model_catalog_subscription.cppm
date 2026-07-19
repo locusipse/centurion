@@ -1,4 +1,4 @@
-export module centurion.daemon.model_catalog_subscription;
+export module centurion.daemon.model:catalog_subscription;
 
 import centurion.store;
 import std;

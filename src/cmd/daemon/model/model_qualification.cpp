@@ -2,12 +2,12 @@ module;
 
 #include <simdjson.h>
 
-module centurion.daemon.model_qualification;
+module centurion.daemon.model;
 
 import centurion.crypto;
-import centurion.daemon.model_adapter_profiles;
-import centurion.daemon.model_compatibility_contract;
-import centurion.daemon.reviewed_model_manifest;
+import :adapter_profiles;
+import :compatibility_contract;
+import :reviewed_manifest;
 import std;
 
 namespace centurion::daemon {
