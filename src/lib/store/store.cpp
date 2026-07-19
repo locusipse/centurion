@@ -1746,6 +1746,92 @@ VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20
   return std::move(**created);
 }
 
+auto agent_turn_repository::dispatch_frozen_model_attempt(const dispatch_frozen_model_attempt_request& request)
+    -> std::expected<model_attempt, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot dispatch a frozen model attempt in a closed database"));
+  if (!is_canonical_uuid_v7(request.attempt_id_) || !is_canonical_uuid_v7(request.adapter_snapshot_id_) ||
+      !is_canonical_uuid_v7(request.dispatch_effect_id_) || request.provider_request_id_.empty() ||
+      request.provider_request_id_.size() > 512U || !valid_utf8(request.provider_request_id_) ||
+      request.expected_generation_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "frozen model dispatch identity or generation is invalid"));
+
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin frozen generalized model dispatch"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto frozen = select_frozen_model_attempt(connection, request.attempt_id_);
+  if (!frozen)
+    return std::unexpected(std::move(frozen.error()));
+  if (!*frozen || (**frozen).adapter_snapshot_.id_ != request.adapter_snapshot_id_)
+    return std::unexpected(error(error_code::conflict, "frozen model dispatch lacks its exact adapter snapshot"));
+  if (auto fenced = verify_live_turn_fence(connection, (**frozen).adapter_snapshot_.turn_id_, request.expected_generation_,
+                                           request.expected_run_control_generation_, request.expected_cancellation_generation_);
+      !fenced)
+    return std::unexpected(std::move(fenced.error()));
+
+  statement existing;
+  if (auto prepared = existing.prepare(connection, R"sql(
+SELECT id, provider_request_id, created_at FROM model_effects
+WHERE attempt_id = ?1 AND ordinal = 1 AND kind = 'request_dispatched'
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, existing.get(), 1, request.attempt_id_, "bind frozen dispatch replay"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto existing_step = sqlite3_step(existing.get());
+  if (existing_step == SQLITE_ROW) {
+    auto effect_id   = required_text(existing.get(), 0, "frozen dispatch effect id");
+    auto provider_id = required_text(existing.get(), 1, "frozen dispatch provider request id");
+    if (!effect_id || !provider_id || *effect_id != request.dispatch_effect_id_ || *provider_id != request.provider_request_id_ ||
+        from_milliseconds(sqlite3_column_int64(existing.get(), 2)) != request.dispatched_at_ ||
+        (**frozen).attempt_.provider_request_id_ != request.provider_request_id_)
+      return std::unexpected(error(error_code::conflict, "frozen model dispatch replay disagrees with durable evidence"));
+    if (auto committed = transaction.commit("commit frozen generalized model dispatch replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return (**frozen).attempt_;
+  }
+  if (existing_step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "read frozen model dispatch replay"));
+
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE model_attempts SET provider_request_id = ?1
+WHERE id = ?2 AND status = 'running' AND record_version = 2 AND adapter_snapshot_id = ?3
+  AND provider_request_id IS NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] : std::array{std::pair{1, std::string_view(request.provider_request_id_)},
+                                               std::pair{2, std::string_view(request.attempt_id_)},
+                                               std::pair{3, std::string_view(request.adapter_snapshot_id_)}})
+    if (auto bound = bind_text(connection, update.get(), index, value, "bind frozen model dispatch"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "frozen model attempt changed before dispatch"));
+
+  statement effect;
+  if (auto prepared = effect.prepare(connection, R"sql(
+INSERT INTO model_effects (id, attempt_id, ordinal, kind, provider_request_id, created_at)
+VALUES (?1, ?2, 1, 'request_dispatched', ?3, ?4)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] : std::array{std::pair{1, std::string_view(request.dispatch_effect_id_)},
+                                               std::pair{2, std::string_view(request.attempt_id_)},
+                                               std::pair{3, std::string_view(request.provider_request_id_)}})
+    if (auto bound = bind_text(connection, effect.get(), index, value, "bind frozen dispatch effect"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(effect.get(), 4, to_milliseconds(request.dispatched_at_)) != SQLITE_OK ||
+      sqlite3_step(effect.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert frozen generalized model dispatch"));
+  if (auto committed = transaction.commit("commit frozen generalized model dispatch"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  auto dispatched                 = (**frozen).attempt_;
+  dispatched.provider_request_id_ = request.provider_request_id_;
+  return dispatched;
+}
+
 auto agent_turn_repository::transition(const agent_turn_transition& request) -> std::expected<agent_turn, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot transition an agent turn in a closed database"));
@@ -13697,6 +13783,7 @@ WHERE activities.id = ?1 AND activities.activity_type = 'agent.run'
                                .workflow_policy_json_        = std::move(*definition_policy),
                                .activity_result_json_        = optional_text(activity.get(), 0),
                                .session_                     = std::nullopt,
+                               .generalized_turn_            = std::nullopt,
                                .model_attempts_              = {},
                                .consumed_model_tokens_       = 0U};
   auto                  session = select_agent_session(connection, "activity_id", activity_id);
@@ -13705,6 +13792,26 @@ WHERE activities.id = ?1 AND activities.activity_type = 'agent.run'
   if (!*session)
     return result;
   result.session_ = **session;
+  statement generalized_turn;
+  if (auto prepared =
+          generalized_turn.prepare(connection, "SELECT id FROM agent_turns WHERE session_id = ?1 ORDER BY ordinal DESC LIMIT 1");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, generalized_turn.get(), 1, (**session).id_, "bind execution generalized turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto generalized_step = sqlite3_step(generalized_turn.get());
+  if (generalized_step == SQLITE_ROW) {
+    auto turn_id = required_text(generalized_turn.get(), 0, "agent_turns.id");
+    if (!turn_id)
+      return std::unexpected(std::move(turn_id.error()));
+    auto turn = select_agent_turn(connection, *turn_id);
+    if (!turn || !*turn)
+      return std::unexpected(turn ? error(error_code::conflict, "generalized execution turn disappeared")
+                                  : std::move(turn.error()));
+    result.generalized_turn_ = std::move(**turn);
+  } else if (generalized_step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read execution generalized turn"));
+  }
   statement attempts;
   if (auto prepared = attempts.prepare(connection, R"sql(
 SELECT id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason,

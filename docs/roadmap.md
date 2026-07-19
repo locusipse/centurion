@@ -37,9 +37,14 @@ the exact bounded canonical response schema in version-2 adapter snapshots;
 freeze, restart reconstruction, and closed version-2 handoff validation bind
 those bytes to a recomputed SHA-256, while pre-migration digest-only snapshots
 remain explicitly legacy and cannot acquire synthetic generalized authority.
-Generalized execution, filesystem
-publication/reconciliation, service audit production, and readiness remain
-unimplemented. The admission slice is now complete: new immutable chat version
+Generalized execution supervision, repeated tool/checkpoint continuation,
+fallback, workflow-agent routing, filesystem publication/reconciliation, service
+audit production, and readiness remain unimplemented. Interactive generalized
+attempts now compile and freeze the complete executable adapter/capability,
+prompt/tokenizer, tool-presentation, exact response-schema, identity,
+route-candidate, and checkpoint provenance before committing a dispatch fact; the
+daemon revalidates the immutable aggregate and fails closed before provider I/O
+when it is corrupt. The admission slice is now complete: new immutable chat version
 3 and workflow-agent version 2 definitions atomically admit their logical turn
 and authoritative input checkpoint with exact context, empty/read-tool,
 routing, global-budget, deadline, and generation authority before model I/O.

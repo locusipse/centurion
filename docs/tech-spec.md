@@ -37,9 +37,15 @@ version-2 payload. New immutable
 atomically freeze the session, exact context/tool/routing authority, one global
 budget and initial provider-neutral checkpoint before model I/O; legacy chat
 versions 1/2 and workflow-agent version 1 remain replay-only without synthesized
-children. Provider rendering and fallback integration, the generalized runtime
-supervisor, artifact transfer, configuration, transport, gRPC dependency,
-readiness, and capability work are not implemented.
+children. The interactive generalized runtime now compiles a complete executable
+adapter snapshot from the selected frozen route, reviewed compatibility fixture,
+prepared prompt/tokenizer versions, immutable tool presentation, exact canonical
+response schema, response-identity rules, and current checkpoint; it persists and
+revalidates that snapshot before committing the provider-dispatch fact. Corrupt
+adapter or checkpoint provenance fails closed without provider I/O. The generalized
+runtime supervisor, repeated tool/checkpoint loop, fallback execution,
+workflow-agent routing, artifact transfer, configuration, transport, gRPC
+dependency, readiness, and capability work are not implemented.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning
 `workflow_runs` generations in the same writer boundary. Checkpoint admission

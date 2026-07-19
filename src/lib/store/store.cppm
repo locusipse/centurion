@@ -1986,6 +1986,18 @@ export struct frozen_model_attempt {
   model_attempt_adapter_snapshot adapter_snapshot_;     /**< Complete executable interpretation. */
 };
 
+/** @brief Generation-fenced dispatch fact for an already frozen generalized attempt. */
+export struct dispatch_frozen_model_attempt_request {
+  std::string   attempt_id_;                       /**< Frozen generalized attempt UUIDv7. */
+  std::string   adapter_snapshot_id_;              /**< Exact immutable adapter snapshot UUIDv7. */
+  std::string   dispatch_effect_id_;               /**< Fresh durable request-dispatch effect UUIDv7. */
+  std::string   provider_request_id_;              /**< Provider request identity sent on the wire. */
+  std::uint64_t expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t expected_cancellation_generation_; /**< Required owning-run cancellation fence. */
+  timestamp     dispatched_at_;                    /**< Dispatch-admission time before provider I/O. */
+};
+
 /** @brief Generation-fenced non-terminal turn transition. */
 export struct agent_turn_transition {
   std::string       turn_id_;                          /**< Target logical turn. */
@@ -2052,6 +2064,9 @@ public:
 
   /** @brief Atomically freeze one generalized attempt and complete adapter snapshot before dispatch. @param request Exact turn, route, checkpoint, and executable adapter interpretation. @return Frozen attempt or lineage/invariant error. */
   auto freeze_model_attempt(const freeze_model_attempt_adapter_request& request) -> std::expected<frozen_model_attempt, error>;
+
+  /** @brief Validate a frozen generalized attempt and commit its dispatch fact before provider I/O. @param request Exact snapshot, request identity, and live generation fences. @return Running attempt with durable dispatch evidence, or an integrity/fence error. */
+  auto dispatch_frozen_model_attempt(const dispatch_frozen_model_attempt_request& request) -> std::expected<model_attempt, error>;
 
   /** @brief Commit one legal non-terminal transition under all durable generation fences. @param request Expected and target state plus turn/run/cancellation fences. @return Updated turn or stale/illegal-state error. */
   auto transition(const agent_turn_transition& request) -> std::expected<agent_turn, error>;
@@ -2262,8 +2277,9 @@ export struct agent_execution_state {
   std::string                          workflow_policy_json_;        /**< Frozen policy of the owning definition. */
   std::optional<std::string>           activity_result_json_;        /**< Exact terminal activity checkpoint, when present. */
   std::optional<agent_session>         session_;                     /**< Logical model lifecycle, when admitted. */
-  std::vector<inspected_model_attempt> model_attempts_;              /**< Concrete attempts in exact order. */
-  std::size_t                          consumed_model_tokens_{};     /**< Aggregated input plus output tokens. */
+  std::optional<agent_turn>            generalized_turn_;        /**< Current generalized turn, absent for legacy definitions. */
+  std::vector<inspected_model_attempt> model_attempts_;          /**< Concrete attempts in exact order. */
+  std::size_t                          consumed_model_tokens_{}; /**< Aggregated input plus output tokens. */
 };
 
 /** @brief Authorized durable terminal transcript outcome for a chat turn. */
