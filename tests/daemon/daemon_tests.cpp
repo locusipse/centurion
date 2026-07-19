@@ -2509,21 +2509,23 @@ TEST_CASE("malformed CLIProxyAPI catalog leaves non-chat console operations serv
 }
 
 TEST_CASE("interactive Auto distinguishes short and long rate limits and proven pre-effect transport",
-          "[daemon][console][chat][model][routing][fallback][recovery]") {
+          "[daemon][console][chat][model][routing][fallback][recovery][SCN-1948]") {
   struct routing_case {
     std::string_view                     fixture_;
     centurion::daemon::model_child_fault fault_;
     bool                                 pre_effect_transport_{};
     std::string_view                     expected_failures_;
     std::string_view                     expected_routes_;
+    std::int64_t                         expected_checkpoints_;
+    std::size_t                          expected_requests_{2U};
   };
   constexpr std::array cases{
       routing_case{"chat_rate_limit_short.json", centurion::daemon::model_child_fault::none, false, "rate_limited_short",
-                   "openai/gpt-5.4-mini,openai/gpt-5.4-mini"},
+                   "openai/gpt-5.4-mini,openai/gpt-5.4-mini", 1U},
       routing_case{"chat_success.json", centurion::daemon::model_child_fault::none, false, "rate_limited_long",
-                   "openai/gpt-5.4-mini,openai/gpt-5.4"},
+                   "openai/gpt-5.4-mini,openai/gpt-5.4", 2U},
       routing_case{"chat_multi_success.json", centurion::daemon::model_child_fault::none, true,
-                   "transport_unreachable_pre_effect", "openai/gpt-5.4-mini,openai/gpt-5.4"},
+                   "transport_unreachable_pre_effect", "openai/gpt-5.4-mini,openai/gpt-5.4", 2U, 1U},
   };
   std::uint16_t port = 48090U;
   for (const auto& test : cases) {
@@ -2550,11 +2552,22 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
       const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000901");
       static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000902", session, "route me"));
       wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+      CHECK(provider.chat_request_count() == test.expected_requests_);
       CHECK(database_text(workspace.database_path(),
                           "SELECT group_concat(provider || '/' || model) FROM model_attempts ORDER BY ordinal") ==
             test.expected_routes_);
       CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY ordinal LIMIT 1") ==
             test.expected_failures_);
+      CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == test.expected_checkpoints_);
+      if (test.expected_checkpoints_ == 2U) {
+        CHECK(database_text(workspace.database_path(),
+                            "SELECT kind || '|' || json_extract(remaining_budget_json, '$.maximum_attempts') || '|' || "
+                            "json_extract(remaining_budget_json, '$.maximum_fallbacks') FROM agent_turn_checkpoints "
+                            "ORDER BY ordinal DESC LIMIT 1") == "handoff|2|0");
+        CHECK(database_text(workspace.database_path(),
+                            "SELECT checkpoints.kind FROM model_attempts attempts JOIN agent_turn_checkpoints checkpoints "
+                            "ON checkpoints.id = attempts.input_checkpoint_id WHERE attempts.ordinal = 2") == "handoff");
+      }
       daemon.request_stop();
       daemon.join();
       REQUIRE(outcome.has_value());
@@ -2565,7 +2578,7 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
 }
 
 TEST_CASE("pinned interactive route never crosses identity after a long rate limit",
-          "[daemon][console][chat][model][routing][pin][recovery]") {
+          "[daemon][console][chat][model][routing][pin][recovery][SCN-1949]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_success.json");
   constexpr auto                                  port = std::uint16_t{48093};
@@ -2611,6 +2624,73 @@ TEST_CASE("pinned interactive route never crosses identity after a long rate lim
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
   CHECK(database_text(workspace.database_path(), "SELECT provider || '/' || model FROM model_attempts") == "openai/gpt-5.4-mini");
   CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts") == "rate_limited_long");
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("generalized protocol repair remains on the same frozen identity",
+          "[daemon][console][chat][model][routing][repair][SCN-1949]") {
+  daemon_workspace                                workspace;
+  fake_model_server                               provider("chat_protocol_repair.json");
+  constexpr auto                                  port = std::uint16_t{48141};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                      .mode_                     = centurion::daemon::run_mode::continuous,
+                                      .max_activity_concurrency_ = 1U,
+                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                      .shutdown_token_           = token,
+                                      .enable_listener_          = true,
+                                      .listener_port_            = port,
+                                      .listener_token_           = std::string(tcp_test_token),
+                                      .model_base_url_           = std::string(provider.base_url()),
+                                      .model_api_key_            = "test-key"});
+  });
+  const auto                                      session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000001201");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000001202", session, "repair in place"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+  CHECK(database_text(workspace.database_path(), "SELECT group_concat(provider || '/' || model || ':' || routing_reason, ',') "
+                                                 "FROM (SELECT * FROM model_attempts ORDER BY ordinal)") ==
+        "openai/gpt-5.4-mini:initial,openai/gpt-5.4-mini:repair");
+  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 1);
+  CHECK(provider.chat_request_count() == 2U);
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("same-route retry and Auto fallback share the frozen global attempt budget",
+          "[daemon][console][chat][model][routing][fallback][budget][SCN-1950]") {
+  daemon_workspace                                workspace;
+  fake_model_server                               provider("chat_retry_fallback_budget.json");
+  constexpr auto                                  port = std::uint16_t{48142};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                      .mode_                     = centurion::daemon::run_mode::continuous,
+                                      .max_activity_concurrency_ = 1U,
+                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                      .shutdown_token_           = token,
+                                      .enable_listener_          = true,
+                                      .listener_port_            = port,
+                                      .listener_token_           = std::string(tcp_test_token),
+                                      .model_base_url_           = std::string(provider.base_url()),
+                                      .model_api_key_            = "test-key"});
+  });
+  const auto                                      session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000001211");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000001212", session, "spend globally"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+  CHECK(provider.chat_request_count() == 3U);
+  CHECK(database_text(workspace.database_path(), "SELECT group_concat(model || ':' || routing_reason, ',') "
+                                                 "FROM (SELECT * FROM model_attempts ORDER BY ordinal)") ==
+        "gpt-5.4-mini:initial,gpt-5.4-mini:retry,gpt-5.4:failover");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT json_extract(remaining_budget_json, '$.maximum_attempts') || '|' || "
+                      "json_extract(remaining_budget_json, '$.maximum_fallbacks') FROM agent_turn_checkpoints "
+                      "WHERE kind = 'handoff'") == "1|0");
   daemon.request_stop();
   daemon.join();
   REQUIRE(outcome.has_value());
@@ -2923,9 +3003,9 @@ WHERE snapshots.record_version = 2
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshots") == 1);
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshot_entries") == 0);
   CHECK(table_row_count(workspace.database_path(), "agent_turns") == 1);
-  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 1);
+  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 2);
   CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
-        "response_complete|4");
+        "response_complete|5");
   CHECK(database_text(workspace.database_path(), R"sql(
 SELECT CAST(turns.accepted_response_ref = 'activity-result:' || activities.id AS TEXT) || '|' ||
        length(turns.accepted_response_sha256)
@@ -2934,9 +3014,11 @@ JOIN activities ON activities.id = turns.activity_id
 )sql") == "1|64");
   CHECK(database_text(workspace.database_path(),
                       "SELECT json_extract(checkpoint_json, '$.record_version') || '|' || "
-                      "json_extract(checkpoint_json, '$.routing.mode') FROM agent_turn_checkpoints") == "2|automatic");
+                      "json_extract(checkpoint_json, '$.routing.mode') FROM agent_turn_checkpoints WHERE ordinal = 1") ==
+        "2|automatic");
   CHECK(database_text(workspace.database_path(), "SELECT json_extract(checkpoint_json, '$.tool.snapshot_id') = "
-                                                 "(SELECT id FROM agent_tool_snapshots) FROM agent_turn_checkpoints") == "1");
+                                                 "(SELECT id FROM agent_tool_snapshots) FROM agent_turn_checkpoints "
+                                                 "WHERE ordinal = 1") == "1");
   CHECK(database_text(workspace.database_path(), R"sql(
 SELECT CAST(count(*) AS TEXT)
 FROM agent_sessions sessions
@@ -4350,7 +4432,8 @@ TEST_CASE("provider failure continuously commits one notice and admits a later t
   REQUIRE(outcome->has_value());
 }
 
-TEST_CASE("chat rejects an unrelated reported model identity", "[daemon][console][chat][model][identity][security-gate]") {
+TEST_CASE("chat rejects an unrelated reported model identity",
+          "[daemon][console][chat][model][identity][security-gate][SCN-1949]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_model_identity_mismatch.json");
   constexpr auto                                  port = std::uint16_t{47983};
@@ -4375,6 +4458,8 @@ TEST_CASE("chat rejects an unrelated reported model identity", "[daemon][console
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
   CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY started_at DESC LIMIT 1") ==
         "model_identity_mismatch");
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
+  CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 1);
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "0");
   CHECK(database_text(workspace.database_path(), "SELECT kind FROM console_entries ORDER BY sequence DESC LIMIT 1") ==
