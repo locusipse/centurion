@@ -276,7 +276,7 @@ auto freeze_test_attempt(centurion::store::agent_turn_repository& turns)
 
 } // namespace
 
-TEST_CASE("portable handoff contains only cited accepted authority", "[store][turn][handoff][SCN-1942]") {
+TEST_CASE("portable handoff contains only cited accepted authority", "[store][turn][handoff][SCN-1942][SCN-1943]") {
   test_workspace workspace("portable-handoff");
   auto           database = open_database(workspace.database_path());
   migrate(database);
@@ -355,8 +355,24 @@ VALUES ('019f1000-0000-7000-8000-000000000053','019f1000-0000-7000-8000-00000000
  '2cbedfd179cca92485fba6bfbda73ca801d6014f4bcd15b82a5dd50d315949a5',1,'provider-private-call',
  '{"raw_provider_error":"must-not-port"}','{"value":"accepted"}',
  '668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2',
- '{"decision":"allow"}','{}',10,11,2,'019f1000-0000-7000-8000-000000000008',
+ '{"capability":"filesystem.workspace.read"}','{}',10,11,2,'019f1000-0000-7000-8000-000000000008',
  '019f1000-0000-7000-8000-000000000009',1,1);
+INSERT INTO tool_calls (
+ id,session_id,model_attempt_id,call_key,tool_definition_id,tool_snapshot_id,tool_name,
+ workspace_id,workspace_revision,workspace_grant_id,grant_revision,effect_class,capability,status,
+ arguments_json,arguments_sha256,generation,provider_call_id,dispatch_evidence_json,result_json,result_sha256,
+ authorization_json,reconciliation_policy_json,started_at,completed_at,
+ record_version,turn_id,input_checkpoint_id,batch_ordinal,batch_position)
+VALUES ('019f1000-0000-7000-8000-000000000054','019f1000-0000-7000-8000-000000000007',
+ '019f1000-0000-7000-8000-000000000031','portable-allow-call','019e0000-0000-7000-8000-000000000001',
+ '019f1000-0000-7000-8000-000000000052','workspace.read_file.v1',
+ '019f1000-0000-7000-8000-000000000050',1,'019f1000-0000-7000-8000-000000000051',1,
+ 'idempotent_read','filesystem.workspace.read','tool_succeeded','{"offset":0,"path":"README.md"}',
+ '2cbedfd179cca92485fba6bfbda73ca801d6014f4bcd15b82a5dd50d315949a5',1,'provider-private-allow-call',
+ '{"raw_provider_error":"must-not-port"}','{"value":"accepted"}',
+ '668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2',
+ '{"decision":"allow"}','{}',10,11,2,'019f1000-0000-7000-8000-000000000008',
+ '019f1000-0000-7000-8000-000000000009',1,2);
 INSERT INTO artifacts (
  id,run_id,session_id,kind,title,storage_uri,content_sha256,byte_size,media_type,
  storage_class,chunk_size,inline_content,metadata_json,created_at)
@@ -366,9 +382,9 @@ VALUES (
  '2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df',2,'text/plain',
  'inline',1024,'ok','{"secret":"never-port"}',11);
 )sql");
-  auto accepted =
-      cited_checkpoint("019f1000-0000-7000-8000-000000000041", centurion::store::agent_turn_checkpoint_kind::tool_results,
-                       {"019f1000-0000-7000-8000-000000000040"}, {"019f1000-0000-7000-8000-000000000053"});
+  auto accepted = cited_checkpoint(
+      "019f1000-0000-7000-8000-000000000041", centurion::store::agent_turn_checkpoint_kind::tool_results,
+      {"019f1000-0000-7000-8000-000000000040"}, {"019f1000-0000-7000-8000-000000000053", "019f1000-0000-7000-8000-000000000054"});
   accepted.created_at_ = centurion::store::timestamp(11ms);
   REQUIRE(turns.append_checkpoint(turn_id, 1, accepted).has_value());
 
@@ -386,6 +402,8 @@ VALUES (
   CHECK(compiled->checkpoint_json_.contains(R"json("content":{})json"));
   CHECK(compiled->checkpoint_json_.contains("accepted artifact"));
   CHECK(compiled->checkpoint_json_.contains(R"json("terminal":{"value":"accepted"})json"));
+  CHECK(compiled->checkpoint_json_.contains("019f1000-0000-7000-8000-000000000053"));
+  CHECK(compiled->checkpoint_json_.contains("019f1000-0000-7000-8000-000000000054"));
   CHECK(compiled->checkpoint_json_.contains("2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"));
   CHECK_FALSE(compiled->checkpoint_json_.contains("secret://never-port"));
   CHECK_FALSE(compiled->checkpoint_json_.contains("never-port"));
@@ -420,6 +438,24 @@ VALUES (
   CHECK(after_restart->checkpoint_json_.contains(R"json("terminal":{"value":"accepted"})json"));
   CHECK(after_restart->checkpoint_json_.contains("668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2"));
   CHECK_FALSE(after_restart->checkpoint_json_.contains("raw_provider_error"));
+
+  execute_raw(workspace.database_path(), R"sql(
+DROP TRIGGER tool_calls_frozen_fields_are_immutable;
+UPDATE tool_calls
+SET authorization_json = '{"capability":"filesystem.workspace.read","decision":"deny"}'
+WHERE id = '019f1000-0000-7000-8000-000000000053';
+)sql");
+  auto denied = recovered.compile_handoff({
+      .principal_           = std::string(owner),
+      .turn_id_             = std::string(turn_id),
+      .input_checkpoint_id_ = compiled->id_,
+      .checkpoint_id_       = "019f1000-0000-7000-8000-000000000048",
+      .expected_generation_ = 3,
+      .created_at_          = centurion::store::timestamp(15ms),
+  });
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::store::error_code::conflict);
+  CHECK(denied.error().message() == "handoff tool authority failed integrity or ordering validation");
 }
 
 TEST_CASE("portable handoff fails closed on corrupted checkpoint authority", "[store][turn][handoff][SCN-1943]") {

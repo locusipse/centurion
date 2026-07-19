@@ -2032,8 +2032,13 @@ WHERE entries.id = ?1 AND entries.console_session_id = ?2
     if (auto prepared = call.prepare(connection, R"sql(
 SELECT batch_ordinal, batch_position, tool_name, arguments_json, arguments_sha256,
        status, result_json, result_sha256, error_json, authorization_json,
-       coalesce(json_extract(authorization_json, '$.decision') = 'allow'
-                OR json_extract(authorization_json, '$.capability') = capability, 0)
+       CASE
+         WHEN json_type(authorization_json, '$.decision') IS NOT NULL
+           THEN json_type(authorization_json, '$.decision') = 'text'
+                AND json_extract(authorization_json, '$.decision') = 'allow'
+         ELSE json_type(authorization_json, '$.capability') = 'text'
+              AND json_extract(authorization_json, '$.capability') = capability
+       END
 FROM tool_calls
 WHERE id = ?1 AND record_version = 2 AND turn_id = ?2
   AND status IN ('tool_succeeded', 'tool_failed') AND completed_at IS NOT NULL
