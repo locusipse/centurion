@@ -25,7 +25,10 @@ turn repository now admits turns with their initial checkpoint atomically,
 appends digest-validated checkpoints, freezes each generalized model attempt
 with its immutable adapter snapshot, enforces generation-fenced transitions
 and single-assignment terminal outcomes, and reconstructs owner-authorized
-aggregates after reopen. It now also compiles deterministic provider-neutral
+aggregates after reopen. Checkpoint admission now enforces closed versioned
+payload schemas and binds embedded predecessor, ordered reference, accepted-row,
+and remaining-budget authority exactly to the normalized durable facts. It now
+also compiles deterministic provider-neutral
 handoffs exclusively from digest-validated committed context, accepted
 transcript entries, terminal generalized tool results, authorized artifact
 references, response-schema provenance, and remaining budgets, while excluding

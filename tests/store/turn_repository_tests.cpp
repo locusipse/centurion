@@ -197,24 +197,33 @@ VALUES ('019f1000-0000-7000-8000-000000000024',1,'019f1000-0000-7000-8000-000000
 auto checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kind, std::vector<std::string> contexts = {})
     -> centurion::store::new_agent_turn_checkpoint {
   const std::vector<std::string> empty;
-  const auto                     checkpoint_json = [&] {
+  const auto references      = std::format(R"json({{"artifacts":[],"context":["{}"],"entries":[],"tool_calls":[]}})json",
+                                           contexts.empty() ? std::string_view(context_id) : std::string_view(contexts.front()));
+  const auto predecessor_sha = kind == centurion::store::agent_turn_checkpoint_kind::input
+                                   ? std::string{}
+                                   : checkpoint(std::string(input_checkpoint_id),
+                                                centurion::store::agent_turn_checkpoint_kind::input, {std::string(context_id)})
+                                         .content_sha256_;
+  const auto checkpoint_json = [&] {
     switch (kind) {
     case centurion::store::agent_turn_checkpoint_kind::input:
       return std::format(
-          R"json({{"context":{{"kind":"interactive_turn","snapshot_id":"{}","snapshot_sha256":"{}"}},"definition":{{"id":"019f1000-0000-7000-8000-000000000010","policy_sha256":"{}","version":1}},"record_version":2,"routing":{{}},"tool":{{"snapshot_id":"019f1000-0000-7000-8000-000000000011","snapshot_sha256":"{}"}}}})json",
-          context_id, std::string(64, 'a'), std::string(64, 'b'), std::string(64, 'c'));
+          R"json({{"context":{{"kind":"interactive_turn","snapshot_id":"{}","snapshot_sha256":"{}"}},"definition":{{"id":"019f1000-0000-7000-8000-000000000010","policy_sha256":"{}","version":1}},"record_version":2,"references":{},"remaining_budget":{{}},"routing":{{}},"tool":{{"snapshot_id":"019f1000-0000-7000-8000-000000000011","snapshot_sha256":"{}"}}}})json",
+          context_id, "7f40ca82bcd23a2a8367d82debd45409dd254e11183afa926b625dba46fd57b9", empty_object_sha256, references,
+          std::string(64, 'c'));
     case centurion::store::agent_turn_checkpoint_kind::tool_results:
       return std::format(
-          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"remaining_budget":{{}},"tool_calls":[{{"id":"019f1000-0000-7000-8000-000000000070","status":"tool_succeeded"}}]}})json",
-          empty_object_sha256, input_checkpoint_id);
+          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{},"remaining_budget":{{}},"tool_calls":[{{"id":"019f1000-0000-7000-8000-000000000070","status":"tool_succeeded"}}]}})json",
+          predecessor_sha, input_checkpoint_id, references);
     case centurion::store::agent_turn_checkpoint_kind::handoff:
       return std::format(
-          R"json({{"artifacts":[],"context":{{"payload":{{}},"snapshot_id":"{}","snapshot_sha256":"{}"}},"decisions":[],"entries":[],"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"remaining_budget":{{}},"response_schema":null,"tool_calls":[]}})json",
-          context_id, std::string(64, 'a'), empty_object_sha256, input_checkpoint_id);
+          R"json({{"artifacts":[],"context":{{"payload":{{}},"snapshot_id":"{}","snapshot_sha256":"{}"}},"decisions":[],"entries":[],"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{},"remaining_budget":{{}},"response_schema":null,"tool_calls":[]}})json",
+          context_id, "7f40ca82bcd23a2a8367d82debd45409dd254e11183afa926b625dba46fd57b9", predecessor_sha, input_checkpoint_id,
+          references);
     case centurion::store::agent_turn_checkpoint_kind::response:
       return std::format(
-          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"remaining_budget":{{}},"response":{{"content_sha256":"{}","reference":"console-entry:019f1000-0000-7000-8000-000000000060"}}}})json",
-          empty_object_sha256, input_checkpoint_id, empty_object_sha256);
+          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{},"remaining_budget":{{}},"response":{{"content_sha256":"{}","reference":"console-entry:019f1000-0000-7000-8000-000000000060"}}}})json",
+          predecessor_sha, input_checkpoint_id, references, empty_object_sha256);
     }
     std::unreachable();
   }();
@@ -240,6 +249,34 @@ auto cited_checkpoint(std::string id, centurion::store::agent_turn_checkpoint_ki
   result.entry_references_        = entries;
   result.tool_call_references_    = std::move(tools);
   result.artifact_references_     = std::move(artifacts);
+  if (kind == centurion::store::agent_turn_checkpoint_kind::tool_results) {
+    std::string tool_references{"["};
+    std::string tool_payload{"["};
+    for (std::size_t index = 0; index < result.tool_call_references_.size(); ++index) {
+      if (index != 0U) {
+        tool_references += ',';
+        tool_payload += ',';
+      }
+      tool_references += std::format("\"{}\"", result.tool_call_references_[index]);
+      tool_payload += std::format(R"json({{"id":"{}","status":"tool_succeeded"}})json", result.tool_call_references_[index]);
+    }
+    tool_references += ']';
+    tool_payload += ']';
+    std::string artifact_references{"["};
+    for (std::size_t index = 0; index < result.artifact_references_.size(); ++index) {
+      if (index != 0U)
+        artifact_references += ',';
+      artifact_references += std::format("\"{}\"", result.artifact_references_[index]);
+    }
+    artifact_references += ']';
+    result.checkpoint_json_ = std::format(
+        R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{{"artifacts":{},"context":["{}"],"entries":["{}"],"tool_calls":{}}},"remaining_budget":{{}},"tool_calls":{}}})json",
+        checkpoint(std::string(input_checkpoint_id), centurion::store::agent_turn_checkpoint_kind::input,
+                   {std::string(context_id)})
+            .content_sha256_,
+        input_checkpoint_id, artifact_references, context_id, entries.front(), tool_references, tool_payload);
+    result.content_sha256_ = centurion::crypto::sha256_hex(result.checkpoint_json_);
+  }
   return result;
 }
 
@@ -441,6 +478,19 @@ VALUES (
   CHECK(compiled->remaining_budget_json_ == "{}");
   CHECK(compiled->source_reference_sha256_ == accepted.source_reference_sha256_);
 
+  auto       detached_artifact = *compiled;
+  const auto title             = detached_artifact.checkpoint_json_.find("accepted artifact");
+  REQUIRE(title != std::string::npos);
+  detached_artifact.checkpoint_json_.replace(title, std::string_view("accepted artifact").size(), "detached artifact");
+  detached_artifact.content_sha256_ = centurion::crypto::sha256_hex(detached_artifact.checkpoint_json_);
+  auto detached_result              = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                               .expected_generation_              = 2,
+                                                               .expected_run_control_generation_  = 0,
+                                                               .expected_cancellation_generation_ = 0,
+                                                               .checkpoint_                       = detached_artifact});
+  REQUIRE_FALSE(detached_result.has_value());
+  CHECK(detached_result.error().code() == centurion::store::error_code::conflict);
+
   auto replay_request           = request;
   replay_request.checkpoint_id_ = "019f1000-0000-7000-8000-000000000043";
   replay_request.created_at_    = centurion::store::timestamp(13ms);
@@ -622,14 +672,20 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
     REQUIRE(frozen.has_value());
     CHECK(frozen->adapter_snapshot_.attempt_id_ == frozen->attempt_.id_);
 
-    auto next        = checkpoint("019f1000-0000-7000-8000-000000000033", centurion::store::agent_turn_checkpoint_kind::handoff,
-                                  {std::string(context_id)});
-    next.created_at_ = centurion::store::timestamp(12ms);
-    auto appended    = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
-                                                .expected_generation_              = 1,
-                                                .expected_run_control_generation_  = 0,
-                                                .expected_cancellation_generation_ = 0,
-                                                .checkpoint_                       = next});
+    auto       next   = checkpoint("019f1000-0000-7000-8000-000000000033", centurion::store::agent_turn_checkpoint_kind::handoff,
+                                   {std::string(context_id)});
+    const auto schema = next.checkpoint_json_.find(R"json("response_schema":null)json");
+    REQUIRE(schema != std::string::npos);
+    next.checkpoint_json_.replace(
+        schema, std::string_view{R"json("response_schema":null)json"}.size(),
+        R"json("response_schema":{"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","snapshot_id":"019f1000-0000-7000-8000-000000000032"})json");
+    next.content_sha256_ = centurion::crypto::sha256_hex(next.checkpoint_json_);
+    next.created_at_     = centurion::store::timestamp(12ms);
+    auto appended        = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                    .expected_generation_              = 1,
+                                                    .expected_run_control_generation_  = 0,
+                                                    .expected_cancellation_generation_ = 0,
+                                                    .checkpoint_                       = next});
     INFO((appended ? std::string_view{} : appended.error().message()));
     REQUIRE(appended.has_value());
     CHECK(appended->ordinal_ == 2);
@@ -1121,6 +1177,160 @@ VALUES ('019f1000-0000-7000-8000-000000000074','019f1000-0000-7000-8000-00000000
   CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
 }
 
+TEST_CASE("every checkpoint kind rejects nested unknown fields and detached durable projections",
+          "[store][turn][checkpoint][schema][binding][SCN-1942][SCN-1943]") {
+  const std::array kinds{
+      centurion::store::agent_turn_checkpoint_kind::input,
+      centurion::store::agent_turn_checkpoint_kind::tool_results,
+      centurion::store::agent_turn_checkpoint_kind::handoff,
+      centurion::store::agent_turn_checkpoint_kind::response,
+  };
+  for (std::size_t index = 0; index < kinds.size(); ++index) {
+    DYNAMIC_SECTION("kind " << index) {
+      test_workspace workspace(std::format("checkpoint-schema-binding-{}", index));
+      auto           database = open_database(workspace.database_path());
+      migrate(database);
+      seed_lineage(workspace.database_path());
+      centurion::store::agent_turn_repository turns(database);
+
+      auto submit = [&](centurion::store::new_agent_turn_checkpoint value) {
+        if (value.kind_ == centurion::store::agent_turn_checkpoint_kind::input) {
+          auto request                = admission();
+          request.initial_checkpoint_ = std::move(value);
+          return turns.admit(request).transform([](const auto&) {});
+        }
+        REQUIRE(turns.admit(admission()).has_value());
+        return turns
+            .append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                .expected_generation_              = 1,
+                                .expected_run_control_generation_  = 0,
+                                .expected_cancellation_generation_ = 0,
+                                .checkpoint_                       = std::move(value)})
+            .transform([](const auto&) {});
+      };
+
+      auto unknown =
+          checkpoint(std::format("019f1000-0000-7000-8000-00000000008{}", index), kinds[index], {std::string(context_id)});
+      if (kinds[index] == centurion::store::agent_turn_checkpoint_kind::tool_results) {
+        const auto empty_calls = unknown.checkpoint_json_.find(R"json("tool_calls":[])json");
+        REQUIRE(empty_calls != std::string::npos);
+        unknown.checkpoint_json_.replace(empty_calls, std::string_view{R"json("tool_calls":[])json"}.size(),
+                                         R"json("tool_calls":["019f1000-0000-7000-8000-000000000070"])json");
+        unknown.tool_call_references_    = {"019f1000-0000-7000-8000-000000000070"};
+        unknown.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+            unknown.context_references_, unknown.entry_references_, unknown.tool_call_references_, unknown.artifact_references_);
+      }
+      const std::array needles{
+          std::string{R"json("snapshot_sha256":"7f40ca82bcd23a2a8367d82debd45409dd254e11183afa926b625dba46fd57b9")json"},
+          std::string{R"json("status":"tool_succeeded")json"},
+          std::string{R"json("snapshot_sha256":"7f40ca82bcd23a2a8367d82debd45409dd254e11183afa926b625dba46fd57b9")json"},
+          std::format(R"json("content_sha256":"{}")json", empty_object_sha256),
+      };
+      const auto position = unknown.checkpoint_json_.find(needles[index]);
+      REQUIRE(position != std::string::npos);
+      unknown.checkpoint_json_.insert(position + needles[index].size(), R"json(,"unknown":true)json");
+      unknown.content_sha256_ = centurion::crypto::sha256_hex(unknown.checkpoint_json_);
+      auto unknown_result     = submit(std::move(unknown));
+      REQUIRE_FALSE(unknown_result.has_value());
+      CHECK(unknown_result.error().code() == centurion::store::error_code::invalid_data);
+    }
+  }
+
+  for (std::size_t index = 0; index < kinds.size(); ++index) {
+    DYNAMIC_SECTION("reference mismatch " << index) {
+      test_workspace workspace(std::format("checkpoint-reference-binding-{}", index));
+      auto           database = open_database(workspace.database_path());
+      migrate(database);
+      seed_lineage(workspace.database_path());
+      centurion::store::agent_turn_repository turns(database);
+      auto                                    value =
+          checkpoint(std::format("019f1000-0000-7000-8000-00000000009{}", index), kinds[index], {std::string(context_id)});
+      value.context_references_      = {"019f1000-0000-7000-8000-000000000099"};
+      value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+          value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+      if (kinds[index] == centurion::store::agent_turn_checkpoint_kind::input) {
+        auto request                = admission();
+        request.initial_checkpoint_ = value;
+        auto result                 = turns.admit(request);
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code() == centurion::store::error_code::invalid_data);
+        value.context_references_      = {std::string(context_id)};
+        value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+            value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+        value.remaining_budget_json_ = R"json({"changed":true})json";
+        request.initial_checkpoint_  = value;
+        auto budget_result           = turns.admit(request);
+        REQUIRE_FALSE(budget_result.has_value());
+        CHECK(budget_result.error().code() == centurion::store::error_code::invalid_data);
+      } else {
+        REQUIRE(turns.admit(admission()).has_value());
+        auto result = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                               .expected_generation_              = 1,
+                                               .expected_run_control_generation_  = 0,
+                                               .expected_cancellation_generation_ = 0,
+                                               .checkpoint_                       = value});
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code() == centurion::store::error_code::invalid_data);
+        value.context_references_      = {std::string(context_id)};
+        value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+            value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+        value.remaining_budget_json_ = R"json({"changed":true})json";
+        auto budget_result           = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                                .expected_generation_              = 1,
+                                                                .expected_run_control_generation_  = 0,
+                                                                .expected_cancellation_generation_ = 0,
+                                                                .checkpoint_                       = value});
+        REQUIRE_FALSE(budget_result.has_value());
+        CHECK(budget_result.error().code() == centurion::store::error_code::invalid_data);
+        value.remaining_budget_json_ = "{}";
+        const auto predecessor       = value.checkpoint_json_.find(std::string(input_checkpoint_id));
+        REQUIRE(predecessor != std::string::npos);
+        value.checkpoint_json_.replace(predecessor, std::string_view(input_checkpoint_id).size(),
+                                       "019f1000-0000-7000-8000-000000000098");
+        value.content_sha256_   = centurion::crypto::sha256_hex(value.checkpoint_json_);
+        auto predecessor_result = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                           .expected_generation_              = 1,
+                                                           .expected_run_control_generation_  = 0,
+                                                           .expected_cancellation_generation_ = 0,
+                                                           .checkpoint_                       = value});
+        REQUIRE_FALSE(predecessor_result.has_value());
+        CHECK(predecessor_result.error().code() == centurion::store::error_code::conflict);
+      }
+    }
+  }
+}
+
+TEST_CASE("tool-results payload rejects a tool identity detached from its normalized reference order",
+          "[store][turn][checkpoint][binding][SCN-1942][SCN-1943]") {
+  test_workspace workspace("checkpoint-tool-identity-binding");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  auto value = checkpoint("019f1000-0000-7000-8000-000000000097", centurion::store::agent_turn_checkpoint_kind::tool_results,
+                          {std::string(context_id)});
+  const auto empty_calls = value.checkpoint_json_.find(R"json("tool_calls":[])json");
+  REQUIRE(empty_calls != std::string::npos);
+  value.checkpoint_json_.replace(empty_calls, std::string_view{R"json("tool_calls":[])json"}.size(),
+                                 R"json("tool_calls":["019f1000-0000-7000-8000-000000000070"])json");
+  value.tool_call_references_    = {"019f1000-0000-7000-8000-000000000070"};
+  value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+      value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+  const auto payload_id = value.checkpoint_json_.rfind("019f1000-0000-7000-8000-000000000070");
+  REQUIRE(payload_id != std::string::npos);
+  value.checkpoint_json_.replace(payload_id, std::string_view(input_checkpoint_id).size(),
+                                 "019f1000-0000-7000-8000-000000000071");
+  value.content_sha256_ = centurion::crypto::sha256_hex(value.checkpoint_json_);
+  auto result           = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                   .expected_generation_              = 1,
+                                                   .expected_run_control_generation_  = 0,
+                                                   .expected_cancellation_generation_ = 0,
+                                                   .checkpoint_                       = value});
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == centurion::store::error_code::conflict);
+}
+
 TEST_CASE("response-complete terminal commit requires accepted owning content and exact digest",
           "[store][turn][terminal][SCN-1947]") {
   test_workspace workspace("response-authority");
@@ -1149,6 +1359,47 @@ TEST_CASE("response-complete terminal commit requires accepted owning content an
                            "af115e2b07cd14c0daf5d774b131082fc708e0131dc267ff805cd3397764b640");
   REQUIRE(accepted.has_value());
   CHECK(accepted->status_ == centurion::store::agent_turn_status::response_complete);
+}
+
+TEST_CASE("accepted response checkpoint round-trips its bound authority across restart",
+          "[store][turn][checkpoint][response][recovery][SCN-1942][SCN-1947]") {
+  test_workspace workspace("response-checkpoint-roundtrip");
+  {
+    auto database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    REQUIRE(turns.admit(admission()).has_value());
+    auto       value = checkpoint("019f1000-0000-7000-8000-000000000096", centurion::store::agent_turn_checkpoint_kind::response,
+                                  {std::string(context_id)});
+    const auto entries = value.checkpoint_json_.find(R"json("entries":[])json");
+    REQUIRE(entries != std::string::npos);
+    value.checkpoint_json_.replace(entries, std::string_view{R"json("entries":[])json"}.size(),
+                                   R"json("entries":["019f1000-0000-7000-8000-000000000060"])json");
+    const auto digest = value.checkpoint_json_.rfind(std::string(empty_object_sha256));
+    REQUIRE(digest != std::string::npos);
+    value.checkpoint_json_.replace(digest, std::string_view(empty_object_sha256).size(),
+                                   "af115e2b07cd14c0daf5d774b131082fc708e0131dc267ff805cd3397764b640");
+    value.entry_references_        = {"019f1000-0000-7000-8000-000000000060"};
+    value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+        value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+    value.content_sha256_ = centurion::crypto::sha256_hex(value.checkpoint_json_);
+    auto appended         = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                     .expected_generation_              = 1,
+                                                     .expected_run_control_generation_  = 0,
+                                                     .expected_cancellation_generation_ = 0,
+                                                     .checkpoint_                       = value});
+    REQUIRE(appended.has_value());
+    CHECK(appended->checkpoint_json_ == value.checkpoint_json_);
+  }
+  auto                                    reopened = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository turns(reopened);
+  auto                                    aggregate = turns.inspect(owner, turn_id);
+  REQUIRE(aggregate.has_value());
+  REQUIRE(aggregate->has_value());
+  REQUIRE((**aggregate).checkpoints_.size() == 2U);
+  CHECK((**aggregate).checkpoints_.back().kind_ == centurion::store::agent_turn_checkpoint_kind::response);
+  CHECK((**aggregate).checkpoints_.back().entry_references_ == std::vector<std::string>{"019f1000-0000-7000-8000-000000000060"});
 }
 
 TEST_CASE("response-complete accepts the owning checkpointed workflow activity result", "[store][turn][terminal][SCN-1947]") {

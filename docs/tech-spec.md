@@ -38,7 +38,9 @@ readiness, and capability work are not implemented.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning
 `workflow_runs` generations in the same writer boundary. Checkpoint admission
-uses exact kind/path/type validation and accepted owning authority; a complete
+uses closed versioned kind schemas, byte-equal embedded/normalized references
+and remaining budget, exact predecessor-to-current binding, and accepted owning
+entry/tool/artifact/response authority; a complete
 terminal response resolves an owning completed assistant entry or accepted
 checkpointed activity result and verifies its exact content digest atomically.
 
