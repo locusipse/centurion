@@ -44,17 +44,6 @@ auto parse_port(std::string_view text) -> std::optional<std::uint16_t> {
 
 } // namespace
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
-}
-
-auto error::code() const noexcept -> error_code {
-  return _code;
-}
-
-auto error::message() const noexcept -> std::string_view {
-  return _message;
-}
-
 auto resolve_paths(std::optional<std::filesystem::path> directory_override) -> std::expected<paths, error> {
   std::filesystem::path home;
   if (directory_override) {

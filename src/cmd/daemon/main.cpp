@@ -1,7 +1,8 @@
 // centuriond composition root. The whole command-line surface and every
-// process-level concern (argument parsing, the healthcheck probe, startup
-// logging, exit codes) live here; the centurion.daemon module exposes only the
-// embeddable runtime lifecycle consumed by this binary and the tests.
+// process-level concern (argument parsing, effective-configuration assembly,
+// the healthcheck probe, startup logging, exit codes) live here; the
+// centurion.daemon module exposes only the embeddable runtime lifecycle
+// consumed by this binary and the tests.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -16,8 +17,44 @@ import std;
 
 namespace {
 
+namespace cfg = centurion::config;
+
 using centurion::daemon::configuration;
 using centurion::daemon::run_mode;
+
+// Validators shared by the schema entries below.
+constexpr auto positive = [](const cfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
+constexpr auto tcp_port = [](const cfg::value& candidate) -> bool {
+  const auto port = std::get<std::int64_t>(candidate);
+  return port >= 1 && port <= 65535;
+};
+
+// The daemon's configuration schema — the built-in tier of the GAP-011
+// precedence order. Keys are flat (undotted) so the documented
+// `~/.centurion/config` shape (`{"port": ...}`) and the `CENTURION_PORT`
+// variable name stay exactly as README.md specifies; the other keys extend
+// that same surface additively.
+constexpr auto daemon_schema = cfg::schema{
+    cfg::entry{.key_         = "port",
+               .default_     = cfg::value{std::int64_t{cfg::default_endpoint_port}},
+               .description_ = "loopback TCP listener port",
+               .validator_   = tcp_port},
+    cfg::entry{
+        .key_ = "database", .default_ = cfg::value{std::string_view{"centurion.db"}}, .description_ = "SQLite database path"},
+    cfg::entry{.key_         = "migrations",
+               .default_     = cfg::value{std::string_view{""}},
+               .description_ = "SQL migration directory (empty selects the build default)"},
+    cfg::entry{.key_ = "listen", .default_ = cfg::value{true}, .description_ = "start the loopback TCP listener"},
+    cfg::entry{.key_         = "max_activities",
+               .default_     = cfg::value{std::int64_t{4}},
+               .description_ = "logical activity admission bound",
+               .validator_   = positive},
+    cfg::entry{.key_         = "max_workflows",
+               .default_     = cfg::value{std::int64_t{1}},
+               .description_ = "workflow evaluation admission bound",
+               .validator_   = positive},
+};
+static_assert(daemon_schema.is_valid());
 
 // One parsed invocation: the daemon configuration plus the healthcheck
 // request, which is a process-level probe rather than a runtime mode.
@@ -26,31 +63,41 @@ struct invocation {
   bool          healthcheck_{false};
 };
 
-auto parse_arguments(int argc, char** argv) -> std::expected<invocation, centurion::argparse::parse_exit> {
-  invocation result{.configuration_ = {.database_path_ = "centurion.db"}};
-  auto&      configuration    = result.configuration_;
-  configuration.enable_listener_ = true;
+// Parse the command line, then assemble the effective configuration by
+// layering the GAP-011 override tiers over the schema defaults, each level
+// overriding the last: `~/.centurion/config` (JSON) < `CENTURION_*`
+// environment variables < explicit flags. Configuration failures surface as
+// non-help parse_exit errors: a bad file, variable, or flag value makes the
+// invocation invalid either way.
+auto load_invocation(int argc, char** argv) -> std::expected<invocation, centurion::argparse::parse_exit> {
+  invocation result{};
+  auto&      configuration = result.configuration_;
 
-  bool                     once         = false;
-  bool                     migrate_only = false;
-  bool                     no_listen    = false;
-  std::string              model_base_url;
-  std::string              model_api_key;
-  std::vector<std::string> trusted_hostnames;
+  bool                              once         = false;
+  bool                              migrate_only = false;
+  bool                              no_listen    = false;
+  std::optional<std::string>        database;
+  std::optional<std::string>        migrations;
+  std::optional<unsigned short>     listen_port;
+  std::optional<unsigned long long> max_activities;
+  std::optional<unsigned long long> max_workflows;
+  std::string                       model_base_url;
+  std::string                       model_api_key;
+  std::vector<std::string>          trusted_hostnames;
 
   centurion::argparse::command root("centuriond", "centurion workflow agent runner daemon");
-  root.add_option("--database", configuration.database_path_, "SQLite database path");
-  root.add_option("--migrations", configuration.migrations_path_, "SQL migration directory (empty selects the build default)");
+  root.add_option("--database", database, "SQLite database path");
+  root.add_option("--migrations", migrations, "SQL migration directory (empty selects the build default)");
   root.add_flag("--once", once, "drain ready work, then exit");
   root.add_flag("--migrate-only", migrate_only, "apply migrations, then exit");
   root.add_flag("--healthcheck", result.healthcheck_, "probe the loopback TCP listener, then exit");
   root.add_flag("--no-listen", no_listen, "disable the loopback TCP listener");
-  root.add_option("--listen-port", configuration.listener_port_, "explicit loopback TCP port").positive();
+  root.add_option("--listen-port", listen_port, "explicit loopback TCP port").positive();
   root.add_flag("--start", configuration.start_run_, "start the builtin workflow through the embedded service");
   root.add_option("--start-input", configuration.start_input_json_, "canonical JSON input for --start");
   root.add_option("--start-request-id", configuration.start_request_id_, "UUIDv7 idempotency key for --start");
-  root.add_option("--max-activities", configuration.max_activity_concurrency_, "logical activity admission bound").positive();
-  root.add_option("--max-workflows", configuration.max_workflow_concurrency_, "workflow evaluation admission bound").positive();
+  root.add_option("--max-activities", max_activities, "logical activity admission bound").positive();
+  root.add_option("--max-workflows", max_workflows, "workflow evaluation admission bound").positive();
   root.add_option("--model-base-url", model_base_url, "CLIProxyAPI base URL").envname("CENTURION_CLIPROXYAPI_URL");
   root.add_option("--model-api-key", model_api_key, "CLIProxyAPI bearer credential").envname("CENTURION_CLIPROXYAPI_API_KEY");
   root.add_option("--trusted-http-hostname", trusted_hostnames, "DNS names allowed for the model transport")
@@ -75,7 +122,6 @@ auto parse_arguments(int argc, char** argv) -> std::expected<invocation, centuri
   if (migrate_only) {
     configuration.mode_ = run_mode::migrate_only;
   }
-  configuration.enable_listener_ = !no_listen;
   if (!model_base_url.empty()) {
     configuration.model_base_url_ = std::move(model_base_url);
   }
@@ -87,25 +133,66 @@ auto parse_arguments(int argc, char** argv) -> std::expected<invocation, centuri
       configuration.trusted_http_hostnames_.push_back(std::move(hostname));
     }
   }
-  return result;
-}
 
-auto resolve_listener_port(const configuration& configuration) -> std::expected<std::uint16_t, std::string> {
-  if (configuration.listener_port_) {
-    return *configuration.listener_port_;
-  }
-  auto layout = centurion::config::resolve_paths(configuration.config_directory_override_);
+  // Tiered configuration assembly over the schema defaults.
+  const auto layout = cfg::resolve_paths(configuration.config_directory_override_);
   if (!layout) {
-    return std::unexpected(std::format("resolve ~/.centurion layout: {}", layout.error().message()));
+    return std::unexpected(centurion::argparse::parse_exit{
+        .help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
   }
-  if (auto ensured = centurion::config::ensure_directory(*layout); !ensured) {
-    return std::unexpected(std::format("ensure ~/.centurion directory: {}", ensured.error().message()));
+
+  cfg::builder<daemon_schema> assembling;
+  const auto apply = [](std::expected<void, cfg::error> applied) -> std::optional<centurion::argparse::parse_exit> {
+    if (applied) {
+      return std::nullopt;
+    }
+    return centurion::argparse::parse_exit{.help_ = false, .message_ = std::string(applied.error().message())};
+  };
+  if (auto failed = apply(assembling.apply_json_file(layout->config_))) {
+    return std::unexpected(std::move(*failed));
   }
-  auto port = centurion::config::resolve_endpoint_port(*layout);
-  if (!port) {
-    return std::unexpected(std::format("resolve loopback endpoint port: {}", port.error().message()));
+  if (auto failed = apply(assembling.apply_environment("CENTURION_"))) {
+    return std::unexpected(std::move(*failed));
   }
-  return *port;
+  if (database) {
+    if (auto failed = apply(assembling.set("database", std::move(*database)))) {
+      return std::unexpected(std::move(*failed));
+    }
+  }
+  if (migrations) {
+    if (auto failed = apply(assembling.set("migrations", std::move(*migrations)))) {
+      return std::unexpected(std::move(*failed));
+    }
+  }
+  if (listen_port) {
+    if (auto failed = apply(assembling.set("port", std::int64_t{*listen_port}))) {
+      return std::unexpected(std::move(*failed));
+    }
+  }
+  if (no_listen) {
+    if (auto failed = apply(assembling.set("listen", false))) {
+      return std::unexpected(std::move(*failed));
+    }
+  }
+  if (max_activities) {
+    if (auto failed = apply(assembling.set("max_activities", static_cast<std::int64_t>(*max_activities)))) {
+      return std::unexpected(std::move(*failed));
+    }
+  }
+  if (max_workflows) {
+    if (auto failed = apply(assembling.set("max_workflows", static_cast<std::int64_t>(*max_workflows)))) {
+      return std::unexpected(std::move(*failed));
+    }
+  }
+
+  const auto effective                    = std::move(assembling).freeze();
+  configuration.database_path_            = std::string(effective.get<"database">());
+  configuration.migrations_path_          = std::string(effective.get<"migrations">());
+  configuration.enable_listener_          = effective.get<"listen">();
+  configuration.listener_port_            = static_cast<std::uint16_t>(effective.get<"port">());
+  configuration.max_activity_concurrency_ = static_cast<std::size_t>(effective.get<"max_activities">());
+  configuration.max_workflow_concurrency_ = static_cast<std::size_t>(effective.get<"max_workflows">());
+  return result;
 }
 
 auto probe_listener(std::uint16_t port) -> bool {
@@ -124,24 +211,22 @@ auto probe_listener(std::uint16_t port) -> bool {
 
 // Socket-accept probe against an already-running daemon's listener (task
 // daemon-healthcheck): the compose healthcheck depends on this exit code.
+// `load_invocation` resolves the port through the same tiers the daemon
+// itself uses, so the probe targets the port the daemon actually bound.
 auto run_healthcheck(const configuration& configuration) -> int {
-  auto port = resolve_listener_port(configuration);
-  if (!port) {
-    centurion::log::error("centuriond failed: {}", port.error());
+  const std::uint16_t port = configuration.listener_port_.value_or(cfg::default_endpoint_port);
+  if (!probe_listener(port)) {
+    centurion::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", port);
     return 1;
   }
-  if (!probe_listener(*port)) {
-    centurion::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", *port);
-    return 1;
-  }
-  centurion::log::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", *port);
+  centurion::log::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", port);
   return 0;
 }
 
 } // namespace
 
 auto main(int argc, char** argv) -> int {
-  auto invocation = parse_arguments(argc, argv);
+  auto invocation = load_invocation(argc, argv);
   if (!invocation) {
     if (invocation.error().help_) {
       std::println("{}", invocation.error().message_);
