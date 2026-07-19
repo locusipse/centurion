@@ -2866,6 +2866,7 @@ TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "completed");
   CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
+  CHECK(table_row_count(workspace.database_path(), "model_attempt_adapter_snapshots") == 2);
   CHECK(table_row_count(workspace.database_path(), "model_effects") == 4);
   CHECK(table_row_count(workspace.database_path(), "model_usage") == 2);
   CHECK(database_text(workspace.database_path(),
@@ -2885,6 +2886,36 @@ INNER JOIN model_registry_entries registry
 WHERE attempts.endpoint_adapter = 'openai-chat-completions-v1'
   AND attempts.discovery_snapshot_id IS NOT NULL
   AND length(attempts.qualification_hash) = 64
+)sql") == "2");
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT CAST(count(*) AS TEXT)
+FROM model_attempt_adapter_snapshots snapshots
+JOIN model_attempts attempts ON attempts.id = snapshots.attempt_id
+JOIN agent_turn_checkpoints checkpoints ON checkpoints.id = attempts.input_checkpoint_id
+JOIN console_turn_route_candidates candidates
+  ON candidates.routing_snapshot_id = snapshots.routing_snapshot_id
+ AND candidates.ordinal = snapshots.route_candidate_ordinal
+WHERE snapshots.record_version = 2
+  AND snapshots.provider = attempts.provider
+  AND snapshots.model = attempts.model
+  AND snapshots.adapter_profile = attempts.endpoint_adapter
+  AND snapshots.adapter_version = '1'
+  AND length(snapshots.adapter_sha256) = 64
+  AND length(snapshots.capabilities_sha256) = 64
+  AND length(snapshots.tool_presentation_sha256) = 64
+  AND snapshots.response_schema_json = '{"type":"string"}'
+  AND length(snapshots.response_schema_sha256) = 64
+  AND snapshots.prompt_compiler_version = '1'
+  AND snapshots.tokenizer_version = 'utf8-bytes-ceil-div-4-v1'
+  AND json_extract(snapshots.capabilities_json, '$.streaming_chat') = 1
+  AND json_extract(snapshots.capabilities_json, '$.structured_output') = 1
+  AND json_extract(snapshots.capabilities_json, '$.tool_calls') = 1
+  AND json_array_length(json_extract(snapshots.capabilities_json, '$.tool_capabilities')) = 0
+  AND json_extract(snapshots.identity_rules_json, '$.rule_version') = 'exact-or-fixture-immutable-v1'
+  AND json_extract(snapshots.identity_rules_json, '$.accepted_reported_models[0]') = snapshots.model
+  AND snapshots.input_checkpoint_sha256 = checkpoints.content_sha256
+  AND candidates.provider = snapshots.provider
+  AND candidates.model = snapshots.model
 )sql") == "2");
   CHECK(table_row_count(workspace.database_path(), "model_registry_entries") == 8);
   CHECK(table_row_count(workspace.database_path(), "model_discovery_entries") == 2);
@@ -3019,6 +3050,58 @@ FROM (SELECT * FROM model_attempts ORDER BY ordinal)
   CHECK(table_row_count(workspace.database_path(), "console_entries") == 2);
   CHECK(table_row_count(workspace.database_path(), "console_turns") == 1);
   CHECK(table_row_count(workspace.database_path(), "workflow_runs") == 1);
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("generalized adapter corruption fails closed before provider dispatch",
+          "[daemon][console][chat][model][adapter-snapshot][corruption][dispatch]") {
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_success.json");
+  constexpr auto    port = std::uint16_t{47987};
+  REQUIRE(
+      centurion::daemon::run({.database_path_ = workspace.database_path(), .mode_ = centurion::daemon::run_mode::migrate_only})
+          .has_value());
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                      .mode_                     = centurion::daemon::run_mode::continuous,
+                                      .max_activity_concurrency_ = 1U,
+                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                      .shutdown_token_           = token,
+                                      .enable_listener_          = true,
+                                      .listener_port_            = port,
+                                      .listener_token_           = std::string(tcp_test_token),
+                                      .model_base_url_           = std::string(provider.base_url()),
+                                      .model_api_key_            = "test-key"});
+  });
+  wait_for_database_text(workspace.database_path(), "SELECT CAST(count(*) AS TEXT) FROM model_route_generations WHERE active = 1",
+                         "1");
+  execute_database_sql(workspace.database_path(), R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+CREATE TRIGGER corrupt_new_adapter_snapshot
+AFTER INSERT ON model_attempt_adapter_snapshots
+BEGIN
+  UPDATE model_attempt_adapter_snapshots SET capabilities_json = '{"corrupted":true}' WHERE id = new.id;
+END;
+)sql");
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000f301");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000f302", session, "reject corrupt adapter"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
+
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
+  CHECK(table_row_count(workspace.database_path(), "model_attempt_adapter_snapshots") == 1);
+  CHECK(table_row_count(workspace.database_path(), "model_effects") == 0);
+  CHECK(provider.chat_request_count() == 0U);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT json_extract(error_json, '$.code') FROM activities "
+                      "WHERE activity_type = 'agent.run' LIMIT 1") == "adapter_snapshot_validation_failed");
+  CHECK(database_text(workspace.database_path(), "SELECT capabilities_json FROM model_attempt_adapter_snapshots LIMIT 1") ==
+        R"json({"corrupted":true})json");
+
   daemon.request_stop();
   daemon.join();
   REQUIRE(outcome.has_value());

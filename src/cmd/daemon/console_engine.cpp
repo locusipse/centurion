@@ -2042,6 +2042,8 @@ auto console_engine::prepare_agent_run_context(const console_principal&         
   prepared_agent_run_context result{
       .snapshot_id_           = prepared->snapshot_.id_,
       .snapshot_sha256_       = prepared->snapshot_.snapshot_sha256_,
+      .compiler_version_      = prepared->snapshot_.compiler_version_,
+      .tokenizer_version_     = prepared->snapshot_.tokenizer_version_,
       .rendered_context_json_ = std::move(prepared->rendered_context_json_),
       .entries_               = {},
       .selected_bytes_        = prepared->snapshot_.selected_bytes_,

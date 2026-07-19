@@ -36,7 +36,7 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, and the provider-neutral handoff compiler are implemented, while supervisor/model-tool execution, provider rendering/fallback, readiness, and closure evidence remain open |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, provider-neutral handoff compilation, and interactive pre-dispatch adapter freezing are implemented, while supervisor/model-tool execution, fallback/workflow routing, readiness, and closure evidence remain open |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -535,9 +535,11 @@ terminal evidence remains ambiguous; legacy version-1/version-2 rows acquire no
 synthesized authority. The entities, reversible migrations, live-run-fenced
 repositories, exact checkpoint admission, response-authority commitment,
 generalized admission, owner-authorized inspection, handoff compiler, and
-restart fixtures are implemented. The supervisor/model-tool loop, provider
-rendering and fallback, runtime capability, and readiness are not, so GAP-009
-remains open.
+restart fixtures are implemented. Interactive attempts now also freeze and
+revalidate a complete executable adapter snapshot before provider dispatch,
+with corrupt snapshots failing closed. The supervisor/model-tool/checkpoint
+loop, provider fallback and workflow-agent routing, runtime capability, and
+readiness are not, so GAP-009 remains open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).

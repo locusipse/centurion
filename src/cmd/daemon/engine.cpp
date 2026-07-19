@@ -18,6 +18,7 @@ import centurion.config;
 import centurion.daemon.error;
 import centurion.daemon.model_adapter_profiles;
 import centurion.daemon.model_catalog_subscription;
+import centurion.daemon.model_compatibility_contract;
 import centurion.daemon.model_qualification;
 import centurion.daemon.model_refresh;
 import centurion.daemon.model_tool_protocol;
@@ -151,6 +152,84 @@ auto json_string(std::string_view value) -> std::string {
   }
   result.push_back('"');
   return result;
+}
+
+struct executable_adapter_snapshot {
+  std::string adapter_version_;
+  std::string adapter_sha256_;
+  std::string capabilities_json_;
+  std::string capabilities_sha256_;
+  std::string tool_presentation_sha256_;
+  std::string response_schema_json_;
+  std::string response_schema_sha256_;
+  std::string identity_rules_json_;
+};
+
+auto json_boolean(bool value) -> std::string_view {
+  return value ? "true" : "false";
+}
+
+auto compile_executable_adapter_snapshot(const service::chat_model_route&           route,
+                                         const service::prepared_agent_run_context& prepared,
+                                         const store::agent_tool_snapshot& tools, const store::tool_definition& definition)
+    -> std::expected<executable_adapter_snapshot, std::string> {
+  const auto profile = compiled_adapter_profile_for(route.endpoint_adapter_);
+  if (!profile || profile->provider_ != route.provider_)
+    return std::unexpected("selected route has no exact compiled adapter profile");
+  const auto fixture = std::ranges::find_if(model_compatibility_fixtures, [&](const auto& candidate) {
+    return candidate.provider_ == route.provider_ && candidate.model_ == route.model_ &&
+           candidate.adapter_profile_ == route.endpoint_adapter_;
+  });
+  if (fixture == model_compatibility_fixtures.end())
+    return std::unexpected("selected route has no executable compatibility fixture");
+  if (prepared.compiler_version_.empty() || prepared.tokenizer_version_.empty())
+    return std::unexpected("prepared context omitted compiler or tokenizer provenance");
+  if (tools.entries_.size() > 1U ||
+      (!tools.entries_.empty() &&
+       (tools.entries_.front().ordinal_ != 1U || tools.entries_.front().tool_definition_id_ != definition.id_ ||
+        tools.entries_.front().definition_sha256_ != definition.definition_sha256_)))
+    return std::unexpected("tool snapshot cannot be rendered by the selected adapter");
+
+  constexpr std::string_view adapter_version  = "1";
+  const auto                 adapter_manifest = std::format(
+      R"json({{"name":{},"openai_compatible_transport":{},"provider":{},"streaming_chat":{},"structured_output":{},"tool_calls":{},"version":{}}})json",
+      json_string(profile->name_), json_boolean(profile->openai_compatible_transport_), json_string(profile->provider_),
+      json_boolean(profile->streaming_chat_), json_boolean(profile->structured_output_), json_boolean(profile->tool_calls_),
+      json_string(adapter_version));
+  const auto tool_capability =
+      tools.entries_.empty() ? std::string{"[]"} : std::format("[{}]", json_string(definition.capability_));
+  const auto capabilities = std::format(
+      R"json({{"compatibility_fixture":{},"streaming_chat":{},"structured_output":{},"tool_calls":{},"tool_capabilities":{},"tool_snapshot_sha256":{}}})json",
+      json_string(fixture->fixture_set_), json_boolean(profile->streaming_chat_), json_boolean(profile->structured_output_),
+      json_boolean(profile->tool_calls_), tool_capability, json_string(tools.snapshot_sha256_));
+  const auto entries =
+      tools.entries_.empty()
+          ? std::string{"[]"}
+          : std::format(
+                R"json([{{"arguments_schema":{},"capability":{},"definition_sha256":{},"implementation_version":{},"name":{},"ordinal":1,"result_schema":{},"version":{}}}])json",
+                definition.arguments_schema_json_, json_string(definition.capability_),
+                json_string(definition.definition_sha256_), json_string(definition.implementation_version_),
+                json_string(definition.name_), definition.result_schema_json_, definition.version_);
+  const auto  tool_presentation = std::format(R"json({{"entries":{},"snapshot_id":{},"snapshot_sha256":{}}})json", entries,
+                                              json_string(tools.id_), json_string(tools.snapshot_sha256_));
+  std::string accepted_models{"["};
+  accepted_models += json_string(route.model_);
+  for (std::size_t index = 0; index < fixture->immutable_response_identity_count_; ++index)
+    accepted_models += std::format(",{}", json_string(fixture->immutable_response_identities_[index]));
+  accepted_models.push_back(']');
+  const auto identity_rules =
+      std::format(R"json({{"accepted_reported_models":{},"rule_version":"exact-or-fixture-immutable-v1"}})json", accepted_models);
+  constexpr std::string_view response_schema = R"json({"type":"string"})json";
+  return executable_adapter_snapshot{
+      .adapter_version_          = std::string(adapter_version),
+      .adapter_sha256_           = crypto::sha256_hex(adapter_manifest),
+      .capabilities_json_        = capabilities,
+      .capabilities_sha256_      = crypto::sha256_hex(capabilities),
+      .tool_presentation_sha256_ = crypto::sha256_hex(tool_presentation),
+      .response_schema_json_     = std::string(response_schema),
+      .response_schema_sha256_   = crypto::sha256_hex(response_schema),
+      .identity_rules_json_      = identity_rules,
+  };
 }
 
 auto generalized_routing_authority_json(std::span<const service::chat_model_route> routes, std::string_view mode,
@@ -834,8 +913,9 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (!definition || !*definition)
     co_return agent_failure("tool_definition_unavailable", definition ? "compiled workspace-read definition is unavailable"
                                                                       : std::string(definition.error().message()));
-  store::agent_session       session;
-  store::agent_tool_snapshot snapshot;
+  store::agent_session             session;
+  store::agent_tool_snapshot       snapshot;
+  std::optional<store::agent_turn> generalized_turn = (**execution).generalized_turn_;
   if ((**execution).session_) {
     session = *(**execution).session_;
     if (session.context_snapshot_id_ != prepared->snapshot_id_)
@@ -848,17 +928,17 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   } else {
     const auto                                                 admitted_at = utc_now();
     const auto                                                 session_id  = identifiers();
-    std::optional<store::new_generalized_agent_turn_admission> generalized_turn;
+    std::optional<store::new_generalized_agent_turn_admission> generalized_admission;
     if (input->generalized_) {
       const auto fallback_count = interactive_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
       const auto budget_json    = std::format(
           R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
           input->maximum_attempts_, fallback_count, input->maximum_tokens_, input->maximum_tool_calls_,
           input->maximum_duration_.count());
-      const auto mode  = input->context_kind_ == store::agent_context_kind::workflow_run ? std::string_view{"workflow"}
-                         : interactive_auto                                              ? std::string_view{"automatic"}
-                                                                                         : std::string_view{"pinned"};
-      generalized_turn = store::new_generalized_agent_turn_admission{
+      const auto mode       = input->context_kind_ == store::agent_context_kind::workflow_run ? std::string_view{"workflow"}
+                              : interactive_auto                                              ? std::string_view{"automatic"}
+                                                                                              : std::string_view{"pinned"};
+      generalized_admission = store::new_generalized_agent_turn_admission{
           .turn_id_                = identifiers(),
           .initial_checkpoint_id_  = identifiers(),
           .console_turn_id_        = input->turn_id_,
@@ -879,13 +959,14 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         .principal_        = input->principal_,
         .tool_snapshot_id_ = identifiers(),
         .tool_limits_      = configured_tool_limits,
-        .generalized_turn_ = std::move(generalized_turn),
+        .generalized_turn_ = std::move(generalized_admission),
     });
     if (!admitted)
       co_return agent_failure("agent_tool_admission_failed", std::string(admitted.error().message()));
-    session   = std::move(admitted->session_);
-    snapshot  = std::move(admitted->tool_snapshot_);
-    execution = repository.inspect_agent_execution(context.claim_.activity_.id_);
+    session          = std::move(admitted->session_);
+    snapshot         = std::move(admitted->tool_snapshot_);
+    generalized_turn = std::move(admitted->generalized_turn_);
+    execution        = repository.inspect_agent_execution(context.claim_.activity_.id_);
     if (!execution || !*execution)
       co_return agent_failure("lineage_unavailable", "agent session lineage cannot be reloaded");
   }
@@ -1172,31 +1253,95 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     }
     if (!durable_calls.empty() && tool_fault)
       tool_fault(tool_turn_fault_point::before_continuation_provider_retry);
-    const auto& route      = routes[route_index];
-    const auto  attempt_id = identifiers();
-    const auto  request_id = identifiers();
+    const auto& route              = routes[route_index];
+    const auto  attempt_id         = identifiers();
+    const auto  request_id         = identifiers();
+    const auto  dispatch_effect_id = identifiers();
+    const auto  started_at         = utc_now();
     const auto reason = attempts.empty() ? store::model_routing_reason::initial
                         : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
                             ? store::model_routing_reason::retry
                             : store::model_routing_reason::failover;
-    auto       started = repository.start_model_attempt(
-        {.attempt_id_                   = attempt_id,
-         .dispatch_effect_id_           = identifiers(),
-         .session_id_                   = session.id_,
-         .provider_                     = route.provider_,
-         .model_                        = route.model_,
-         .endpoint_adapter_             = route.endpoint_adapter_,
-         .routing_reason_               = reason,
-         .provider_request_id_          = request_id,
-         .started_at_                   = utc_now(),
-         .provenance_                   = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
-                                                                        .registry_generation_    = route.registry_generation_,
-                                                                        .discovery_snapshot_id_  = route.discovery_snapshot_id_,
-                                                                        .qualification_hash_     = route.qualification_hash_},
-         .turn_routing_snapshot_id_     = route.turn_routing_snapshot_id_,
-         .turn_route_candidate_ordinal_ = route.turn_route_candidate_ordinal_});
+    std::expected<store::model_attempt, store::error> started =
+        std::unexpected(store::error(store::error_code::invalid_state, "model attempt was not initialized"));
+    if (input->generalized_ && input->context_kind_ == store::agent_context_kind::interactive_turn) {
+      if (!generalized_turn || !route.turn_routing_snapshot_id_ || !route.turn_route_candidate_ordinal_)
+        co_return agent_failure("adapter_snapshot_validation_failed", "generalized attempt route authority is incomplete");
+      store::agent_turn_repository turns(*database);
+      auto                         aggregate = turns.inspect(input->principal_, generalized_turn->id_);
+      if (!aggregate || !*aggregate)
+        co_return agent_failure("adapter_snapshot_validation_failed", aggregate ? "generalized turn authority is unavailable"
+                                                                                : std::string(aggregate.error().message()));
+      generalized_turn       = (**aggregate).turn_;
+      const auto& checkpoint = (**aggregate).checkpoints_.back();
+      auto        adapter    = compile_executable_adapter_snapshot(route, *prepared, snapshot, **definition);
+      if (!adapter)
+        co_return agent_failure("adapter_snapshot_validation_failed", adapter.error());
+      const auto adapter_snapshot_id = identifiers();
+      auto       frozen              = turns.freeze_model_attempt(
+          {.attempt_id_                       = attempt_id,
+           .snapshot_id_                      = adapter_snapshot_id,
+           .turn_id_                          = generalized_turn->id_,
+           .expected_generation_              = generalized_turn->generation_,
+           .expected_run_control_generation_  = generalized_turn->run_control_generation_,
+           .expected_cancellation_generation_ = generalized_turn->cancellation_generation_,
+           .continuation_ordinal_             = (**aggregate).attempts_.size() + 1U,
+           .provider_                         = route.provider_,
+           .model_                            = route.model_,
+           .endpoint_adapter_                 = route.endpoint_adapter_,
+           .routing_reason_                   = reason,
+           .provenance_               = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
+                                                                      .registry_generation_    = route.registry_generation_,
+                                                                      .discovery_snapshot_id_  = route.discovery_snapshot_id_,
+                                                                      .qualification_hash_     = route.qualification_hash_},
+           .routing_snapshot_id_      = *route.turn_routing_snapshot_id_,
+           .route_candidate_ordinal_  = *route.turn_route_candidate_ordinal_,
+           .input_checkpoint_id_      = checkpoint.id_,
+           .adapter_profile_          = route.endpoint_adapter_,
+           .adapter_version_          = adapter->adapter_version_,
+           .adapter_sha256_           = adapter->adapter_sha256_,
+           .capabilities_json_        = adapter->capabilities_json_,
+           .capabilities_sha256_      = adapter->capabilities_sha256_,
+           .prompt_compiler_version_  = prepared->compiler_version_,
+           .tokenizer_version_        = prepared->tokenizer_version_,
+           .tool_presentation_sha256_ = adapter->tool_presentation_sha256_,
+           .response_schema_json_     = adapter->response_schema_json_,
+           .response_schema_sha256_   = adapter->response_schema_sha256_,
+           .identity_rules_json_      = adapter->identity_rules_json_,
+           .input_checkpoint_sha256_  = checkpoint.content_sha256_,
+           .created_at_               = started_at});
+      if (!frozen)
+        co_return agent_failure("adapter_snapshot_validation_failed", std::string(frozen.error().message()));
+      started =
+          turns.dispatch_frozen_model_attempt({.attempt_id_                       = attempt_id,
+                                               .adapter_snapshot_id_              = adapter_snapshot_id,
+                                               .dispatch_effect_id_               = dispatch_effect_id,
+                                               .provider_request_id_              = request_id,
+                                               .expected_generation_              = generalized_turn->generation_,
+                                               .expected_run_control_generation_  = generalized_turn->run_control_generation_,
+                                               .expected_cancellation_generation_ = generalized_turn->cancellation_generation_,
+                                               .dispatched_at_                    = started_at});
+    } else {
+      started = repository.start_model_attempt(
+          {.attempt_id_               = attempt_id,
+           .dispatch_effect_id_       = dispatch_effect_id,
+           .session_id_               = session.id_,
+           .provider_                 = route.provider_,
+           .model_                    = route.model_,
+           .endpoint_adapter_         = route.endpoint_adapter_,
+           .routing_reason_           = reason,
+           .provider_request_id_      = request_id,
+           .started_at_               = started_at,
+           .provenance_               = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
+                                                                      .registry_generation_    = route.registry_generation_,
+                                                                      .discovery_snapshot_id_  = route.discovery_snapshot_id_,
+                                                                      .qualification_hash_     = route.qualification_hash_},
+           .turn_routing_snapshot_id_ = route.turn_routing_snapshot_id_,
+           .turn_route_candidate_ordinal_ = route.turn_route_candidate_ordinal_});
+    }
     if (!started)
-      co_return agent_failure("model_attempt_start_failed", std::string(started.error().message()));
+      co_return agent_failure(input->generalized_ ? "adapter_snapshot_validation_failed" : "model_attempt_start_failed",
+                              std::string(started.error().message()));
     attempts.push_back({.attempt_ = *started, .effects_ = {}, .usage_ = {}});
     std::vector<model_tool_continuation_message> continuation;
     continuation.reserve(durable_calls.size() * 2U);

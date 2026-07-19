@@ -446,6 +446,8 @@ struct agent_context_entry_value {
 struct prepared_agent_run_context {
   std::string                            snapshot_id_;           /**< Durable context snapshot identity. */
   std::string                            snapshot_sha256_;       /**< Canonical compilation manifest digest. */
+  std::string                            compiler_version_;      /**< Frozen prompt compiler behavior version. */
+  std::string                            tokenizer_version_;     /**< Frozen deterministic token estimator version. */
   std::string                            rendered_context_json_; /**< Ephemeral canonical context containing transcript data. */
   std::vector<agent_context_entry_value> entries_;               /**< Ordered authority references without copied content. */
   std::size_t                            selected_bytes_{};      /**< Canonical rendered bytes. */
