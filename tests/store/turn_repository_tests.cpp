@@ -2,6 +2,7 @@
 #include <sqlite3.h>
 
 import centurion.store;
+import centurion.crypto;
 import std;
 
 namespace {
@@ -122,6 +123,12 @@ INSERT INTO console_turns (
  id,console_session_id,input_entry_id,run_id,response_commit_key,terminal_notice_commit_key,status,created_at,updated_at)
 VALUES ('019f1000-0000-7000-8000-000000000005','019f1000-0000-7000-8000-000000000001',
  '019f1000-0000-7000-8000-000000000002','019f1000-0000-7000-8000-000000000003','response','notice','running',3,3);
+INSERT INTO console_entries (id,console_session_id,sequence,kind,commit_key,content_json,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000060','019f1000-0000-7000-8000-000000000001',2,
+ 'assistant_output','response','{"answer":"accepted"}',4);
+UPDATE console_turns
+SET response_entry_id='019f1000-0000-7000-8000-000000000060',status='completed',updated_at=4,completed_at=4
+WHERE id='019f1000-0000-7000-8000-000000000005';
 INSERT INTO activities (
  id,run_id,command_key,activity_type,effect_class,reconciliation_policy_json,late_result_policy_json,
  status,input_json,input_sha256,retry_policy_json,created_at)
@@ -190,10 +197,31 @@ VALUES ('019f1000-0000-7000-8000-000000000024',1,'019f1000-0000-7000-8000-000000
 auto checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kind, std::vector<std::string> contexts = {})
     -> centurion::store::new_agent_turn_checkpoint {
   const std::vector<std::string> empty;
+  const auto                     checkpoint_json = [&] {
+    switch (kind) {
+    case centurion::store::agent_turn_checkpoint_kind::input:
+      return std::format(
+          R"json({{"context":{{"kind":"interactive_turn","snapshot_id":"{}","snapshot_sha256":"{}"}},"definition":{{"id":"019f1000-0000-7000-8000-000000000010","policy_sha256":"{}","version":1}},"record_version":2,"routing":{{}},"tool":{{"snapshot_id":"019f1000-0000-7000-8000-000000000011","snapshot_sha256":"{}"}}}})json",
+          context_id, std::string(64, 'a'), std::string(64, 'b'), std::string(64, 'c'));
+    case centurion::store::agent_turn_checkpoint_kind::tool_results:
+      return std::format(
+          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"remaining_budget":{{}},"tool_calls":[{{"id":"019f1000-0000-7000-8000-000000000070","status":"tool_succeeded"}}]}})json",
+          empty_object_sha256, input_checkpoint_id);
+    case centurion::store::agent_turn_checkpoint_kind::handoff:
+      return std::format(
+          R"json({{"artifacts":[],"context":{{"payload":{{}},"snapshot_id":"{}","snapshot_sha256":"{}"}},"decisions":[],"entries":[],"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"remaining_budget":{{}},"response_schema":null,"tool_calls":[]}})json",
+          context_id, std::string(64, 'a'), empty_object_sha256, input_checkpoint_id);
+    case centurion::store::agent_turn_checkpoint_kind::response:
+      return std::format(
+          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"remaining_budget":{{}},"response":{{"content_sha256":"{}","reference":"console-entry:019f1000-0000-7000-8000-000000000060"}}}})json",
+          empty_object_sha256, input_checkpoint_id, empty_object_sha256);
+    }
+    std::unreachable();
+  }();
   return {.id_                      = std::move(id),
           .kind_                    = kind,
-          .checkpoint_json_         = "{}",
-          .content_sha256_          = std::string(empty_object_sha256),
+          .checkpoint_json_         = checkpoint_json,
+          .content_sha256_          = centurion::crypto::sha256_hex(checkpoint_json),
           .source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(contexts, empty, empty, empty),
           .context_references_      = std::move(contexts),
           .entry_references_        = {},
@@ -207,17 +235,12 @@ auto cited_checkpoint(std::string id, centurion::store::agent_turn_checkpoint_ki
                       std::vector<std::string> tools = {}) -> centurion::store::new_agent_turn_checkpoint {
   const std::vector<std::string> contexts{std::string(context_id)};
   const std::vector<std::string> entries{"019f1000-0000-7000-8000-000000000002"};
-  return {.id_                      = std::move(id),
-          .kind_                    = kind,
-          .checkpoint_json_         = "{}",
-          .content_sha256_          = std::string(empty_object_sha256),
-          .source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(contexts, entries, tools, artifacts),
-          .context_references_      = contexts,
-          .entry_references_        = entries,
-          .tool_call_references_    = std::move(tools),
-          .artifact_references_     = std::move(artifacts),
-          .remaining_budget_json_   = "{}",
-          .created_at_              = centurion::store::timestamp(10ms)};
+  auto                           result = checkpoint(std::move(id), kind, contexts);
+  result.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(contexts, entries, tools, artifacts);
+  result.entry_references_        = entries;
+  result.tool_call_references_    = std::move(tools);
+  result.artifact_references_     = std::move(artifacts);
+  return result;
 }
 
 auto admission() -> centurion::store::new_agent_turn_admission {
@@ -264,7 +287,7 @@ auto freeze_request() -> centurion::store::freeze_model_attempt_adapter_request 
       .tool_presentation_sha256_         = std::string(64, 'b'),
       .response_schema_sha256_           = std::string(64, 'c'),
       .identity_rules_json_              = "{}",
-      .input_checkpoint_sha256_          = std::string(empty_object_sha256),
+      .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
       .created_at_                       = centurion::store::timestamp(11ms),
   };
 }
@@ -314,7 +337,7 @@ TEST_CASE("portable handoff contains only cited accepted authority", "[store][tu
       .tool_presentation_sha256_         = std::string(64, 'b'),
       .response_schema_sha256_           = std::string(64, 'c'),
       .identity_rules_json_              = "{}",
-      .input_checkpoint_sha256_          = std::string(empty_object_sha256),
+      .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
       .created_at_                       = centurion::store::timestamp(11ms),
   });
   REQUIRE(frozen.has_value());
@@ -386,7 +409,13 @@ VALUES (
       "019f1000-0000-7000-8000-000000000041", centurion::store::agent_turn_checkpoint_kind::tool_results,
       {"019f1000-0000-7000-8000-000000000040"}, {"019f1000-0000-7000-8000-000000000053", "019f1000-0000-7000-8000-000000000054"});
   accepted.created_at_ = centurion::store::timestamp(11ms);
-  REQUIRE(turns.append_checkpoint(turn_id, 1, accepted).has_value());
+  REQUIRE(turns
+              .append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                  .expected_generation_              = 1,
+                                  .expected_run_control_generation_  = 0,
+                                  .expected_cancellation_generation_ = 0,
+                                  .checkpoint_                       = accepted})
+              .has_value());
 
   const auto request = centurion::store::compile_agent_turn_handoff_request{
       .principal_           = std::string(owner),
@@ -420,7 +449,13 @@ VALUES (
   CHECK(replay->checkpoint_json_ == compiled->checkpoint_json_);
   CHECK(replay->content_sha256_ == compiled->content_sha256_);
   CHECK(replay->source_reference_sha256_ == compiled->source_reference_sha256_);
-  REQUIRE(turns.append_checkpoint(turn_id, 2, *compiled).has_value());
+  REQUIRE(turns
+              .append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                  .expected_generation_              = 2,
+                                  .expected_run_control_generation_  = 0,
+                                  .expected_cancellation_generation_ = 0,
+                                  .checkpoint_                       = *compiled})
+              .has_value());
 
   REQUIRE(database.close().has_value());
   auto                                    reopened = open_database(workspace.database_path());
@@ -542,7 +577,11 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
 
     auto bad = checkpoint("019f1000-0000-7000-8000-000000000030", centurion::store::agent_turn_checkpoint_kind::handoff);
     bad.content_sha256_ = std::string(64, 'f');
-    auto rejected       = turns.append_checkpoint(turn_id, 1, bad);
+    auto rejected       = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                   .expected_generation_              = 1,
+                                                   .expected_run_control_generation_  = 0,
+                                                   .expected_cancellation_generation_ = 0,
+                                                   .checkpoint_                       = bad});
     REQUIRE_FALSE(rejected.has_value());
     CHECK(rejected.error().code() == centurion::store::error_code::invalid_data);
     CHECK(scalar(workspace.database_path(), "select count(*) from agent_turn_checkpoints") == 1);
@@ -576,7 +615,7 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
         .tool_presentation_sha256_         = std::string(64, 'b'),
         .response_schema_sha256_           = std::string(64, 'c'),
         .identity_rules_json_              = "{}",
-        .input_checkpoint_sha256_          = std::string(empty_object_sha256),
+        .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
         .created_at_                       = centurion::store::timestamp(11ms),
     });
     INFO((frozen ? std::string_view{} : frozen.error().message()));
@@ -586,7 +625,11 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
     auto next        = checkpoint("019f1000-0000-7000-8000-000000000033", centurion::store::agent_turn_checkpoint_kind::handoff,
                                   {std::string(context_id)});
     next.created_at_ = centurion::store::timestamp(12ms);
-    auto appended    = turns.append_checkpoint(turn_id, 1, next);
+    auto appended    = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                .expected_generation_              = 1,
+                                                .expected_run_control_generation_  = 0,
+                                                .expected_cancellation_generation_ = 0,
+                                                .checkpoint_                       = next});
     INFO((appended ? std::string_view{} : appended.error().message()));
     REQUIRE(appended.has_value());
     CHECK(appended->ordinal_ == 2);
@@ -645,7 +688,13 @@ CREATE TRIGGER fault_checkpoint_pointer BEFORE UPDATE OF current_checkpoint_id O
 BEGIN SELECT raise(abort, 'injected checkpoint pointer fault'); END
 )sql");
 
-    REQUIRE_FALSE(turns.append_checkpoint(turn_id, 1, next).has_value());
+    REQUIRE_FALSE(turns
+                      .append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                          .expected_generation_              = 1,
+                                          .expected_run_control_generation_  = 0,
+                                          .expected_cancellation_generation_ = 0,
+                                          .checkpoint_                       = next})
+                      .has_value());
     CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
     CHECK(scalar(workspace.database_path(),
                  "SELECT generation FROM agent_turns WHERE id = '019f1000-0000-7000-8000-000000000008'") == 1);
@@ -653,7 +702,13 @@ BEGIN SELECT raise(abort, 'injected checkpoint pointer fault'); END
     REQUIRE(database.close().has_value());
     auto                                    reopened = open_database(workspace.database_path());
     centurion::store::agent_turn_repository recovered(reopened);
-    REQUIRE(recovered.append_checkpoint(turn_id, 1, next).has_value());
+    REQUIRE(recovered
+                .append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                    .expected_generation_              = 1,
+                                    .expected_run_control_generation_  = 0,
+                                    .expected_cancellation_generation_ = 0,
+                                    .checkpoint_                       = next})
+                .has_value());
     CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 2);
   }
 
@@ -855,14 +910,15 @@ TEST_CASE("concurrent terminal writers accept one generation-valid outcome", "[s
         .expected_generation_              = 2,
         .expected_run_control_generation_  = 0,
         .expected_cancellation_generation_ = 0,
-        .accepted_response_sha256_         = status == centurion::store::agent_turn_status::response_complete
-                                                 ? std::optional{std::string(empty_object_sha256)}
-                                                 : std::nullopt,
-        .accepted_response_ref_            = status == centurion::store::agent_turn_status::response_complete
-                                                 ? std::optional{std::string("console-entry:response")}
-                                                 : std::nullopt,
-        .failure_class_                    = failure.empty() ? std::nullopt : std::optional{std::move(failure)},
-        .completed_at_                     = centurion::store::timestamp(12ms),
+        .accepted_response_sha256_ =
+            status == centurion::store::agent_turn_status::response_complete
+                ? std::optional{std::string("af115e2b07cd14c0daf5d774b131082fc708e0131dc267ff805cd3397764b640")}
+                : std::nullopt,
+        .accepted_response_ref_ = status == centurion::store::agent_turn_status::response_complete
+                                      ? std::optional{std::string("console-entry:019f1000-0000-7000-8000-000000000060")}
+                                      : std::nullopt,
+        .failure_class_         = failure.empty() ? std::nullopt : std::optional{std::move(failure)},
+        .completed_at_          = centurion::store::timestamp(12ms),
     };
     auto result = turns.commit_terminal(request);
     if (result)
@@ -928,4 +984,196 @@ TEST_CASE("concurrent terminal writers accept one generation-valid outcome", "[s
                                  .expected_cancellation_generation_ = 0,
                                  .transitioned_at_                  = centurion::store::timestamp(13ms)});
   REQUIRE_FALSE(stale.has_value());
+}
+
+TEST_CASE("live workflow run fences reject stale generalized writers after pause and restart",
+          "[store][turn][run-control][recovery][SCN-1938][SCN-1941][SCN-1947]") {
+  test_workspace workspace("live-run-fence");
+  {
+    auto database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    seed_route(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    REQUIRE(turns.admit(admission()).has_value());
+  }
+  execute_raw(workspace.database_path(), R"sql(
+UPDATE workflow_runs
+SET control_intent='pause',control_generation=1,control_origin_run_id=id,control_requested_at=11,updated_at=11
+WHERE id='019f1000-0000-7000-8000-000000000003';
+)sql");
+  auto                                    reopened = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository turns(reopened);
+  auto next = checkpoint("019f1000-0000-7000-8000-000000000071", centurion::store::agent_turn_checkpoint_kind::handoff,
+                         {std::string(context_id)});
+  CHECK_FALSE(turns
+                  .append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                      .expected_generation_              = 1,
+                                      .expected_run_control_generation_  = 0,
+                                      .expected_cancellation_generation_ = 0,
+                                      .checkpoint_                       = next})
+                  .has_value());
+  CHECK_FALSE(turns.freeze_model_attempt(freeze_request()).has_value());
+  CHECK_FALSE(turns
+                  .transition({.turn_id_                          = std::string(turn_id),
+                               .expected_status_                  = centurion::store::agent_turn_status::prepared,
+                               .target_status_                    = centurion::store::agent_turn_status::model_pending,
+                               .expected_generation_              = 1,
+                               .expected_run_control_generation_  = 0,
+                               .expected_cancellation_generation_ = 0,
+                               .transitioned_at_                  = centurion::store::timestamp(12ms)})
+                  .has_value());
+  CHECK_FALSE(turns
+                  .commit_terminal({.turn_id_                          = std::string(turn_id),
+                                    .expected_status_                  = centurion::store::agent_turn_status::prepared,
+                                    .status_                           = centurion::store::agent_turn_status::failed,
+                                    .expected_generation_              = 1,
+                                    .expected_run_control_generation_  = 0,
+                                    .expected_cancellation_generation_ = 0,
+                                    .accepted_response_sha256_         = std::nullopt,
+                                    .accepted_response_ref_            = std::nullopt,
+                                    .failure_class_                    = "provider_unavailable",
+                                    .completed_at_                     = centurion::store::timestamp(12ms)})
+                  .has_value());
+  CHECK(scalar(workspace.database_path(), "SELECT generation FROM agent_turns") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempts") == 0);
+}
+
+TEST_CASE("live cancellation generation rejects stale terminal writer after restart",
+          "[store][turn][cancel][recovery][SCN-1941][SCN-1947]") {
+  test_workspace workspace("live-cancel-fence");
+  {
+    auto database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    REQUIRE(turns.admit(admission()).has_value());
+  }
+  execute_raw(workspace.database_path(), R"sql(
+UPDATE workflow_runs
+SET status='cancelled',control_intent='cancel',control_generation=1,control_origin_run_id=id,
+    control_requested_at=11,cancellation_generation=1,updated_at=11,completed_at=11
+WHERE id='019f1000-0000-7000-8000-000000000003';
+)sql");
+  auto                                    reopened = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository turns(reopened);
+  auto stale = turns.commit_terminal({.turn_id_                          = std::string(turn_id),
+                                      .expected_status_                  = centurion::store::agent_turn_status::prepared,
+                                      .status_                           = centurion::store::agent_turn_status::cancelled,
+                                      .expected_generation_              = 1,
+                                      .expected_run_control_generation_  = 0,
+                                      .expected_cancellation_generation_ = 0,
+                                      .accepted_response_sha256_         = std::nullopt,
+                                      .accepted_response_ref_            = std::nullopt,
+                                      .failure_class_                    = "cancelled",
+                                      .completed_at_                     = centurion::store::timestamp(12ms)});
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code() == centurion::store::error_code::conflict);
+  CHECK(scalar(workspace.database_path(), "SELECT generation FROM agent_turns") == 1);
+}
+
+TEST_CASE("checkpoint admission rejects foreign, unaccepted, and forbidden authority",
+          "[store][turn][checkpoint][SCN-1942][SCN-1943]") {
+  test_workspace workspace("checkpoint-authority");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  execute_raw(workspace.database_path(), R"sql(
+INSERT INTO console_sessions (id,owner_principal,status,created_at,updated_at)
+VALUES ('019f1000-0000-7000-8000-000000000072','centurion:test:foreign','open',12,12);
+INSERT INTO console_entries (id,console_session_id,sequence,kind,content_json,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000073','019f1000-0000-7000-8000-000000000072',1,'user_input','{}',12);
+INSERT INTO console_entries (id,console_session_id,sequence,kind,content_json,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000074','019f1000-0000-7000-8000-000000000001',3,
+        'assistant_output','{"answer":"unaccepted"}',12);
+)sql");
+  auto rejected_entry = [&](std::string checkpoint_id, std::string entry_id) {
+    auto value =
+        checkpoint(std::move(checkpoint_id), centurion::store::agent_turn_checkpoint_kind::handoff, {std::string(context_id)});
+    value.entry_references_        = {std::move(entry_id)};
+    value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+        value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+    return turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                    .expected_generation_              = 1,
+                                    .expected_run_control_generation_  = 0,
+                                    .expected_cancellation_generation_ = 0,
+                                    .checkpoint_                       = value});
+  };
+  CHECK_FALSE(rejected_entry("019f1000-0000-7000-8000-000000000075", "019f1000-0000-7000-8000-000000000073").has_value());
+  CHECK_FALSE(rejected_entry("019f1000-0000-7000-8000-000000000076", "019f1000-0000-7000-8000-000000000074").has_value());
+  for (const auto forbidden_key : {"partial_delta", "reasoning", "raw_error", "secret"}) {
+    auto forbidden = checkpoint("019f1000-0000-7000-8000-000000000077", centurion::store::agent_turn_checkpoint_kind::handoff,
+                                {std::string(context_id)});
+    forbidden.checkpoint_json_.insert(forbidden.checkpoint_json_.size() - 1,
+                                      std::format(",\"{}\":{{\"nested\":true}}", forbidden_key));
+    forbidden.content_sha256_ = centurion::crypto::sha256_hex(forbidden.checkpoint_json_);
+    auto result               = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                         .expected_generation_              = 1,
+                                                         .expected_run_control_generation_  = 0,
+                                                         .expected_cancellation_generation_ = 0,
+                                                         .checkpoint_                       = forbidden});
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code() == centurion::store::error_code::invalid_data);
+  }
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
+}
+
+TEST_CASE("response-complete terminal commit requires accepted owning content and exact digest",
+          "[store][turn][terminal][SCN-1947]") {
+  test_workspace workspace("response-authority");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  const auto complete = [&](std::string reference, std::string digest) {
+    return turns.commit_terminal({.turn_id_                          = std::string(turn_id),
+                                  .expected_status_                  = centurion::store::agent_turn_status::prepared,
+                                  .status_                           = centurion::store::agent_turn_status::response_complete,
+                                  .expected_generation_              = 1,
+                                  .expected_run_control_generation_  = 0,
+                                  .expected_cancellation_generation_ = 0,
+                                  .accepted_response_sha256_         = std::move(digest),
+                                  .accepted_response_ref_            = std::move(reference),
+                                  .failure_class_                    = std::nullopt,
+                                  .completed_at_                     = centurion::store::timestamp(12ms)});
+  };
+  CHECK_FALSE(complete("console-entry:019f1000-0000-7000-8000-000000000099",
+                       "af115e2b07cd14c0daf5d774b131082fc708e0131dc267ff805cd3397764b640")
+                  .has_value());
+  CHECK_FALSE(complete("console-entry:019f1000-0000-7000-8000-000000000060", std::string(64, 'f')).has_value());
+  auto accepted = complete("console-entry:019f1000-0000-7000-8000-000000000060",
+                           "af115e2b07cd14c0daf5d774b131082fc708e0131dc267ff805cd3397764b640");
+  REQUIRE(accepted.has_value());
+  CHECK(accepted->status_ == centurion::store::agent_turn_status::response_complete);
+}
+
+TEST_CASE("response-complete accepts the owning checkpointed workflow activity result", "[store][turn][terminal][SCN-1947]") {
+  test_workspace workspace("response-activity-authority");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  execute_raw(workspace.database_path(), R"sql(
+UPDATE activities SET result_json='{}'
+WHERE id='019f1000-0000-7000-8000-000000000004' AND status='running';
+)sql");
+  auto completed = turns.commit_terminal({
+      .turn_id_                          = std::string(turn_id),
+      .expected_status_                  = centurion::store::agent_turn_status::prepared,
+      .status_                           = centurion::store::agent_turn_status::response_complete,
+      .expected_generation_              = 1,
+      .expected_run_control_generation_  = 0,
+      .expected_cancellation_generation_ = 0,
+      .accepted_response_sha256_         = std::string(empty_object_sha256),
+      .accepted_response_ref_            = "activity-result:019f1000-0000-7000-8000-000000000004",
+      .failure_class_                    = std::nullopt,
+      .completed_at_                     = centurion::store::timestamp(12ms),
+  });
+  REQUIRE(completed.has_value());
+  CHECK(completed->status_ == centurion::store::agent_turn_status::response_complete);
 }

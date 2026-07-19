@@ -1912,6 +1912,15 @@ export struct agent_turn_checkpoint {
   timestamp                  created_at_;              /**< Append time. */
 };
 
+/** @brief Generation-fenced request to append one accepted turn checkpoint. */
+export struct append_agent_turn_checkpoint_request {
+  std::string               turn_id_;                          /**< Owning non-terminal logical turn. */
+  std::uint64_t             expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t             expected_run_control_generation_;  /**< Required live owning-run control fence. */
+  std::uint64_t             expected_cancellation_generation_; /**< Required live owning-run cancellation fence. */
+  new_agent_turn_checkpoint checkpoint_;                       /**< Accepted provider-neutral boundary. */
+};
+
 /** @brief Complete immutable executable interpretation frozen for one generalized attempt. */
 export struct model_attempt_adapter_snapshot {
   std::string id_;                       /**< Snapshot UUIDv7. */
@@ -2027,9 +2036,8 @@ public:
   /** @brief Atomically admit one turn and its authoritative input checkpoint. @param request Frozen lineage, budget, fences, and input checkpoint. @return Durable admitted turn or classified invariant error. */
   auto admit(const new_agent_turn_admission& request) -> std::expected<agent_turn, error>;
 
-  /** @brief Append one validated gap-free checkpoint and advance the turn pointer atomically. @param turn_id Owning non-terminal turn. @param expected_generation Required current generation. @param checkpoint Accepted provider-neutral boundary. @return Durable appended checkpoint or stale/invariant error. */
-  auto append_checkpoint(std::string_view turn_id, std::uint64_t expected_generation, const new_agent_turn_checkpoint& checkpoint)
-      -> std::expected<agent_turn_checkpoint, error>;
+  /** @brief Append one validated gap-free checkpoint under the turn and live owning-run fences. @param request Turn, run-control, cancellation, and accepted-boundary authority. @return Durable appended checkpoint or stale/invariant error. */
+  auto append_checkpoint(const append_agent_turn_checkpoint_request& request) -> std::expected<agent_turn_checkpoint, error>;
 
   /**
    * @brief Compile a portable handoff exclusively from the current committed authority.

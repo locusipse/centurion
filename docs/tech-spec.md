@@ -35,6 +35,12 @@ versions 1/2 and workflow-agent version 1 remain replay-only without synthesized
 children. Provider rendering and fallback integration, the generalized runtime
 supervisor, artifact transfer, configuration, transport, gRPC dependency,
 readiness, and capability work are not implemented.
+Every delivered generalized-turn writer also compares its expected turn fence
+with both the admission-captured generations and the current owning
+`workflow_runs` generations in the same writer boundary. Checkpoint admission
+uses exact kind/path/type validation and accepted owning authority; a complete
+terminal response resolves an owning completed assistant entry or accepted
+checkpointed activity result and verifies its exact content digest atomically.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
 architecture for the first registered workspace and read-only tool. The
