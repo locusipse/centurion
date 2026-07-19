@@ -74,6 +74,32 @@ auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int
   return result;
 }
 
+class sqlite_trigger_fault {
+  std::filesystem::path _path;
+  std::string           _name;
+  bool                  _armed{true};
+
+public:
+  sqlite_trigger_fault(std::filesystem::path path, std::string name, std::string_view trigger_sql)
+      : _path(std::move(path)), _name(std::move(name)) {
+    execute_raw(_path, trigger_sql);
+  }
+
+  ~sqlite_trigger_fault() {
+    if (_armed) {
+      execute_raw(_path, std::format("DROP TRIGGER {}", _name));
+    }
+  }
+
+  sqlite_trigger_fault(const sqlite_trigger_fault&)                    = delete;
+  auto operator=(const sqlite_trigger_fault&) -> sqlite_trigger_fault& = delete;
+
+  auto disarm() -> void {
+    execute_raw(_path, std::format("DROP TRIGGER {}", _name));
+    _armed = false;
+  }
+};
+
 auto seed_lineage(const std::filesystem::path& path) -> void {
   execute_raw(path, R"sql(
 INSERT INTO workflow_definitions (
@@ -208,9 +234,8 @@ auto admission() -> centurion::store::new_agent_turn_admission {
           .created_at_         = centurion::store::timestamp(10ms)};
 }
 
-auto freeze_test_attempt(centurion::store::agent_turn_repository& turns)
-    -> std::expected<centurion::store::frozen_model_attempt, centurion::store::error> {
-  return turns.freeze_model_attempt({
+auto freeze_request() -> centurion::store::freeze_model_attempt_adapter_request {
+  return {
       .attempt_id_                       = "019f1000-0000-7000-8000-000000000031",
       .snapshot_id_                      = "019f1000-0000-7000-8000-000000000032",
       .turn_id_                          = std::string(turn_id),
@@ -241,7 +266,12 @@ auto freeze_test_attempt(centurion::store::agent_turn_repository& turns)
       .identity_rules_json_              = "{}",
       .input_checkpoint_sha256_          = std::string(empty_object_sha256),
       .created_at_                       = centurion::store::timestamp(11ms),
-  });
+  };
+}
+
+auto freeze_test_attempt(centurion::store::agent_turn_repository& turns)
+    -> std::expected<centurion::store::frozen_model_attempt, centurion::store::error> {
+  return turns.freeze_model_attempt(freeze_request());
 }
 
 } // namespace
@@ -373,6 +403,23 @@ VALUES (
   CHECK(replay->content_sha256_ == compiled->content_sha256_);
   CHECK(replay->source_reference_sha256_ == compiled->source_reference_sha256_);
   REQUIRE(turns.append_checkpoint(turn_id, 2, *compiled).has_value());
+
+  REQUIRE(database.close().has_value());
+  auto                                    reopened = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository recovered(reopened);
+  auto                                    after_restart = recovered.compile_handoff({
+      .principal_           = std::string(owner),
+      .turn_id_             = std::string(turn_id),
+      .input_checkpoint_id_ = compiled->id_,
+      .checkpoint_id_       = "019f1000-0000-7000-8000-000000000047",
+      .expected_generation_ = 3,
+      .created_at_          = centurion::store::timestamp(14ms),
+  });
+  INFO((after_restart ? std::string_view{} : after_restart.error().message()));
+  REQUIRE(after_restart.has_value());
+  CHECK(after_restart->checkpoint_json_.contains(R"json("terminal":{"value":"accepted"})json"));
+  CHECK(after_restart->checkpoint_json_.contains("668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2"));
+  CHECK_FALSE(after_restart->checkpoint_json_.contains("raw_provider_error"));
 }
 
 TEST_CASE("portable handoff fails closed on corrupted checkpoint authority", "[store][turn][handoff][SCN-1943]") {
@@ -523,6 +570,222 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
   CHECK((**aggregate).attempts_.size() == 1);
 }
 
+TEST_CASE("generalized turn commit-boundary faults roll back and retry after reopen",
+          "[store][turn][transaction][fault-matrix][recovery][SCN-1940]") {
+  SECTION("turn admission never exposes a turn without its input checkpoint") {
+    test_workspace workspace("fault-admission");
+    auto           database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    sqlite_trigger_fault                    fault(workspace.database_path(), "fault_initial_checkpoint", R"sql(
+CREATE TRIGGER fault_initial_checkpoint BEFORE INSERT ON agent_turn_checkpoints
+BEGIN SELECT raise(abort, 'injected initial checkpoint fault'); END
+)sql");
+
+    REQUIRE_FALSE(turns.admit(admission()).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turns") == 0);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 0);
+    fault.disarm();
+    REQUIRE(database.close().has_value());
+    auto                                    reopened = open_database(workspace.database_path());
+    centurion::store::agent_turn_repository recovered(reopened);
+    REQUIRE(recovered.admit(admission()).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turns") == 1);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
+  }
+
+  SECTION("checkpoint append never advances only one side of the accepted boundary") {
+    test_workspace workspace("fault-checkpoint");
+    auto           database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    REQUIRE(turns.admit(admission()).has_value());
+    auto next = checkpoint("019f1000-0000-7000-8000-000000000034", centurion::store::agent_turn_checkpoint_kind::handoff,
+                           {std::string(context_id)});
+    sqlite_trigger_fault fault(workspace.database_path(), "fault_checkpoint_pointer", R"sql(
+CREATE TRIGGER fault_checkpoint_pointer BEFORE UPDATE OF current_checkpoint_id ON agent_turns
+BEGIN SELECT raise(abort, 'injected checkpoint pointer fault'); END
+)sql");
+
+    REQUIRE_FALSE(turns.append_checkpoint(turn_id, 1, next).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
+    CHECK(scalar(workspace.database_path(),
+                 "SELECT generation FROM agent_turns WHERE id = '019f1000-0000-7000-8000-000000000008'") == 1);
+    fault.disarm();
+    REQUIRE(database.close().has_value());
+    auto                                    reopened = open_database(workspace.database_path());
+    centurion::store::agent_turn_repository recovered(reopened);
+    REQUIRE(recovered.append_checkpoint(turn_id, 1, next).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 2);
+  }
+
+  SECTION("attempt freeze never exposes an attempt without its executable adapter snapshot") {
+    test_workspace workspace("fault-adapter");
+    auto           database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    seed_route(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    REQUIRE(turns.admit(admission()).has_value());
+    sqlite_trigger_fault fault(workspace.database_path(), "fault_adapter_snapshot", R"sql(
+CREATE TRIGGER fault_adapter_snapshot BEFORE INSERT ON model_attempt_adapter_snapshots
+BEGIN SELECT raise(abort, 'injected adapter snapshot fault'); END
+)sql");
+
+    REQUIRE_FALSE(turns.freeze_model_attempt(freeze_request()).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempts") == 0);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots") == 0);
+    fault.disarm();
+    REQUIRE(database.close().has_value());
+    auto                                    reopened = open_database(workspace.database_path());
+    centurion::store::agent_turn_repository recovered(reopened);
+    REQUIRE(recovered.freeze_model_attempt(freeze_request()).has_value());
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempts") == 1);
+    CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots") == 1);
+  }
+}
+
+TEST_CASE("turn transition and terminal commit faults preserve the prior durable generation",
+          "[store][turn][transaction][fault-matrix][recovery][SCN-1941]") {
+  test_workspace workspace("fault-state");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+
+  sqlite_trigger_fault transition_fault(workspace.database_path(), "fault_turn_transition", R"sql(
+CREATE TRIGGER fault_turn_transition BEFORE UPDATE OF status ON agent_turns
+WHEN new.status = 'model_pending'
+BEGIN SELECT raise(abort, 'injected turn transition fault'); END
+)sql");
+  const auto           pending = centurion::store::agent_turn_transition{
+      .turn_id_                          = std::string(turn_id),
+      .expected_status_                  = centurion::store::agent_turn_status::prepared,
+      .target_status_                    = centurion::store::agent_turn_status::model_pending,
+      .expected_generation_              = 1,
+      .expected_run_control_generation_  = 0,
+      .expected_cancellation_generation_ = 0,
+      .transitioned_at_                  = centurion::store::timestamp(11ms),
+  };
+  REQUIRE_FALSE(turns.transition(pending).has_value());
+  CHECK(scalar(workspace.database_path(), "SELECT generation FROM agent_turns") == 1);
+  transition_fault.disarm();
+  REQUIRE(database.close().has_value());
+
+  database = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository recovered(database);
+  REQUIRE(recovered.transition(pending).has_value());
+  sqlite_trigger_fault terminal_fault(workspace.database_path(), "fault_turn_terminal", R"sql(
+CREATE TRIGGER fault_turn_terminal BEFORE UPDATE OF status ON agent_turns
+WHEN new.status = 'deadline_exceeded'
+BEGIN SELECT raise(abort, 'injected turn terminal fault'); END
+)sql");
+  const auto           terminal = centurion::store::agent_turn_terminal_commit{
+      .turn_id_                          = std::string(turn_id),
+      .expected_status_                  = centurion::store::agent_turn_status::model_pending,
+      .status_                           = centurion::store::agent_turn_status::deadline_exceeded,
+      .expected_generation_              = 2,
+      .expected_run_control_generation_  = 0,
+      .expected_cancellation_generation_ = 0,
+      .accepted_response_sha256_         = std::nullopt,
+      .accepted_response_ref_            = std::nullopt,
+      .failure_class_                    = "deadline_exceeded",
+      .completed_at_                     = centurion::store::timestamp(12ms),
+  };
+  REQUIRE_FALSE(recovered.commit_terminal(terminal).has_value());
+  CHECK(scalar(workspace.database_path(), "SELECT generation FROM agent_turns") == 2);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turns WHERE completed_at IS NOT NULL") == 0);
+  terminal_fault.disarm();
+  REQUIRE(database.close().has_value());
+
+  auto                                    final_database = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository final_repository(final_database);
+  REQUIRE(final_repository.commit_terminal(terminal).has_value());
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turns WHERE status = 'deadline_exceeded'") == 1);
+}
+
+TEST_CASE("reopened generalized aggregates reject checkpoint and adapter evidence corruption",
+          "[store][turn][corruption][recovery][SCN-1943]") {
+  struct corruption_case {
+    std::string_view name_;
+    std::string_view mutation_;
+  };
+  constexpr auto corruptions = std::array{
+      corruption_case{"checkpoint content digest", R"sql(
+DROP TRIGGER agent_turn_checkpoints_are_immutable;
+UPDATE agent_turn_checkpoints SET checkpoint_json = '{"changed":true}';
+)sql"},
+      corruption_case{"source-reference digest", R"sql(
+DROP TRIGGER agent_turn_checkpoints_are_immutable;
+UPDATE agent_turn_checkpoints SET source_reference_sha256 = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+)sql"},
+      corruption_case{"adapter capability digest", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET capabilities_json = '{"changed":true}';
+)sql"},
+      corruption_case{"adapter checkpoint digest", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET input_checkpoint_sha256 = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+)sql"},
+      corruption_case{"adapter route lineage", R"sql(
+PRAGMA foreign_keys = OFF;
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET routing_snapshot_id = '019f1000-0000-7000-8000-000000000099';
+)sql"},
+      corruption_case{"adapter provider lineage", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET provider = 'corrupted-provider';
+)sql"},
+      corruption_case{"compiled adapter digest", R"sql(
+PRAGMA ignore_check_constraints = ON;
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET adapter_sha256 = 'broken';
+)sql"},
+      corruption_case{"tool-presentation digest", R"sql(
+PRAGMA ignore_check_constraints = ON;
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET tool_presentation_sha256 = 'broken';
+)sql"},
+      corruption_case{"response-schema digest", R"sql(
+PRAGMA ignore_check_constraints = ON;
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET response_schema_sha256 = 'broken';
+)sql"},
+      corruption_case{"identity rules canonical form", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET identity_rules_json = ' { }';
+)sql"},
+  };
+
+  for (const auto& corruption : corruptions) {
+    DYNAMIC_SECTION(corruption.name_) {
+      test_workspace workspace("corrupt-aggregate");
+      {
+        auto database = open_database(workspace.database_path());
+        migrate(database);
+        seed_lineage(workspace.database_path());
+        seed_route(workspace.database_path());
+        centurion::store::agent_turn_repository turns(database);
+        REQUIRE(turns.admit(admission()).has_value());
+        REQUIRE(freeze_test_attempt(turns).has_value());
+      }
+      execute_raw(workspace.database_path(), corruption.mutation_);
+      auto                                    reopened = open_database(workspace.database_path());
+      centurion::store::agent_turn_repository turns(reopened);
+      auto                                    inspected = turns.inspect(owner, turn_id);
+      REQUIRE_FALSE(inspected.has_value());
+      CHECK(inspected.error().code() == centurion::store::error_code::conflict);
+      CHECK(inspected.error().message().size() <= 128U);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turns") == 1);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempts") == 1);
+      CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots") == 1);
+    }
+  }
+}
+
 TEST_CASE("concurrent terminal writers accept one generation-valid outcome", "[store][turn][SCN-1941]") {
   test_workspace workspace("terminal-race");
   {
@@ -543,8 +806,10 @@ TEST_CASE("concurrent terminal writers accept one generation-valid outcome", "[s
 
   std::atomic_int successes{};
   std::atomic_int conflicts{};
-  auto            database_one = open_database(workspace.database_path());
-  auto            database_two = open_database(workspace.database_path());
+  auto            database_one   = open_database(workspace.database_path());
+  auto            database_two   = open_database(workspace.database_path());
+  auto            database_three = open_database(workspace.database_path());
+  auto            database_four  = open_database(workspace.database_path());
   const auto race = [&](centurion::store::database& database, centurion::store::agent_turn_status status, std::string failure) {
     centurion::store::agent_turn_repository      turns(database);
     centurion::store::agent_turn_terminal_commit request{
@@ -571,18 +836,54 @@ TEST_CASE("concurrent terminal writers accept one generation-valid outcome", "[s
   };
   std::jthread complete([&] { race(database_one, centurion::store::agent_turn_status::response_complete, {}); });
   std::jthread cancel([&] { race(database_two, centurion::store::agent_turn_status::cancelled, "cancelled"); });
+  std::jthread deadline(
+      [&] { race(database_three, centurion::store::agent_turn_status::deadline_exceeded, "deadline_exceeded"); });
+  std::jthread continuation([&] {
+    centurion::store::agent_turn_repository turns(database_four);
+    auto result = turns.transition({.turn_id_                          = std::string(turn_id),
+                                    .expected_status_                  = centurion::store::agent_turn_status::model_pending,
+                                    .target_status_                    = centurion::store::agent_turn_status::model_streaming,
+                                    .expected_generation_              = 2,
+                                    .expected_run_control_generation_  = 0,
+                                    .expected_cancellation_generation_ = 0,
+                                    .transitioned_at_                  = centurion::store::timestamp(12ms)});
+    if (result)
+      ++successes;
+    else if (result.error().code() == centurion::store::error_code::conflict)
+      ++conflicts;
+  });
   complete.join();
   cancel.join();
+  deadline.join();
+  continuation.join();
   CHECK(successes.load() == 1);
-  CHECK(conflicts.load() == 1);
+  CHECK(conflicts.load() == 3);
 
   auto                                    database = open_database(workspace.database_path());
   centurion::store::agent_turn_repository turns(database);
   auto                                    aggregate = turns.inspect(owner, turn_id);
   REQUIRE(aggregate.has_value());
   REQUIRE(aggregate->has_value());
-  CHECK((**aggregate).turn_.completed_at_.has_value());
   CHECK((**aggregate).turn_.generation_ == 3);
+  if (!(**aggregate).turn_.completed_at_) {
+    auto terminal = turns.commit_terminal({
+        .turn_id_                          = std::string(turn_id),
+        .expected_status_                  = centurion::store::agent_turn_status::model_streaming,
+        .status_                           = centurion::store::agent_turn_status::cancelled,
+        .expected_generation_              = 3,
+        .expected_run_control_generation_  = 0,
+        .expected_cancellation_generation_ = 0,
+        .accepted_response_sha256_         = std::nullopt,
+        .accepted_response_ref_            = std::nullopt,
+        .failure_class_                    = "cancelled",
+        .completed_at_                     = centurion::store::timestamp(13ms),
+    });
+    REQUIRE(terminal.has_value());
+    aggregate = turns.inspect(owner, turn_id);
+    REQUIRE(aggregate.has_value());
+    REQUIRE(aggregate->has_value());
+  }
+  CHECK((**aggregate).turn_.completed_at_.has_value());
   auto stale = turns.transition({.turn_id_                          = std::string(turn_id),
                                  .expected_status_                  = centurion::store::agent_turn_status::model_pending,
                                  .target_status_                    = centurion::store::agent_turn_status::model_streaming,

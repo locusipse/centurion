@@ -24,6 +24,10 @@ public:
   [[nodiscard]] auto database_path() const -> std::filesystem::path {
     return _path / "centurion.db";
   }
+
+  [[nodiscard]] auto directory_path() const -> const std::filesystem::path& {
+    return _path;
+  }
 };
 
 auto open_database(const std::filesystem::path& path) -> centurion::store::database {
@@ -63,6 +67,21 @@ auto execute_raw(const std::filesystem::path& path, std::string_view sql) -> voi
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }
 
+auto copied_migrations_with_failing_0016(const std::filesystem::path& destination) -> std::filesystem::path {
+  const auto source = std::filesystem::path(CENTURION_MIGRATIONS);
+  std::filesystem::create_directories(destination);
+  for (const auto& entry : std::filesystem::directory_iterator(source)) {
+    if (entry.is_regular_file()) {
+      std::filesystem::copy_file(entry.path(), destination / entry.path().filename());
+    }
+  }
+  std::ofstream injected(destination / "0016_generalized_agent_turns.up.sql", std::ios::app);
+  REQUIRE(injected.is_open());
+  injected << "\nselect raise(abort, 'injected migration 0016 failure');\n";
+  injected.close();
+  return destination;
+}
+
 } // namespace
 
 TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reapplies",
@@ -90,6 +109,12 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
                "'model_attempt_adapter_snapshots_are_immutable','model_attempt_adapter_snapshots_are_not_deleted')") == 4);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
+  REQUIRE(database.close().has_value());
+  database            = open_database(workspace.database_path());
+  const auto verified = migrations.status(database);
+  REQUIRE(verified.has_value());
+  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 17);
+
   const auto reverted_lineage = migrations.revert(database);
   REQUIRE(reverted_lineage.has_value());
   REQUIRE(reverted_lineage->has_value());
@@ -114,6 +139,135 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   REQUIRE(reapplied.has_value());
   CHECK(*reapplied == 2U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
+}
+
+TEST_CASE("migration 0016 failure rolls back to the complete migration 0015 schema and history",
+          "[store][migration][generalized-turn][fault][SCN-1940]") {
+  migration_workspace workspace("upgrade-fault");
+  auto                database   = open_database(workspace.database_path());
+  const auto          source     = copied_migrations_with_failing_0016(workspace.directory_path() / "migrations");
+  auto                migrations = centurion::store::migrator::load(source);
+  REQUIRE(migrations.has_value());
+
+  const auto failed = migrations->run(database);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == centurion::store::error_code::sqlite);
+  CHECK(scalar(workspace.database_path(), "select max(version) from _sqlx_migrations") == 15);
+  CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name = 'agent_turns'") ==
+        0);
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from pragma_table_info('model_attempts') where name = 'record_version'") == 0);
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+}
+
+TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 and 0017 downgrade-reapply symmetry",
+          "[store][migration][generalized-turn][populated][SCN-1940]") {
+  migration_workspace workspace("populated-upgrade");
+  auto                database   = open_database(workspace.database_path());
+  auto                migrations = load_migrations();
+  REQUIRE(migrations.run(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
+  CHECK(scalar(workspace.database_path(), "select max(version) from _sqlx_migrations") == 15);
+
+  execute_raw(workspace.database_path(), R"sql(
+INSERT INTO workflow_definitions (
+ id,name,version,source,source_sha256,lua_version,engine_version,
+ capabilities_json,default_policy_json,origin,created_at)
+VALUES ('019f2000-0000-7000-8000-000000000010','migration.populated.test',1,'return true',
+ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','5.5','1','{}','{}','builtin',1);
+INSERT INTO console_sessions (id,owner_principal,status,created_at,updated_at)
+VALUES ('019f2000-0000-7000-8000-000000000001','centurion:test:migration-owner','open',1,1);
+INSERT INTO console_entries (id,console_session_id,sequence,kind,content_json,created_at)
+VALUES ('019f2000-0000-7000-8000-000000000002','019f2000-0000-7000-8000-000000000001',1,'user_input','{}',2);
+INSERT INTO workflow_runs (
+ id,definition_id,root_run_id,status,input_json,policy_snapshot_json,budget_snapshot_json,auto_resume,created_at,updated_at)
+VALUES ('019f2000-0000-7000-8000-000000000003','019f2000-0000-7000-8000-000000000010',
+ '019f2000-0000-7000-8000-000000000003','running','{}','{}','{}',1,3,3);
+INSERT INTO console_run_links (console_session_id,run_id,source_entry_id,relationship,created_at)
+VALUES ('019f2000-0000-7000-8000-000000000001','019f2000-0000-7000-8000-000000000003',
+ '019f2000-0000-7000-8000-000000000002','chat_turn',3);
+INSERT INTO console_turns (
+ id,console_session_id,input_entry_id,run_id,response_commit_key,terminal_notice_commit_key,status,created_at,updated_at)
+VALUES ('019f2000-0000-7000-8000-000000000005','019f2000-0000-7000-8000-000000000001',
+ '019f2000-0000-7000-8000-000000000002','019f2000-0000-7000-8000-000000000003','response','notice','running',3,3);
+INSERT INTO activities (
+ id,run_id,command_key,activity_type,effect_class,reconciliation_policy_json,late_result_policy_json,
+ status,input_json,input_sha256,retry_policy_json,created_at)
+VALUES ('019f2000-0000-7000-8000-000000000004','019f2000-0000-7000-8000-000000000003',
+ 'interactive.chat.turn.agent','agent.run','reconcilable','{}','{}','running','{}',
+ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{}',4);
+INSERT INTO agent_context_snapshots (
+ id,context_kind,console_session_id,turn_id,run_id,activity_id,workflow_input_sha256,
+ model_profile,compiler_name,compiler_version,tokenizer_version,maximum_entries,maximum_bytes,maximum_tokens,
+ selected_entry_count,selected_bytes,selected_tokens,truncated,snapshot_sha256,created_at)
+VALUES ('019f2000-0000-7000-8000-000000000006','interactive_turn','019f2000-0000-7000-8000-000000000001',
+ '019f2000-0000-7000-8000-000000000005','019f2000-0000-7000-8000-000000000003',
+ '019f2000-0000-7000-8000-000000000004',null,'test','compiler','1','1',8,4096,1024,1,2,1,0,
+ 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',5);
+INSERT INTO agent_context_snapshot_entries (snapshot_id,ordinal,entry_id,sequence,kind,content_sha256)
+VALUES ('019f2000-0000-7000-8000-000000000006',1,'019f2000-0000-7000-8000-000000000002',1,'user_input',
+ '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a');
+INSERT INTO agent_sessions (
+ id,run_id,activity_id,context_snapshot_id,model_profile,status,maximum_model_attempts,maximum_model_tokens,started_at)
+VALUES ('019f2000-0000-7000-8000-000000000007','019f2000-0000-7000-8000-000000000003',
+ '019f2000-0000-7000-8000-000000000004','019f2000-0000-7000-8000-000000000006','test','running',4,8192,6);
+INSERT INTO model_attempts (id,session_id,ordinal,provider,model,endpoint_adapter,routing_reason,status,started_at)
+VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-000000000007',1,
+ 'provider','model','openai','initial','running',7);
+)sql");
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+
+  const auto upgraded = migrations.run(database);
+  REQUIRE(upgraded.has_value());
+  CHECK(*upgraded == 2);
+  CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
+               "adapter_snapshot_id is null") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+
+  REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
+  CHECK(scalar(workspace.database_path(), "select count(*) from model_attempts") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+  const auto reapplied = migrations.run(database);
+  REQUIRE(reapplied.has_value());
+  CHECK(*reapplied == 2);
+  CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+
+  execute_raw(workspace.database_path(), R"sql(
+BEGIN IMMEDIATE;
+PRAGMA defer_foreign_keys = ON;
+INSERT INTO agent_turns (
+ id,session_id,ordinal,run_id,activity_id,console_turn_id,status,generation,
+ initial_checkpoint_id,current_checkpoint_id,budget_json,budget_sha256,
+ run_control_generation,cancellation_generation,created_at,updated_at)
+VALUES ('019f2000-0000-7000-8000-000000000009','019f2000-0000-7000-8000-000000000007',1,
+ '019f2000-0000-7000-8000-000000000003','019f2000-0000-7000-8000-000000000004',
+ '019f2000-0000-7000-8000-000000000005','prepared',1,
+ '019f2000-0000-7000-8000-00000000000a','019f2000-0000-7000-8000-00000000000a','{}',
+ '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',0,0,8,8);
+INSERT INTO agent_turn_checkpoints (
+ id,turn_id,ordinal,kind,checkpoint_json,content_sha256,source_reference_sha256,
+ context_references_json,entry_references_json,tool_call_references_json,artifact_references_json,
+ remaining_budget_json,created_at)
+VALUES ('019f2000-0000-7000-8000-00000000000a','019f2000-0000-7000-8000-000000000009',1,'input','{}',
+ '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+ '["019f2000-0000-7000-8000-000000000006"]','[]','[]','[]','{}',8);
+COMMIT;
+)sql");
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+  REQUIRE(migrations.revert(database).has_value());
+  const auto refused = migrations.revert(database);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::store::error_code::sqlite);
+  CHECK(scalar(workspace.database_path(), "select count(*) from agent_turns") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from agent_turn_checkpoints") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
+  CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 }
 
 TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, and history",
