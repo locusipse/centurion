@@ -72,6 +72,130 @@ TEST_CASE("canonical RPC policies cover every shipped operation with bounded dea
   CHECK_FALSE(centurion::service::rpc_semantics(rpc_operation::start_run).accepts_field_mask_);
 }
 
+TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator", "[service][rpc][semantics][binding]") {
+  using centurion::service::rpc_operation;
+  // `rpc_semantics()` indexes the table purely by position and is guarded only by a
+  // size assertion, which still passes when a future enumerator and its row are added
+  // at different positions — silently giving every later operation the wrong limits,
+  // deadline, and mutating flag. Every row is therefore bound to its enumerator by
+  // name here, so a misordered insertion fails loudly instead of drifting.
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 29> bindings{{
+      {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
+      {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
+      {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
+      {rpc_operation::prepare_run_follow, "centurion.v1.RunService.PrepareRunFollow"},
+      {rpc_operation::pause_run, "centurion.v1.RunService.PauseRun"},
+      {rpc_operation::resume_run, "centurion.v1.RunService.ResumeRun"},
+      {rpc_operation::cancel_run, "centurion.v1.RunService.CancelRun"},
+      {rpc_operation::create_console, "centurion.v1.ConsoleService.CreateConsoleSession"},
+      {rpc_operation::get_console, "centurion.v1.ConsoleService.GetConsoleSession"},
+      {rpc_operation::list_consoles, "centurion.v1.ConsoleService.ListConsoleSessions"},
+      {rpc_operation::close_console, "centurion.v1.ConsoleService.CloseConsoleSession"},
+      {rpc_operation::submit_console, "centurion.v1.ConsoleService.SubmitConsoleInput"},
+      {rpc_operation::watch_console, "centurion.v1.ConsoleService.WatchConsole"},
+      {rpc_operation::command_catalog, "centurion.v1.ConsoleService.GetConsoleCommandCatalog"},
+      {rpc_operation::refresh_models, "centurion.v1.ConsoleService.RefreshModels"},
+      {rpc_operation::list_models, "centurion.v1.ConsoleService.ListModels"},
+      {rpc_operation::explain_model, "centurion.v1.ConsoleService.ExplainModel"},
+      {rpc_operation::get_console_model_selection, "centurion.v1.ConsoleService.GetConsoleModelSelection"},
+      {rpc_operation::select_console_model, "centurion.v1.ConsoleService.SelectConsoleModel"},
+      {rpc_operation::watch_models, "centurion.v1.ConsoleService.WatchModels"},
+      {rpc_operation::check_health, "centurion.v1.Health.Check"},
+      {rpc_operation::list_interactions, "centurion.v1.InteractionService.ListInteractions"},
+      {rpc_operation::answer_interaction, "centurion.v1.InteractionService.AnswerInteraction"},
+      {rpc_operation::register_workspace, "centurion.v1.WorkspaceService.RegisterWorkspace"},
+      {rpc_operation::unregister_workspace, "centurion.v1.WorkspaceService.UnregisterWorkspace"},
+      {rpc_operation::list_workspaces, "centurion.v1.WorkspaceService.ListWorkspaces"},
+      {rpc_operation::show_workspace, "centurion.v1.WorkspaceService.ShowWorkspace"},
+      {rpc_operation::select_workspace, "centurion.v1.WorkspaceService.SelectWorkspace"},
+      {rpc_operation::get_agent_turn, "centurion.v1.AgentService.GetAgentTurn"},
+  }};
+  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::get_agent_turn) + 1U,
+                "every enumerator must be bound to its canonical method name");
+
+  for (const auto& [operation, name] : bindings) {
+    INFO(name);
+    CHECK(centurion::service::rpc_semantics(operation).name_ == name);
+  }
+}
+
+TEST_CASE("canonical RPC streams keep their declared long-lived deadline", "[service][rpc][semantics][stream][deadline]") {
+  using namespace std::chrono_literals;
+  using centurion::service::rpc_operation;
+  using centurion::service::rpc_streams;
+  using centurion::service::rpc_transport_deadline;
+
+  // Exactly the durable-cursor server streams are exempt from the unary boundary.
+  CHECK(rpc_streams(rpc_operation::watch_run));
+  CHECK(rpc_streams(rpc_operation::watch_console));
+  CHECK(rpc_streams(rpc_operation::watch_models));
+  CHECK_FALSE(rpc_streams(rpc_operation::get_run));
+  CHECK_FALSE(rpc_streams(rpc_operation::start_run));
+
+  // A transport whose wire carries no caller deadline must request the operation's
+  // declared maximum for a stream. Leaving `requested_deadline_` unset silently
+  // truncated every watch to the 30s unary default.
+  for (const auto operation : {rpc_operation::watch_run, rpc_operation::watch_console, rpc_operation::watch_models}) {
+    const auto& policy = centurion::service::rpc_semantics(operation);
+    CHECK(rpc_transport_deadline(operation) == policy.maximum_deadline_);
+    CHECK(rpc_transport_deadline(operation) == 24h);
+    CHECK(policy.default_deadline_ == 30s);
+
+    // The truncation this replaces: a stream that has been running for ten minutes.
+    const centurion::service::rpc_call_context truncated{.started_at_         = std::chrono::steady_clock::now() - 10min,
+                                                         .requested_deadline_ = policy.default_deadline_};
+    CHECK_FALSE(centurion::service::validate_rpc_call(operation, truncated).has_value());
+
+    const centurion::service::rpc_call_context wired{.started_at_         = std::chrono::steady_clock::now() - 10min,
+                                                     .requested_deadline_ = rpc_transport_deadline(operation)};
+    CHECK(centurion::service::validate_rpc_call(operation, wired).has_value());
+  }
+
+  CHECK(rpc_transport_deadline(rpc_operation::get_run) ==
+        centurion::service::rpc_semantics(rpc_operation::get_run).default_deadline_);
+}
+
+TEST_CASE("canonical RPC idempotency and capability contracts are enforced, not merely declared",
+          "[service][rpc][semantics][idempotency][capability]") {
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  // request_ledger operations must carry a durable request identity.
+  centurion::service::start_run_request anonymous;
+  anonymous.set_workflow_definition_id("01990000-0000-7000-8000-0000000000ff");
+  auto result = centurion::service::validate_rpc_idempotency(rpc_operation::start_run, anonymous);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  anonymous.set_request_id("01990000-0000-7000-8000-000000000001");
+  CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::start_run, anonymous).has_value());
+
+  // Non-mutating operations must not carry one at all.
+  centurion::service::get_run_request read;
+  read.set_run_id("01990000-0000-7000-8000-000000000002");
+  CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::get_run, read).has_value());
+
+  // An operation whose declared capability the daemon does not advertise fails closed.
+  const auto absent =
+      centurion::service::authorize_rpc_capability(rpc_operation::list_workspaces, [](std::string_view) { return std::nullopt; });
+  REQUIRE_FALSE(absent.has_value());
+  CHECK(absent.error().code() == error_code::unavailable);
+
+  // An advertised-but-degraded capability is the owning service's decision, not a
+  // dispatch rejection: gating on it would make a durable read require live readiness.
+  CHECK(centurion::service::authorize_rpc_capability(rpc_operation::get_agent_turn, [](std::string_view) {
+          return std::optional<std::uint32_t>{0U};
+        }).has_value());
+
+  // The baseline run/health surface declares no capability and is never gated here.
+  // WatchRun's empty capability is a separately tracked gap (task 5301); wiring the
+  // capability field must not change its effective authorization.
+  CHECK(centurion::service::rpc_semantics(rpc_operation::watch_run).capability_.empty());
+  CHECK(centurion::service::authorize_rpc_capability(rpc_operation::watch_run, [](std::string_view) {
+          return std::nullopt;
+        }).has_value());
+}
+
 TEST_CASE("canonical RPC validation rejects size, unknown fields, UTF-8, enum and expired calls",
           "[service][rpc][semantics][validation]") {
   using namespace std::chrono_literals;

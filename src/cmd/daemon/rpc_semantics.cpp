@@ -154,6 +154,49 @@ auto rpc_semantics(rpc_operation operation) noexcept -> const rpc_operation_sema
   return policies[static_cast<std::size_t>(operation)];
 }
 
+auto rpc_streams(rpc_operation operation) noexcept -> bool {
+  return rpc_semantics(operation).idempotency_ == rpc_idempotency::stream_cursor;
+}
+
+auto rpc_transport_deadline(rpc_operation operation) noexcept -> std::chrono::milliseconds {
+  const auto& policy = rpc_semantics(operation);
+  return rpc_streams(operation) ? policy.maximum_deadline_ : policy.default_deadline_;
+}
+
+auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_probe& probe) -> std::expected<void, error> {
+  const auto& policy = rpc_semantics(operation);
+  if (policy.capability_.empty() || !probe)
+    return {};
+  if (!probe(policy.capability_).has_value())
+    return std::unexpected(
+        error(error_code::unavailable, std::format("required capability {} is not advertised", policy.capability_)));
+  return {};
+}
+
+auto validate_rpc_idempotency(rpc_operation operation, const ::google::protobuf::Message& request) -> std::expected<void, error> {
+  const auto& policy           = rpc_semantics(operation);
+  const auto* descriptor       = request.GetDescriptor()->FindFieldByName("request_id");
+  const auto  carries_identity = descriptor != nullptr &&
+                                 descriptor->cpp_type() == ::google::protobuf::FieldDescriptor::CPPTYPE_STRING &&
+                                 !descriptor->is_repeated();
+  switch (policy.idempotency_) {
+  case rpc_idempotency::request_ledger:
+    if (!carries_identity || request.GetReflection()->GetString(request, descriptor).empty())
+      return std::unexpected(error(error_code::invalid_argument, "request requires a durable request identity"));
+    return {};
+  case rpc_idempotency::achieved_state:
+    if (carries_identity && request.GetReflection()->GetString(request, descriptor).empty())
+      return std::unexpected(error(error_code::invalid_argument, "request requires a durable request identity"));
+    return {};
+  case rpc_idempotency::read_only:
+  case rpc_idempotency::stream_cursor:
+    if (carries_identity && !request.GetReflection()->GetString(request, descriptor).empty())
+      return std::unexpected(error(error_code::invalid_argument, "non-mutating request must not carry a request identity"));
+    return {};
+  }
+  return {};
+}
+
 auto validate_rpc_call(rpc_operation operation, const rpc_call_context& context, bool durable_commit)
     -> std::expected<void, error> {
   if (durable_commit)

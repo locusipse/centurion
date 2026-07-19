@@ -669,4 +669,36 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   return response;
 }
 
+auto console_service::advertised_capability(std::string_view capability) const -> std::optional<std::uint32_t> {
+  // Baseline surfaces the daemon always serves once the listener is ready.
+  if (capability == "centurion.console" || capability == "centurion.workspace.registry" ||
+      capability == "centurion.workspace.selection")
+    return 1U;
+  if (capability == "centurion.console.models_catalog" || capability == "centurion.console.models_watch" ||
+      capability == "centurion.console.models_selection")
+    return _engine->list_models({.id_ = "capability-probe"}, {}).has_value() ? 1U : 0U;
+  if (capability == "centurion.agent.generalized_turns" || capability == "centurion.console.chat")
+    return _engine->chat_readiness().ready() ? 1U : 0U;
+  const auto catalog = _engine->effective_command_catalog();
+  if (capability == "centurion.console.command_catalog")
+    return catalog.version_;
+  const auto available = [&catalog](std::string_view key) {
+    const auto entry = std::ranges::find(catalog.commands_, std::string(key), &command_descriptor::key_);
+    return entry != catalog.commands_.end() && entry->available_;
+  };
+  if (capability == "centurion.console.models_refresh")
+    return available("models.refresh") ? 1U : 0U;
+  if (capability == "centurion.console.workflow_list")
+    return available("workflow.list") ? 1U : 0U;
+  if (capability == "centurion.console.run_query")
+    return available("run.list") && available("run.show") && available("run.follow") ? 1U : 0U;
+  if (capability == "centurion.console.run_control")
+    return available("run.pause") && available("run.resume") && available("run.cancel") ? 1U : 0U;
+  if (capability == "centurion.interactions")
+    return available("interaction.list") && available("interaction.answer") ? 1U : 0U;
+  if (capability == "centurion.console.session_close_command")
+    return available("session.close") ? 1U : 0U;
+  return std::nullopt;
+}
+
 } // namespace centurion::service
