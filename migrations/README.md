@@ -234,3 +234,9 @@ insertion guard to accept either the exact legacy workflow-agent version 1 or
 the exact generalized version 2 definition identity while preserving their
 shared immutable source contract. Its downgrade restores the version-1-only
 guard without rewriting existing context rows.
+
+`0018_generalized_checkpoint_authority` replaces the checkpoint-reference
+guard with owning console/run and accepted-entry classification checks, requires
+completed generalized tool results, and restricts artifacts to the owning run
+and optional agent session. Its downgrade restores the exact migration-0016
+reference guard without changing checkpoint data.

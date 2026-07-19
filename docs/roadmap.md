@@ -110,9 +110,10 @@ The accepted decisions are implemented only through later gated slices:
 3. **Admission slice complete:** add explicit generalized definition versions
    and atomically freeze turn/checkpoint, context, tool, routing, budget,
    deadline, and generation authority while preserving legacy replay.
-4. **Checkpoint compiler complete:** integrate it with repeated bounded
-   model/tool continuations and safe `Auto` handoff under one frozen budget;
-   provider rendering and fallback execution remain later runtime work.
+4. **Checkpoint compiler substrate complete:** the provider-neutral compiler is
+   implemented and verified; integration with the supervisor's repeated bounded
+   model/tool continuations, provider rendering, and safe `Auto` fallback under
+   one frozen budget remains later runtime work.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
@@ -124,7 +125,7 @@ The accepted decisions are implemented only through later gated slices:
 
 At the present milestone the two ADRs, aligned documentation, additive wire
 freeze with generated-schema integration and golden compatibility fixtures,
-and migration-0016 schema substrate are complete. No generalized runtime
+and migration-0016/0018 schema and repository substrate are complete. No generalized runtime
 consumer, transfer implementation, transport, dependency, capability, or
 readiness work is delivered by those slices.
 

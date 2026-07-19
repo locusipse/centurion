@@ -47,7 +47,9 @@ set(expected_migrations
     0016_generalized_agent_turns.down.sql
     0016_generalized_agent_turns.up.sql
     0017_generalized_agent_admission_lineage.down.sql
-    0017_generalized_agent_admission_lineage.up.sql)
+    0017_generalized_agent_admission_lineage.up.sql
+    0018_generalized_checkpoint_authority.down.sql
+    0018_generalized_checkpoint_authority.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"

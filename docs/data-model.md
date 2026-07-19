@@ -33,11 +33,20 @@ adds generalized model turns, checkpoints, attempt adapter snapshots, artifact
 and upload authority, and RPC audit classifications. Migration 0017 advances
 the workflow-context lineage trigger to accept the exact immutable generalized
 workflow-agent version 2 while preserving legacy version-1 admission.
+Migration 0018 strengthens checkpoint reference admission with owning
+console/run, accepted-entry, terminal-tool, and run/session artifact authority.
 The shared store layer now compiles a handoff from an existing checkpoint's
 committed references without adding schema authority: it revalidates context,
 accepted entries, terminal generalized tool results, authorized artifact
 metadata, adapter response-schema provenance, and remaining-budget JSON before
 producing the next canonical checkpoint and both existing digests.
+The turn repository validates exact kind-specific canonical JSON structure and
+forbidden provider-private fields, compares every mutation with the live owning
+run-control and cancellation generations, and resolves `response_complete`
+only from digest-matching accepted assistant entries or accepted checkpointed
+owning activity results. The generalized supervisor/model-tool loop, provider
+rendering and fallback execution, capability/readiness publication, and GAP-009
+closure remain unimplemented.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -47,8 +56,10 @@ and
 [ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 fix the generalized-turn, adapter-snapshot, artifact-upload, and RPC-audit
 invariants described below. Migration 0016 provides their reversible schema
-substrate; typed repositories, runtime transitions, transfer I/O, audit
-production, and public capabilities remain later gated work.
+substrate, migration 0018 closes the checkpoint-reference guard defect, and the
+typed turn repository and admission compiler are implemented. Supervisor
+execution, transfer I/O, audit production, provider fallback, and public
+capabilities remain later gated work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its

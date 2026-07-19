@@ -118,7 +118,7 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 17U);
+  CHECK(*applied == 18U);
 
   {
     raw_database raw(workspace.database_path());
@@ -154,6 +154,10 @@ insert into console_entries (
 )sql") == SQLITE_OK);
   }
 
+  auto reverted_checkpoint_authority = migrations.revert(connection);
+  REQUIRE(reverted_checkpoint_authority.has_value());
+  REQUIRE(reverted_checkpoint_authority->has_value());
+  CHECK(**reverted_checkpoint_authority == 18);
   auto reverted_admission_lineage = migrations.revert(connection);
   REQUIRE(reverted_admission_lineage.has_value());
   REQUIRE(reverted_admission_lineage->has_value());
@@ -221,8 +225,12 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 10U);
+  CHECK(*reapplied_registry == 11U);
 
+  auto reverted_checkpoint_authority_again = migrations.revert(connection);
+  REQUIRE(reverted_checkpoint_authority_again.has_value());
+  REQUIRE(reverted_checkpoint_authority_again->has_value());
+  CHECK(**reverted_checkpoint_authority_again == 18);
   auto reverted_admission_lineage_again = migrations.revert(connection);
   REQUIRE(reverted_admission_lineage_again.has_value());
   REQUIRE(reverted_admission_lineage_again->has_value());
@@ -315,8 +323,12 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 13U);
+  CHECK(*reapplied == 14U);
 
+  auto reverted_checkpoint_authority_final = migrations.revert(connection);
+  REQUIRE(reverted_checkpoint_authority_final.has_value());
+  REQUIRE(reverted_checkpoint_authority_final->has_value());
+  REQUIRE(**reverted_checkpoint_authority_final == 18);
   auto reverted_admission_lineage_final = migrations.revert(connection);
   REQUIRE(reverted_admission_lineage_final.has_value());
   REQUIRE(reverted_admission_lineage_final->has_value());
@@ -330,6 +342,10 @@ TEST_CASE("workflow context migration preserves populated agent lineage across u
   auto             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 18);
+  reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 17);
@@ -408,7 +424,11 @@ insert into model_attempts (
   auto upgraded = migrations.run(connection);
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
   REQUIRE(upgraded.has_value());
-  REQUIRE(*upgraded == 4U);
+  REQUIRE(*upgraded == 5U);
+  auto reverted_checkpoint_authority = migrations.revert(connection);
+  REQUIRE(reverted_checkpoint_authority.has_value());
+  REQUIRE(reverted_checkpoint_authority->has_value());
+  REQUIRE(**reverted_checkpoint_authority == 18);
   auto reverted_admission_lineage = migrations.revert(connection);
   REQUIRE(reverted_admission_lineage.has_value());
   REQUIRE(reverted_admission_lineage->has_value());
@@ -448,7 +468,7 @@ insert into model_attempts (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 4U);
+  CHECK(*reapplied == 5U);
 }
 
 TEST_CASE(
@@ -590,6 +610,10 @@ TEST_CASE("workflow context rejects reserved identity and official digest paired
   auto reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 18);
+  reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 17);
   reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
@@ -646,7 +670,7 @@ insert into activities (
   }
   auto reapplied = migrations.run(connection);
   REQUIRE(reapplied.has_value());
-  REQUIRE(*reapplied == 4U);
+  REQUIRE(*reapplied == 5U);
 
   centurion::store::console_repository repository(connection);
   auto                                 prepared = repository.prepare_agent_context({

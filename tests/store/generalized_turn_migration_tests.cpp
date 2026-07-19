@@ -93,7 +93,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 17U);
+  CHECK(*applied == 18U);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
                                           "('agent_turns','agent_turn_checkpoints','model_attempt_adapter_snapshots',"
                                           "'artifacts','artifact_uploads','rpc_audit_entries')") == 6);
@@ -113,12 +113,17 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   database            = open_database(workspace.database_path());
   const auto verified = migrations.status(database);
   REQUIRE(verified.has_value());
-  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 17);
+  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 18);
 
   const auto reverted_lineage = migrations.revert(database);
   REQUIRE(reverted_lineage.has_value());
   REQUIRE(reverted_lineage->has_value());
-  CHECK(**reverted_lineage == 17);
+  CHECK(**reverted_lineage == 18);
+
+  const auto reverted_admission = migrations.revert(database);
+  REQUIRE(reverted_admission.has_value());
+  REQUIRE(reverted_admission->has_value());
+  CHECK(**reverted_admission == 17);
 
   const auto reverted = migrations.revert(database);
   INFO((reverted && reverted->has_value() ? std::string{}
@@ -137,7 +142,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 2U);
+  CHECK(*reapplied == 3U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
 }
 
@@ -160,12 +165,13 @@ TEST_CASE("migration 0016 failure rolls back to the complete migration 0015 sche
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 }
 
-TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 and 0017 downgrade-reapply symmetry",
+TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 0018 downgrade-reapply symmetry",
           "[store][migration][generalized-turn][populated][SCN-1940]") {
   migration_workspace workspace("populated-upgrade");
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   CHECK(scalar(workspace.database_path(), "select max(version) from _sqlx_migrations") == 15);
@@ -220,7 +226,7 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 2);
+  CHECK(*upgraded == 3);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
@@ -229,11 +235,12 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   CHECK(scalar(workspace.database_path(), "select count(*) from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   const auto reapplied = migrations.run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 2);
+  CHECK(*reapplied == 3);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
@@ -261,6 +268,7 @@ COMMIT;
 )sql");
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   const auto refused = migrations.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -280,7 +288,12 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   const auto reverted_lineage = migrations.revert(database);
   REQUIRE(reverted_lineage.has_value());
   REQUIRE(reverted_lineage->has_value());
-  CHECK(**reverted_lineage == 17);
+  CHECK(**reverted_lineage == 18);
+
+  const auto reverted_admission = migrations.revert(database);
+  REQUIRE(reverted_admission.has_value());
+  REQUIRE(reverted_admission->has_value());
+  CHECK(**reverted_admission == 17);
 
   execute_raw(workspace.database_path(), R"sql(
     pragma foreign_keys = off;
