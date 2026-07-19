@@ -204,6 +204,7 @@ auto checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kin
                                    : checkpoint(std::string(input_checkpoint_id),
                                                 centurion::store::agent_turn_checkpoint_kind::input, {std::string(context_id)})
                                          .content_sha256_;
+  const auto source_digest   = centurion::store::agent_turn_checkpoint_source_digest(contexts, empty, empty, empty);
   const auto checkpoint_json = [&] {
     switch (kind) {
     case centurion::store::agent_turn_checkpoint_kind::input:
@@ -213,8 +214,8 @@ auto checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kin
           std::string(64, 'c'));
     case centurion::store::agent_turn_checkpoint_kind::tool_results:
       return std::format(
-          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{},"remaining_budget":{{}},"tool_calls":[{{"id":"019f1000-0000-7000-8000-000000000070","status":"tool_succeeded"}}]}})json",
-          predecessor_sha, input_checkpoint_id, references);
+          R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{},"remaining_budget":{{}},"source_reference_sha256":"{}","tool_calls":[{{"arguments":{{}},"arguments_sha256":"{}","batch":1,"id":"019f1000-0000-7000-8000-000000000070","name":"workspace.read_file.v1","position":1,"status":"tool_succeeded","terminal":{{}},"terminal_sha256":"{}"}}]}})json",
+          predecessor_sha, input_checkpoint_id, references, source_digest, empty_object_sha256, empty_object_sha256);
     case centurion::store::agent_turn_checkpoint_kind::handoff:
       return std::format(
           R"json({{"artifacts":[],"context":{{"payload":{{}},"snapshot_id":"{}","snapshot_sha256":"{}"}},"decisions":[],"entries":[],"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{},"remaining_budget":{{}},"response_schema":null,"tool_calls":[]}})json",
@@ -231,7 +232,7 @@ auto checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kin
           .kind_                    = kind,
           .checkpoint_json_         = checkpoint_json,
           .content_sha256_          = centurion::crypto::sha256_hex(checkpoint_json),
-          .source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(contexts, empty, empty, empty),
+          .source_reference_sha256_ = source_digest,
           .context_references_      = std::move(contexts),
           .entry_references_        = {},
           .tool_call_references_    = {},
@@ -258,7 +259,9 @@ auto cited_checkpoint(std::string id, centurion::store::agent_turn_checkpoint_ki
         tool_payload += ',';
       }
       tool_references += std::format("\"{}\"", result.tool_call_references_[index]);
-      tool_payload += std::format(R"json({{"id":"{}","status":"tool_succeeded"}})json", result.tool_call_references_[index]);
+      tool_payload += std::format(
+          R"json({{"arguments":{{"offset":0,"path":"README.md"}},"arguments_sha256":"2cbedfd179cca92485fba6bfbda73ca801d6014f4bcd15b82a5dd50d315949a5","batch":1,"id":"{}","name":"workspace.read_file.v1","position":{},"status":"tool_succeeded","terminal":{{"value":"accepted"}},"terminal_sha256":"668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2"}})json",
+          result.tool_call_references_[index], index + 1U);
     }
     tool_references += ']';
     tool_payload += ']';
@@ -270,11 +273,12 @@ auto cited_checkpoint(std::string id, centurion::store::agent_turn_checkpoint_ki
     }
     artifact_references += ']';
     result.checkpoint_json_ = std::format(
-        R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{{"artifacts":{},"context":["{}"],"entries":["{}"],"tool_calls":{}}},"remaining_budget":{{}},"tool_calls":{}}})json",
+        R"json({{"predecessor":{{"content_sha256":"{}","id":"{}"}},"record_version":2,"references":{{"artifacts":{},"context":["{}"],"entries":["{}"],"tool_calls":{}}},"remaining_budget":{{}},"source_reference_sha256":"{}","tool_calls":{}}})json",
         checkpoint(std::string(input_checkpoint_id), centurion::store::agent_turn_checkpoint_kind::input,
                    {std::string(context_id)})
             .content_sha256_,
-        input_checkpoint_id, artifact_references, context_id, entries.front(), tool_references, tool_payload);
+        input_checkpoint_id, artifact_references, context_id, entries.front(), tool_references, result.source_reference_sha256_,
+        tool_payload);
     result.content_sha256_ = centurion::crypto::sha256_hex(result.checkpoint_json_);
   }
   return result;
@@ -1367,15 +1371,9 @@ TEST_CASE("tool-results payload rejects a tool identity detached from its normal
   seed_lineage(workspace.database_path());
   centurion::store::agent_turn_repository turns(database);
   REQUIRE(turns.admit(admission()).has_value());
-  auto value = checkpoint("019f1000-0000-7000-8000-000000000097", centurion::store::agent_turn_checkpoint_kind::tool_results,
-                          {std::string(context_id)});
-  const auto empty_calls = value.checkpoint_json_.find(R"json("tool_calls":[])json");
-  REQUIRE(empty_calls != std::string::npos);
-  value.checkpoint_json_.replace(empty_calls, std::string_view{R"json("tool_calls":[])json"}.size(),
-                                 R"json("tool_calls":["019f1000-0000-7000-8000-000000000070"])json");
-  value.tool_call_references_    = {"019f1000-0000-7000-8000-000000000070"};
-  value.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
-      value.context_references_, value.entry_references_, value.tool_call_references_, value.artifact_references_);
+  auto value =
+      cited_checkpoint("019f1000-0000-7000-8000-000000000097", centurion::store::agent_turn_checkpoint_kind::tool_results, {},
+                       {"019f1000-0000-7000-8000-000000000070"});
   const auto payload_id = value.checkpoint_json_.rfind("019f1000-0000-7000-8000-000000000070");
   REQUIRE(payload_id != std::string::npos);
   value.checkpoint_json_.replace(payload_id, std::string_view(input_checkpoint_id).size(),

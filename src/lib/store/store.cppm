@@ -2052,6 +2052,15 @@ export struct compile_agent_turn_handoff_request {
   timestamp     created_at_;          /**< Deterministic checkpoint creation time. */
 };
 
+/** @brief Request to compile one terminal ordered tool-batch checkpoint from durable authority. */
+export struct compile_agent_turn_tool_results_request {
+  std::string   principal_;           /**< Authenticated owner of the turn context. */
+  std::string   turn_id_;             /**< Generalized turn whose accepted calls are checkpointed. */
+  std::string   checkpoint_id_;       /**< Fresh tool-results checkpoint UUIDv7. */
+  std::uint64_t expected_generation_; /**< Required current turn generation. */
+  timestamp     created_at_;          /**< Deterministic checkpoint creation time. */
+};
+
 /** @brief Typed repository for generalized turn admission, recovery boundaries, and state fencing. */
 export class agent_turn_repository {
   database* _database;
@@ -2065,6 +2074,10 @@ public:
 
   /** @brief Append one validated gap-free checkpoint under the turn and live owning-run fences. @param request Turn, run-control, cancellation, and accepted-boundary authority. @return Durable appended checkpoint or stale/invariant error. */
   auto append_checkpoint(const append_agent_turn_checkpoint_request& request) -> std::expected<agent_turn_checkpoint, error>;
+
+  /** @brief Compile exact terminal generalized calls in batch order from the current checkpoint authority. @param request Owner, turn generation, fresh checkpoint identity, and creation time. @return A canonical tool-results checkpoint ready for fenced append, or a bounded fail-closed error. */
+  [[nodiscard]] auto compile_tool_results(const compile_agent_turn_tool_results_request& request) const
+      -> std::expected<new_agent_turn_checkpoint, error>;
 
   /**
    * @brief Compile a portable handoff exclusively from the current committed authority.

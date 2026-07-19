@@ -326,6 +326,10 @@ public:
     return _turn;
   }
 
+  void replace(store::agent_turn turn) {
+    _turn = std::move(turn);
+  }
+
   auto transition(store::agent_turn_status target) -> std::expected<void, std::string> {
     auto transitioned = _repository.transition({.turn_id_                          = _turn.id_,
                                                 .expected_status_                  = _turn.status_,
@@ -1348,16 +1352,73 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     call = std::move(*resumed);
   }
 
-  // A restart may reopen the activity after the model effect was accepted but
-  // before the in-memory supervisor observed tool reconciliation.  The legacy
-  // transaction recovery above either converges every admitted call to a
-  // terminal result or leaves no admitted call for the existing reproduced-call
-  // path.  Persist that recovered segment boundary before another model effect.
-  if (turn_supervisor && turn_supervisor->turn().status_ == store::agent_turn_status::tool_calls_pending) {
-    if (auto recorded = turn_supervisor->transition(store::agent_turn_status::tool_results_recorded); !recorded)
-      co_return agent_failure("agent_turn_transition_failed", recorded.error());
+  const auto checkpoint_terminal_tools = [&]() -> std::expected<void, std::string> {
+    if (!turn_supervisor)
+      return {};
+    if (turn_supervisor->turn().status_ == store::agent_turn_status::tool_calls_pending) {
+      if (auto recorded = turn_supervisor->transition(store::agent_turn_status::tool_results_recorded); !recorded)
+        return std::unexpected(std::format("transition tool results: {}", recorded.error()));
+    }
+    if (durable_calls.empty()) {
+      generalized_turn = turn_supervisor->turn();
+      return {};
+    }
+    store::agent_turn_repository turns(*database);
+    auto                         aggregate = turns.inspect(input->principal_, turn_supervisor->turn().id_);
+    if (!aggregate || !*aggregate)
+      return std::unexpected(aggregate ? "generalized turn authority is unavailable" : std::string(aggregate.error().message()));
+    const auto& current = (**aggregate).checkpoints_.back();
+    if (turn_supervisor->turn().status_ == store::agent_turn_status::tool_results_recorded &&
+        current.tool_call_references_.size() < durable_calls.size()) {
+      const auto checkpoint_id = identifiers();
+      auto       compiled      = turns.compile_tool_results({.principal_           = input->principal_,
+                                                             .turn_id_             = turn_supervisor->turn().id_,
+                                                             .checkpoint_id_       = checkpoint_id,
+                                                             .expected_generation_ = turn_supervisor->turn().generation_,
+                                                             .created_at_          = utc_now()});
+      if (!compiled)
+        return std::unexpected(std::string(compiled.error().message()));
+      auto appended =
+          turns.append_checkpoint({.turn_id_                          = turn_supervisor->turn().id_,
+                                   .expected_generation_              = turn_supervisor->turn().generation_,
+                                   .expected_run_control_generation_  = turn_supervisor->turn().run_control_generation_,
+                                   .expected_cancellation_generation_ = turn_supervisor->turn().cancellation_generation_,
+                                   .checkpoint_                       = std::move(*compiled)});
+      if (!appended)
+        return std::unexpected(std::string(appended.error().message()));
+      aggregate = turns.inspect(input->principal_, turn_supervisor->turn().id_);
+      if (!aggregate || !*aggregate)
+        return std::unexpected(aggregate ? "checkpointed turn authority is unavailable"
+                                         : std::string(aggregate.error().message()));
+      turn_supervisor->replace((**aggregate).turn_);
+      if (tool_fault)
+        tool_fault(tool_turn_fault_point::after_continuation_checkpoint_commit);
+    } else if (current.tool_call_references_.size() != durable_calls.size()) {
+      return std::unexpected("current checkpoint and durable tool execution history disagree");
+    } else if (turn_supervisor->turn().status_ != store::agent_turn_status::tool_results_recorded &&
+               turn_supervisor->turn().status_ != store::agent_turn_status::model_pending) {
+      return std::unexpected("generalized tool results are not at a resumable checkpoint boundary");
+    }
+
+    const auto&                   checkpoint = (**aggregate).checkpoints_.back();
+    std::vector<store::tool_call> checkpoint_calls;
+    checkpoint_calls.reserve(checkpoint.tool_call_references_.size());
+    for (const auto& id : checkpoint.tool_call_references_) {
+      auto found = std::ranges::find(durable_calls, id, &store::tool_call::id_);
+      if (found == durable_calls.end() ||
+          (found->status_ != store::tool_call_status::succeeded && found->status_ != store::tool_call_status::failed))
+        return std::unexpected("current checkpoint references missing or nonterminal tool authority");
+      checkpoint_calls.push_back(*found);
+    }
+    durable_calls    = std::move(checkpoint_calls);
     generalized_turn = turn_supervisor->turn();
-  }
+    return {};
+  };
+
+  // Recovered execution first converges admitted calls, then creates or reuses
+  // the same accepted checkpoint that a live continuation would consume.
+  if (auto checkpointed = checkpoint_terminal_tools(); !checkpointed)
+    co_return fail("tool_results_checkpoint_failed", checkpointed.error());
 
   if (!client || !io_executor || !base_url)
     co_return fail("model_transport_unavailable");
@@ -1826,11 +1887,8 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         return std::tuple{left.batch_ordinal_.value_or(0U), left.batch_position_.value_or(0U), left.started_at_, left.id_} <
                std::tuple{right.batch_ordinal_.value_or(0U), right.batch_position_.value_or(0U), right.started_at_, right.id_};
       });
-      if (turn_supervisor) {
-        if (auto recorded = turn_supervisor->transition(store::agent_turn_status::tool_results_recorded); !recorded)
-          co_return agent_failure("agent_turn_transition_failed", recorded.error());
-        generalized_turn = turn_supervisor->turn();
-      }
+      if (auto checkpointed = checkpoint_terminal_tools(); !checkpointed)
+        co_return fail("tool_results_checkpoint_failed", checkpointed.error());
       execution = repository.inspect_agent_execution(context.claim_.activity_.id_);
       if (!execution || !*execution)
         co_return fail("lineage_unavailable", "agent session lineage cannot be reloaded after tool call");

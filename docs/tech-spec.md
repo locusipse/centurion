@@ -51,8 +51,13 @@ read-tool seam, including bounded provider-normalized ordered batches. Batch
 admission validates the complete frozen definition, capability, authority,
 canonical-argument, budget, and stable-position set atomically before any
 effect; terminal results are rendered back to the provider in original order.
-Restart continuation reconstruction, fallback execution, workflow-agent
-routing, artifact transfer, configuration, transport, gRPC
+Interactive restart continuation reconstruction now appends one exact
+provider-neutral `tool_results` checkpoint after every terminal ordered batch
+and rebuilds the next request only from its accepted call references and exact
+durable results. Reopen resumes admitted/pending calls, reuses terminal bytes,
+and fails closed on dispatch without terminal evidence under the frozen turn,
+run-control, cancellation, deadline, and global-budget fences. Fallback
+execution, workflow-agent routing, artifact transfer, configuration, transport, gRPC
 dependency, readiness, and capability work are not implemented.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning

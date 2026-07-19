@@ -46,7 +46,12 @@ the frozen attempt and durable dispatch fact, before provider I/O; corrupt
 pre-dispatch adapter state closes the undispatched attempt, turn, and session
 without a provider request. Generalized ordered tool-batch admission, fenced
 terminal collection, and stable-order continuation rendering are implemented.
-Restart continuation reconstruction, fallback, workflow-agent routing, filesystem
+Interactive restart continuation reconstruction now commits an exact
+provider-neutral tool-results checkpoint for every complete batch and rebuilds
+the next provider request only from the current checkpoint's accepted ordered
+calls and byte-exact terminal results. Admission/pending recovery, committed
+result reuse, and fail-closed ambiguous dispatch have process-loss coverage.
+Fallback, workflow-agent routing, filesystem
 publication/reconciliation, service
 audit production, and readiness remain unimplemented. Interactive generalized
 attempts now compile and freeze the complete executable adapter/capability,
@@ -137,8 +142,8 @@ The accepted decisions are implemented only through later gated slices:
    implemented and verified for repeated
    model continuations and atomically admitted ordered read-tool batches under
    one frozen budget. Batch continuation waits for terminal fenced results and
-   preserves provider order. Restart reuse, provider fallback, and workflow-profile
-   routing remain later runtime work.
+   preserves provider order. Interactive restart reuse is complete; provider
+   fallback and workflow-profile routing remain later runtime work.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
