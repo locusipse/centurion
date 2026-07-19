@@ -118,7 +118,9 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 18U);
+  CHECK(*applied == 19U);
+
+  REQUIRE(**migrations.revert(connection) == 19);
 
   {
     raw_database raw(workspace.database_path());
@@ -225,7 +227,9 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 11U);
+  CHECK(*reapplied_registry == 12U);
+
+  REQUIRE(**migrations.revert(connection) == 19);
 
   auto reverted_checkpoint_authority_again = migrations.revert(connection);
   REQUIRE(reverted_checkpoint_authority_again.has_value());
@@ -323,7 +327,9 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 14U);
+  CHECK(*reapplied == 15U);
+
+  REQUIRE(**migrations.revert(connection) == 19);
 
   auto reverted_checkpoint_authority_final = migrations.revert(connection);
   REQUIRE(reverted_checkpoint_authority_final.has_value());
@@ -342,6 +348,10 @@ TEST_CASE("workflow context migration preserves populated agent lineage across u
   auto             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 19);
+  reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 18);
@@ -424,7 +434,8 @@ insert into model_attempts (
   auto upgraded = migrations.run(connection);
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
   REQUIRE(upgraded.has_value());
-  REQUIRE(*upgraded == 5U);
+  REQUIRE(*upgraded == 6U);
+  REQUIRE(**migrations.revert(connection) == 19);
   auto reverted_checkpoint_authority = migrations.revert(connection);
   REQUIRE(reverted_checkpoint_authority.has_value());
   REQUIRE(reverted_checkpoint_authority->has_value());
@@ -468,7 +479,7 @@ insert into model_attempts (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 5U);
+  CHECK(*reapplied == 6U);
 }
 
 TEST_CASE(
@@ -610,6 +621,10 @@ TEST_CASE("workflow context rejects reserved identity and official digest paired
   auto reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 19);
+  reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 18);
   reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
@@ -670,7 +685,7 @@ insert into activities (
   }
   auto reapplied = migrations.run(connection);
   REQUIRE(reapplied.has_value());
-  REQUIRE(*reapplied == 5U);
+  REQUIRE(*reapplied == 6U);
 
   centurion::store::console_repository repository(connection);
   auto                                 prepared = repository.prepare_agent_context({

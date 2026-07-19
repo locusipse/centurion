@@ -60,9 +60,11 @@ remains open.
 ADR-0027 and ADR-0028 now close the outstanding architecture-decision
 prerequisite for the targeted GAP-009 and GAP-013 work. They do not close either
 gap: their additive common, generalized-turn inspection, and artifact service
-wire schemas plus golden compatibility fixtures have landed, while
-generalized-turn persistence/runtime and complete artifact, configuration,
-transport, dependency, readiness, and release evidence remain unimplemented.
+wire schemas plus golden compatibility fixtures have landed. Generalized-turn
+persistence, typed repositories, admission, and the handoff compiler have also
+landed, including exact canonical response-schema snapshot and handoff binding;
+the supervisor/runtime and complete artifact, configuration, transport,
+dependency, readiness, and release evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and

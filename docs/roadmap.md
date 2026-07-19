@@ -32,7 +32,12 @@ also compiles deterministic provider-neutral
 handoffs exclusively from digest-validated committed context, accepted
 transcript entries, terminal generalized tool results, authorized artifact
 references, response-schema provenance, and remaining budgets, while excluding
-provider-private and nonterminal state. Generalized execution, filesystem
+provider-private and nonterminal state. Follow-on migration 0019 now persists
+the exact bounded canonical response schema in version-2 adapter snapshots;
+freeze, restart reconstruction, and closed version-2 handoff validation bind
+those bytes to a recomputed SHA-256, while pre-migration digest-only snapshots
+remain explicitly legacy and cannot acquire synthetic generalized authority.
+Generalized execution, filesystem
 publication/reconciliation, service audit production, and readiness remain
 unimplemented. The admission slice is now complete: new immutable chat version
 3 and workflow-agent version 2 definitions atomically admit their logical turn

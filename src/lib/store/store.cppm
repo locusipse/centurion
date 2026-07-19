@@ -1923,6 +1923,7 @@ export struct append_agent_turn_checkpoint_request {
 
 /** @brief Complete immutable executable interpretation frozen for one generalized attempt. */
 export struct model_attempt_adapter_snapshot {
+  std::size_t record_version_;           /**< Snapshot schema version; version 2 carries reconstructable response schema. */
   std::string id_;                       /**< Snapshot UUIDv7. */
   std::string attempt_id_;               /**< Unique owning generalized attempt. */
   std::string turn_id_;                  /**< Owning logical turn. */
@@ -1936,6 +1937,7 @@ export struct model_attempt_adapter_snapshot {
   std::string prompt_compiler_version_;  /**< Frozen prompt compiler. */
   std::string tokenizer_version_;        /**< Frozen tokenizer. */
   std::string tool_presentation_sha256_; /**< Frozen rendered tool-contract digest. */
+  std::string response_schema_json_;     /**< Canonical bounded response schema. */
   std::string response_schema_sha256_;   /**< Frozen response-schema digest. */
   std::string identity_rules_json_;      /**< Canonical identity-validation rules. */
   std::string routing_snapshot_id_;      /**< Frozen route-candidate set. */
@@ -1969,6 +1971,7 @@ export struct freeze_model_attempt_adapter_request {
   std::string            prompt_compiler_version_;          /**< Frozen prompt compiler. */
   std::string            tokenizer_version_;                /**< Frozen tokenizer. */
   std::string            tool_presentation_sha256_;         /**< Frozen tool-presentation digest. */
+  std::string            response_schema_json_;             /**< Canonical bounded response schema. */
   std::string            response_schema_sha256_;           /**< Frozen response-schema digest. */
   std::string            identity_rules_json_;              /**< Canonical identity-validation rules. */
   std::string            input_checkpoint_sha256_;          /**< Exact input checkpoint digest. */

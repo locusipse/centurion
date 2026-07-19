@@ -240,3 +240,11 @@ guard with owning console/run and accepted-entry classification checks, requires
 completed generalized tool results, and restricts artifacts to the owning run
 and optional agent session. Its downgrade restores the exact migration-0016
 reference guard without changing checkpoint data.
+
+`0019_adapter_response_schema_snapshot` versions immutable attempt-adapter
+snapshots and adds bounded response-schema JSON. Existing digest-only rows are
+recorded as legacy snapshot version 1 without invented schema authority; new
+version-2 rows require schema JSON. The repository requires canonical JSON and
+binds its exact SHA-256 at freeze and reopen. Downgrade preserves populated
+version-1 rows but refuses while any version-2 snapshot would lose its
+reconstructable schema state.

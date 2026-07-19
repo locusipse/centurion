@@ -322,7 +322,8 @@ auto freeze_request() -> centurion::store::freeze_model_attempt_adapter_request 
       .prompt_compiler_version_          = "1",
       .tokenizer_version_                = "1",
       .tool_presentation_sha256_         = std::string(64, 'b'),
-      .response_schema_sha256_           = std::string(64, 'c'),
+      .response_schema_json_             = R"json({"type":"object"})json",
+      .response_schema_sha256_           = "a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
       .identity_rules_json_              = "{}",
       .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
       .created_at_                       = centurion::store::timestamp(11ms),
@@ -372,7 +373,8 @@ TEST_CASE("portable handoff contains only cited accepted authority", "[store][tu
       .prompt_compiler_version_          = "1",
       .tokenizer_version_                = "1",
       .tool_presentation_sha256_         = std::string(64, 'b'),
-      .response_schema_sha256_           = std::string(64, 'c'),
+      .response_schema_json_             = R"json({"type":"object"})json",
+      .response_schema_sha256_           = "a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
       .identity_rules_json_              = "{}",
       .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
       .created_at_                       = centurion::store::timestamp(11ms),
@@ -477,6 +479,8 @@ VALUES (
   CHECK_FALSE(compiled->checkpoint_json_.contains("provider-private-call"));
   CHECK(compiled->remaining_budget_json_ == "{}");
   CHECK(compiled->source_reference_sha256_ == accepted.source_reference_sha256_);
+  CHECK(compiled->checkpoint_json_.contains(
+      R"json("response_schema":{"schema":{"type":"object"},"sha256":"a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0","snapshot_id":"019f1000-0000-7000-8000-000000000032"})json"));
 
   auto       detached_artifact = *compiled;
   const auto title             = detached_artifact.checkpoint_json_.find("accepted artifact");
@@ -490,6 +494,20 @@ VALUES (
                                                                .checkpoint_                       = detached_artifact});
   REQUIRE_FALSE(detached_result.has_value());
   CHECK(detached_result.error().code() == centurion::store::error_code::conflict);
+
+  auto       mismatched_schema = *compiled;
+  const auto schema_type       = mismatched_schema.checkpoint_json_.find(R"json("type":"object")json");
+  REQUIRE(schema_type != std::string::npos);
+  mismatched_schema.checkpoint_json_.replace(schema_type, std::string_view(R"json("type":"object")json").size(),
+                                             R"json("type":"array")json");
+  mismatched_schema.content_sha256_ = centurion::crypto::sha256_hex(mismatched_schema.checkpoint_json_);
+  auto schema_result                = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
+                                                               .expected_generation_              = 2,
+                                                               .expected_run_control_generation_  = 0,
+                                                               .expected_cancellation_generation_ = 0,
+                                                               .checkpoint_                       = mismatched_schema});
+  REQUIRE_FALSE(schema_result.has_value());
+  CHECK(schema_result.error().code() == centurion::store::error_code::conflict);
 
   auto replay_request           = request;
   replay_request.checkpoint_id_ = "019f1000-0000-7000-8000-000000000043";
@@ -521,6 +539,7 @@ VALUES (
   INFO((after_restart ? std::string_view{} : after_restart.error().message()));
   REQUIRE(after_restart.has_value());
   CHECK(after_restart->checkpoint_json_.contains(R"json("terminal":{"value":"accepted"})json"));
+  CHECK(after_restart->checkpoint_json_.contains(R"json("schema":{"type":"object"})json"));
   CHECK(after_restart->checkpoint_json_.contains("668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2"));
   CHECK_FALSE(after_restart->checkpoint_json_.contains("raw_provider_error"));
 
@@ -610,6 +629,37 @@ WHERE id = '019f1000-0000-7000-8000-000000000032';
   CHECK(scalar(workspace.database_path(), "select count(*) from agent_turn_checkpoints") == 1);
 }
 
+TEST_CASE("generalized adapter freeze binds exact canonical response schema", "[store][turn][adapter][SCN-1943]") {
+  test_workspace workspace("adapter-response-schema-validation");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  seed_route(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+
+  auto arbitrary_digest                    = freeze_request();
+  arbitrary_digest.response_schema_sha256_ = std::string(64, 'c');
+  auto mismatched                          = turns.freeze_model_attempt(arbitrary_digest);
+  REQUIRE_FALSE(mismatched.has_value());
+  CHECK(mismatched.error().code() == centurion::store::error_code::invalid_data);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots") == 0);
+
+  auto noncanonical                    = freeze_request();
+  noncanonical.response_schema_json_   = R"json({ "type": "object" })json";
+  noncanonical.response_schema_sha256_ = centurion::crypto::sha256_hex(noncanonical.response_schema_json_);
+  auto malformed                       = turns.freeze_model_attempt(noncanonical);
+  REQUIRE_FALSE(malformed.has_value());
+  CHECK(malformed.error().code() == centurion::store::error_code::invalid_data);
+
+  auto oversized                    = freeze_request();
+  oversized.response_schema_json_   = std::format(R"json({{"value":"{}"}})json", std::string(131072U, 'x'));
+  oversized.response_schema_sha256_ = centurion::crypto::sha256_hex(oversized.response_schema_json_);
+  auto too_large                    = turns.freeze_model_attempt(oversized);
+  REQUIRE_FALSE(too_large.has_value());
+  CHECK(too_large.error().code() == centurion::store::error_code::invalid_data);
+}
+
 TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[store][turn][SCN-1938]") {
   test_workspace workspace("aggregate");
   {
@@ -663,7 +713,8 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
         .prompt_compiler_version_          = "1",
         .tokenizer_version_                = "1",
         .tool_presentation_sha256_         = std::string(64, 'b'),
-        .response_schema_sha256_           = std::string(64, 'c'),
+        .response_schema_json_             = R"json({"type":"object"})json",
+        .response_schema_sha256_           = "a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
         .identity_rules_json_              = "{}",
         .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
         .created_at_                       = centurion::store::timestamp(11ms),
@@ -678,7 +729,7 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
     REQUIRE(schema != std::string::npos);
     next.checkpoint_json_.replace(
         schema, std::string_view{R"json("response_schema":null)json"}.size(),
-        R"json("response_schema":{"sha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","snapshot_id":"019f1000-0000-7000-8000-000000000032"})json");
+        R"json("response_schema":{"schema":{"type":"object"},"sha256":"a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0","snapshot_id":"019f1000-0000-7000-8000-000000000032"})json");
     next.content_sha256_ = centurion::crypto::sha256_hex(next.checkpoint_json_);
     next.created_at_     = centurion::store::timestamp(12ms);
     auto appended        = turns.append_checkpoint({.turn_id_                          = std::string(turn_id),
@@ -900,6 +951,14 @@ UPDATE model_attempt_adapter_snapshots SET tool_presentation_sha256 = 'broken';
 PRAGMA ignore_check_constraints = ON;
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
 UPDATE model_attempt_adapter_snapshots SET response_schema_sha256 = 'broken';
+)sql"},
+      corruption_case{"response-schema content", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET response_schema_json = '{"type":"array"}';
+)sql"},
+      corruption_case{"legacy digest-only response-schema record", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET record_version = 1, response_schema_json = NULL;
 )sql"},
       corruption_case{"identity rules canonical form", R"sql(
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;

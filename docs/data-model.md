@@ -35,6 +35,9 @@ the workflow-context lineage trigger to accept the exact immutable generalized
 workflow-agent version 2 while preserving legacy version-1 admission.
 Migration 0018 strengthens checkpoint reference admission with owning
 console/run, accepted-entry, terminal-tool, and run/session artifact authority.
+Migration 0019 versions immutable attempt-adapter snapshots and persists the
+bounded canonical response-schema JSON required to recompute and verify its
+digest after restart; digest-only existing rows remain explicitly version 1.
 The shared store layer now compiles a handoff from an existing checkpoint's
 committed references without adding schema authority: it revalidates context,
 accepted entries, terminal generalized tool results, authorized artifact
@@ -1086,16 +1089,21 @@ same canonical reference manifest embedded in that payload. Reopen and handoff
 compilation revalidate these bytes and durable authorities rather than trusting
 either representation independently.
 
-#### `model_attempt_adapter_snapshots` (migration 0016 schema)
+#### `model_attempt_adapter_snapshots` (migrations 0016 and 0019 schema)
 
 One immutable row per generalized attempt freezes the exact provider/model,
 compiled adapter profile/version/hash, capability JSON/hash, prompt compiler
-and tokenizer versions, tool-presentation hash, response-schema hash, identity
-rules, routing lineage/candidate ordinal, and input-checkpoint digest. Insert
+and tokenizer versions, tool-presentation hash, exact canonical bounded
+response-schema JSON and hash, identity rules, routing lineage/candidate
+ordinal, and input-checkpoint digest. Insert
 validation binds the row to the attempt's exact version-2 turn, route candidate,
 provider/model, adapter-snapshot ID, and checkpoint digest; update and delete
-are rejected. Provider-native session IDs remain optional same-route hints
-rather than recovery authority.
+are rejected. Migration-0019 record version 2 is required for every new
+generalized freeze; the repository recomputes the response-schema SHA-256 from
+the exact JSON at freeze and reopen. Pre-0019 rows are version 1 with null schema
+JSON and cannot be reopened or handed off as reconstructable generalized
+authority. Provider-native session IDs remain optional same-route hints rather
+than recovery authority.
 
 #### `model_usage`
 
