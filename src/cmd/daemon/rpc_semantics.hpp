@@ -4,7 +4,9 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
+#include <functional>
 #include <google/protobuf/message.h>
 #include <optional>
 #include <span>
@@ -69,8 +71,63 @@ struct rpc_call_context {
   std::stop_token                          stop_{};                                       /**< Cooperative cancellation source. */
 };
 
+/**
+ * @brief Resolve one daemon capability key against the advertised health surface.
+ * @param capability Canonical capability key declared by an operation.
+ * @return The advertised version, or `nullopt` when the daemon advertises no such
+ *         capability at all. A version of zero means advertised but currently
+ *         degraded, which is the owning service's decision, not a dispatch gate.
+ */
+using rpc_capability_probe = std::function<std::optional<std::uint32_t>(std::string_view capability)>;
+
 /** @brief Return the canonical contract for one shipped operation. */
 [[nodiscard]] auto rpc_semantics(rpc_operation operation) noexcept -> const rpc_operation_semantics&;
+
+/**
+ * @brief Report whether one operation is a bounded replay-to-live server stream.
+ * @param operation Canonical operation identity.
+ * @return True when the operation resumes from a durable stream cursor (ADR-0028).
+ * @note Streams are exempt from the unary post-dispatch deadline boundary: their
+ *       frames are produced incrementally and must never be retroactively discarded.
+ */
+[[nodiscard]] auto rpc_streams(rpc_operation operation) noexcept -> bool;
+
+/**
+ * @brief Return the deadline a transport requests when its wire carries no caller deadline.
+ * @param operation Canonical operation identity.
+ * @return The operation maximum for durable streams, otherwise the operation default.
+ * @note Without this, a long-lived stream would inherit the unary default deadline
+ *       and be terminated far below its declared `maximum_deadline_`.
+ */
+[[nodiscard]] auto rpc_transport_deadline(rpc_operation operation) noexcept -> std::chrono::milliseconds;
+
+/**
+ * @brief Enforce the operation's declared capability key at the dispatch boundary.
+ * @param operation Canonical operation identity.
+ * @param probe Advertised-capability resolver; an empty probe disables the gate.
+ * @return Nothing, or `unavailable` when the daemon advertises no such capability.
+ * @note Operations declaring an empty capability are the baseline run/health surface
+ *       and are never gated here.
+ * @note This gate binds the declared key to the advertised health surface: a row whose
+ *       capability the daemon never advertises fails closed instead of serving an
+ *       operation outside the published contract. It deliberately does **not** gate on
+ *       a *degraded* (version-zero) capability — the health map projects console command
+ *       availability, so doing so would, for example, make a durable agent-turn read
+ *       require a configured model provider.
+ */
+[[nodiscard]] auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_probe& probe)
+    -> std::expected<void, error>;
+
+/**
+ * @brief Enforce the operation's declared idempotency class against a parsed request.
+ * @param operation Canonical operation identity.
+ * @param request Parsed canonical request message.
+ * @return Nothing, or `invalid_argument` when the request contradicts the declared class.
+ * @note `request_ledger` operations must carry a non-empty durable request identity;
+ *       `read_only` and `stream_cursor` operations must not carry one at all.
+ */
+[[nodiscard]] auto validate_rpc_idempotency(rpc_operation operation, const ::google::protobuf::Message& request)
+    -> std::expected<void, error>;
 
 /** @brief Validate deadline and cancellation at a pre- or post-commit safe point. */
 [[nodiscard]] auto validate_rpc_call(rpc_operation operation, const rpc_call_context& context, bool durable_commit = false)

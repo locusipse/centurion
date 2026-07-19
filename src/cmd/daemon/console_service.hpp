@@ -5,8 +5,10 @@
 
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 
@@ -57,6 +59,17 @@ public:
 
   /** @brief Populate readiness and currently implemented console capability versions. */
   [[nodiscard]] auto health() const -> ::centurion::v1::CheckResponse;
+
+  /**
+   * @brief Resolve one capability key against the advertised health surface.
+   * @param capability Canonical capability key as advertised by `health()`.
+   * @return The advertised version, or `nullopt` when this daemon advertises no such key.
+   * @note This backs the dispatch-boundary gate in `authorize_rpc_capability`. It
+   *       evaluates only the evidence one key needs, so gating a call never pays for
+   *       the full `health()` projection. A version of zero means advertised but
+   *       degraded and is not, by itself, a dispatch rejection.
+   */
+  [[nodiscard]] auto advertised_capability(std::string_view capability) const -> std::optional<std::uint32_t>;
 };
 
 } // namespace centurion::service

@@ -694,7 +694,13 @@ field-mask projection, stream keepalive/cursor records, and the artifact
 common/service schema are frozen, generated, and golden-tested. Canonical-error
 domain/runtime mapping, retryability, and credential classification are
 implemented through the embedded/loopback seam. Shipped operation-level
-field-mask/deadline/cancellation/idempotency behavior is also implemented.
+field-mask/deadline/cancellation/idempotency behavior is also implemented:
+each operation's declared capability key is bound to the advertised health
+surface at the dispatch boundary, its declared idempotency class is enforced
+against the parsed request, durable server streams carry their declared
+long-lived deadline rather than the unary default, and all three server
+streams terminate an over-bound item with canonical `resource_exhausted` plus
+a typed `StreamCursorDetail` resume cursor.
 Shared bounded replay-to-live behavior,
 artifact transfer and staging, authenticated gRPC
 listeners, secure configuration, the vendored gRPC runtime, and

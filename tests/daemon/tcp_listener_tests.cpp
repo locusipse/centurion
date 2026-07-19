@@ -1036,6 +1036,54 @@ TEST_CASE("loopback listener replays committed events for a replay-only WatchRun
   ::close(fd);
 }
 
+TEST_CASE("a replay-only WatchRun outliving the unary default deadline keeps every committed event",
+          "[service][tcp][listener][watch][deadline][replay]") {
+  // The post-dispatch boundary check used to run for every non-mutating operation
+  // and replace `output` wholesale with a single `deadline_exceeded` frame. For a
+  // replay-only WatchRun that output vector holds the entire buffered event set, so
+  // a replay outliving the 30s unary default destroyed committed domain events —
+  // which ADR-0028 forbids ("no committed domain event is discarded").
+  //
+  // Two things now prevent that: the transport wires `requested_deadline_` to the
+  // stream's declared 24h maximum instead of inheriting the 30s unary default, and
+  // streaming operations are exempt from the unary boundary check entirely. The
+  // deadline arithmetic itself is asserted in run_service_tests.cpp
+  // ("canonical RPC streams keep their declared long-lived deadline") because
+  // crossing 30s of real time in this suite is not acceptable; this case pins the
+  // end-to-end invariant that the buffered set survives to the client intact.
+  fixture                    harness("watch-replay-deadline");
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000701";
+  create_run(*harness.writer, run_id);
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-0000000007b1");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-0000000007b2");
+  commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000007b3");
+
+  const int fd = connect_loopback(harness.port());
+  REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, 0, true)));
+
+  // Every committed event survives, in durable sequence order, with no gap.
+  for (std::uint64_t sequence = 1U; sequence <= 4U; ++sequence) {
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    INFO("sequence " << sequence);
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::WatchRunResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    CHECK(response.event().run_id() == run_id);
+    CHECK(response.event().sequence() == sequence);
+  }
+
+  // ...and the stream ends normally rather than in a spurious deadline error.
+  auto end = read_frame(fd);
+  REQUIRE(end.has_value());
+  CHECK(end->kind_ == frame_end);
+  CHECK(end->kind_ != frame_error);
+
+  ::close(fd);
+}
+
 TEST_CASE("loopback listener follows a live WatchRun to its terminal event", "[service][tcp][listener]") {
   fixture                    harness("watch-follow");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000301";
@@ -1211,7 +1259,13 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
     ::centurion::v1::ErrorDetail detail;
     REQUIRE(detail.ParseFromString(rejected->payload_));
     CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
-    CHECK(detail.message().find("resume after_sequence=3") != std::string::npos);
+    // ADR-0028 requires a *typed* last-safe durable cursor, not a cursor formatted
+    // into the human-readable message. The message text is not the resume contract.
+    REQUIRE(detail.details_size() == 1);
+    ::centurion::v1::StreamCursorDetail resume;
+    REQUIRE(detail.details(0).UnpackTo(&resume));
+    CHECK(resume.stream() == "centurion.v1.RunService.WatchRun");
+    CHECK(resume.last_safe_sequence() == 3U);
     ::close(fd);
   };
 
