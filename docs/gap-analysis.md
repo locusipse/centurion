@@ -294,8 +294,10 @@ enum values and typed safe details, field-mask projection, stream
 keepalive/cursor records, and the artifact common/service schema are frozen,
 integrated into generated C++, and covered by golden contract tests. Runtime
 canonical-error validation and embedded/loopback adapter mapping are now
-implemented. Deadline/cancellation/idempotency behavior, bounded replay-to-live
-streams, artifact transfer and staging,
+implemented. The shipped 29-operation surface also enforces one canonical
+semantic table for capability, request/response, input-shape, field-mask,
+deadline, pre-commit cancellation, and durable replay/achieved-state behavior.
+Shared bounded replay-to-live streams, artifact transfer and staging,
 authenticated gRPC listeners and secure configuration, the vendored gRPC
 runtime, and capability/readiness evidence remain pending; GAP-013 remains
 open) and GAP-011/GAP-019
@@ -677,8 +679,9 @@ service, loopback transport dispatch, and catalog-v8 console execution have
 also landed. Canonical authorization error codes, typed details, field-mask
 projection, keepalive/cursor, and artifact wire records are frozen. Their
 canonical-error validation and embedded/loopback mapping semantics are
-implemented. Field masks, deadlines, bounded general streams, artifact
-transfer, and the fuller gRPC socket transport remain unimplemented, so
+implemented. Shipped embedded/loopback field-mask, deadline, cancellation,
+idempotency, and achieved-state semantics are implemented. Bounded general
+streams, artifact transfer, and the fuller gRPC socket transport remain unimplemented, so
 GAP-013 remains open.
 
 The additive `model.proto` catalog, explanation, current-selection,
@@ -690,8 +693,9 @@ slice. Separately, canonical error enum values and typed safe details,
 field-mask projection, stream keepalive/cursor records, and the artifact
 common/service schema are frozen, generated, and golden-tested. Canonical-error
 domain/runtime mapping, retryability, and credential classification are
-implemented through the embedded/loopback seam. Field-mask,
-deadline/cancellation/idempotency behavior, bounded replay-to-live behavior,
+implemented through the embedded/loopback seam. Shipped operation-level
+field-mask/deadline/cancellation/idempotency behavior is also implemented.
+Shared bounded replay-to-live behavior,
 artifact transfer and staging, authenticated gRPC
 listeners, secure configuration, the vendored gRPC runtime, and
 capability/readiness evidence remain pending, so GAP-013 remains open.
