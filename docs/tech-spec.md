@@ -63,7 +63,9 @@ checkpoint-only handoff, and global ceilings. Workflow-agent version 2 selects
 its immutable `workflow.agent.default` candidate set from the active qualified
 generation at workflow admission and never reads the console model selection;
 version 1 remains on its recorded legacy path. Artifact transfer, configuration,
-transport, gRPC dependency, readiness, and capability work are not implemented.
+and production gRPC transport remain unimplemented. Generalized runtime
+readiness and capability publication are implemented; broader service
+capabilities remain gated.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning
 `workflow_runs` generations in the same writer boundary. Checkpoint admission
@@ -1164,6 +1166,10 @@ identity rules, and input-checkpoint digest. Immediately after the frozen
 attempt and `request_dispatched` fact commit, the logical turn advances from
 `model_pending` to `model_streaming` before provider I/O; transport and provider
 failure therefore cannot leave a dispatched attempt projected as pending.
+Per ADR-0029, a terminal failed attempt commits `model_streaming` back to
+`model_pending` before any retry, repair, continuation, or failover attempt is
+frozen. Recovery therefore observes a legal pre-dispatch boundary for every
+attempt while retaining one terminal turn authority.
 Repeated ordered tool batches are implemented for interactive and workflow generalized
 turns. Each admitted call is bound to its turn, input checkpoint, batch ordinal,
 and stable position; continuation waits for the complete terminal batch and
@@ -1344,10 +1350,12 @@ frozen into the immutable tool definition and each admitted agent snapshot:
 Policy may lower these values but cannot raise them for an already-admitted
 session. These keys and defaults are accepted design. The workspace tool
 runtime has landed; the corresponding `~/.centurion/config` parser entries and
-health advertisement remain. The first bounded read-tool loop and provider
-wiring have landed, including ordered bounded multi-call batches for
-interactive generalized turns. Restart reconstruction, fallback, and workflow
-profile routing remain roadmap work.
+health advertisement remain. The generalized interactive and workflow paths
+now execute ordered bounded multi-call batches, reconstruct committed tool
+results after restart, and apply safe Auto fallback through frozen workflow or
+console routing authority. Broader tool classes, configuration parsing,
+artifact transfer, list/watch operations, gRPC transports, packaging, and
+release closure remain roadmap work.
 
 ## Persistence and concurrency
 

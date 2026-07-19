@@ -223,11 +223,8 @@ multi-tool turn work.
 `0016_generalized_agent_turns` adds reversible logical-turn and append-only
 checkpoint authority, immutable per-attempt adapter snapshots, and explicit
 version-1/version-2 compatibility fields on model attempts and tool calls. It
-discriminates adapter route authority as `console_turn` or `workflow_profile`:
-console attempts retain migration-0015 snapshot/candidate authority, while
-workflow attempts validate the exact candidate and provenance embedded in their
-owning turn's immutable input checkpoint and leave console-routing fields null. It
-also creates immutable artifact metadata, generation-fenced upload staging, and
+binds adapter route authority to migration-0015 console snapshot/candidate
+lineage. It also creates immutable artifact metadata, generation-fenced upload staging, and
 append-only redacted RPC audit classifications. Legacy attempt/tool rows are
 not backfilled or reinterpreted. Downgrade is refused while any generalized,
 artifact, upload, or RPC-audit row exists; an empty migration can be reverted
@@ -252,3 +249,14 @@ version-2 rows require schema JSON. The repository requires canonical JSON and
 binds its exact SHA-256 at freeze and reopen. Downgrade preserves populated
 version-1 rows but refuses while any version-2 snapshot would lose its
 reconstructable schema state.
+
+`0020_reconstructable_adapter_authority` preserves the published migration-0016
+bytes and evolves adapter authority in a new checked rebuild. It discriminates
+`console_turn` from `workflow_profile` routing and adds exact canonical adapter
+manifest and tool-presentation JSON plus an identity-rules digest. New
+version-2 rows require those sources together with migration-0019's response
+schema, and freeze/reopen recompute every digest. Existing rows preserve their
+record version; rows predating these source columns remain non-reconstructable
+and fail closed on reopen. Downgrade restores the exact migration-0019 schema
+for console-authority rows and refuses when workflow or newly reconstructable
+authority would be lost.

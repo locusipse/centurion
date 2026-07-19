@@ -36,7 +36,7 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence and the shared interactive/workflow generalized supervisor, adapter freezing, ordered tool/checkpoint loop, safe `Auto` handoff, and global budgets are implemented, while readiness and closure evidence remain open |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md), [ADR-0029](adr/0029-model-attempt-predispatch-state-boundary.md); M2 persistence and the shared interactive/workflow generalized supervisor, reconstructable adapter freezing, ordered tool/checkpoint loop, safe `Auto` handoff, per-attempt pending/dispatch ordering, durable usage inspection, and global budgets are implemented, while closure evidence remains open |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -230,7 +230,8 @@ closing them:
   dispatched-without-terminal calls fail closed. Safe interactive and
   workflow-profile `Auto` provider fallback is implemented. Owner-authorized
   bounded `GetAgentTurn` inspection reconstructs checkpoint, adapter/route,
-  ordered tool, selected fallback, budget and terminal lineage after reopen;
+  ordered tool, selected fallback, per-attempt usage, checked aggregate usage,
+  budget and terminal lineage after reopen;
   foreign or mismatched-console requests retain one non-leaking not-found
   projection. `centurion.agent.generalized_turns` is gated by the complete
   executable chat-runtime probes. Aggregate release proof remains open, so
@@ -574,7 +575,8 @@ compatible frozen routes from an accepted handoff under the original global
 ceilings. Workflow-agent version 2 freezes `workflow.agent.default` candidates
 without consulting console selection and uses the same attempt/checkpoint/tool
 lineage. Owner-authorized bounded `GetAgentTurn` inspection and
-generalized-runtime readiness gating are implemented; list/watch inspection and
+generalized-runtime readiness gating are implemented, including durable
+per-attempt and checked aggregate usage projection; list/watch inspection and
 aggregate release evidence remain pending, so GAP-009 remains open.
 
 Trusted capability provenance follows

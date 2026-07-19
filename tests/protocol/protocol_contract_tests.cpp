@@ -148,6 +148,9 @@ TEST_CASE("AgentService freezes bounded authorized generalized-turn inspection",
   CHECK(field_number(centurion::v1::AgentTurn::descriptor(), "id") == 1);
   CHECK(field_number(centurion::v1::AgentTurn::descriptor(), "current_checkpoint_id") == 9);
   CHECK(field_number(centurion::v1::AgentAttempt::descriptor(), "input_checkpoint_digest") == 19);
+  CHECK(field_number(centurion::v1::AgentAttempt::descriptor(), "usage") == 22);
+  CHECK(field_number(centurion::v1::AgentUsage::descriptor(), "latency_milliseconds") == 5);
+  CHECK(field_number(centurion::v1::AgentTurnSnapshot::descriptor(), "aggregate_usage") == 6);
   CHECK(field_number(centurion::v1::AgentToolCall::descriptor(), "batch_position") == 5);
   CHECK(field_number(centurion::v1::AgentFallback::descriptor(), "disposition") == 5);
   CHECK(field_number(centurion::v1::GetAgentTurnRequest::descriptor(), "console_session_id") == 1);

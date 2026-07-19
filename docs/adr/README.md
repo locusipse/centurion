@@ -140,6 +140,12 @@ persistence and runtime semantics, artifact transfer implementation, listeners,
 secure service configuration, the vendored gRPC dependency, capabilities, and
 readiness remain pending; GAP-009 and GAP-013 remain open.
 
+The per-attempt retry, repair, and failover ordering clarification is fixed by
+[ADR-0029](0029-model-attempt-predispatch-state-boundary.md): every new model
+attempt first commits a generation-fenced `model_pending` boundary, advances to
+`model_streaming` only after its dispatch fact commits, and retains ADR-0027's
+single terminal authority and ambiguity rules.
+
 Transactional table rebuilds with populated foreign-key children are fixed by
 [ADR-0023](0023-checked-deferred-foreign-key-rebuilds.md): the migration runner
 validates the final graph before clearing SQLite's transient deferred-drop

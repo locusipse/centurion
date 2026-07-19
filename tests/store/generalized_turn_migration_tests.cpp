@@ -154,6 +154,91 @@ INSERT INTO model_attempt_adapter_snapshots (
                                           "AND response_schema_json = '{\"type\":\"object\"}'") == 1);
 }
 
+TEST_CASE("migration 0020 upgrades populated migration 0019 authority and round trips legacy rows",
+          "[store][migration][generalized-turn][adapter-authority][populated][SCN-1940]") {
+  migration_workspace workspace("adapter-authority-legacy-roundtrip");
+  execute_raw(workspace.database_path(), R"sql(
+CREATE TABLE model_attempts (id TEXT PRIMARY KEY);
+CREATE TABLE agent_turns (id TEXT PRIMARY KEY);
+CREATE TABLE console_turn_routing_snapshots (id TEXT PRIMARY KEY);
+CREATE TABLE console_turn_route_candidates (
+  routing_snapshot_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+  provider TEXT NOT NULL, model TEXT NOT NULL,
+  PRIMARY KEY (routing_snapshot_id, ordinal)
+);
+INSERT INTO model_attempts VALUES ('019f3000-0000-7000-8000-000000000002');
+INSERT INTO model_attempts VALUES ('019f3000-0000-7000-8000-000000000012');
+INSERT INTO agent_turns VALUES ('019f3000-0000-7000-8000-000000000003');
+INSERT INTO agent_turns VALUES ('019f3000-0000-7000-8000-000000000013');
+INSERT INTO console_turn_routing_snapshots VALUES ('019f3000-0000-7000-8000-000000000004');
+INSERT INTO console_turn_routing_snapshots VALUES ('019f3000-0000-7000-8000-000000000014');
+INSERT INTO console_turn_route_candidates VALUES ('019f3000-0000-7000-8000-000000000004', 1, 'provider', 'model');
+INSERT INTO console_turn_route_candidates VALUES ('019f3000-0000-7000-8000-000000000014', 1, 'provider', 'model');
+CREATE TABLE model_attempt_adapter_snapshots (
+  id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL UNIQUE, turn_id TEXT NOT NULL,
+  provider TEXT NOT NULL, model TEXT NOT NULL, adapter_profile TEXT NOT NULL,
+  adapter_version TEXT NOT NULL, adapter_sha256 TEXT NOT NULL,
+  capabilities_json TEXT NOT NULL, capabilities_sha256 TEXT NOT NULL,
+  prompt_compiler_version TEXT NOT NULL, tokenizer_version TEXT NOT NULL,
+  tool_presentation_sha256 TEXT NOT NULL, response_schema_sha256 TEXT NOT NULL,
+  identity_rules_json TEXT NOT NULL, routing_snapshot_id TEXT NOT NULL,
+  route_candidate_ordinal INTEGER NOT NULL, input_checkpoint_sha256 TEXT NOT NULL,
+  created_at INTEGER NOT NULL, record_version INTEGER NOT NULL,
+  response_schema_json TEXT
+);
+CREATE TRIGGER model_attempt_adapter_snapshots_validate_response_schema
+BEFORE INSERT ON model_attempt_adapter_snapshots BEGIN SELECT 1; END;
+CREATE TRIGGER model_attempt_adapter_snapshots_validate_lineage
+BEFORE INSERT ON model_attempt_adapter_snapshots BEGIN SELECT 1; END;
+CREATE TRIGGER model_attempt_adapter_snapshots_are_immutable
+BEFORE UPDATE ON model_attempt_adapter_snapshots BEGIN SELECT raise(ABORT, 'immutable'); END;
+CREATE TRIGGER model_attempt_adapter_snapshots_are_not_deleted
+BEFORE DELETE ON model_attempt_adapter_snapshots BEGIN SELECT raise(ABORT, 'immutable'); END;
+INSERT INTO model_attempt_adapter_snapshots VALUES (
+  '019f3000-0000-7000-8000-000000000001', '019f3000-0000-7000-8000-000000000002',
+  '019f3000-0000-7000-8000-000000000003', 'provider', 'model', 'openai', '1',
+  'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}',
+  '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a',
+  'compiler-1', 'tokenizer-1',
+  'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+  'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', '{}',
+  '019f3000-0000-7000-8000-000000000004', 1,
+  'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', 1, 1, NULL
+);
+INSERT INTO model_attempt_adapter_snapshots
+SELECT
+  '019f3000-0000-7000-8000-000000000011', '019f3000-0000-7000-8000-000000000012',
+  '019f3000-0000-7000-8000-000000000013', provider, model, adapter_profile,
+  adapter_version, adapter_sha256, capabilities_json, capabilities_sha256,
+  prompt_compiler_version, tokenizer_version, tool_presentation_sha256,
+  'a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0',
+  identity_rules_json, '019f3000-0000-7000-8000-000000000014',
+  route_candidate_ordinal, input_checkpoint_sha256, created_at, 2,
+  '{"type":"object"}'
+FROM model_attempt_adapter_snapshots WHERE record_version = 1;
+)sql");
+
+  execute_migration_file(workspace.database_path(), "0020_reconstructable_adapter_authority.up.sql");
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots WHERE record_version = 1 "
+                                          "AND routing_authority_kind = 'console_turn' "
+                                          "AND adapter_manifest_json IS NULL AND tool_presentation_json IS NULL "
+                                          "AND identity_rules_sha256 IS NULL") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots WHERE record_version = 2 "
+                                          "AND response_schema_json = '{\"type\":\"object\"}' "
+                                          "AND adapter_manifest_json IS NULL AND tool_presentation_json IS NULL "
+                                          "AND identity_rules_sha256 IS NULL") == 1);
+  execute_migration_file(workspace.database_path(), "0020_reconstructable_adapter_authority.down.sql");
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM pragma_table_info('model_attempt_adapter_snapshots') "
+                                          "WHERE name IN ('routing_authority_kind','adapter_manifest_json',"
+                                          "'tool_presentation_json','identity_rules_sha256')") == 0);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots") == 2);
+  execute_migration_file(workspace.database_path(), "0020_reconstructable_adapter_authority.up.sql");
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots WHERE record_version = 1 "
+                                          "AND routing_authority_kind = 'console_turn'") == 1);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempt_adapter_snapshots WHERE record_version = 2 "
+                                          "AND adapter_manifest_json IS NULL") == 1);
+}
+
 TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reapplies",
           "[store][migration][generalized-turn][SCN-1938]") {
   migration_workspace workspace("lifecycle");
@@ -163,7 +248,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 19U);
+  CHECK(*applied == 20U);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
                                           "('agent_turns','agent_turn_checkpoints','model_attempt_adapter_snapshots',"
                                           "'artifacts','artifact_uploads','rpc_audit_entries')") == 6);
@@ -183,7 +268,12 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   database            = open_database(workspace.database_path());
   const auto verified = migrations.status(database);
   REQUIRE(verified.has_value());
-  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 19);
+  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 20);
+
+  const auto reverted_adapter_authority = migrations.revert(database);
+  REQUIRE(reverted_adapter_authority.has_value());
+  REQUIRE(reverted_adapter_authority->has_value());
+  CHECK(**reverted_adapter_authority == 20);
 
   const auto reverted_schema_snapshot = migrations.revert(database);
   REQUIRE(reverted_schema_snapshot.has_value());
@@ -217,7 +307,7 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 4U);
+  CHECK(*reapplied == 5U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
 }
 
@@ -246,6 +336,7 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -302,7 +393,7 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 4);
+  CHECK(*upgraded == 5);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
@@ -313,11 +404,12 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   CHECK(scalar(workspace.database_path(), "select count(*) from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   const auto reapplied = migrations.run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 4);
+  CHECK(*reapplied == 5);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
@@ -347,6 +439,7 @@ COMMIT;
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   const auto refused = migrations.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -362,6 +455,11 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+
+  const auto reverted_adapter = migrations.revert(database);
+  REQUIRE(reverted_adapter.has_value());
+  REQUIRE(reverted_adapter->has_value());
+  CHECK(**reverted_adapter == 20);
 
   const auto reverted_schema = migrations.revert(database);
   REQUIRE(reverted_schema.has_value());
