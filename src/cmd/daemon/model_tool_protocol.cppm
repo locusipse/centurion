@@ -10,6 +10,7 @@ namespace centurion::daemon {
 
 /** @brief Test-only durable model/tool boundary observed by an inert-by-default fault hook. */
 export enum class tool_turn_fault_point {
+  after_model_dispatch_commit,        /**< Frozen model attempt and durable dispatch committed before provider I/O. */
   after_provider_response_received,   /**< Provider response received before any durable terminal interpretation. */
   after_provider_failure_commit,      /**< Classified provider failure committed before retry/fallback selection. */
   before_call_admission,              /**< Provider call normalized but no logical call committed. */

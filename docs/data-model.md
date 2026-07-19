@@ -47,9 +47,12 @@ The turn repository validates exact kind-specific canonical JSON structure and
 forbidden provider-private fields, compares every mutation with the live owning
 run-control and cancellation generations, and resolves `response_complete`
 only from digest-matching accepted assistant entries or accepted checkpointed
-owning activity results. The generalized supervisor/model-tool loop, provider
-rendering and fallback execution, capability/readiness publication, and GAP-009
-closure remain unimplemented.
+owning activity results. The daemon-private interactive supervisor now consumes
+those writers to advance every legal state under live fences, enforce the frozen
+global ceilings, and single-assign terminal authority before publication.
+Generalized ordered tool batches, restart continuation reuse, provider fallback,
+workflow routing, capability/readiness publication, and GAP-009 closure remain
+unimplemented.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -1139,7 +1142,10 @@ Effects are append-only and deliberately exclude prompt text, response text,
 reasoning, tool arguments/results, credentials, and raw provider errors.
 Transcript content remains authoritative in `console_entries`; an activity
 result remains authoritative at its activity boundary. These records explain
-ordering and correlation without creating another content authority.
+ordering and correlation without creating another content authority. A frozen
+attempt rejected before dispatch may close with `request_failed` as its first
+and only effect; dispatched attempts retain `request_dispatched` first and one
+terminal effect second.
 
 ADR-0015 permits a completed model-effect transaction to checkpoint the exact
 final `agent.run` result in the owning activity's existing `result_json` before

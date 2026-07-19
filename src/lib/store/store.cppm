@@ -2529,7 +2529,7 @@ public:
    * @brief Atomically append a terminal redacted effect and usage then close its running attempt.
    * @param request Terminal effect and accounting.
    * @param activity_result_json Optional exact owning-activity result checkpoint for a completed response effect.
-   * @return Terminal attempt.
+   * @return Terminal attempt. A pre-dispatch request failure may be the first effect; all post-dispatch outcomes are second.
    */
   auto finish_model_attempt(const finish_model_attempt_request& request,
                             std::optional<std::string_view>     activity_result_json = std::nullopt)

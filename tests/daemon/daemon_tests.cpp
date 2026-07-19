@@ -2839,7 +2839,7 @@ TEST_CASE("interactive v2 rejects every mutated frozen routing authority before 
 }
 
 TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays committed submission admission",
-          "[daemon][console][chat][model][checkpoint][degraded][restart][recovery]") {
+          "[daemon][console][chat][model][checkpoint][degraded][restart][recovery][SCN-1939]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_success.json");
   constexpr auto    port            = std::uint16_t{47979};
@@ -2924,6 +2924,14 @@ WHERE snapshots.record_version = 2
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshot_entries") == 0);
   CHECK(table_row_count(workspace.database_path(), "agent_turns") == 1);
   CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 1);
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
+        "response_complete|4");
+  CHECK(database_text(workspace.database_path(), R"sql(
+SELECT CAST(turns.accepted_response_ref = 'activity-result:' || activities.id AS TEXT) || '|' ||
+       length(turns.accepted_response_sha256)
+FROM agent_turns turns
+JOIN activities ON activities.id = turns.activity_id
+)sql") == "1|64");
   CHECK(database_text(workspace.database_path(),
                       "SELECT json_extract(checkpoint_json, '$.record_version') || '|' || "
                       "json_extract(checkpoint_json, '$.routing.mode') FROM agent_turn_checkpoints") == "2|automatic");
@@ -3094,18 +3102,64 @@ END;
 
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
   CHECK(table_row_count(workspace.database_path(), "model_attempt_adapter_snapshots") == 1);
-  CHECK(table_row_count(workspace.database_path(), "model_effects") == 0);
-  CHECK(provider.chat_request_count() == 0U);
   CHECK(database_text(workspace.database_path(),
-                      "SELECT json_extract(error_json, '$.code') FROM activities "
-                      "WHERE activity_type = 'agent.run' LIMIT 1") == "adapter_snapshot_validation_failed");
+                      "SELECT CAST(count(*) AS TEXT) FROM model_effects WHERE kind = 'request_dispatched'") == "0");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || failure_class FROM model_attempts LIMIT 1") ==
+        "failed|adapter_snapshot_validation_failed");
+  CHECK(provider.chat_request_count() == 0U);
   CHECK(database_text(workspace.database_path(), "SELECT capabilities_json FROM model_attempt_adapter_snapshots LIMIT 1") ==
         R"json({"corrupted":true})json");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") == "failed|3");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || terminal_code FROM agent_sessions LIMIT 1") ==
+        "failed|adapter_snapshot_validation_failed");
 
   daemon.request_stop();
   daemon.join();
   REQUIRE(outcome.has_value());
   REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("generalized turn records model streaming immediately after durable dispatch",
+          "[daemon][console][chat][model][supervisor][dispatch][fault]") {
+  using fault_point = centurion::daemon::tool_turn_fault_point;
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_success.json");
+  constexpr auto    port  = std::uint16_t{48121};
+  const auto        child = ::fork();
+  REQUIRE(child >= 0);
+  if (child == 0) {
+    const auto result = centurion::daemon::run({
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1U,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+        .tool_turn_fault_hook_ =
+            [](fault_point observed) {
+              if (observed == fault_point::after_model_dispatch_commit)
+                std::_Exit(88);
+            },
+    });
+    std::_Exit(result ? 0 : 2);
+  }
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-00000000f311");
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-00000000f312", session, "stop after dispatch"));
+  const auto child_status = wait_for_child_exit(child);
+  REQUIRE(WIFEXITED(child_status));
+  REQUIRE(WEXITSTATUS(child_status) == 88);
+
+  CHECK(provider.chat_request_count() == 0U);
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
+        "model_streaming|3");
+  CHECK(database_text(workspace.database_path(), "SELECT status FROM model_attempts LIMIT 1") == "running");
+  CHECK(database_text(workspace.database_path(), "SELECT group_concat(kind, ',') FROM model_effects ORDER BY ordinal") ==
+        "request_dispatched");
+  CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_sessions LIMIT 1") == "running");
 }
 
 TEST_CASE("agent duration boundary fences provider responses before durable commit",
@@ -3172,6 +3226,7 @@ TEST_CASE("agent duration boundary fences provider responses before durable comm
                           "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") ==
             std::to_string(test.expected_assistant_outputs_));
       if (test.expected_turn_status_ == "failed") {
+        CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_turns LIMIT 1") == "deadline_exceeded");
         CHECK(database_text(workspace.database_path(), "SELECT terminal_code FROM agent_sessions LIMIT 1") ==
               "agent_duration_budget_exceeded");
         CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts LIMIT 1") ==
@@ -3266,10 +3321,90 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
   CHECK(database_text(workspace.database_path(),
                       "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
                       "WHERE activity_type = 'agent.run'") == "grounded answer");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
+        "response_complete|8");
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM model_attempts "
                       "WHERE turn_routing_snapshot_id IS NOT NULL AND turn_route_candidate_ordinal IS NOT NULL") == "2");
+
+  daemon.request_stop();
+  daemon.join();
+  REQUIRE(outcome.has_value());
+  REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("generalized turn supervises three model continuations and two terminal tool segments",
+          "[daemon][console][chat][model][tool][workspace][supervisor][SCN-1944]") {
+  using fault_point = centurion::daemon::tool_turn_fault_point;
+  daemon_workspace  workspace;
+  fake_model_server provider("chat_workspace_tool_twice.json");
+  const auto        project_root = workspace.database_path().parent_path() / "turn-supervisor-project";
+  std::filesystem::create_directories(project_root);
+  {
+    std::ofstream note(project_root / "note.txt");
+    note << "two supervised reads";
+  }
+  constexpr auto                                  port = std::uint16_t{48120};
+  std::atomic_size_t                              reads{};
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    outcome = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = port,
+        .listener_token_           = std::string(tcp_test_token),
+        .model_base_url_           = std::string(provider.base_url()),
+        .model_api_key_            = "test-key",
+        .tool_turn_fault_hook_ =
+            [&](fault_point observed) {
+              if (observed == fault_point::after_filesystem_result_received)
+                reads.fetch_add(1U, std::memory_order_relaxed);
+            },
+    });
+  });
+
+  const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000d00");
+  const auto principal =
+      database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions ORDER BY created_at LIMIT 1");
+  REQUIRE(principal.has_value());
+  {
+    auto                                   database = open_database(workspace.database_path());
+    centurion::store::workspace_repository workspaces(database);
+    auto registered = workspaces.register_root({.id_                    = "019c0000-0000-7000-8000-000000000d01",
+                                                .grant_id_              = "019c0000-0000-7000-8000-000000000d02",
+                                                .workspace_key_         = "host-native:turn-supervisor-project",
+                                                .display_name_          = "Turn supervisor project",
+                                                .canonical_host_path_   = project_root.string(),
+                                                .canonical_daemon_path_ = project_root.string(),
+                                                .mount_mode_            = centurion::store::workspace_mount_mode::read_only,
+                                                .registration_mode_ = centurion::store::workspace_registration_mode::host_native,
+                                                .owner_principal_   = *principal,
+                                                .created_at_        = daemon_time(1'000)});
+    REQUIRE(registered.has_value());
+    REQUIRE(
+        workspaces.select(*principal, session, registered->workspace_.id_, registered->workspace_.revision_, daemon_time(1'001))
+            .has_value());
+  }
+  static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000d03", session, "read twice"));
+  wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+
+  CHECK(provider.chat_request_count() == 3U);
+  CHECK(reads.load(std::memory_order_relaxed) == 2U);
+  CHECK(table_row_count(workspace.database_path(), "model_attempts") == 3);
+  CHECK(table_row_count(workspace.database_path(), "tool_calls") == 2);
+  CHECK(table_row_count(workspace.database_path(), "tool_call_attempts") == 2);
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT group_concat(status, ',') FROM (SELECT status FROM tool_calls ORDER BY started_at, id)") ==
+        "tool_succeeded,tool_succeeded");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
+        "response_complete|12");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "1");
 
   daemon.request_stop();
   daemon.join();
@@ -3578,7 +3713,7 @@ TEST_CASE("workflow admission freezes empty tools for each unavailable selected 
 }
 
 TEST_CASE("sequential tool budget rejects the excess continuation without another call or read",
-          "[daemon][console][chat][model][tool][workspace][budget][sequential]") {
+          "[daemon][console][chat][model][tool][workspace][budget][sequential][SCN-1950]") {
   using fault_point = centurion::daemon::tool_turn_fault_point;
   daemon_workspace  workspace;
   fake_model_server provider("chat_workspace_tool_twice.json");
@@ -3649,6 +3784,7 @@ TEST_CASE("sequential tool budget rejects the excess continuation without anothe
   CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY ordinal DESC LIMIT 1") ==
         "tool_budget_exceeded");
   CHECK(database_text(workspace.database_path(), "SELECT terminal_code FROM agent_sessions LIMIT 1") == "tool_budget_exceeded");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") == "failed|8");
 
   daemon.request_stop();
   daemon.join();

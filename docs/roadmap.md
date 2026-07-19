@@ -37,8 +37,16 @@ the exact bounded canonical response schema in version-2 adapter snapshots;
 freeze, restart reconstruction, and closed version-2 handoff validation bind
 those bytes to a recomputed SHA-256, while pre-migration digest-only snapshots
 remain explicitly legacy and cannot acquire synthetic generalized authority.
-Generalized execution supervision, repeated tool/checkpoint continuation,
-fallback, workflow-agent routing, filesystem publication/reconciliation, service
+Interactive generalized execution supervision now advances the durable fenced
+legal states through repeated model and existing sequential read-tool
+continuations, applies frozen global ceilings before dispatch, commits exactly
+one terminal outcome, and permits assistant publication only after
+`response_complete`. The supervisor commits `model_streaming` immediately after
+the frozen attempt and durable dispatch fact, before provider I/O; corrupt
+pre-dispatch adapter state closes the undispatched attempt, turn, and session
+without a provider request. Generalized ordered tool-batch admission, restart
+continuation reconstruction, fallback, workflow-agent routing, filesystem
+publication/reconciliation, service
 audit production, and readiness remain unimplemented. Interactive generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
@@ -123,10 +131,11 @@ The accepted decisions are implemented only through later gated slices:
 3. **Admission slice complete:** add explicit generalized definition versions
    and atomically freeze turn/checkpoint, context, tool, routing, budget,
    deadline, and generation authority while preserving legacy replay.
-4. **Checkpoint compiler substrate complete:** the provider-neutral compiler is
-   implemented and verified; integration with the supervisor's repeated bounded
-   model/tool continuations, provider rendering, and safe `Auto` fallback under
-   one frozen budget remains later runtime work.
+4. **Interactive supervisor slice complete:** the provider-neutral compiler and
+   daemon-private legal-turn supervisor are implemented and verified for repeated
+   model and existing sequential read-tool continuations under one frozen budget.
+   Generalized ordered tool batches, restart reuse, provider fallback, and
+   workflow-profile routing remain later runtime work.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
