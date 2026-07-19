@@ -1064,6 +1064,28 @@ another run, and context lineage outside the owning session. Canonical digest
 recomputation, accepted-entry classification, and higher-level content
 exclusions remain repository validation rather than SQLite string inference.
 
+Checkpoint JSON uses one closed record-version-2 schema per kind. Every kind
+contains the exact `references` object (`artifacts`, `context`, `entries`, and
+`tool_calls`) and `remaining_budget`; those arrays and their order must equal
+the normalized reference columns, and the budget value must equal
+`remaining_budget_json`. The kind-specific closed members are:
+
+| Kind | Required payload members and bindings |
+|---|---|
+| `input` | Context, immutable definition, routing, and tool-snapshot authority; embedded context identity equals the sole context reference |
+| `tool_results` | Current predecessor plus ordered terminal call identities and statuses equal to the durable generalized calls |
+| `handoff` | Current predecessor, context capsule, ordinal-bound accepted entries/decisions, ordered terminal calls, ordered artifacts, and optional exact response-schema provenance |
+| `response` | Current predecessor plus one accepted owning console-entry or activity-result reference and exact content digest |
+
+Objects defined by these schemas are closed recursively; opaque canonical
+objects such as context payload, routing authority, and remaining-budget values
+retain their separately owned schemas. Append validation binds predecessor ID
+and digest to the turn's current checkpoint before advancing it. Content SHA-256
+covers the complete bound payload, while source-reference SHA-256 covers the
+same canonical reference manifest embedded in that payload. Reopen and handoff
+compilation revalidate these bytes and durable authorities rather than trusting
+either representation independently.
+
 #### `model_attempt_adapter_snapshots` (migration 0016 schema)
 
 One immutable row per generalized attempt freezes the exact provider/model,
