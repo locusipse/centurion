@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "5f385fb2ff84dd24",
+  "root": "16d7e82d1533f25a",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -114,40 +114,40 @@
       "entry_hash": "0bb57aca29a303a3"
     },
     "docs/data-model.md": {
-      "doc_hash": "6f2ed77f87fbd3cd",
+      "doc_hash": "abc25df83f70df11",
       "sources": {
-        "src/lib/store/": "9529ba149b132c23"
+        "src/lib/store/": "e4006fea4e1f7bdd"
       },
-      "sources_hash": "3ca251f1d9d3b237",
-      "entry_hash": "e0a462dabf23523e"
+      "sources_hash": "6f77b0753de7cef1",
+      "entry_hash": "c3c991dd275844fe"
     },
     "docs/roadmap.md": {
-      "doc_hash": "59b0be7d1fd8f92f",
+      "doc_hash": "be92b7ed0b6c8a3c",
       "sources": {
-        "tests/": "e18111ef2c723d82"
+        "tests/": "6ee1519f577e5370"
       },
-      "sources_hash": "7b8cdcb8864d91fa",
-      "entry_hash": "c51ebfec2b8b8d34"
+      "sources_hash": "29e668db227f897d",
+      "entry_hash": "76a7d514d2eb412f"
     },
     "docs/tech-spec.md": {
-      "doc_hash": "1c996059ca5450ff",
+      "doc_hash": "b502904a2d22b45a",
       "sources": {
         "cmake/architecture.cmake": "679f0ee1f16b7d35",
-        "src/cmd/": "47c3d772dbab603a",
+        "src/cmd/": "158bf0149a70bae8",
         "src/lib/CMakeLists.txt": "10cb78bee2438a86",
         "src/lib/activity/": "6a9ee1e128fe87e3",
         "src/lib/async/": "157370f90ff31789",
         "src/lib/config/": "ad1897b40d4cb1c2",
         "src/lib/http/": "c0c77f1b2317d552",
-        "src/lib/identity/": "7a9ee512ff8df906",
+        "src/lib/identity/": "54c482d46d34dce9",
         "src/lib/lua/": "ed823ddcfaafbfd9",
         "src/lib/model/": "d2fcc4cfa09fb00c",
         "src/lib/notify/": "4bc6a550e2123f32",
         "src/lib/protocol/": "6ebc5420aa91cb3e",
         "src/lib/workflow/": "8baebc7ce2614fbd"
       },
-      "sources_hash": "2d3c83c977821030",
-      "entry_hash": "c1383f34ef8aa6af"
+      "sources_hash": "630cb551254249e8",
+      "entry_hash": "a2f434c217bf2040"
     },
     "docs/toolchain-parity.md": {
       "doc_hash": "b23fc8b889deb4df",
@@ -175,7 +175,7 @@
       "entry_hash": "195c106819ba68f0"
     },
     "migrations/README.md": {
-      "doc_hash": "aca3fd74ccd8be0c",
+      "doc_hash": "fc141508154f2a18",
       "sources": {
         "migrations/0001_workflow_core.down.sql": "7814998e8e8c9147",
         "migrations/0001_workflow_core.up.sql": "bafd05a5ef227b91",
@@ -206,10 +206,18 @@
         "migrations/0014_workflow_agent_context.down.sql": "fc0081a1381b581a",
         "migrations/0014_workflow_agent_context.up.sql": "2bfce3b7bf30b870",
         "migrations/0015_trusted_model_console_selection.down.sql": "945817afa0e6753c",
-        "migrations/0015_trusted_model_console_selection.up.sql": "ddaf5af05192f578"
+        "migrations/0015_trusted_model_console_selection.up.sql": "ddaf5af05192f578",
+        "migrations/0016_generalized_agent_turns.down.sql": "fe37c696e8a7a64c",
+        "migrations/0016_generalized_agent_turns.up.sql": "7c8bab8c105e7de2",
+        "migrations/0017_generalized_agent_admission_lineage.down.sql": "4d38892002049988",
+        "migrations/0017_generalized_agent_admission_lineage.up.sql": "df154799895b693b",
+        "migrations/0018_generalized_checkpoint_authority.down.sql": "d2ef26697a27c8dc",
+        "migrations/0018_generalized_checkpoint_authority.up.sql": "3e01ade17102cffd",
+        "migrations/0019_adapter_response_schema_snapshot.down.sql": "7eae58ee423f474a",
+        "migrations/0019_adapter_response_schema_snapshot.up.sql": "31a2b4552b33ea42"
       },
-      "sources_hash": "e31c2ad2e564f94c",
-      "entry_hash": "ac77894d8a68f87c"
+      "sources_hash": "7fb38ca03199cbc5",
+      "entry_hash": "f5cd402a2df21d62"
     },
     "protos/README.md": {
       "doc_hash": "98afcf4a6b38eb5f",
@@ -225,8 +233,8 @@
     "AGENTS.md": "0bd2dc8a4ce40b4b",
     "CLAUDE.md": "0bd2dc8a4ce40b4b",
     "cmake/CPM.cmake": "5e01f3854031f37e",
-    "docs/gap-analysis.md": "d751d991b1e0726f",
-    "docs/product-spec.md": "3da62f6936474e30",
+    "docs/gap-analysis.md": "9da9a03f7aaceff4",
+    "docs/product-spec.md": "f71290fbe57c395e",
     "docs/style_guide.md": "142074ee245dd28b",
     "vendor/": "ce17aab951113f23"
   }
