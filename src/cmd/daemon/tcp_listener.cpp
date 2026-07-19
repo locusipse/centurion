@@ -202,6 +202,20 @@ auto encode_stream_message(const Message& message) -> std::optional<std::string>
   return encode_frame(frame_message, payload);
 }
 
+// ADR-0028: when a stream item exceeds its serialization bound the server
+// terminates with canonical `resource_exhausted` and a *typed* last-safe durable
+// cursor, discarding no committed event. All three server streams share this one
+// construction so the message-string form never becomes the de facto contract.
+auto stream_overflow_error(rpc_operation operation, std::uint64_t last_safe_sequence) -> error {
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(rpc_semantics(operation).name_));
+  cursor.set_last_safe_sequence(last_safe_sequence);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return error(error_code::resource_exhausted, "stream item exceeds the serialization bound");
+  return error(error_code::resource_exhausted, "stream item exceeds the serialization bound", std::move(detail));
+}
+
 auto is_valid_token_format(std::string_view token) -> bool {
   if (token.size() != token_prefix_size) {
     return false;
@@ -226,7 +240,11 @@ auto parse_request(Message& request, std::string_view bytes, const rpc_call_cont
     return std::unexpected(error(error_code::resource_exhausted, "serialized request exceeds the operation limit"));
   if (!request.ParseFromArray(bytes.data(), static_cast<int>(bytes.size())))
     return std::unexpected(error(error_code::invalid_argument, "malformed request payload"));
-  return validate_rpc_request(active_operation, request, context);
+  if (auto valid = validate_rpc_request(active_operation, request, context); !valid)
+    return valid;
+  // The table's declared idempotency class is enforced here, once, for every
+  // method rather than re-derived per service.
+  return validate_rpc_idempotency(active_operation, request);
 }
 
 } // namespace
@@ -441,11 +459,10 @@ struct tcp_listener::impl {
       uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
     }
     ++active_jobs_;
-    const auto mutating    = method == method_start_run || method == method_create_console || method == method_close_console ||
-                             method == method_submit_console || method == method_refresh_models || method == method_pause_run ||
-                             method == method_resume_run || method == method_cancel_run || method == method_answer_interaction ||
-                             method == method_register_workspace || method == method_unregister_workspace ||
-                             method == method_select_workspace || method == method_select_console_model;
+    // Executor routing is derived from the canonical table rather than a parallel
+    // hand-maintained method list: `mutating_` is the single authority for whether
+    // a call may reach the serialized writer queue.
+    const auto mutating    = rpc_semantics(*operation).mutating_;
     auto*      executor    = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
                                       : static_cast<async::executor*>(configuration_.blocking_executor_);
     const auto admitted_at = std::chrono::steady_clock::now();
@@ -464,7 +481,13 @@ struct tcp_listener::impl {
     std::vector<std::string> output;
     bool                     close_after = false;
     active_operation                     = *operation_for_method(method);
-    const rpc_call_context call_context{.started_at_ = admitted_at, .stop_ = entry.stop_.get_token()};
+    // The loopback frame header carries no caller deadline, so the transport
+    // requests the deadline its operation class declares. Without this a
+    // `stream_cursor` operation would silently inherit the 30s unary default
+    // instead of its declared 24h maximum.
+    const rpc_call_context call_context{.started_at_         = admitted_at,
+                                        .requested_deadline_ = rpc_transport_deadline(active_operation),
+                                        .stop_               = entry.stop_.get_token()};
     if (auto valid = validate_rpc_call(active_operation, call_context); !valid) {
       output.push_back(encode_error(valid.error()));
       close_after = true;
@@ -507,7 +530,15 @@ struct tcp_listener::impl {
       agent_service       agents(turn_repository, tool_repository, repository);
       console_service     consoles(*console_engine_);
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
-      if (method == method_start_run) {
+      // The table's declared capability key is bound to the advertised health
+      // surface before any operation reaches a repository. Operations declaring an
+      // empty capability are the baseline run/health surface and stay ungated (see
+      // task 5301 for the separately tracked WatchRun authorization gap).
+      const auto capability = authorize_rpc_capability(
+          active_operation, [&consoles](std::string_view key) { return consoles.advertised_capability(key); });
+      if (!capability) {
+        output.push_back(encode_error(capability.error()));
+      } else if (method == method_start_run) {
         start_run_request request;
         if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
           output.push_back(encode_error(parsed.error()));
@@ -540,9 +571,9 @@ struct tcp_listener::impl {
             for (const auto& response : *result) {
               auto encoded = encode_stream_message(response);
               if (!encoded) {
-                output.push_back(
-                    encode_error(error_code::resource_exhausted,
-                                 std::format("run response exceeds the serialization bound; resume after_sequence={}", cursor)));
+                // Already-buffered events are retained; only the trailing end frame
+                // is replaced by the canonical typed-cursor termination.
+                output.push_back(encode_error(stream_overflow_error(rpc_operation::watch_run, cursor)));
                 serialization_failed = true;
                 break;
               }
@@ -572,10 +603,7 @@ struct tcp_listener::impl {
           if (auto result = service.follow_run(request, sink, entry.stop_.get_token(), principal); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
-                                   ? encode_error(error_code::resource_exhausted,
-                                                  std::format("run response exceeds the serialization bound; resume "
-                                                              "after_sequence={}",
-                                                              accepted_cursor))
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor))
                                    : encode_error(result.error()));
             }
           } else if (!entry.stop_.stop_requested()) {
@@ -748,17 +776,36 @@ struct tcp_listener::impl {
         if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
           output.push_back(encode_error(parsed.error()));
         } else {
-          const auto sink = [this, entry_ptr = std::addressof(entry)](const ::centurion::v1::WatchConsoleResponse& response) {
-            return post_output(*entry_ptr, encode_message(response), false);
+          auto       accepted_cursor      = request.after_sequence();
+          bool       serialization_failed = false;
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_cursor,
+                                             &serialization_failed](const ::centurion::v1::WatchConsoleResponse& response) {
+            // `encode_stream_message` returns nullopt on overflow. The previous
+            // `encode_message` form emitted a mid-stream error frame and reported
+            // success, leaving the stream running past its own termination.
+            auto encoded = encode_stream_message(response);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            accepted_cursor = response.entry().sequence();
+            return true;
           };
           if (auto result = consoles.watch(request, principal, sink, entry.stop_.get_token()); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
-              output.push_back(encode_error(result.error()));
+              output.push_back(serialization_failed
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_console, accepted_cursor))
+                                   : encode_error(result.error()));
             }
+          } else if (serialization_failed) {
+            output.push_back(encode_error(stream_overflow_error(rpc_operation::watch_console, accepted_cursor)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
-          close_after = !request.replay_only();
+          close_after = !request.replay_only() || serialization_failed;
         }
       } else if (method == method_check_health) {
         ::centurion::v1::CheckRequest request;
@@ -847,25 +894,48 @@ struct tcp_listener::impl {
         if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
           output.push_back(encode_error(parsed.error()));
         } else {
-          const auto sink = [this, entry_ptr = std::addressof(entry)](const ::centurion::v1::WatchModelsResponse& response) {
+          auto       accepted_cursor      = request.after_revision();
+          bool       serialization_failed = false;
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_cursor,
+                                             &serialization_failed](const ::centurion::v1::WatchModelsResponse& response) {
+            // Previously an overflow stopped the stream silently: no error frame and
+            // no resume cursor. It now terminates canonically like the other streams.
             auto encoded = encode_stream_message(response);
-            return encoded && post_output(*entry_ptr, std::move(*encoded), false);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            accepted_cursor = response.revision().sequence();
+            return true;
           };
           if (auto result = consoles.watch_models(request, principal, sink, entry.stop_.get_token()); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
-              output.push_back(encode_error(result.error()));
+              output.push_back(serialization_failed
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_models, accepted_cursor))
+                                   : encode_error(result.error()));
             }
+          } else if (serialization_failed) {
+            output.push_back(encode_error(stream_overflow_error(rpc_operation::watch_models, accepted_cursor)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
-          close_after = !request.replay_only();
+          close_after = !request.replay_only() || serialization_failed;
         }
       } else {
         output.push_back(encode_error(error_code::invalid_argument, "unknown method tag"));
         close_after = true;
       }
     }
-    if (!rpc_semantics(active_operation).mutating_ && !entry.stop_.stop_requested()) {
+    // The post-dispatch boundary is a *unary* contract: a unary response may be
+    // replaced wholesale by a deadline/cancellation error because nothing has been
+    // written yet. A `stream_cursor` operation is exempt — its frames were either
+    // already posted to the socket (live) or accumulated in `output` (replay-only),
+    // and discarding them would destroy committed domain events, which ADR-0028
+    // forbids. Streams enforce their deadline through `call_context` while producing.
+    if (!rpc_semantics(active_operation).mutating_ && !rpc_streams(active_operation) && !entry.stop_.stop_requested()) {
       if (auto final_boundary = validate_rpc_call(active_operation, call_context); !final_boundary) {
         output      = {encode_error(final_boundary.error())};
         close_after = true;
