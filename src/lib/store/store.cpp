@@ -16870,7 +16870,7 @@ ORDER BY ordinal
   statement                usages;
   if (auto prepared = usages.prepare(connection, R"sql(
 SELECT id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
-FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id
+FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id LIMIT 257
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));

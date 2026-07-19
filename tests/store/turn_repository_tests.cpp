@@ -1273,7 +1273,7 @@ TEST_CASE("turn inspection bounds nested usage with a one-row overflow sentinel"
   execute_raw(workspace.database_path(), R"sql(
 DROP TRIGGER model_effects_require_next_ordinal;
 WITH RECURSIVE ordinals(value) AS (
-  SELECT 2 UNION ALL SELECT value + 1 FROM ordinals WHERE value < 258
+  SELECT 2 UNION ALL SELECT value + 1 FROM ordinals WHERE value < 601
 )
 INSERT INTO model_effects (id, attempt_id, ordinal, kind, failure_class, created_at)
 SELECT printf('019fffff-ffff-7fff-8001-%012x', value),
@@ -1281,7 +1281,7 @@ SELECT printf('019fffff-ffff-7fff-8001-%012x', value),
        'synthetic_inspection_bound', 1000 + value
 FROM ordinals;
 WITH RECURSIVE ordinals(value) AS (
-  SELECT 2 UNION ALL SELECT value + 1 FROM ordinals WHERE value < 258
+  SELECT 2 UNION ALL SELECT value + 1 FROM ordinals WHERE value < 601
 )
 INSERT INTO model_usage (id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at)
 SELECT printf('019fffff-ffff-7fff-8002-%012x', value),
@@ -1289,6 +1289,7 @@ SELECT printf('019fffff-ffff-7fff-8002-%012x', value),
        printf('019fffff-ffff-7fff-8001-%012x', value), 0, 0, 0, 0, 1000 + value
 FROM ordinals;
 )sql");
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_usage") == 600);
 
   auto inspected = turns.inspect(owner, turn_id);
   INFO((inspected ? std::string_view{} : inspected.error().message()));
