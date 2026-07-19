@@ -161,7 +161,6 @@ private:
     std::size_t                 queued_bytes_{};
     stream_cursor               delivered_cursor_{};
     stream_cursor               hinted_high_water_{};
-    bool                        delivery_in_flight_{};
     bool                        producer_complete_{};
     std::optional<stream_error> failure_;
   };
@@ -441,7 +440,6 @@ public:
           delivery = std::move(state->queue_.front());
           state->queue_.pop_front();
           state->queued_bytes_ -= delivery->bytes_;
-          state->delivery_in_flight_ = true;
         } else if (state->failure_) {
           finished = state->failure_;
         } else if (state->producer_complete_) {
@@ -466,13 +464,11 @@ public:
               .kind_ = stream_record_kind::item, .cursor_ = delivery->cursor_, .item_ = std::move(delivery->item_)});
         } catch (...) {
           std::scoped_lock lock(state->mutex_);
-          state->delivery_in_flight_ = false;
           fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
           continue;
         }
         {
           std::scoped_lock lock(state->mutex_);
-          state->delivery_in_flight_ = false;
           if (accepted) {
             state->delivered_cursor_ = delivery->cursor_;
             if (state->failure_) {

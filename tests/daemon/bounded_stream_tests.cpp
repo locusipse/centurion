@@ -177,6 +177,46 @@ TEST_CASE("bounded stream emits cursor-stable keepalives until its deadline", "[
   CHECK(keepalives >= 2U);
 }
 
+TEST_CASE("keepalives carry the last durable cursor without advancing it", "[daemon][stream][keepalive][cursor]") {
+  using namespace std::chrono_literals;
+
+  // The zero-cursor keepalive case cannot distinguish "carries the last durable
+  // cursor" from "carries a default-constructed cursor", and it cannot observe an
+  // advance at all. Deliver a durable item first, then go idle: every subsequent
+  // keepalive must repeat that item's cursor, carry no domain item, and leave the
+  // terminating failure's last-safe cursor on the item -- not past it.
+  fake_source source;
+  source.append({.cursor_ = 7U, .payload_ = "seven"});
+  auto stream = make_stream(source, {.maximum_queued_items_ = 8U,
+                                     .maximum_queued_bytes_ = 1024U,
+                                     .replay_batch_items_   = 8U,
+                                     .keepalive_interval_   = 5ms});
+
+  std::vector<stream_cursor> item_cursors;
+  std::vector<stream_cursor> keepalive_cursors;
+  std::stop_source           stop;
+  auto                       result = stream.run(
+      0U,
+      [&](const auto& record) {
+        if (record.kind_ == stream_record_kind::item) {
+          CHECK(record.item_.has_value());
+          item_cursors.push_back(record.cursor_);
+        } else {
+          CHECK_FALSE(record.item_.has_value());
+          keepalive_cursors.push_back(record.cursor_);
+        }
+        return true;
+      },
+      stop.get_token(), std::chrono::steady_clock::now() + 60ms);
+
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code_ == stream_error_code::deadline_exceeded);
+  CHECK(item_cursors == std::vector<stream_cursor>{7U});
+  REQUIRE(keepalive_cursors.size() >= 2U);
+  CHECK(std::ranges::all_of(keepalive_cursors, [](stream_cursor cursor) { return cursor == 7U; }));
+  CHECK(result.error().last_committed_cursor_ == 7U);
+}
+
 TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnects exactly once",
           "[daemon][stream][overflow][reconnect]") {
   using namespace std::chrono_literals;

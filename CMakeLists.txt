@@ -284,4 +284,5 @@ message(STATUS "  Compiler ............. ${CMAKE_CXX_COMPILER_ID} "
 message(STATUS "  Build daemon ......... ${CENTURION_BUILD_DAEMON}")
 message(STATUS "  Build CLI ............ ${CENTURION_BUILD_CLI}")
 message(STATUS "  Warnings as errors ... ${CENTURION_WARNINGS_AS_ERRORS}")
-message(STATUS "  Sanitizers ........... ${CENTURION_ENABLE_SANITIZERS}")
+message(STATUS "  Sanitizers ........... ${CENTURION_ENABLE_SANITIZERS} (ASan/UBSan)")
+message(STATUS "  ThreadSanitizer ...... ${CENTURION_ENABLE_THREAD_SANITIZER}")
