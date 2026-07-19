@@ -40,6 +40,41 @@ export struct stream_error {
   std::optional<stream_overflow> overflow_;                /**< Overflow evidence when resource exhausted. */
 };
 
+/**
+ * @brief Build a typed failure with no overflow evidence.
+ *
+ * The adapter's callers supply the classification and a bounded diagnostic; the
+ * durable cursor is stamped later, under the shared-state lock, so it always
+ * reflects the last delivery the consumer actually accepted.
+ *
+ * @param code Stable failure classification.
+ * @param message Bounded daemon-private diagnostic.
+ * @return A fully initialized failure awaiting its durable cursor.
+ */
+[[nodiscard]] inline auto make_stream_error(stream_error_code code, std::string message) -> stream_error {
+  return stream_error{
+      .code_ = code, .message_ = std::move(message), .last_committed_cursor_ = {}, .overflow_ = std::nullopt};
+}
+
+/**
+ * @brief Build a typed resumable overflow failure for one exceeded ceiling.
+ * @param kind Ceiling that rejected the next item.
+ * @param message Bounded daemon-private diagnostic.
+ * @param limit Configured ceiling.
+ * @param attempted Queue size the rejected item would have produced.
+ * @return A `resource_exhausted` failure awaiting its durable cursor.
+ */
+[[nodiscard]] inline auto make_stream_overflow_error(stream_overflow_kind kind, std::string message, std::size_t limit,
+                                                     std::size_t attempted) -> stream_error {
+  return stream_error{.code_                  = stream_error_code::resource_exhausted,
+                      .message_               = std::move(message),
+                      .last_committed_cursor_ = {},
+                      .overflow_              = stream_overflow{.kind_                  = kind,
+                                                                .limit_                 = limit,
+                                                                .attempted_             = attempted,
+                                                                .last_committed_cursor_ = {}}};
+}
+
 /** @brief Item and serialized-byte budgets for one connection-local subscriber. */
 export struct bounded_stream_limits {
   std::size_t               maximum_queued_items_{64U};          /**< Maximum queued domain records. */
@@ -172,11 +207,11 @@ private:
       auto cursor = start_cursor;
       while (true) {
         if (thread_stop.stop_requested() || caller_stop.stop_requested()) {
-          fail({.code_ = stream_error_code::cancelled, .message_ = "stream cancelled"});
+          fail(make_stream_error(stream_error_code::cancelled, "stream cancelled"));
           return;
         }
         if (std::chrono::steady_clock::now() >= deadline) {
-          fail({.code_ = stream_error_code::deadline_exceeded, .message_ = "stream deadline exceeded"});
+          fail(make_stream_error(stream_error_code::deadline_exceeded, "stream deadline exceeded"));
           return;
         }
 
@@ -202,25 +237,25 @@ private:
           return;
         }
         if (page->empty() || page->size() > _limits.replay_batch_items_) {
-          fail({.code_    = stream_error_code::invalid_cursor,
-                .message_ = "durable replay did not advance within the requested page bound"});
+          fail(make_stream_error(stream_error_code::invalid_cursor,
+                                 "durable replay did not advance within the requested page bound"));
           return;
         }
 
         for (auto& item : *page) {
           if (thread_stop.stop_requested() || caller_stop.stop_requested()) {
-            fail({.code_ = stream_error_code::cancelled, .message_ = "stream cancelled"});
+            fail(make_stream_error(stream_error_code::cancelled, "stream cancelled"));
             return;
           }
           if (std::chrono::steady_clock::now() >= deadline) {
-            fail({.code_ = stream_error_code::deadline_exceeded, .message_ = "stream deadline exceeded"});
+            fail(make_stream_error(stream_error_code::deadline_exceeded, "stream deadline exceeded"));
             return;
           }
 
           const auto item_cursor = _cursor(item);
           if (item_cursor <= cursor || item_cursor > target) {
-            fail({.code_    = stream_error_code::invalid_cursor,
-                  .message_ = "durable replay returned a non-monotonic or out-of-range cursor"});
+            fail(make_stream_error(stream_error_code::invalid_cursor,
+                                   "durable replay returned a non-monotonic or out-of-range cursor"));
             return;
           }
           const auto bytes       = _serialized_size(item);
@@ -233,22 +268,18 @@ private:
             }
             const auto attempted_items = state->queue_.size() + 1U;
             if (attempted_items > _limits.maximum_queued_items_) {
-              fail_locked(*state, {.code_     = stream_error_code::resource_exhausted,
-                                   .message_  = "stream subscriber item queue is exhausted",
-                                   .overflow_ = stream_overflow{.kind_      = stream_overflow_kind::items,
-                                                                .limit_     = _limits.maximum_queued_items_,
-                                                                .attempted_ = attempted_items}});
+              fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::items,
+                                                             "stream subscriber item queue is exhausted",
+                                                             _limits.maximum_queued_items_, attempted_items));
               return;
             }
             if (bytes > _limits.maximum_queued_bytes_ - std::min(state->queued_bytes_, _limits.maximum_queued_bytes_)) {
               const auto attempted_bytes = bytes > std::numeric_limits<std::size_t>::max() - state->queued_bytes_
                                                ? std::numeric_limits<std::size_t>::max()
                                                : state->queued_bytes_ + bytes;
-              fail_locked(*state, {.code_     = stream_error_code::resource_exhausted,
-                                   .message_  = "stream subscriber serialized-byte queue is exhausted",
-                                   .overflow_ = stream_overflow{.kind_      = stream_overflow_kind::bytes,
-                                                                .limit_     = _limits.maximum_queued_bytes_,
-                                                                .attempted_ = attempted_bytes}});
+              fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::bytes,
+                                                             "stream subscriber serialized-byte queue is exhausted",
+                                                             _limits.maximum_queued_bytes_, attempted_bytes));
               return;
             }
             state->queue_.push_back(queued_item{.item_ = std::move(item), .cursor_ = item_cursor, .bytes_ = bytes});
@@ -265,7 +296,7 @@ private:
         }
       }
     } catch (...) {
-      fail({.code_ = stream_error_code::internal, .message_ = "stream source callback threw"});
+      fail(make_stream_error(stream_error_code::internal, "stream source callback threw"));
     }
   }
 
@@ -368,7 +399,16 @@ public:
       state->hinted_high_water_ = std::max(state->hinted_high_water_, *captured);
     }
 
-    std::stop_callback wake_on_stop(stop, [state] { state->condition_.notify_all(); });
+    // The stop callback must serialize against the shared-state mutex before it
+    // notifies. Both the producer and the consumer evaluate `stop_requested()`
+    // as part of a wait predicate under that mutex; a bare `notify_all` can land
+    // in the window after a waiter reads the not-yet-requested token but before
+    // it blocks, stranding that waiter until its deadline instead of cancelling
+    // promptly. Taking and releasing the lock closes the window.
+    std::stop_callback wake_on_stop(stop, [state] {
+      { std::scoped_lock lock(state->mutex_); }
+      state->condition_.notify_all();
+    });
     std::jthread       producer([this, state, after_cursor, deadline, stop](std::stop_token thread_stop) {
       produce(state, after_cursor, deadline, thread_stop, stop);
     });
@@ -377,7 +417,7 @@ public:
       {
         std::scoped_lock lock(state->mutex_);
         if (!state->producer_complete_ && !state->failure_) {
-          fail_locked(*state, {.code_ = stream_error_code::cancelled, .message_ = "stream cancelled"});
+          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream cancelled"));
         }
       }
       producer.request_stop();
@@ -392,9 +432,9 @@ public:
       {
         std::unique_lock lock(state->mutex_);
         if (stop.stop_requested()) {
-          fail_locked(*state, {.code_ = stream_error_code::cancelled, .message_ = "stream cancelled"});
+          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream cancelled"));
         } else if (std::chrono::steady_clock::now() >= deadline) {
-          fail_locked(*state, {.code_ = stream_error_code::deadline_exceeded, .message_ = "stream deadline exceeded"});
+          fail_locked(*state, make_stream_error(stream_error_code::deadline_exceeded, "stream deadline exceeded"));
         }
 
         if (!state->queue_.empty() && !state->failure_) {
@@ -427,7 +467,7 @@ public:
         } catch (...) {
           std::scoped_lock lock(state->mutex_);
           state->delivery_in_flight_ = false;
-          fail_locked(*state, {.code_ = stream_error_code::internal, .message_ = "stream consumer callback threw"});
+          fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
           continue;
         }
         {
@@ -442,7 +482,7 @@ public:
               }
             }
           } else {
-            fail_locked(*state, {.code_ = stream_error_code::cancelled, .message_ = "stream consumer cancelled delivery"});
+            fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
           }
         }
         continue;
@@ -455,15 +495,15 @@ public:
         }
         bool accepted{};
         try {
-          accepted = consumer(stream_record<Item>{.kind_ = stream_record_kind::keepalive, .cursor_ = cursor});
+          accepted = consumer(stream_record<Item>{.kind_ = stream_record_kind::keepalive, .cursor_ = cursor, .item_ = std::nullopt});
         } catch (...) {
           std::scoped_lock lock(state->mutex_);
-          fail_locked(*state, {.code_ = stream_error_code::internal, .message_ = "stream consumer callback threw"});
+          fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
           continue;
         }
         if (!accepted) {
           std::scoped_lock lock(state->mutex_);
-          fail_locked(*state, {.code_ = stream_error_code::cancelled, .message_ = "stream consumer cancelled delivery"});
+          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
         }
       }
     }

@@ -42,6 +42,15 @@
       }
     },
     {
+      "name": "tsan",
+      "inherits": "debug",
+      "displayName": "Debug + ThreadSanitizer",
+      "description": "Debug build with ThreadSanitizer for the concurrency-bearing daemon paths",
+      "cacheVariables": {
+        "CENTURION_ENABLE_THREAD_SANITIZER": "ON"
+      }
+    },
+    {
       "name": "release",
       "inherits": "base",
       "displayName": "Release",
@@ -102,6 +111,10 @@
       "configurePreset": "asan"
     },
     {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
       "name": "release",
       "configurePreset": "release"
     },
@@ -125,6 +138,13 @@
     {
       "name": "asan",
       "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
       "output": {
         "outputOnFailure": true
       }

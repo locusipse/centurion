@@ -81,7 +81,10 @@ public:
       std::scoped_lock lock(mutex_);
       if (!callback_) {
         return std::unexpected(
-            stream_error{.code_ = stream_error_code::source_failure, .message_ = "capture occurred before subscription"});
+            stream_error{.code_                  = stream_error_code::source_failure,
+                       .message_               = "capture occurred before subscription",
+                       .last_committed_cursor_ = {},
+                       .overflow_              = std::nullopt});
       }
       captured = items_.empty() ? 0U : items_.back().cursor_;
       hook     = capture_hook_;
@@ -287,6 +290,45 @@ TEST_CASE("bounded stream cancellation wakes an idle producer promptly", "[daemo
   REQUIRE_FALSE(result->has_value());
   CHECK(result->error().code_ == stream_error_code::cancelled);
   CHECK(std::chrono::steady_clock::now() - cancelled_at < 250ms);
+}
+
+TEST_CASE("repeated cancellation races never strand an idle producer", "[daemon][stream][cancel][race]") {
+  using namespace std::chrono_literals;
+
+  // The prompt-cancellation window is narrow: a stop request that lands between
+  // a waiter reading `stop_requested()` under the shared mutex and that waiter
+  // blocking on the condition variable is exactly the case a bare `notify_all`
+  // loses. One cancellation rarely lands there, so drive the subscribe/cancel
+  // path repeatedly and vary when the stop arrives relative to subscription.
+  for (std::size_t attempt = 0; attempt < 64U; ++attempt) {
+    fake_source source;
+    auto        stream = make_stream(source, {.maximum_queued_items_ = 8U,
+                                              .maximum_queued_bytes_ = 1024U,
+                                              .replay_batch_items_   = 8U,
+                                              .keepalive_interval_   = 30s});
+
+    std::stop_source                                 stop;
+    std::optional<std::expected<void, stream_error>> result;
+    std::jthread                                     worker([&](std::stop_token) {
+      result = stream.run(0U, [](const auto&) { return true; }, stop.get_token(), std::chrono::steady_clock::now() + 30s);
+    });
+
+    source.wait_until_subscribed();
+    if ((attempt % 2U) == 0U) {
+      std::this_thread::sleep_for(std::chrono::microseconds(attempt));
+    }
+    stop.request_stop();
+    const auto cancelled_at = std::chrono::steady_clock::now();
+    worker.join();
+
+    // Both the keepalive interval and the deadline are 30s, so a lost wakeup
+    // shows up unambiguously as a multi-second join rather than a flake.
+    CHECK(std::chrono::steady_clock::now() - cancelled_at < 2s);
+    REQUIRE(result.has_value());
+    REQUIRE_FALSE(result->has_value());
+    CHECK(result->error().code_ == stream_error_code::cancelled);
+    CHECK(result->error().last_committed_cursor_ == 0U);
+  }
 }
 
 TEST_CASE("bounded stream rejects ahead and non-monotonic durable cursors", "[daemon][stream][cursor][validation]") {
