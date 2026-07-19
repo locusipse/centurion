@@ -1,6 +1,8 @@
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/health.pb.h>
 
 import centurion.notify;
 import centurion.store;
@@ -16,6 +18,7 @@ import centurion.store;
 #include <mutex>
 #include <optional>
 #include <sqlite3.h>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -50,6 +53,99 @@ public:
 
 constexpr auto fixed_time() -> centurion::store::timestamp {
   return centurion::store::timestamp(std::chrono::milliseconds(1'750'000'000'123));
+}
+
+TEST_CASE("canonical RPC policies cover every shipped operation with bounded deadlines and messages",
+          "[service][rpc][semantics][bounds]") {
+  using centurion::service::rpc_operation;
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::get_agent_turn); ++value) {
+    const auto& policy = centurion::service::rpc_semantics(static_cast<rpc_operation>(value));
+    CHECK_FALSE(policy.name_.empty());
+    CHECK(policy.maximum_request_bytes_ > 0U);
+    CHECK(policy.maximum_response_bytes_ > 0U);
+    CHECK(policy.default_deadline_.count() > 0);
+    CHECK(policy.default_deadline_ <= policy.maximum_deadline_);
+  }
+
+  const auto& projection = centurion::service::rpc_semantics(rpc_operation::get_agent_turn);
+  CHECK(projection.accepts_field_mask_);
+  CHECK_FALSE(centurion::service::rpc_semantics(rpc_operation::start_run).accepts_field_mask_);
+}
+
+TEST_CASE("canonical RPC validation rejects size, unknown fields, UTF-8, enum and expired calls",
+          "[service][rpc][semantics][validation]") {
+  using namespace std::chrono_literals;
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  centurion::service::start_run_request oversized;
+  oversized.mutable_input()->mutable_fields()->operator[]("payload").set_string_value(std::string(300U * 1024U, 'x'));
+  auto result = centurion::service::validate_rpc_request(rpc_operation::start_run, oversized);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::resource_exhausted);
+
+  centurion::service::get_run_request unknown;
+  unknown.GetReflection()->MutableUnknownFields(&unknown)->AddVarint(99, 1);
+  result = centurion::service::validate_rpc_request(rpc_operation::get_run, unknown);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  centurion::service::get_run_request invalid_utf8;
+  invalid_utf8.set_run_id(std::string("\xC3\x28", 2));
+  result = centurion::service::validate_rpc_request(rpc_operation::get_run, invalid_utf8);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  ::centurion::v1::ListInteractionsRequest invalid_enum;
+  const auto*                              statuses = invalid_enum.GetDescriptor()->FindFieldByName("statuses");
+  invalid_enum.GetReflection()->AddEnumValue(&invalid_enum, statuses, 999);
+  result = centurion::service::validate_rpc_request(rpc_operation::list_interactions, invalid_enum);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  centurion::service::rpc_call_context expired{.started_at_ = std::chrono::steady_clock::now() - 11s, .requested_deadline_ = 10s};
+  result = centurion::service::validate_rpc_call(rpc_operation::get_run, expired);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::deadline_exceeded);
+
+  centurion::service::rpc_call_context excessive{.requested_deadline_ = 61s};
+  result = centurion::service::validate_rpc_call(rpc_operation::get_run, excessive);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+}
+
+TEST_CASE("canonical RPC cancellation and field masks preserve the durable commit boundary",
+          "[service][rpc][semantics][cancel][field-mask]") {
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  const centurion::service::rpc_call_context context{.stop_ = cancelled.get_token()};
+  auto                                       result = centurion::service::validate_rpc_call(rpc_operation::pause_run, context);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::cancelled);
+  CHECK(centurion::service::validate_rpc_call(rpc_operation::pause_run, context, true).has_value());
+
+  constexpr std::array<std::string_view, 3> allowlist{"title", "settings", "settings.mode"};
+  constexpr std::array<std::string_view, 1> immutable{"id"};
+  const std::array<std::string_view, 1>     valid{"title"};
+  CHECK(centurion::service::validate_field_mask(valid, allowlist, immutable, true).has_value());
+
+  const std::array<std::string_view, 1> unknown{"missing"};
+  result = centurion::service::validate_field_mask(unknown, allowlist, immutable, true);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  const std::array<std::string_view, 2> overlap{"settings", "settings.mode"};
+  CHECK_FALSE(centurion::service::validate_field_mask(overlap, allowlist, immutable, true).has_value());
+  CHECK_FALSE(centurion::service::validate_field_mask(valid, allowlist, immutable, false).has_value());
+
+  ::centurion::v1::CheckResponse oversized_response;
+  for (auto index = 0; index < 8'000; ++index)
+    (*oversized_response.mutable_capabilities())[std::format("capability-{:05}", index)] = 1U;
+  result = centurion::service::validate_rpc_response(rpc_operation::check_health, oversized_response);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::resource_exhausted);
 }
 
 auto open_database(const std::filesystem::path& path, bool create = true) -> centurion::store::database {

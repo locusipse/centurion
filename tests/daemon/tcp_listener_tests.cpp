@@ -1153,6 +1153,33 @@ TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committe
   }
 }
 
+TEST_CASE("loopback enforces per-operation request bounds and safe unknown-field handling before repository access",
+          "[service][tcp][listener][rpc][bounds][unknown-fields]") {
+  fixture harness("rpc-operation-validation");
+
+  auto unknown = ::centurion::v1::GetRunRequest{};
+  unknown.GetReflection()->MutableUnknownFields(&unknown)->AddVarint(99, 1);
+  int fd = connect_loopback(harness.listener->port());
+  REQUIRE(send_request(fd, method_get_run, unknown.SerializeAsString()));
+  auto frame = read_frame(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(frame->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.message() == "request contains unknown fields");
+  ::close(fd);
+
+  fd = connect_loopback(harness.listener->port());
+  REQUIRE(send_request(fd, method_get_run, std::string(4U * 1024U + 1U, 'x')));
+  frame = read_frame(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == frame_error);
+  REQUIRE(detail.ParseFromString(frame->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+  ::close(fd);
+}
+
 TEST_CASE("loopback WatchRun serialization exhaustion preserves the last delivered cursor",
           "[service][tcp][listener][watch][serialization][resume]") {
   fixture                    harness("watch-serialization-bound");

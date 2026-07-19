@@ -23,7 +23,14 @@ remain open. The canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
 reports missing or invalid credentials as unauthenticated through embedded and
-loopback adapters. gRPC parity remains part of the later transport slice. The
+loopback adapters. The shipped embedded/loopback surface now also uses one
+29-operation semantic table for capability gates, request/response ceilings,
+canonical unknown-field/UTF-8/enum validation, field-mask policy, default and
+maximum deadlines, pre-commit cancellation, and durable replay/achieved-state
+classification. Existing mutation repositories remain the authority for exact
+ledger replay and achieved-state results; a post-commit cancellation cannot
+replace their committed outcome. gRPC parity remains part of the later
+transport slice. The
 reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
@@ -177,10 +184,12 @@ The accepted decisions are implemented only through later gated slices:
    `GetAgentTurn` inspection and fail-closed generalized-runtime capability
    readiness are also complete; they do not imply `ListAgentTurns`,
    `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
-5. **Canonical error contract complete; broader service semantics pending:**
-   complete field-mask, deadline, cancellation, idempotency, and bounded
-   replay-to-live stream semantics plus authorized artifact staging, transfer,
-   publication, and reconciliation.
+5. **Canonical errors and shipped unary semantics complete; shared streams and artifacts pending:**
+   the currently implemented embedded/loopback operations have canonical
+   field-mask, deadline, cancellation, idempotency, achieved-state, capability,
+   and message-bound semantics. Complete the shared bounded replay-to-live
+   stream adapter plus authorized artifact staging, transfer, publication, and
+   reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
    archive, integrate completion ownership, and deliver in-process, Unix, and
    optional mutual-TLS transports and protocol-only clients.
@@ -192,7 +201,8 @@ At the present milestone the ADRs, aligned documentation, additive wire freeze
 with generated-schema integration and golden compatibility fixtures,
 migration-0016/0018 substrate, bounded generalized runtime consumer,
 `GetAgentTurn`, executable capability probes, and the bounded canonical
-service-error mapping/validation seam are complete. Field masks, deadlines,
+service-error mapping/validation seam and shipped embedded/loopback operation
+semantics are complete. Shared bounded-stream infrastructure, artifact
 transfer, list/watch stream, gRPC transport, dependency, packaging, and
 aggregate release readiness work remains pending.
 
