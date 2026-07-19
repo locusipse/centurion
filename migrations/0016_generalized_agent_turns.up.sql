@@ -249,14 +249,13 @@ create table model_attempt_adapter_snapshots (
     length(response_schema_sha256) = 64 and response_schema_sha256 not glob '*[^0-9a-f]*'
   ),
   identity_rules_json text not null check (json_valid(identity_rules_json)),
-  routing_snapshot_id text not null references console_turn_routing_snapshots (id) on delete restrict,
+  routing_snapshot_id text not null,
   route_candidate_ordinal integer not null check (route_candidate_ordinal > 0),
   input_checkpoint_sha256 text not null check (
     length(input_checkpoint_sha256) = 64 and input_checkpoint_sha256 not glob '*[^0-9a-f]*'
   ),
   created_at integer not null,
-  foreign key (routing_snapshot_id, route_candidate_ordinal)
-  references console_turn_route_candidates (routing_snapshot_id, ordinal) on delete restrict
+  routing_authority_kind text not null check (routing_authority_kind in ('console_turn', 'workflow_profile'))
 );
 
 create trigger model_attempt_adapter_snapshots_validate_lineage
@@ -269,10 +268,45 @@ when
       model_attempts.id = new.attempt_id and model_attempts.record_version = 2
       and model_attempts.turn_id = new.turn_id and model_attempts.provider = new.provider
       and model_attempts.model = new.model and model_attempts.adapter_snapshot_id = new.id
-      and model_attempts.turn_routing_snapshot_id = new.routing_snapshot_id
-      and model_attempts.turn_route_candidate_ordinal = new.route_candidate_ordinal
       and agent_turn_checkpoints.turn_id = new.turn_id
       and agent_turn_checkpoints.content_sha256 = new.input_checkpoint_sha256
+      and (
+        (
+          new.routing_authority_kind = 'console_turn'
+          and model_attempts.turn_routing_snapshot_id = new.routing_snapshot_id
+          and model_attempts.turn_route_candidate_ordinal = new.route_candidate_ordinal
+          and exists (
+            select 1 from console_turn_route_candidates
+            where routing_snapshot_id = new.routing_snapshot_id
+              and ordinal = new.route_candidate_ordinal
+              and provider = new.provider and model = new.model
+          )
+        )
+        or (
+          new.routing_authority_kind = 'workflow_profile'
+          and model_attempts.turn_routing_snapshot_id is null
+          and model_attempts.turn_route_candidate_ordinal is null
+          and new.routing_snapshot_id = new.turn_id
+          and exists (
+            select 1
+            from agent_turns turns
+            join agent_sessions sessions on sessions.id = turns.session_id
+            join agent_turn_checkpoints input on input.id = turns.initial_checkpoint_id
+            join json_each(input.checkpoint_json, '$.routing.candidates') candidate
+            where turns.id = new.turn_id
+              and json_extract(input.checkpoint_json, '$.routing.mode') = 'workflow'
+              and json_extract(input.checkpoint_json, '$.routing.profile') = sessions.model_profile
+              and cast(candidate.key as integer) + 1 = new.route_candidate_ordinal
+              and json_extract(candidate.value, '$.provider') = new.provider
+              and json_extract(candidate.value, '$.model') = new.model
+              and json_extract(candidate.value, '$.endpoint_adapter') = model_attempts.endpoint_adapter
+              and json_extract(candidate.value, '$.registry_entry_version') = model_attempts.registry_entry_version
+              and json_extract(candidate.value, '$.registry_generation') = model_attempts.registry_generation
+              and json_extract(candidate.value, '$.discovery_snapshot_id') = model_attempts.discovery_snapshot_id
+              and json_extract(candidate.value, '$.qualification_hash') = model_attempts.qualification_hash
+          )
+        )
+      )
   )
 begin
   select raise(abort, 'attempt adapter snapshot does not match frozen attempt lineage');

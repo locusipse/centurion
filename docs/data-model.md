@@ -47,13 +47,17 @@ The turn repository validates exact kind-specific canonical JSON structure and
 forbidden provider-private fields, compares every mutation with the live owning
 run-control and cancellation generations, and resolves `response_complete`
 only from digest-matching accepted assistant entries or accepted checkpointed
-owning activity results. The daemon-private interactive supervisor now consumes
+owning activity results. The daemon-private shared supervisor now consumes
 those writers to advance every legal state under live fences, enforce the frozen
 global ceilings, and single-assign terminal authority before publication.
 Generalized ordered tool batches now use atomic admission plus stable
 turn/checkpoint/batch/position lineage and exact terminal-result reuse. Restart
-continuation reconstruction, provider fallback, workflow routing,
-capability/readiness publication, and GAP-009 closure remain unimplemented.
+continuation reconstruction and safe `Auto` provider fallback now apply to both
+interactive and workflow-profile generalized turns. Workflow adapter snapshots
+use an explicit `console_turn` or `workflow_profile` authority kind; the latter
+validates its exact candidate ordinal and route provenance against the immutable
+input checkpoint while leaving console-routing columns null.
+Capability/readiness publication and GAP-009 closure remain unimplemented.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -970,8 +974,12 @@ The checkpoint cites the context snapshot and accepted entry references and
 binds definition/version plus policy digest, exact frozen route candidates and
 adapter requirements, and tool-snapshot identity/digest. Its remaining budget
 equals the turn's attempt, token, tool-call, wall-time, and fallback budget.
-Legacy chat versions 1/2 and workflow-agent version 1 never synthesize these
-children, including during recovery after upgrade.
+Workflow-agent version 2 owns the distinct `workflow.agent.default` model
+profile. Its daemon-owned command admission freezes ordered candidates directly
+from that profile and qualified generation, independently of the console's
+current Auto/pinned selection. Legacy chat versions 1/2 and workflow-agent
+version 1 never synthesize these children, including during recovery after
+upgrade.
 
 #### `model_attempts`
 
@@ -1098,11 +1106,15 @@ either representation independently.
 One immutable row per generalized attempt freezes the exact provider/model,
 compiled adapter profile/version/hash, capability JSON/hash, prompt compiler
 and tokenizer versions, tool-presentation hash, exact canonical bounded
-response-schema JSON and hash, identity rules, routing lineage/candidate
-ordinal, and input-checkpoint digest. Insert
-validation binds the row to the attempt's exact version-2 turn, route candidate,
-provider/model, adapter-snapshot ID, and checkpoint digest; update and delete
-are rejected. Migration-0019 record version 2 is required for every new
+response-schema JSON and hash, identity rules, routing authority kind,
+lineage/candidate ordinal, and input-checkpoint digest. `console_turn` authority
+binds the migration-0015 routing snapshot; `workflow_profile` authority binds
+the owning turn's immutable input-checkpoint candidates and leaves the
+console-routing attempt columns null. Insert validation binds the row to the
+attempt's exact version-2 turn, route candidate, provider/model and complete
+registry/discovery/qualification provenance, adapter-snapshot ID, and
+checkpoint digest; update and delete are rejected. Migration-0019 record
+version 2 is required for every new
 generalized freeze; the repository recomputes the response-schema SHA-256 from
 the exact JSON at freeze and reopen. Pre-0019 rows are version 1 with null schema
 JSON and cannot be reopened or handed off as reconstructable generalized

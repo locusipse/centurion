@@ -37,13 +37,13 @@ version-2 payload. New immutable
 atomically freeze the session, exact context/tool/routing authority, one global
 budget and initial provider-neutral checkpoint before model I/O; legacy chat
 versions 1/2 and workflow-agent version 1 remain replay-only without synthesized
-children. The interactive generalized runtime now compiles a complete executable
+children. The shared interactive/workflow generalized runtime now compiles a complete executable
 adapter snapshot from the selected frozen route, reviewed compatibility fixture,
 prepared prompt/tokenizer versions, immutable tool presentation, exact canonical
 response schema, response-identity rules, and current checkpoint; it persists and
 revalidates that snapshot before committing the provider-dispatch fact. Corrupt
 adapter or checkpoint provenance fails closed without provider I/O. The
-daemon-private interactive generalized-turn supervisor now advances the durable
+daemon-private generalized-turn supervisor now advances the durable
 legal states, checks one frozen attempt/token/tool/wall-time ceiling before
 effects, fences every transition, and single-assigns a terminal outcome before
 assistant publication. It drives repeated model continuations through the
@@ -51,14 +51,19 @@ read-tool seam, including bounded provider-normalized ordered batches. Batch
 admission validates the complete frozen definition, capability, authority,
 canonical-argument, budget, and stable-position set atomically before any
 effect; terminal results are rendered back to the provider in original order.
-Interactive restart continuation reconstruction now appends one exact
+Restart continuation reconstruction now appends one exact
 provider-neutral `tool_results` checkpoint after every terminal ordered batch
 and rebuilds the next request only from its accepted call references and exact
 durable results. Reopen resumes admitted/pending calls, reuses terminal bytes,
 and fails closed on dispatch without terminal evidence under the frozen turn,
 run-control, cancellation, deadline, and global-budget fences. Fallback
-execution, workflow-agent routing, artifact transfer, configuration, transport, gRPC
-dependency, readiness, and capability work are not implemented.
+execution and workflow-profile routing now preserve the same owning activity/run
+lineage, cancellation fences, accepted result publication, adapter snapshots,
+checkpoint-only handoff, and global ceilings. Workflow-agent version 2 selects
+its immutable `workflow.agent.default` candidate set from the active qualified
+generation at workflow admission and never reads the console model selection;
+version 1 remains on its recorded legacy path. Artifact transfer, configuration,
+transport, gRPC dependency, readiness, and capability work are not implemented.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning
 `workflow_runs` generations in the same writer boundary. Checkpoint admission
@@ -1159,7 +1164,7 @@ identity rules, and input-checkpoint digest. Immediately after the frozen
 attempt and `request_dispatched` fact commit, the logical turn advances from
 `model_pending` to `model_streaming` before provider I/O; transport and provider
 failure therefore cannot leave a dispatched attempt projected as pending.
-Repeated ordered tool batches are implemented for interactive generalized
+Repeated ordered tool batches are implemented for interactive and workflow generalized
 turns. Each admitted call is bound to its turn, input checkpoint, batch ordinal,
 and stable position; continuation waits for the complete terminal batch and
 uses exact committed-result reuse. All retries, repairs, continuations, and

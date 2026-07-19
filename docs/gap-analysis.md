@@ -36,7 +36,7 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, provider-neutral handoff compilation, interactive pre-dispatch adapter freezing, the interactive legal-turn supervisor, ordered tool batches, checkpoint-only interactive restart reconstruction, and safe interactive `Auto` fallback are implemented, while workflow routing, readiness, and closure evidence remain open |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence and the shared interactive/workflow generalized supervisor, adapter freezing, ordered tool/checkpoint loop, safe `Auto` handoff, and global budgets are implemented, while readiness and closure evidence remain open |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -63,11 +63,12 @@ gap: their additive common, generalized-turn inspection, and artifact service
 wire schemas plus golden compatibility fixtures have landed. Generalized-turn
 persistence, typed repositories, admission, and the handoff compiler have also
 landed, including exact canonical response-schema snapshot and handoff binding;
-the interactive legal-turn supervisor, atomic ordered tool batches, and
-checkpoint-only interactive restart reconstruction have also landed. Safe
-interactive `Auto` fallback persists an accepted handoff, renders the next
+the shared legal-turn supervisor, atomic ordered tool batches, and
+checkpoint-only restart reconstruction have also landed. Safe interactive and
+workflow-profile `Auto` fallback persists an accepted handoff, renders the next
 compatible frozen route from it, and shares one global budget with same-route
-retry/repair. Workflow routing and the complete artifact,
+retry/repair. Workflow routing is selection-independent and freezes exact
+profile candidate provenance at admission. The complete artifact,
 configuration, transport,
 dependency, readiness, and release evidence remain unimplemented.
 
@@ -208,8 +209,8 @@ closing them:
   reducer/controller state, durable selection rehydration, exact search and
   filters, explanation, refresh/watch reload, and revision-fenced apply/cancel
   behavior have now landed too. The broader generalized multi-turn/tool-loop
-  and workflow-profile routing work remain open, so this accepted slice does
-  not close GAP-009.
+  runtime-capability advertisement and readiness proof remain open, so this
+  accepted slice does not close GAP-009.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
@@ -217,16 +218,16 @@ closing them:
   call/attempt persistence, synchronous filesystem primitive, bounded
   cancellation-aware blocking execution, provider rendering, durable
   dispatch/recovery, startup recovery, and exact-result model continuation are
-  implemented for that one bounded read-tool loop. The interactive generalized
+  implemented for that one bounded read-tool loop. The shared generalized
   legal-turn supervisor now integrates that seam under frozen global ceilings.
   Atomic ordered tool-batch admission, fenced terminal collection, stable-order
   continuation rendering, and exact terminal-result reuse are implemented.
-  Interactive restart continuation reconstruction now appends and reuses exact
+  Generalized restart continuation reconstruction now appends and reuses exact
   ordered tool-results checkpoints under the live turn/run/cancellation fences;
   admitted and pending calls resume, terminal bytes are never re-executed, and
-  dispatched-without-terminal calls fail closed. Safe interactive `Auto`
-  provider fallback is implemented; workflow routing remains unimplemented, so
-  GAP-009 is not closed.
+  dispatched-without-terminal calls fail closed. Safe interactive and
+  workflow-profile `Auto` provider fallback is implemented; runtime capability
+  and readiness proof remain open, so GAP-009 is not closed.
   Their architecture is now fixed by
   [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
@@ -235,8 +236,8 @@ closing them:
   additive authorized inspection schema and golden descriptor fixtures now
   exist. M2 persistence, live-run-fenced typed repositories, generalized
   chat/workflow admission, the accepted-authority handoff compiler, and
-  checkpoint-only interactive fallback rendering are implemented, but workflow
-  routing, runtime capability, and readiness proof do not exist yet.
+  checkpoint-only generalized fallback rendering and workflow-profile routing
+  are implemented, but runtime capability and readiness proof do not exist yet.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -548,18 +549,21 @@ terminal evidence remains ambiguous; legacy version-1/version-2 rows acquire no
 synthesized authority. The entities, reversible migrations, live-run-fenced
 repositories, exact checkpoint admission, response-authority commitment,
 generalized admission, owner-authorized inspection, handoff compiler, and
-restart fixtures are implemented. Interactive attempts now also freeze and
-revalidate a complete executable adapter snapshot before provider dispatch,
-with corrupt snapshots failing closed. The interactive supervisor now advances
+restart fixtures are implemented. Interactive and workflow attempts now also
+freeze and revalidate a complete executable adapter snapshot before provider
+dispatch,
+with corrupt snapshots failing closed. The shared supervisor now advances
 the fenced legal turn states, drives repeated model and existing sequential
 read-tool continuations under one frozen global ceiling, and commits one terminal
 outcome before assistant publication. Ordered generalized tool batches now
 validate and admit atomically, execute under frozen policy, and continue only
 after all stable-position results are terminal. Interactive restart reuse now
 consumes only the current accepted checkpoint and exact durable terminal
-results. Safe interactive `Auto` fallback now crosses only compatible frozen
-routes from an accepted handoff under the original global ceilings; workflow
-agent routing, runtime capability, and readiness are not implemented, so
+results. Safe interactive and workflow-profile `Auto` fallback now crosses only
+compatible frozen routes from an accepted handoff under the original global
+ceilings. Workflow-agent version 2 freezes `workflow.agent.default` candidates
+without consulting console selection and uses the same attempt/checkpoint/tool
+lineage; runtime capability and readiness are not implemented, so
 GAP-009 remains open.
 
 Trusted capability provenance follows
@@ -581,9 +585,10 @@ and Antigravity. Per-console Auto or exact pins are durable; admission freezes
 selection, qualification lineage, and ordered candidates; and only Auto may
 cross identities after a pre-effect availability-class failure. Catalog-v9
 commands and the Ctrl-P picker are presentation adapters over the same daemon
-selection, catalog, refresh, and watch authority. This does not define or
-complete generalized workflow-profile handoff, arbitrary multi-tool turns, or
-complete per-attempt prompt/adapter checkpointing.
+selection, catalog, refresh, and watch authority. Workflow-profile handoff now
+uses the same frozen generalized runtime without changing this interactive
+console-selection contract. Arbitrary new tool classes and runtime readiness
+remain separate work.
 
 ### GAP-010 — Context correctness
 

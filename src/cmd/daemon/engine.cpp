@@ -232,7 +232,8 @@ auto compile_executable_adapter_snapshot(const service::chat_model_route&       
   };
 }
 
-auto generalized_routing_authority_json(std::span<const service::chat_model_route> routes, std::string_view mode,
+auto generalized_routing_authority_json(std::span<const service::chat_model_route> routes, std::string_view profile,
+                                        std::string_view                                             mode,
                                         const std::optional<chat_activity_input::routing_authority>& authority) -> std::string {
   std::string candidates{"["};
   for (std::size_t index = 0; index < routes.size(); ++index) {
@@ -249,8 +250,8 @@ auto generalized_routing_authority_json(std::span<const service::chat_model_rout
   }
   candidates.push_back(']');
   const auto snapshot = authority ? json_string(authority->snapshot_id_) : std::string{"null"};
-  return std::format(R"json({{"candidates":{},"mode":{},"profile":"interactive.chat.default","snapshot_id":{}}})json", candidates,
-                     json_string(mode), snapshot);
+  return std::format(R"json({{"candidates":{},"mode":{},"profile":{},"snapshot_id":{}}})json", candidates, json_string(mode),
+                     json_string(profile), snapshot);
 }
 
 auto utc_now() -> store::timestamp {
@@ -449,6 +450,9 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
       contract == agent_definition_contract::interactive_chat_v3 || contract == agent_definition_contract::workflow_agent_v2;
   const auto expected_workflow_context =
       contract == agent_definition_contract::workflow_agent_v1 || contract == agent_definition_contract::workflow_agent_v2;
+  const auto expected_profile   = contract == agent_definition_contract::workflow_agent_v2
+                                      ? store::workflow_agent_run_model_profile
+                                      : std::string_view{"interactive.chat.default"};
   const auto expected_attempts  = expected_workflow_context ? 2U : 3U;
   const auto expected_tokens    = expected_workflow_context ? 4096U : 8192U;
   const auto expected_tools     = contract == agent_definition_contract::interactive_chat_v1 ? 0U
@@ -471,8 +475,8 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
       document["tool_capabilities"].get(tool_capabilities) || !tool_capabilities.is_array() ||
       budget["max_model_attempts"].get(attempts) || budget["max_model_tokens"].get(tokens) ||
       budget["max_tool_calls"].get(tools) || (!retained_v1_duration && duration_error) || principal.empty() || session.empty() ||
-      profile != "interactive.chat.default" || attempts != expected_attempts || tokens != expected_tokens ||
-      tools != expected_tools || (!retained_v1_duration && duration != expected_duration) ||
+      profile != expected_profile || attempts != expected_attempts || tokens != expected_tokens || tools != expected_tools ||
+      (!retained_v1_duration && duration != expected_duration) ||
       (generalized ? (turn_version_error || turn_record_version != 2U)
                    : (!turn_version_error || turn_version_error != simdjson::NO_SUCH_FIELD)) ||
       (!workflow_context && (turn_error || response_error || turn.empty() || response_key.empty())) ||
@@ -544,8 +548,9 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
     const auto       qualified_generation_error = route["qualified_generation_id"].get(qualified_generation_id);
     const auto       qualified_ordinal_error    = route["qualified_route_ordinal"].get(qualified_route_ordinal);
     const auto       registry_entry_error       = route["registry_entry_id"].get(registry_entry_id);
-    const auto       requires_frozen_candidate =
-        contract == agent_definition_contract::interactive_chat_v2 || contract == agent_definition_contract::interactive_chat_v3;
+    const auto       requires_frozen_candidate  = contract == agent_definition_contract::interactive_chat_v2 ||
+                                                  contract == agent_definition_contract::interactive_chat_v3 ||
+                                                  contract == agent_definition_contract::workflow_agent_v2;
     if (!route.is_object() || route["provider"].get(provider) || route["model"].get(model) ||
         route["endpoint_adapter"].get(endpoint_adapter) || route["registry_entry_version"].get(registry_entry_version) ||
         route["registry_generation"].get(registry_generation) || route["discovery_snapshot_id"].get(discovery_snapshot_id) ||
@@ -923,8 +928,8 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       remaining = std::min(remaining, std::chrono::ceil<std::chrono::milliseconds>(*durable_deadline - utc_now()));
     return remaining;
   };
-  auto routes           = input->routes_;
-  auto interactive_auto = false;
+  auto routes              = input->routes_;
+  auto cross_identity_auto = *contract == agent_definition_contract::workflow_agent_v2;
   if (input->context_kind_ == store::agent_context_kind::interactive_turn) {
     store::model_registry_repository models(*database);
     auto                             frozen = models.turn_routing_snapshot(*input->turn_id_);
@@ -933,7 +938,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     if (!*frozen) {
       if (*contract != agent_definition_contract::interactive_chat_v1)
         co_return agent_failure("turn_routing_snapshot_unavailable", "interactive turn has no frozen routing snapshot");
-      interactive_auto = true;
+      cross_identity_auto = true;
     } else {
       if ((*contract != agent_definition_contract::interactive_chat_v2 &&
            *contract != agent_definition_contract::interactive_chat_v3) ||
@@ -955,7 +960,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
           (**generation).qualification_version_ != authority.qualification_version_ ||
           (**generation).qualification_set_digest_ != authority.qualification_set_digest_)
         co_return agent_failure("turn_routing_snapshot_mismatch", "workflow input disagrees with frozen generation authority");
-      interactive_auto = (**frozen).selection_mode_ == store::console_model_selection_mode::automatic;
+      cross_identity_auto = (**frozen).selection_mode_ == store::console_model_selection_mode::automatic;
       for (std::size_t index = 0; index < routes.size(); ++index) {
         const auto& candidate = (**frozen).candidates_[index];
         auto&       route     = routes[index];
@@ -1010,22 +1015,23 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     const auto                                                 session_id  = identifiers();
     std::optional<store::new_generalized_agent_turn_admission> generalized_admission;
     if (input->generalized_) {
-      const auto fallback_count = interactive_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
+      const auto fallback_count = cross_identity_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
       const auto budget_json    = std::format(
           R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
           input->maximum_attempts_, fallback_count, input->maximum_tokens_, input->maximum_tool_calls_,
           input->maximum_duration_.count());
       const auto mode       = input->context_kind_ == store::agent_context_kind::workflow_run ? std::string_view{"workflow"}
-                              : interactive_auto                                              ? std::string_view{"automatic"}
+                              : cross_identity_auto                                           ? std::string_view{"automatic"}
                                                                                               : std::string_view{"pinned"};
       generalized_admission = store::new_generalized_agent_turn_admission{
-          .turn_id_                = identifiers(),
-          .initial_checkpoint_id_  = identifiers(),
-          .console_turn_id_        = input->turn_id_,
-          .routing_authority_json_ = generalized_routing_authority_json(routes, mode, input->routing_authority_),
-          .budget_json_            = budget_json,
-          .budget_sha256_          = crypto::sha256_hex(budget_json),
-          .deadline_at_            = admitted_at + input->maximum_duration_,
+          .turn_id_               = identifiers(),
+          .initial_checkpoint_id_ = identifiers(),
+          .console_turn_id_       = input->turn_id_,
+          .routing_authority_json_ =
+              generalized_routing_authority_json(routes, input->model_profile_, mode, input->routing_authority_),
+          .budget_json_   = budget_json,
+          .budget_sha256_ = crypto::sha256_hex(budget_json),
+          .deadline_at_   = admitted_at + input->maximum_duration_,
       };
     }
     auto admitted = repository.admit_agent_session({
@@ -1052,7 +1058,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   }
 
   std::optional<generalized_turn_supervisor> turn_supervisor;
-  if (input->generalized_ && input->context_kind_ == store::agent_context_kind::interactive_turn) {
+  if (input->generalized_) {
     if (!generalized_turn)
       co_return agent_failure("agent_turn_unavailable", "generalized interactive execution has no durable turn");
     turn_supervisor.emplace(*database, *generalized_turn);
@@ -1062,6 +1068,12 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("agent_turn_transition_failed", pending.error());
     }
     generalized_turn = turn_supervisor->turn();
+    if (input->context_kind_ == store::agent_context_kind::workflow_run) {
+      for (std::size_t index = 0; index < routes.size(); ++index) {
+        routes[index].turn_routing_snapshot_id_     = generalized_turn->id_;
+        routes[index].turn_route_candidate_ordinal_ = index + 1U;
+      }
+    }
   }
 
   const auto finish_terminal = [&](store::agent_turn_status turn_status, store::agent_session_status session_status,
@@ -1433,7 +1445,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   const auto maximum_attempts   = input->maximum_attempts_;
   const auto maximum_tokens     = input->maximum_tokens_;
   const auto maximum_tool_calls = input->maximum_tool_calls_;
-  const auto maximum_fallbacks  = interactive_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
+  const auto maximum_fallbacks  = cross_identity_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
   const auto fallback_count     = [&] {
     return static_cast<std::size_t>(std::ranges::count_if(
         attempts, [](const auto& item) { return item.attempt_.routing_reason_ == store::model_routing_reason::failover; }));
@@ -1521,7 +1533,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                         : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
                             ? store::model_routing_reason::retry
                             : store::model_routing_reason::failover;
-    if (reason == store::model_routing_reason::failover && (!interactive_auto || fallback_count() >= maximum_fallbacks))
+    if (reason == store::model_routing_reason::failover && (!cross_identity_auto || fallback_count() >= maximum_fallbacks))
       co_return fail("model_fallback_budget_exceeded");
     std::optional<std::string> portable_handoff;
     if (reason == store::model_routing_reason::failover) {
@@ -1557,7 +1569,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     };
     std::expected<store::model_attempt, store::error> started =
         std::unexpected(store::error(store::error_code::invalid_state, "model attempt was not initialized"));
-    if (input->generalized_ && input->context_kind_ == store::agent_context_kind::interactive_turn) {
+    if (input->generalized_) {
       if (!generalized_turn || !route.turn_routing_snapshot_id_ || !route.turn_route_candidate_ordinal_)
         co_return fail("adapter_snapshot_validation_failed", "generalized attempt route authority is incomplete");
       store::agent_turn_repository turns(*database);
@@ -1583,12 +1595,14 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
            .model_                            = route.model_,
            .endpoint_adapter_                 = route.endpoint_adapter_,
            .routing_reason_                   = reason,
-           .provenance_               = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
-                                                                      .registry_generation_    = route.registry_generation_,
-                                                                      .discovery_snapshot_id_  = route.discovery_snapshot_id_,
-                                                                      .qualification_hash_     = route.qualification_hash_},
-           .routing_snapshot_id_      = *route.turn_routing_snapshot_id_,
-           .route_candidate_ordinal_  = *route.turn_route_candidate_ordinal_,
+           .provenance_              = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
+                                                                     .registry_generation_    = route.registry_generation_,
+                                                                     .discovery_snapshot_id_  = route.discovery_snapshot_id_,
+                                                                     .qualification_hash_     = route.qualification_hash_},
+           .routing_snapshot_id_     = *route.turn_routing_snapshot_id_,
+           .route_candidate_ordinal_ = *route.turn_route_candidate_ordinal_,
+           .routing_authority_kind_ =
+               input->context_kind_ == store::agent_context_kind::workflow_run ? "workflow_profile" : "console_turn",
            .input_checkpoint_id_      = checkpoint.id_,
            .adapter_profile_          = route.endpoint_adapter_,
            .adapter_version_          = adapter->adapter_version_,
@@ -1758,7 +1772,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
           co_return agent_failure("model_effect_finish_failed", finished.error());
         if (tool_fault)
           tool_fault(tool_turn_fault_point::after_provider_failure_commit);
-        const auto may_fallback = cross_identity_fallback_allowed(interactive_auto, model::failure_class::transport,
+        const auto may_fallback = cross_identity_fallback_allowed(cross_identity_auto, model::failure_class::transport,
                                                                   model::recovery_hint::failover, true);
         if (!may_fallback || attempts.size() >= maximum_attempts || fallback_count() >= maximum_fallbacks ||
             route_index + 1U >= routes.size()) {
@@ -1791,7 +1805,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       const auto long_rate_limit = classified.class_ == model::failure_class::rate_limited && classified.retry_after_ &&
                                    *classified.retry_after_ > std::chrono::seconds(30);
       const auto may_fallback    = cross_identity_fallback_allowed(
-          interactive_auto, classified.class_,
+          cross_identity_auto, classified.class_,
           long_rate_limit ? model::recovery_hint::policy_rate_limit : model::recovery_hint::retry_then_failover, false);
       const auto may_retry_same =
           classified.class_ == model::failure_class::rate_limited && classified.retry_after_ && !long_rate_limit;
