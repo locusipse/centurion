@@ -37,7 +37,7 @@ the exact bounded canonical response schema in version-2 adapter snapshots;
 freeze, restart reconstruction, and closed version-2 handoff validation bind
 those bytes to a recomputed SHA-256, while pre-migration digest-only snapshots
 remain explicitly legacy and cannot acquire synthetic generalized authority.
-Interactive generalized execution supervision now advances the durable fenced
+Shared interactive/workflow generalized execution supervision now advances the durable fenced
 legal states through repeated model and existing sequential read-tool
 continuations, applies frozen global ceilings before dispatch, commits exactly
 one terminal outcome, and permits assistant publication only after
@@ -46,19 +46,22 @@ the frozen attempt and durable dispatch fact, before provider I/O; corrupt
 pre-dispatch adapter state closes the undispatched attempt, turn, and session
 without a provider request. Generalized ordered tool-batch admission, fenced
 terminal collection, and stable-order continuation rendering are implemented.
-Interactive restart continuation reconstruction now commits an exact
+Restart continuation reconstruction now commits an exact
 provider-neutral tool-results checkpoint for every complete batch and rebuilds
 the next provider request only from the current checkpoint's accepted ordered
 calls and byte-exact terminal results. Admission/pending recovery, committed
 result reuse, and fail-closed ambiguous dispatch have process-loss coverage.
-Interactive `Auto` execution now commits a provider-neutral handoff before
+Interactive and workflow-profile `Auto` execution now commits a provider-neutral handoff before
 crossing to the next compatible frozen route after quota exhaustion, a long
 rate limit, unavailability, or proven pre-effect transport failure. The
 successor request renders only from that accepted checkpoint, while pins and
 unsafe or ambiguous failures remain fail-closed. Same-route retry/repair and
 cross-route execution share the original global ceilings. Workflow-agent
-routing, filesystem publication/reconciliation, service
-audit production, and readiness remain unimplemented. Interactive generalized
+version 2 freezes exact `workflow.agent.default` candidates and generation
+provenance without reading console selection, then uses the same adapter,
+checkpoint, tool, handoff, cancellation, result-publication, and global-budget
+path; version 1 remains unchanged. Filesystem publication/reconciliation,
+service audit production, and readiness remain unimplemented. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
 route-candidate, and checkpoint provenance before committing a dispatch fact; the
@@ -147,8 +150,9 @@ The accepted decisions are implemented only through later gated slices:
    implemented and verified for repeated
    model continuations and atomically admitted ordered read-tool batches under
    one frozen budget. Batch continuation waits for terminal fenced results and
-   preserves provider order. Interactive restart reuse is complete; provider
-   fallback and workflow-profile routing remain later runtime work.
+   preserves provider order. Generalized restart reuse, safe provider fallback,
+   and workflow-profile routing are complete; runtime capability and readiness
+   proof remain later work.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC

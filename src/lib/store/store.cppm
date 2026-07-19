@@ -1956,38 +1956,40 @@ export struct model_attempt_adapter_snapshot {
   std::size_t route_candidate_ordinal_;  /**< Exact selected candidate. */
   std::string input_checkpoint_sha256_;  /**< Exact input checkpoint digest. */
   timestamp   created_at_;               /**< Freeze time before dispatch. */
+  std::string routing_authority_kind_{"console_turn"}; /**< Frozen authority discriminator. */
 };
 
 /** @brief Input for atomically creating a generalized attempt and its adapter snapshot. */
 export struct freeze_model_attempt_adapter_request {
-  std::string            attempt_id_;                       /**< Fresh generalized attempt UUIDv7. */
-  std::string            snapshot_id_;                      /**< Fresh adapter-snapshot UUIDv7. */
-  std::string            turn_id_;                          /**< Owning non-terminal turn. */
-  std::uint64_t          expected_generation_;              /**< Required current turn generation. */
-  std::uint64_t          expected_run_control_generation_;  /**< Required owning-run control fence. */
-  std::uint64_t          expected_cancellation_generation_; /**< Required cancellation fence. */
-  std::size_t            continuation_ordinal_;             /**< Gap-free turn continuation ordinal. */
-  std::string            provider_;                         /**< Exact frozen provider. */
-  std::string            model_;                            /**< Exact frozen model. */
-  std::string            endpoint_adapter_;                 /**< Existing endpoint-adapter lineage. */
-  model_routing_reason   routing_reason_;                   /**< Initial/retry/failover/repair reason. */
-  model_route_provenance provenance_;                       /**< Frozen qualified-route evidence. */
-  std::string            routing_snapshot_id_;              /**< Frozen candidate set. */
-  std::size_t            route_candidate_ordinal_;          /**< Exact selected candidate. */
-  std::string            input_checkpoint_id_;              /**< Accepted input checkpoint. */
-  std::string            adapter_profile_;                  /**< Compiled adapter profile. */
-  std::string            adapter_version_;                  /**< Compiled adapter version. */
-  std::string            adapter_sha256_;                   /**< Compiled adapter digest. */
-  std::string            capabilities_json_;                /**< Canonical executable capability set. */
-  std::string            capabilities_sha256_;              /**< Digest of exact capability JSON. */
-  std::string            prompt_compiler_version_;          /**< Frozen prompt compiler. */
-  std::string            tokenizer_version_;                /**< Frozen tokenizer. */
-  std::string            tool_presentation_sha256_;         /**< Frozen tool-presentation digest. */
-  std::string            response_schema_json_;             /**< Canonical bounded response schema. */
-  std::string            response_schema_sha256_;           /**< Frozen response-schema digest. */
-  std::string            identity_rules_json_;              /**< Canonical identity-validation rules. */
-  std::string            input_checkpoint_sha256_;          /**< Exact input checkpoint digest. */
-  timestamp              created_at_;                       /**< Shared attempt/snapshot freeze time. */
+  std::string            attempt_id_;                             /**< Fresh generalized attempt UUIDv7. */
+  std::string            snapshot_id_;                            /**< Fresh adapter-snapshot UUIDv7. */
+  std::string            turn_id_;                                /**< Owning non-terminal turn. */
+  std::uint64_t          expected_generation_;                    /**< Required current turn generation. */
+  std::uint64_t          expected_run_control_generation_;        /**< Required owning-run control fence. */
+  std::uint64_t          expected_cancellation_generation_;       /**< Required cancellation fence. */
+  std::size_t            continuation_ordinal_;                   /**< Gap-free turn continuation ordinal. */
+  std::string            provider_;                               /**< Exact frozen provider. */
+  std::string            model_;                                  /**< Exact frozen model. */
+  std::string            endpoint_adapter_;                       /**< Existing endpoint-adapter lineage. */
+  model_routing_reason   routing_reason_;                         /**< Initial/retry/failover/repair reason. */
+  model_route_provenance provenance_;                             /**< Frozen qualified-route evidence. */
+  std::string            routing_snapshot_id_;                    /**< Frozen candidate set. */
+  std::size_t            route_candidate_ordinal_;                /**< Exact selected candidate. */
+  std::string            routing_authority_kind_{"console_turn"}; /**< `console_turn` or `workflow_profile`. */
+  std::string            input_checkpoint_id_;                    /**< Accepted input checkpoint. */
+  std::string            adapter_profile_;                        /**< Compiled adapter profile. */
+  std::string            adapter_version_;                        /**< Compiled adapter version. */
+  std::string            adapter_sha256_;                         /**< Compiled adapter digest. */
+  std::string            capabilities_json_;                      /**< Canonical executable capability set. */
+  std::string            capabilities_sha256_;                    /**< Digest of exact capability JSON. */
+  std::string            prompt_compiler_version_;                /**< Frozen prompt compiler. */
+  std::string            tokenizer_version_;                      /**< Frozen tokenizer. */
+  std::string            tool_presentation_sha256_;               /**< Frozen tool-presentation digest. */
+  std::string            response_schema_json_;                   /**< Canonical bounded response schema. */
+  std::string            response_schema_sha256_;                 /**< Frozen response-schema digest. */
+  std::string            identity_rules_json_;                    /**< Canonical identity-validation rules. */
+  std::string            input_checkpoint_sha256_;                /**< Exact input checkpoint digest. */
+  timestamp              created_at_;                             /**< Shared attempt/snapshot freeze time. */
 };
 
 /** @brief Generalized attempt plus immutable adapter interpretation. */
@@ -2677,6 +2679,9 @@ export constexpr std::string_view workflow_agent_run_definition_id = identity::w
 export constexpr std::string_view workflow_agent_run_name = "builtin.workflow-agent";
 /** @brief Frozen first version of the console-bound generic agent workflow. */
 export constexpr std::uint64_t workflow_agent_run_version = 2;
+
+/** @brief Immutable logical routing profile owned by workflow-agent version 2. */
+export constexpr std::string_view workflow_agent_run_model_profile = "workflow.agent.default";
 /** @brief Stable command key for its sole durable agent activity. */
 export constexpr std::string_view workflow_agent_run_command_key = "workflow.agent.run";
 /** @brief Exact deterministic Lua source frozen for the console-bound generic agent workflow. */
@@ -2694,7 +2699,7 @@ export constexpr std::string_view workflow_agent_run_capabilities =
     R"json({"activities":[{"activity_type":"agent.run","command_key":"workflow.agent.run"}],"host_api":"durable_v1"})json";
 /** @brief Definition defaults frozen below the interactive-chat ceilings. */
 export constexpr std::string_view workflow_agent_run_default_policy =
-    R"json({"agent_turn_record_version":2,"auto_resume":true,"budget":{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
+    R"json({"agent_turn_record_version":2,"auto_resume":true,"budget":{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1},"model_profile":"workflow.agent.default","tool_capabilities":["filesystem.workspace.read"]})json";
 
 /**
  * @brief Idempotently register and verify console-bound workflow `agent.run` versions 1 and 2.

@@ -1588,6 +1588,10 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
       request.capabilities_sha256_ != crypto::sha256_hex(request.capabilities_json_) ||
       request.response_schema_sha256_ != crypto::sha256_hex(request.response_schema_json_))
     return std::unexpected(error(error_code::invalid_data, "generalized attempt adapter snapshot is incomplete or invalid"));
+  const auto workflow_profile_authority = request.routing_authority_kind_ == "workflow_profile";
+  if ((!workflow_profile_authority && request.routing_authority_kind_ != "console_turn") ||
+      (workflow_profile_authority && request.routing_snapshot_id_ != request.turn_id_))
+    return std::unexpected(error(error_code::invalid_data, "generalized attempt routing authority is invalid"));
   if (auto valid = validate_canonical_json(connection, request.capabilities_json_, 65536U, "object", "adapter capabilities");
       !valid)
     return std::unexpected(std::move(valid.error()));
@@ -1620,11 +1624,15 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
         value.attempt_.provenance_->registry_generation_ == request.provenance_.registry_generation_ &&
         value.attempt_.provenance_->discovery_snapshot_id_ == request.provenance_.discovery_snapshot_id_ &&
         value.attempt_.provenance_->qualification_hash_ == request.provenance_.qualification_hash_;
+    const auto expected_routing_snapshot =
+        workflow_profile_authority ? std::optional<std::string>{} : std::optional<std::string>{request.routing_snapshot_id_};
+    const auto expected_candidate_ordinal =
+        workflow_profile_authority ? std::optional<std::size_t>{} : std::optional<std::size_t>{request.route_candidate_ordinal_};
     if (value.attempt_.provider_ != request.provider_ || value.attempt_.model_ != request.model_ ||
         value.attempt_.endpoint_adapter_ != request.endpoint_adapter_ ||
         value.attempt_.routing_reason_ != request.routing_reason_ || !provenance_matches ||
-        value.attempt_.turn_routing_snapshot_id_ != request.routing_snapshot_id_ ||
-        value.attempt_.turn_route_candidate_ordinal_ != request.route_candidate_ordinal_ ||
+        value.attempt_.turn_routing_snapshot_id_ != expected_routing_snapshot ||
+        value.attempt_.turn_route_candidate_ordinal_ != expected_candidate_ordinal ||
         value.continuation_ordinal_ != request.continuation_ordinal_ ||
         value.input_checkpoint_id_ != request.input_checkpoint_id_ || snapshot.id_ != request.snapshot_id_ ||
         snapshot.turn_id_ != request.turn_id_ || snapshot.adapter_profile_ != request.adapter_profile_ ||
@@ -1639,6 +1647,7 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
         snapshot.identity_rules_json_ != request.identity_rules_json_ ||
         snapshot.routing_snapshot_id_ != request.routing_snapshot_id_ ||
         snapshot.route_candidate_ordinal_ != request.route_candidate_ordinal_ ||
+        snapshot.routing_authority_kind_ != request.routing_authority_kind_ ||
         snapshot.input_checkpoint_sha256_ != request.input_checkpoint_sha256_ || snapshot.created_at_ != request.created_at_)
       return std::unexpected(error(error_code::conflict, "generalized model attempt replay disagrees with frozen adapter"));
     if (auto committed = transaction.commit("commit generalized model attempt replay"); !committed)
@@ -1680,7 +1689,6 @@ WHERE turns.id=?16 AND turns.generation=?17 AND turns.run_control_generation=?18
                           std::pair{8, std::string_view(request.provenance_.registry_generation_)},
                           std::pair{9, std::string_view(request.provenance_.discovery_snapshot_id_)},
                           std::pair{10, std::string_view(request.provenance_.qualification_hash_)},
-                          std::pair{11, std::string_view(request.routing_snapshot_id_)},
                           std::pair{14, std::string_view(request.input_checkpoint_id_)},
                           std::pair{15, std::string_view(request.snapshot_id_)},
                           std::pair{16, std::string_view(request.turn_id_)},
@@ -1688,15 +1696,26 @@ WHERE turns.id=?16 AND turns.generation=?17 AND turns.run_control_generation=?18
   for (const auto& [index, value] : values)
     if (auto bound = bind_text(connection, insert_attempt.get(), index, value, "bind generalized model attempt"); !bound)
       return std::unexpected(std::move(bound.error()));
+  if (workflow_profile_authority) {
+    if (sqlite3_bind_null(insert_attempt.get(), 11) != SQLITE_OK || sqlite3_bind_null(insert_attempt.get(), 12) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind workflow-profile model attempt routing authority"));
+  } else {
+    if (auto bound = bind_text(connection, insert_attempt.get(), 11, request.routing_snapshot_id_,
+                               "bind generalized model attempt routing snapshot");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
   for (const auto& [index, value] :
        std::array{std::pair{6, static_cast<sqlite3_int64>(to_milliseconds(request.created_at_))},
-                  std::pair{12, static_cast<sqlite3_int64>(request.route_candidate_ordinal_)},
                   std::pair{13, static_cast<sqlite3_int64>(request.continuation_ordinal_)},
                   std::pair{17, static_cast<sqlite3_int64>(request.expected_generation_)},
                   std::pair{18, static_cast<sqlite3_int64>(request.expected_run_control_generation_)},
                   std::pair{19, static_cast<sqlite3_int64>(request.expected_cancellation_generation_)}})
     if (sqlite3_bind_int64(insert_attempt.get(), index, value) != SQLITE_OK)
       return std::unexpected(sqlite_error(connection, "bind generalized model attempt integer"));
+  if (!workflow_profile_authority &&
+      sqlite3_bind_int64(insert_attempt.get(), 12, static_cast<sqlite3_int64>(request.route_candidate_ordinal_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind generalized model attempt route candidate"));
   if (sqlite3_step(insert_attempt.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert generalized model attempt"));
   if (sqlite3_changes(connection) != 1)
@@ -1708,8 +1727,8 @@ INSERT INTO model_attempt_adapter_snapshots (
  id,attempt_id,turn_id,provider,model,adapter_profile,adapter_version,adapter_sha256,
  capabilities_json,capabilities_sha256,prompt_compiler_version,tokenizer_version,
  tool_presentation_sha256,response_schema_sha256,identity_rules_json,routing_snapshot_id,
- route_candidate_ordinal,input_checkpoint_sha256,created_at,record_version,response_schema_json)
-VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20)
+ route_candidate_ordinal,input_checkpoint_sha256,created_at,record_version,response_schema_json,routing_authority_kind)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20,?21)
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -1730,7 +1749,8 @@ VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20
                                    std::pair{15, std::string_view(request.identity_rules_json_)},
                                    std::pair{16, std::string_view(request.routing_snapshot_id_)},
                                    std::pair{18, std::string_view(request.input_checkpoint_sha256_)},
-                                   std::pair{20, std::string_view(request.response_schema_json_)}};
+                                   std::pair{20, std::string_view(request.response_schema_json_)},
+                                   std::pair{21, std::string_view(request.routing_authority_kind_)}};
   for (const auto& [index, value] : snapshot_values)
     if (auto bound = bind_text(connection, insert_snapshot.get(), index, value, "bind attempt adapter snapshot"); !bound)
       return std::unexpected(std::move(bound.error()));
@@ -16615,7 +16635,7 @@ auto select_agent_turn_checkpoint(sqlite3* connection, std::string_view id)
 
 auto read_adapter_snapshot_row(sqlite3_stmt* row) -> std::expected<model_attempt_adapter_snapshot, error> {
   if (sqlite3_column_type(row, 19) != SQLITE_INTEGER || sqlite3_column_int64(row, 19) != 2 ||
-      sqlite3_column_type(row, 20) != SQLITE_TEXT)
+      sqlite3_column_type(row, 20) != SQLITE_TEXT || sqlite3_column_type(row, 21) != SQLITE_TEXT)
     return std::unexpected(
         error(error_code::conflict, "generalized adapter snapshot lacks reconstructable response schema authority"));
   std::array<std::expected<std::string, error>, 18> required{
@@ -16662,6 +16682,7 @@ auto read_adapter_snapshot_row(sqlite3_stmt* row) -> std::expected<model_attempt
       .route_candidate_ordinal_  = static_cast<std::size_t>(sqlite3_column_int64(row, 16)),
       .input_checkpoint_sha256_  = std::move(*required[16]),
       .created_at_               = from_milliseconds(sqlite3_column_int64(row, 18)),
+      .routing_authority_kind_   = std::string(reinterpret_cast<const char*>(sqlite3_column_text(row, 21))),
   };
 }
 
@@ -16669,7 +16690,7 @@ constexpr std::string_view adapter_snapshot_columns =
     "id, attempt_id, turn_id, provider, model, adapter_profile, adapter_version, adapter_sha256, capabilities_json, "
     "capabilities_sha256, prompt_compiler_version, tokenizer_version, tool_presentation_sha256, response_schema_sha256, "
     "identity_rules_json, routing_snapshot_id, route_candidate_ordinal, input_checkpoint_sha256, created_at, record_version, "
-    "response_schema_json";
+    "response_schema_json, routing_authority_kind";
 
 auto select_adapter_snapshot(sqlite3* connection, std::string_view id)
     -> std::expected<std::optional<model_attempt_adapter_snapshot>, error> {
@@ -16724,10 +16745,13 @@ FROM model_attempts WHERE id = ?1 AND record_version = 2
   if (!checkpoint || !*checkpoint)
     return std::unexpected(checkpoint ? error(error_code::conflict, "frozen adapter checkpoint is missing")
                                       : std::move(checkpoint.error()));
-  const auto& adapter       = **snapshot;
-  const auto  route_matches = (*attempt)->turn_routing_snapshot_id_ && (*attempt)->turn_route_candidate_ordinal_ &&
-                              adapter.routing_snapshot_id_ == *(*attempt)->turn_routing_snapshot_id_ &&
-                              adapter.route_candidate_ordinal_ == *(*attempt)->turn_route_candidate_ordinal_;
+  const auto& adapter = **snapshot;
+  const auto  route_matches =
+      (adapter.routing_authority_kind_ == "console_turn" && (*attempt)->turn_routing_snapshot_id_ &&
+       (*attempt)->turn_route_candidate_ordinal_ && adapter.routing_snapshot_id_ == *(*attempt)->turn_routing_snapshot_id_ &&
+       adapter.route_candidate_ordinal_ == *(*attempt)->turn_route_candidate_ordinal_) ||
+      (adapter.routing_authority_kind_ == "workflow_profile" && !(*attempt)->turn_routing_snapshot_id_ &&
+       !(*attempt)->turn_route_candidate_ordinal_ && adapter.routing_snapshot_id_ == adapter.turn_id_);
   if (adapter.attempt_id_ != (*attempt)->id_ || adapter.turn_id_ != *turn_id || adapter.provider_ != (*attempt)->provider_ ||
       adapter.model_ != (*attempt)->model_ || !route_matches ||
       adapter.input_checkpoint_sha256_ != (**checkpoint).content_sha256_ ||
@@ -16739,18 +16763,42 @@ FROM model_attempts WHERE id = ?1 AND record_version = 2
       !validate_canonical_json(connection, adapter.response_schema_json_, 131072U, "object", "adapter response schema") ||
       !validate_canonical_json(connection, adapter.identity_rules_json_, 65536U, "object", "adapter identity rules"))
     return std::unexpected(error(error_code::conflict, "frozen adapter snapshot failed integrity validation"));
-  statement route;
-  if (auto prepared = route.prepare(connection, R"sql(
+  statement  route;
+  const auto route_sql = adapter.routing_authority_kind_ == "console_turn" ? R"sql(
 SELECT count(*) FROM console_turn_route_candidates
 WHERE routing_snapshot_id = ?1 AND ordinal = ?2 AND provider = ?3 AND model = ?4
-)sql");
-      !prepared)
+)sql"
+                                                                           : R"sql(
+SELECT count(*)
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_turn_checkpoints input ON input.id = turns.initial_checkpoint_id
+JOIN json_each(input.checkpoint_json, '$.routing.candidates') candidate
+JOIN model_attempts attempt ON attempt.id = ?6
+WHERE turns.id = ?1 AND turns.id = ?5
+  AND json_extract(input.checkpoint_json, '$.routing.mode') = 'workflow'
+  AND json_extract(input.checkpoint_json, '$.routing.profile') = sessions.model_profile
+  AND cast(candidate.key AS integer) + 1 = ?2
+  AND json_extract(candidate.value, '$.provider') = ?3
+  AND json_extract(candidate.value, '$.model') = ?4
+  AND json_extract(candidate.value, '$.endpoint_adapter') = attempt.endpoint_adapter
+  AND json_extract(candidate.value, '$.registry_entry_version') = attempt.registry_entry_version
+  AND json_extract(candidate.value, '$.registry_generation') = attempt.registry_generation
+  AND json_extract(candidate.value, '$.discovery_snapshot_id') = attempt.discovery_snapshot_id
+  AND json_extract(candidate.value, '$.qualification_hash') = attempt.qualification_hash
+)sql";
+  if (auto prepared = route.prepare(connection, route_sql); !prepared)
     return std::unexpected(std::move(prepared.error()));
   for (const auto& [index, value] :
        std::array{std::pair{1, std::string_view(adapter.routing_snapshot_id_)}, std::pair{3, std::string_view(adapter.provider_)},
                   std::pair{4, std::string_view(adapter.model_)}})
     if (auto bound = bind_text(connection, route.get(), index, value, "bind frozen adapter route evidence"); !bound)
       return std::unexpected(std::move(bound.error()));
+  if (adapter.routing_authority_kind_ == "workflow_profile")
+    for (const auto& [index, value] :
+         std::array{std::pair{5, std::string_view(adapter.turn_id_)}, std::pair{6, std::string_view(adapter.attempt_id_)}})
+      if (auto bound = bind_text(connection, route.get(), index, value, "bind frozen workflow route authority"); !bound)
+        return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(route.get(), 2, static_cast<sqlite3_int64>(adapter.route_candidate_ordinal_)) != SQLITE_OK ||
       sqlite3_step(route.get()) != SQLITE_ROW || sqlite3_column_int64(route.get(), 0) != 1)
     return std::unexpected(error(error_code::conflict, "frozen adapter route evidence is invalid"));

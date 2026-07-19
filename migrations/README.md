@@ -223,6 +223,10 @@ multi-tool turn work.
 `0016_generalized_agent_turns` adds reversible logical-turn and append-only
 checkpoint authority, immutable per-attempt adapter snapshots, and explicit
 version-1/version-2 compatibility fields on model attempts and tool calls. It
+discriminates adapter route authority as `console_turn` or `workflow_profile`:
+console attempts retain migration-0015 snapshot/candidate authority, while
+workflow attempts validate the exact candidate and provenance embedded in their
+owning turn's immutable input checkpoint and leave console-routing fields null. It
 also creates immutable artifact metadata, generation-fenced upload staging, and
 append-only redacted RPC audit classifications. Legacy attempt/tool rows are
 not backfilled or reinterpreted. Downgrade is refused while any generalized,

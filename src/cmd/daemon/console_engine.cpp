@@ -423,8 +423,10 @@ auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string
 }
 
 auto routing_snapshot_evidence(const store::model_route_generation&                 generation,
-                               std::span<const store::console_turn_route_candidate> candidates) -> chat_runtime_evidence {
-  chat_runtime_evidence evidence{.profile_ = "interactive.chat.default", .routes_ = {}, .maximum_tool_calls_ = 8U};
+                               std::span<const store::console_turn_route_candidate> candidates,
+                               std::string_view profile = "interactive.chat.default", std::size_t maximum_tool_calls = 8U)
+    -> chat_runtime_evidence {
+  chat_runtime_evidence evidence{.profile_ = std::string(profile), .routes_ = {}, .maximum_tool_calls_ = maximum_tool_calls};
   evidence.routes_.reserve(candidates.size());
   for (const auto& candidate : candidates) {
     evidence.routes_.push_back({.qualified_generation_id_      = candidate.qualified_generation_id_,
@@ -1846,14 +1848,32 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       auto prompt = workflow_agent_prompt(workflow_input);
       if (!prompt)
         return durable_error(std::move(prompt.error()));
-      const auto evidence = _chat_gate->runtime_evidence();
-      if (!evidence)
-        return std::unexpected(
-            console_error(console_error_code::unavailable, "workflow agent executable routing evidence is unavailable"));
-      workflow_input = std::format(
-          R"json({{"agent_turn_record_version":2,"budget":{{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1}},"console_session_id":{},"context":[{{"content":{{"text":{}}},"role":"user"}}],"context_kind":"workflow_run","model_profile":"interactive.chat.default","principal":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"]}})json",
-          json_string(request.console_session_id_), json_string(*prompt), json_string(principal.id_),
-          routing_snapshot_json(*evidence));
+      store::model_registry_repository models(*database);
+      auto                             generation = models.active_generation();
+      if (!generation)
+        return std::unexpected(domain_error(std::move(generation.error())));
+      if (!*generation)
+        return durable_error(
+            console_error(console_error_code::unavailable, "workflow agent has no active qualified model generation"));
+      auto candidates = models.compatible_routes(
+          (**generation).id_,
+          {.tools_required_            = true,
+           .context_tokens_            = 4U * 1024U,
+           .output_tokens_             = 4U * 1024U,
+           .allowed_endpoint_adapters_ = {"openai-chat-completions-v1", "anthropic-via-openai-chat-completions-v1",
+                                          "antigravity-via-openai-chat-completions-v1"},
+           .pinned_provider_           = std::nullopt,
+           .pinned_model_              = std::nullopt});
+      if (!candidates)
+        return std::unexpected(domain_error(std::move(candidates.error())));
+      if (candidates->empty())
+        return durable_error(
+            console_error(console_error_code::unavailable, "no qualified model is compatible with the workflow agent profile"));
+      const auto evidence = routing_snapshot_evidence(**generation, *candidates, store::workflow_agent_run_model_profile, 1U);
+      workflow_input      = std::format(
+          R"json({{"agent_turn_record_version":2,"budget":{{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1}},"console_session_id":{},"context":[{{"content":{{"text":{}}},"role":"user"}}],"context_kind":"workflow_run","model_profile":{},"principal":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"]}})json",
+          json_string(request.console_session_id_), json_string(*prompt), json_string(store::workflow_agent_run_model_profile),
+          json_string(principal.id_), routing_snapshot_json(evidence));
     }
     auto admitted = consoles.admit_workflow(
         {.principal_     = principal.id_,
