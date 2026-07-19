@@ -11,9 +11,9 @@ The clients share one durable console contract and never execute workflows or
 models locally. The interactive path now has a reviewed exact multi-provider
 registry, durable per-console Auto or exact-pin selection, frozen turn routing,
 availability-only Auto fallback, four daemon-owned model commands, and a
-floating TUI model picker. General tools, skills, typed context/capsules,
-generalized multi-turn tool loops, workflow-profile failover, remote gRPC/TLS,
-and the complete workflow-command surface remain roadmap work.
+floating TUI model picker. Additional tool classes, skills, typed
+context/capsules, `ListAgentTurns`, `WatchAgentTurn`, artifact transfer, remote
+gRPC/TLS, and the complete workflow-command surface remain roadmap work.
 
 [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
