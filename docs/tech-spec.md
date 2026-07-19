@@ -28,6 +28,11 @@ implemented. The compiler projects only the current checkpoint's committed,
 owner-authorized context, accepted transcript, terminal tool-result, artifact,
 response-schema, and remaining-budget authority into canonical JSON with
 independently validated content and source-reference digests. New immutable
+adapter snapshots persist the exact bounded canonical response-schema JSON and
+its repository-recomputed digest; reopen and handoff reject digest-only,
+noncanonical, oversized, or mismatched generalized snapshot state. Handoffs
+carry that exact schema value, digest, and snapshot reference in their closed
+version-2 payload. New immutable
 `interactive.chat.turn` version 3 and `builtin.workflow-agent` version 2
 atomically freeze the session, exact context/tool/routing authority, one global
 budget and initial provider-neutral checkpoint before model I/O; legacy chat

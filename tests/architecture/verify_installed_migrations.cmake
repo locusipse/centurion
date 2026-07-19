@@ -49,7 +49,9 @@ set(expected_migrations
     0017_generalized_agent_admission_lineage.down.sql
     0017_generalized_agent_admission_lineage.up.sql
     0018_generalized_checkpoint_authority.down.sql
-    0018_generalized_checkpoint_authority.up.sql)
+    0018_generalized_checkpoint_authority.up.sql
+    0019_adapter_response_schema_snapshot.down.sql
+    0019_adapter_response_schema_snapshot.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -83,4 +85,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 16 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 19 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
