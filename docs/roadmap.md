@@ -51,8 +51,13 @@ provider-neutral tool-results checkpoint for every complete batch and rebuilds
 the next provider request only from the current checkpoint's accepted ordered
 calls and byte-exact terminal results. Admission/pending recovery, committed
 result reuse, and fail-closed ambiguous dispatch have process-loss coverage.
-Fallback, workflow-agent routing, filesystem
-publication/reconciliation, service
+Interactive `Auto` execution now commits a provider-neutral handoff before
+crossing to the next compatible frozen route after quota exhaustion, a long
+rate limit, unavailability, or proven pre-effect transport failure. The
+successor request renders only from that accepted checkpoint, while pins and
+unsafe or ambiguous failures remain fail-closed. Same-route retry/repair and
+cross-route execution share the original global ceilings. Workflow-agent
+routing, filesystem publication/reconciliation, service
 audit production, and readiness remain unimplemented. Interactive generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,

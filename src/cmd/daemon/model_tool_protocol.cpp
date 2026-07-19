@@ -281,6 +281,51 @@ auto render_openai_chat_request(std::string_view model_name, std::string_view co
   return render_request(model_name, context_json, &snapshot, &definition, continuation);
 }
 
+auto render_openai_chat_handoff_request(std::string_view model_name, std::string_view checkpoint_json,
+                                        const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition,
+                                        std::span<const model_tool_continuation_message> continuation)
+    -> std::expected<std::string, model_tool_protocol_error> {
+  if (checkpoint_json.empty() || checkpoint_json.size() > 1024U * 1024U)
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+  simdjson::dom::parser  parser;
+  simdjson::dom::element checkpoint;
+  std::uint64_t          record_version{};
+  simdjson::dom::element context;
+  simdjson::dom::element payload;
+  simdjson::dom::element tool_calls;
+  if (parser.parse(checkpoint_json).get(checkpoint) || !checkpoint.is_object() ||
+      checkpoint["record_version"].get(record_version) || record_version != 2U || checkpoint["context"].get(context) ||
+      !context.is_object() || context["payload"].get(payload) || !payload.is_array() ||
+      checkpoint["tool_calls"].get(tool_calls) || !tool_calls.is_array() ||
+      simdjson::dom::array(tool_calls).size() * 2U != continuation.size())
+    return std::unexpected(model_tool_protocol_error::invalid_continuation);
+
+  std::size_t index{};
+  for (const auto call : simdjson::dom::array(tool_calls)) {
+    std::string_view       id;
+    std::string_view       name;
+    std::uint64_t          batch{};
+    std::uint64_t          position{};
+    simdjson::dom::element arguments;
+    simdjson::dom::element terminal;
+    if (!call.is_object() || call["id"].get(id) || call["name"].get(name) || call["batch"].get(batch) ||
+        call["position"].get(position) || call["arguments"].get(arguments) || !arguments.is_object() ||
+        call["terminal"].get(terminal) || !terminal.is_object() || index + 1U >= continuation.size())
+      return std::unexpected(model_tool_protocol_error::invalid_continuation);
+    const auto& accepted = continuation[index];
+    const auto& result   = continuation[index + 1U];
+    if (accepted.role_ != model_tool_continuation_message::role::assistant_tool_call ||
+        result.role_ != model_tool_continuation_message::role::tool_result || accepted.call_id_ != id || result.call_id_ != id ||
+        accepted.tool_name_ != name || result.tool_name_ != name || accepted.batch_ordinal_ != batch ||
+        result.batch_ordinal_ != batch || accepted.batch_position_ != position || result.batch_position_ != position ||
+        accepted.canonical_payload_json_ != simdjson::minify(arguments) ||
+        result.canonical_payload_json_ != simdjson::minify(terminal))
+      return std::unexpected(model_tool_protocol_error::invalid_continuation);
+    index += 2U;
+  }
+  return render_request(model_name, simdjson::minify(payload), &snapshot, &definition, continuation);
+}
+
 auto normalize_openai_model_response(const model::openai_chat::response& response, const store::agent_tool_snapshot& snapshot,
                                      const store::tool_definition& definition)
     -> std::expected<normalized_model_response, model_tool_protocol_error> {

@@ -13,6 +13,7 @@ export enum class tool_turn_fault_point {
   after_model_dispatch_commit,          /**< Frozen model attempt and durable dispatch committed before provider I/O. */
   after_provider_response_received,     /**< Provider response received before any durable terminal interpretation. */
   after_provider_failure_commit,        /**< Classified provider failure committed before retry/fallback selection. */
+  after_fallback_checkpoint_commit,     /**< Portable handoff committed before the next frozen candidate attempt. */
   before_call_admission,                /**< Provider call normalized but no logical call committed. */
   after_call_admission,                 /**< Accepted logical call committed before pending transition. */
   after_pending_transition,             /**< Pending logical call committed before dispatch. */
@@ -109,6 +110,21 @@ export auto render_openai_chat_request(std::string_view model_name, std::string_
 export auto render_openai_chat_request(std::string_view model_name, std::string_view context_json,
                                        const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition,
                                        std::span<const model_tool_continuation_message> continuation = {})
+    -> std::expected<std::string, model_tool_protocol_error>;
+
+/**
+ * @brief Render an OpenAI-compatible request from one accepted provider-neutral handoff checkpoint.
+ * @param model_name Exact frozen fallback-route model identity.
+ * @param checkpoint_json Canonical accepted handoff checkpoint compiled by the turn repository.
+ * @param snapshot Immutable empty or exact-one-tool agent snapshot.
+ * @param definition Exact compiled tool definition referenced by the snapshot.
+ * @param continuation Provider-neutral accepted-call/result messages reconstructed from durable state.
+ * @return Canonical provider request, or a content-free fail-closed classification.
+ */
+export auto render_openai_chat_handoff_request(std::string_view model_name, std::string_view checkpoint_json,
+                                               const store::agent_tool_snapshot&                snapshot,
+                                               const store::tool_definition&                    definition,
+                                               std::span<const model_tool_continuation_message> continuation = {})
     -> std::expected<std::string, model_tool_protocol_error>;
 
 /**

@@ -2179,7 +2179,8 @@ SELECT json_extract(turns.budget_json, '$.maximum_attempts'),
        json_extract(turns.budget_json, '$.maximum_tool_calls'),
        json_extract(turns.budget_json, '$.maximum_wall_time_ms'),
        (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2),
-       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2 AND routing_reason = 'failover'),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2
+        AND failure_class IN ('quota_exhausted','rate_limited_long','unavailable','transport_unreachable_pre_effect')),
        (SELECT coalesce(sum(input_tokens + output_tokens), 0) FROM model_usage
         JOIN model_attempts attempts ON attempts.id = model_usage.attempt_id
         WHERE attempts.turn_id = turns.id AND attempts.record_version = 2),
@@ -2543,12 +2544,56 @@ ORDER BY attempts.continuation_ordinal DESC LIMIT 1
     return std::unexpected(sqlite_error(connection, "read handoff adapter snapshot"));
   }
 
+  auto      remaining_budget = (**source).remaining_budget_json_;
+  statement budget;
+  if (auto prepared = budget.prepare(connection, R"sql(
+SELECT json_extract(turns.budget_json, '$.maximum_attempts'),
+       json_extract(turns.budget_json, '$.maximum_fallbacks'),
+       json_extract(turns.budget_json, '$.maximum_tokens'),
+       json_extract(turns.budget_json, '$.maximum_tool_calls'),
+       json_extract(turns.budget_json, '$.maximum_wall_time_ms'),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2
+        AND failure_class IN ('quota_exhausted','rate_limited_long','unavailable','transport_unreachable_pre_effect')),
+       (SELECT coalesce(sum(input_tokens + output_tokens), 0) FROM model_usage
+        JOIN model_attempts attempts ON attempts.id = model_usage.attempt_id
+        WHERE attempts.turn_id = turns.id AND attempts.record_version = 2),
+       (SELECT count(*) FROM tool_calls WHERE turn_id = turns.id AND record_version = 2),
+       turns.deadline_at
+FROM agent_turns turns WHERE turns.id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, budget.get(), 1, request.turn_id_, "bind handoff budget"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(budget.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "handoff frozen budget is unavailable"));
+  const auto complete_budget = std::ranges::all_of(std::views::iota(0, 9), [&](int index) {
+    return sqlite3_column_type(budget.get(), index) == SQLITE_INTEGER && sqlite3_column_int64(budget.get(), index) >= 0;
+  });
+  if (complete_budget) {
+    const auto remaining = [&](int maximum, int consumed) {
+      const auto ceiling = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), maximum));
+      const auto used    = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), consumed));
+      return ceiling - std::min(ceiling, used);
+    };
+    auto wall_remaining = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), 4));
+    if (sqlite3_column_type(budget.get(), 9) == SQLITE_INTEGER) {
+      const auto deadline = sqlite3_column_int64(budget.get(), 9);
+      const auto now      = to_milliseconds(request.created_at_);
+      wall_remaining = std::min(wall_remaining, deadline > now ? static_cast<std::uint64_t>(deadline - now) : std::uint64_t{});
+    }
+    remaining_budget = std::format(
+        R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
+        remaining(0, 5), remaining(1, 6), remaining(2, 7), remaining(3, 8), wall_remaining);
+  }
+
   const auto references_json = checkpoint_source_manifest(source_input);
   const auto checkpoint_json = std::format(
       R"json({{"artifacts":{},"context":{{"payload":{},"snapshot_id":{},"snapshot_sha256":{}}},"decisions":{},"entries":{},"predecessor":{{"content_sha256":{},"id":{}}},"record_version":2,"references":{},"remaining_budget":{},"response_schema":{},"tool_calls":{}}})json",
       artifacts_json, *context_payload, tool_json_string((**context).id_), tool_json_string((**context).snapshot_sha256_),
       decisions_json, entries_json, tool_json_string((**source).content_sha256_), tool_json_string((**source).id_),
-      references_json, (**source).remaining_budget_json_, response_schema, tools_json);
+      references_json, remaining_budget, response_schema, tools_json);
   if (checkpoint_json.size() > maximum_handoff_bytes)
     return std::unexpected(error(error_code::invalid_data, "compiled handoff exceeds the portable checkpoint bound"));
   const auto compiled = new_agent_turn_checkpoint{
@@ -2563,7 +2608,7 @@ ORDER BY attempts.continuation_ordinal DESC LIMIT 1
       .entry_references_      = (**source).entry_references_,
       .tool_call_references_  = (**source).tool_call_references_,
       .artifact_references_   = (**source).artifact_references_,
-      .remaining_budget_json_ = (**source).remaining_budget_json_,
+      .remaining_budget_json_ = remaining_budget,
       .created_at_            = request.created_at_,
   };
   if (auto valid = validate_checkpoint(connection, compiled); !valid)
@@ -16269,9 +16314,7 @@ FROM (SELECT 1)
 LEFT JOIN (
   SELECT adapter.id, adapter.response_schema_sha256, adapter.response_schema_json, adapter.record_version
   FROM model_attempt_adapter_snapshots adapter
-  JOIN model_attempts attempts ON attempts.id = adapter.attempt_id
-  WHERE adapter.turn_id = ?2
-  ORDER BY attempts.continuation_ordinal DESC LIMIT 1
+  WHERE adapter.turn_id = ?2 AND adapter.id = json_extract(?1, '$.response_schema.snapshot_id')
 ) snapshots ON 1
 )sql");
         !prepared)
@@ -16530,7 +16573,8 @@ WHERE previous.turn_id = ?1 AND previous.ordinal = ?2
       return std::unexpected(error(error_code::conflict, "durable checkpoint predecessor binding is invalid"));
   }
   if (auto valid = validate_checkpoint_authority(connection, *turn, validation); !valid)
-    return std::unexpected(error(error_code::conflict, "durable checkpoint accepted authority is invalid"));
+    return std::unexpected(error(error_code::conflict,
+                                 std::format("durable checkpoint accepted authority is invalid: {}", valid.error().message())));
   return agent_turn_checkpoint{.id_                      = std::move(*id),
                                .turn_id_                 = std::move(*turn),
                                .ordinal_                 = ordinal,

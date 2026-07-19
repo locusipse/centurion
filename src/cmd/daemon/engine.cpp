@@ -414,6 +414,13 @@ auto failure_name(model::failure_class value) -> std::string_view {
   std::unreachable();
 }
 
+auto same_route_repair_allowed(std::string_view failure_class) noexcept -> bool {
+  return failure_class == "unauthorized_tool_call" || failure_class == "unknown_tool" || failure_class == "multiple_tool_calls" ||
+         failure_class == "excess_tool_calls" || failure_class == "duplicate_tool_call" ||
+         failure_class == "mixed_terminal_output" || failure_class == "invalid_arguments" ||
+         failure_class == "invalid_continuation";
+}
+
 auto parse_chat_activity_input(std::string_view json, agent_definition_contract contract)
     -> std::expected<chat_activity_input, std::string> {
   simdjson::dom::parser  parser;
@@ -1423,7 +1430,53 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (!client || !io_executor || !base_url)
     co_return fail("model_transport_unavailable");
 
-  std::size_t route_index{};
+  const auto maximum_attempts   = input->maximum_attempts_;
+  const auto maximum_tokens     = input->maximum_tokens_;
+  const auto maximum_tool_calls = input->maximum_tool_calls_;
+  const auto maximum_fallbacks  = interactive_auto && routes.size() > 1U ? routes.size() - 1U : 0U;
+  const auto fallback_count     = [&] {
+    return static_cast<std::size_t>(std::ranges::count_if(
+        attempts, [](const auto& item) { return item.attempt_.routing_reason_ == store::model_routing_reason::failover; }));
+  };
+  auto append_fallback_handoff = [&]() -> std::expected<std::string, std::string> {
+    if (!turn_supervisor)
+      return std::string{};
+    store::agent_turn_repository turns(*database);
+    auto                         aggregate = turns.inspect(input->principal_, turn_supervisor->turn().id_);
+    if (!aggregate || !*aggregate)
+      return std::unexpected(aggregate ? "generalized turn authority is unavailable" : std::string(aggregate.error().message()));
+    turn_supervisor->replace((**aggregate).turn_);
+    const auto& current = (**aggregate).checkpoints_.back();
+    if (current.kind_ == store::agent_turn_checkpoint_kind::handoff)
+      return current.checkpoint_json_;
+    auto compiled = turns.compile_handoff({.principal_           = input->principal_,
+                                           .turn_id_             = turn_supervisor->turn().id_,
+                                           .input_checkpoint_id_ = current.id_,
+                                           .checkpoint_id_       = identifiers(),
+                                           .expected_generation_ = turn_supervisor->turn().generation_,
+                                           .created_at_          = utc_now()});
+    if (!compiled)
+      return std::unexpected(std::string(compiled.error().message()));
+    auto appended =
+        turns.append_checkpoint({.turn_id_                          = turn_supervisor->turn().id_,
+                                 .expected_generation_              = turn_supervisor->turn().generation_,
+                                 .expected_run_control_generation_  = turn_supervisor->turn().run_control_generation_,
+                                 .expected_cancellation_generation_ = turn_supervisor->turn().cancellation_generation_,
+                                 .checkpoint_                       = std::move(*compiled)});
+    if (!appended)
+      return std::unexpected(std::string(appended.error().message()));
+    aggregate = turns.inspect(input->principal_, turn_supervisor->turn().id_);
+    if (!aggregate || !*aggregate)
+      return std::unexpected(aggregate ? "fallback checkpoint authority is unavailable"
+                                       : std::string(aggregate.error().message()));
+    turn_supervisor->replace((**aggregate).turn_);
+    if (tool_fault)
+      tool_fault(tool_turn_fault_point::after_fallback_checkpoint_commit);
+    return (**aggregate).checkpoints_.back().checkpoint_json_;
+  };
+
+  std::size_t                                route_index{};
+  std::optional<store::model_routing_reason> next_routing_reason;
   if (!attempts.empty()) {
     const auto& previous = attempts.back().attempt_;
     const auto  found    = std::ranges::find_if(
@@ -1433,9 +1486,15 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         (*previous.failure_class_ == "quota_exhausted" || *previous.failure_class_ == "unavailable" ||
          *previous.failure_class_ == "rate_limited_long" || *previous.failure_class_ == "transport_unreachable_pre_effect"))
       route_index = std::min(route_index + 1U, routes.size());
+    else if (previous.failure_class_ && same_route_repair_allowed(*previous.failure_class_) &&
+             std::ranges::count_if(attempts, [&](const auto& item) {
+               return item.attempt_.provider_ == previous.provider_ && item.attempt_.model_ == previous.model_ &&
+                      item.attempt_.routing_reason_ == store::model_routing_reason::repair;
+             }) == 0)
+      next_routing_reason = store::model_routing_reason::repair;
   }
 
-  while (attempts.size() < input->maximum_attempts_ && route_index < routes.size()) {
+  while (attempts.size() < maximum_attempts && route_index < routes.size()) {
     if (cancellation.stop_requested())
       co_return cancel();
     if (duration_exceeded())
@@ -1447,7 +1506,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                            return usage_total + usage.input_tokens_ + usage.output_tokens_;
                                          });
         });
-    if (consumed_tokens >= input->maximum_tokens_)
+    if (consumed_tokens >= maximum_tokens)
       co_return fail("model_token_budget_exceeded");
     if (!durable_calls.empty() && tool_fault)
       tool_fault(tool_turn_fault_point::before_continuation_provider_retry);
@@ -1456,12 +1515,27 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("agent_turn_transition_failed", pending.error());
       generalized_turn = turn_supervisor->turn();
     }
-    const auto& route                      = routes[route_index];
-    const auto  attempt_id                 = identifiers();
-    const auto  request_id                 = identifiers();
-    const auto  dispatch_effect_id         = identifiers();
-    const auto  started_at                 = utc_now();
-    const auto  close_undispatched_attempt = [&](std::string_view code) {
+    const auto& route = routes[route_index];
+    const auto reason = attempts.empty()      ? store::model_routing_reason::initial
+                        : next_routing_reason ? *std::exchange(next_routing_reason, std::nullopt)
+                        : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
+                            ? store::model_routing_reason::retry
+                            : store::model_routing_reason::failover;
+    if (reason == store::model_routing_reason::failover && (!interactive_auto || fallback_count() >= maximum_fallbacks))
+      co_return fail("model_fallback_budget_exceeded");
+    std::optional<std::string> portable_handoff;
+    if (reason == store::model_routing_reason::failover) {
+      auto handoff = append_fallback_handoff();
+      if (!handoff)
+        co_return fail("fallback_checkpoint_failed", handoff.error());
+      if (turn_supervisor)
+        portable_handoff = std::move(*handoff);
+    }
+    const auto attempt_id                 = identifiers();
+    const auto request_id                 = identifiers();
+    const auto dispatch_effect_id         = identifiers();
+    const auto started_at                 = utc_now();
+    const auto close_undispatched_attempt = [&](std::string_view code) {
       const auto effect_id = identifiers();
       static_cast<void>(repository.finish_model_attempt({.effect_ = {.id_         = effect_id,
                                                                      .attempt_id_ = attempt_id,
@@ -1481,10 +1555,6 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                                                      .latency_ms_    = 0U,
                                                                      .created_at_    = utc_now()}}));
     };
-    const auto reason = attempts.empty() ? store::model_routing_reason::initial
-                        : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
-                            ? store::model_routing_reason::retry
-                            : store::model_routing_reason::failover;
     std::expected<store::model_attempt, store::error> started =
         std::unexpected(store::error(store::error_code::invalid_state, "model attempt was not initialized"));
     if (input->generalized_ && input->context_kind_ == store::agent_context_kind::interactive_turn) {
@@ -1586,9 +1656,11 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       continuation.insert(continuation.end(), std::make_move_iterator(messages->begin()),
                           std::make_move_iterator(messages->end()));
     }
-    auto body = snapshot.entries_.empty() ? render_openai_chat_request(route.model_, prepared->rendered_context_json_)
-                                          : render_openai_chat_request(route.model_, prepared->rendered_context_json_, snapshot,
-                                                                       **definition, continuation);
+    auto body = portable_handoff
+                    ? render_openai_chat_handoff_request(route.model_, *portable_handoff, snapshot, **definition, continuation)
+                : snapshot.entries_.empty() ? render_openai_chat_request(route.model_, prepared->rendered_context_json_)
+                                            : render_openai_chat_request(route.model_, prepared->rendered_context_json_, snapshot,
+                                                                         **definition, continuation);
     if (!body)
       co_return fail("prompt_render_failed", std::string(model_tool_protocol_error_name(body.error())));
     const auto                                                began = std::chrono::steady_clock::now();
@@ -1688,7 +1760,8 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
           tool_fault(tool_turn_fault_point::after_provider_failure_commit);
         const auto may_fallback = cross_identity_fallback_allowed(interactive_auto, model::failure_class::transport,
                                                                   model::recovery_hint::failover, true);
-        if (!may_fallback || attempts.size() >= input->maximum_attempts_ || route_index + 1U >= routes.size()) {
+        if (!may_fallback || attempts.size() >= maximum_attempts || fallback_count() >= maximum_fallbacks ||
+            route_index + 1U >= routes.size()) {
           co_return fail(std::string(code));
         }
         ++route_index;
@@ -1715,15 +1788,14 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("model_effect_finish_failed", finished.error());
       if (tool_fault)
         tool_fault(tool_turn_fault_point::after_provider_failure_commit);
-      const auto automatic_or_workflow = input->context_kind_ == store::agent_context_kind::workflow_run || interactive_auto;
-      const auto long_rate_limit       = classified.class_ == model::failure_class::rate_limited && classified.retry_after_ &&
-                                         *classified.retry_after_ > std::chrono::seconds(30);
-      const auto may_fallback          = cross_identity_fallback_allowed(
-          automatic_or_workflow, classified.class_,
+      const auto long_rate_limit = classified.class_ == model::failure_class::rate_limited && classified.retry_after_ &&
+                                   *classified.retry_after_ > std::chrono::seconds(30);
+      const auto may_fallback    = cross_identity_fallback_allowed(
+          interactive_auto, classified.class_,
           long_rate_limit ? model::recovery_hint::policy_rate_limit : model::recovery_hint::retry_then_failover, false);
       const auto may_retry_same =
           classified.class_ == model::failure_class::rate_limited && classified.retry_after_ && !long_rate_limit;
-      if (code == "rate_limited_short" && classified.retry_after_ && attempts.size() < input->maximum_attempts_) {
+      if (code == "rate_limited_short" && classified.retry_after_ && attempts.size() < maximum_attempts) {
         co_return activity::execution_result{.status_        = activity::execution_status::failed,
                                              .result_json_   = {},
                                              .error_class_   = code,
@@ -1731,8 +1803,8 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                              .error_json_    = std::string{"{}"},
                                              .retry_after_   = *classified.retry_after_};
       }
-      if ((!may_fallback && !may_retry_same) || attempts.size() >= input->maximum_attempts_ ||
-          (may_fallback && route_index + 1U >= routes.size())) {
+      if ((!may_fallback && !may_retry_same) || attempts.size() >= maximum_attempts ||
+          (may_fallback && (fallback_count() >= maximum_fallbacks || route_index + 1U >= routes.size()))) {
         co_return fail(code);
       }
       if (may_fallback)
@@ -1758,6 +1830,14 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       auto       finished = finish_failure(code, store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
+      const auto repairs = static_cast<std::size_t>(std::ranges::count_if(attempts, [&](const auto& item) {
+        return item.attempt_.provider_ == route.provider_ && item.attempt_.model_ == route.model_ &&
+               item.attempt_.routing_reason_ == store::model_routing_reason::repair;
+      }));
+      if (same_route_repair_allowed(code) && repairs == 0U && attempts.size() < maximum_attempts) {
+        next_routing_reason = store::model_routing_reason::repair;
+        continue;
+      }
       co_return fail(code);
     }
     const auto provider_id  = normalized->provider_request_id_.empty() ? request_id : normalized->provider_request_id_;
@@ -1771,7 +1851,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                            return usage_total + usage.input_tokens_ + usage.output_tokens_;
                                          });
         });
-    if (prior_tokens + input_tokens + output_tokens > input->maximum_tokens_) {
+    if (prior_tokens + input_tokens + output_tokens > maximum_tokens) {
       auto finished = finish_failure("model_token_budget_exceeded", store::model_effect_kind::request_failed, latency);
       if (!finished)
         co_return agent_failure("model_effect_finish_failed", finished.error());
@@ -1784,8 +1864,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
           co_return agent_failure("model_effect_finish_failed", finished.error());
         co_return fail("multiple_tool_calls");
       }
-      const auto call_budget =
-          std::min<std::size_t>(input->maximum_tool_calls_, snapshot.limits_.maximum_sequential_calls_per_turn_);
+      const auto call_budget = std::min<std::size_t>(maximum_tool_calls, snapshot.limits_.maximum_sequential_calls_per_turn_);
       const auto completed_batches = static_cast<std::size_t>(std::ranges::count_if(
           durable_calls, [](const auto& call) { return !call.batch_position_ || *call.batch_position_ == 1U; }));
       if (snapshot.entries_.empty() ||
