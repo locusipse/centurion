@@ -1,5 +1,6 @@
 #include "tcp_listener.hpp"
 
+#include "agent_service.hpp"
 #include "console_service.hpp"
 #include "interaction_service.hpp"
 #include "run_service.hpp"
@@ -9,6 +10,7 @@
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
+#include <centurion/v1/agent.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -75,6 +77,7 @@ constexpr std::uint8_t method_explain_model               = 25;
 constexpr std::uint8_t method_get_console_model_selection = 26;
 constexpr std::uint8_t method_select_console_model        = 27;
 constexpr std::uint8_t method_watch_models                = 28;
+constexpr std::uint8_t method_get_agent_turn              = 29;
 constexpr std::uint8_t frame_message                      = 1;
 constexpr std::uint8_t frame_end                          = 2;
 constexpr std::uint8_t frame_error                        = 3;
@@ -398,6 +401,8 @@ struct tcp_listener::impl {
                                              notifier->publish(run_id, sequence);
                                            }});
       store::workspace_repository   workspace_repository(*database);
+      store::agent_turn_repository  turn_repository(*database);
+      store::tool_call_repository   tool_repository(*database);
       store::rpc_request_repository request_repository(*database);
       run_service service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
                           [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
@@ -406,6 +411,7 @@ struct tcp_listener::impl {
                           });
       interaction_service interactions(interaction_repository, console_repository);
       workspace_service   workspaces(workspace_repository, request_repository);
+      agent_service       agents(turn_repository, tool_repository, repository);
       console_service     consoles(*console_engine_);
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
       if (method == method_start_run) {
@@ -666,11 +672,21 @@ struct tcp_listener::impl {
         if (!request.ParseFromString(request_bytes)) {
           output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
         } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService" &&
-                   request.service() != "centurion.v1.InteractionService" &&
+                   request.service() != "centurion.v1.AgentService" && request.service() != "centurion.v1.InteractionService" &&
                    request.service() != "centurion.v1.WorkspaceService") {
           output.push_back(encode_error(error_code::not_found, "service does not exist"));
         } else {
           output.push_back(encode_message(consoles.health()));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_get_agent_turn) {
+        ::centurion::v1::GetAgentTurnRequest request;
+        if (!request.ParseFromString(request_bytes)) {
+          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        } else if (auto result = agents.get(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
           output.push_back(encode_frame(frame_end, {}));
         }
       } else if (method == method_command_catalog) {

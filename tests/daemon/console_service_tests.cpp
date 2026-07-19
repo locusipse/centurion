@@ -332,6 +332,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK_FALSE(health.capabilities().contains("filesystem.workspace.read"));
   REQUIRE(health.capabilities().contains("centurion.console.chat"));
   CHECK(health.capabilities().at("centurion.console.chat") == 0U);
+  CHECK(health.capabilities().at("centurion.agent.generalized_turns") == 0U);
   for (const auto capability : chat_prerequisites) {
     const auto key = std::string("centurion.console.chat.") + std::string(centurion::service::chat_prerequisite_key(capability));
     REQUIRE(health.capabilities().contains(key));
@@ -692,6 +693,7 @@ TEST_CASE("all-ready test seam admits one durable conversational run", "[daemon]
   CHECK(operations.chat_readiness().ready());
   const auto health = adapter.health();
   CHECK(health.capabilities().at("centurion.console.chat") == 1U);
+  CHECK(health.capabilities().at("centurion.agent.generalized_turns") == 1U);
   CHECK(health.message().find("submission path is executable") != std::string::npos);
   for (const auto capability : chat_prerequisites) {
     const auto key = std::string("centurion.console.chat.") + std::string(centurion::service::chat_prerequisite_key(capability));

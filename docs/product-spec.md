@@ -34,9 +34,12 @@ definitions. Each new session freezes its context, empty or exact tool authority
 routing candidates, global budget, deadline, logical turn, and provider-neutral
 input checkpoint before model I/O. Legacy chat versions 1/2 and workflow-agent
 version 1 retain their exact definitions and acquire no synthesized children.
-Generalized execution semantics, artifact transfer implementation, listeners,
-secure service configuration, the vendored gRPC dependency, capabilities,
-readiness, and GAP-009/GAP-013 closure all remain pending.
+Generalized execution, owner-authorized bounded `GetAgentTurn` inspection, and
+fail-closed generalized-runtime capability readiness are implemented; the
+declared `ListAgentTurns` and `WatchAgentTurn` surfaces are not. Artifact
+transfer, bounded shared streams, listeners, secure service configuration, the
+vendored gRPC dependency, broader service readiness, and GAP-009/GAP-013 closure
+remain pending.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive

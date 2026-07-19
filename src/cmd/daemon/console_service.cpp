@@ -656,9 +656,10 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
               interaction_answer != catalog.commands_.end() && interaction_answer->available_
           ? 1U
           : 0U;
-  (*response.mutable_capabilities())["centurion.workspace.registry"]  = 1U;
-  (*response.mutable_capabilities())["centurion.workspace.selection"] = 1U;
-  (*response.mutable_capabilities())["centurion.console.chat"]        = readiness.ready() ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.workspace.registry"]      = 1U;
+  (*response.mutable_capabilities())["centurion.workspace.selection"]     = 1U;
+  (*response.mutable_capabilities())["centurion.console.chat"]            = readiness.ready() ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.agent.generalized_turns"] = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {
     (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
                                        std::string(chat_prerequisite_key(capability.capability_))] = capability.ready_ ? 1U : 0U;

@@ -68,9 +68,11 @@ checkpoint-only restart reconstruction have also landed. Safe interactive and
 workflow-profile `Auto` fallback persists an accepted handoff, renders the next
 compatible frozen route from it, and shares one global budget with same-route
 retry/repair. Workflow routing is selection-independent and freezes exact
-profile candidate provenance at admission. The complete artifact,
-configuration, transport,
-dependency, readiness, and release evidence remain unimplemented.
+profile candidate provenance at admission. Owner-authorized bounded
+`GetAgentTurn` inspection and fail-closed generalized-runtime capability
+readiness are also implemented. List/watch inspection, complete artifact,
+configuration, transport, dependency, broader service readiness, and release
+evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -226,8 +228,13 @@ closing them:
   ordered tool-results checkpoints under the live turn/run/cancellation fences;
   admitted and pending calls resume, terminal bytes are never re-executed, and
   dispatched-without-terminal calls fail closed. Safe interactive and
-  workflow-profile `Auto` provider fallback is implemented; runtime capability
-  and readiness proof remain open, so GAP-009 is not closed.
+  workflow-profile `Auto` provider fallback is implemented. Owner-authorized
+  bounded `GetAgentTurn` inspection reconstructs checkpoint, adapter/route,
+  ordered tool, selected fallback, budget and terminal lineage after reopen;
+  foreign or mismatched-console requests retain one non-leaking not-found
+  projection. `centurion.agent.generalized_turns` is gated by the complete
+  executable chat-runtime probes. Aggregate release proof remains open, so
+  GAP-009 is not closed.
   Their architecture is now fixed by
   [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
@@ -237,7 +244,10 @@ closing them:
   exist. M2 persistence, live-run-fenced typed repositories, generalized
   chat/workflow admission, the accepted-authority handoff compiler, and
   checkpoint-only generalized fallback rendering and workflow-profile routing
-  are implemented, but runtime capability and readiness proof do not exist yet.
+  are implemented. Authorized bounded `GetAgentTurn` inspection and fail-closed
+  generalized runtime capability readiness are implemented without claiming
+  `ListAgentTurns`, `WatchAgentTurn`, artifact, stream, transport, packaging, or
+  release readiness.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -563,8 +573,9 @@ results. Safe interactive and workflow-profile `Auto` fallback now crosses only
 compatible frozen routes from an accepted handoff under the original global
 ceilings. Workflow-agent version 2 freezes `workflow.agent.default` candidates
 without consulting console selection and uses the same attempt/checkpoint/tool
-lineage; runtime capability and readiness are not implemented, so
-GAP-009 remains open.
+lineage. Owner-authorized bounded `GetAgentTurn` inspection and
+generalized-runtime readiness gating are implemented; list/watch inspection and
+aggregate release evidence remain pending, so GAP-009 remains open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).

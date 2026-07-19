@@ -10,6 +10,7 @@ import centurion.async;
 
 #include <arpa/inet.h>
 #include <array>
+#include <centurion/v1/agent.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -85,6 +86,7 @@ constexpr std::uint8_t method_answer_interaction = 18;
 constexpr std::uint8_t method_register_workspace = 19;
 constexpr std::uint8_t method_list_workspaces    = 21;
 constexpr std::uint8_t method_show_workspace     = 22;
+constexpr std::uint8_t method_get_agent_turn     = 29;
 constexpr std::uint8_t frame_message             = 1;
 constexpr std::uint8_t frame_end                 = 2;
 constexpr std::uint8_t frame_error               = 3;
@@ -593,7 +595,19 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   REQUIRE(health.ParseFromString(health_frame->payload_));
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
+  REQUIRE(health.capabilities().contains("centurion.agent.generalized_turns"));
   REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::GetAgentTurnRequest inspect;
+  inspect.set_console_session_id(created.session().id());
+  inspect.set_turn_id("01990000-0000-7000-8000-000000005179");
+  send_message(method_get_agent_turn, inspect);
+  auto absent_turn = read_frame(fd);
+  REQUIRE(absent_turn.has_value());
+  CHECK(absent_turn->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail absent_turn_error;
+  REQUIRE(absent_turn_error.ParseFromString(absent_turn->payload_));
+  CHECK(absent_turn_error.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
 
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   send_message(method_command_catalog, catalog_request);

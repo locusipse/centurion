@@ -60,8 +60,15 @@ cross-route execution share the original global ceilings. Workflow-agent
 version 2 freezes exact `workflow.agent.default` candidates and generation
 provenance without reading console selection, then uses the same adapter,
 checkpoint, tool, handoff, cancellation, result-publication, and global-budget
-path; version 1 remains unchanged. Filesystem publication/reconciliation,
-service audit production, and readiness remain unimplemented. Generalized
+path; version 1 remains unchanged. Filesystem publication/reconciliation and
+service audit production remain unimplemented. Owner-authorized `GetAgentTurn`
+inspection now reconstructs bounded redacted turn, checkpoint, frozen
+attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
+terminal lineage after reopen. The canonical
+`centurion.agent.generalized_turns` capability is advertised only while every
+executable chat-runtime prerequisite probe succeeds; artifact, bounded-stream,
+gRPC transport, packaging, and release readiness remain absent. The declared
+`ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
 route-candidate, and checkpoint provenance before committing a dispatch fact; the
@@ -151,8 +158,10 @@ The accepted decisions are implemented only through later gated slices:
    model continuations and atomically admitted ordered read-tool batches under
    one frozen budget. Batch continuation waits for terminal fenced results and
    preserves provider order. Generalized restart reuse, safe provider fallback,
-   and workflow-profile routing are complete; runtime capability and readiness
-   proof remain later work.
+   and workflow-profile routing are complete. Owner-authorized bounded
+   `GetAgentTurn` inspection and fail-closed generalized-runtime capability
+   readiness are also complete; they do not imply `ListAgentTurns`,
+   `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC

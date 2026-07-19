@@ -1,8 +1,10 @@
+#include "agent_service.hpp"
 #include "run_service.hpp"
 #include "tcp_listener.hpp"
 
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/agent.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <csignal>
@@ -2509,7 +2511,7 @@ TEST_CASE("malformed CLIProxyAPI catalog leaves non-chat console operations serv
 }
 
 TEST_CASE("interactive Auto distinguishes short and long rate limits and proven pre-effect transport",
-          "[daemon][console][chat][model][routing][fallback][recovery][SCN-1948]") {
+          "[daemon][console][chat][model][routing][fallback][recovery][SCN-1948][SCN-1951]") {
   struct routing_case {
     std::string_view                     fixture_;
     centurion::daemon::model_child_fault fault_;
@@ -2572,6 +2574,28 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
       daemon.join();
       REQUIRE(outcome.has_value());
       REQUIRE(outcome->has_value());
+      if (test.expected_checkpoints_ == 2U) {
+        auto                                    database = open_database(workspace.database_path());
+        centurion::store::agent_turn_repository turns(database);
+        centurion::store::tool_call_repository  tools(database);
+        centurion::store::workflow_repository   runs(database);
+        centurion::service::agent_service       inspection(turns, tools, runs);
+        ::centurion::v1::GetAgentTurnRequest    request;
+        request.set_console_session_id(session);
+        const auto turn_id = database_text(workspace.database_path(), "SELECT id FROM agent_turns LIMIT 1");
+        REQUIRE(turn_id.has_value());
+        request.set_turn_id(*turn_id);
+        const auto principal =
+            database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions ORDER BY created_at LIMIT 1");
+        REQUIRE(principal.has_value());
+        auto inspected = inspection.get(request, *principal);
+        INFO((inspected ? std::string_view{} : inspected.error().message()));
+        REQUIRE(inspected.has_value());
+        CHECK(inspected->snapshot().attempts_size() == 2);
+        REQUIRE(inspected->snapshot().fallbacks_size() == 1);
+        CHECK(inspected->snapshot().fallbacks(0).reason() == test.expected_failures_);
+        CHECK(inspected->snapshot().fallbacks(0).checkpoint_id() == inspected->snapshot().attempts(1).input_checkpoint_id());
+      }
       ++port;
     }
   }
@@ -3417,7 +3441,7 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
 }
 
 TEST_CASE("generalized turn supervises three model continuations and two terminal tool segments",
-          "[daemon][console][chat][model][tool][workspace][supervisor][SCN-1944]") {
+          "[daemon][console][chat][model][tool][workspace][supervisor][SCN-1944][SCN-1951]") {
   using fault_point = centurion::daemon::tool_turn_fault_point;
   daemon_workspace  workspace;
   fake_model_server provider("chat_workspace_tool_twice.json");
@@ -3495,6 +3519,55 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
   daemon.join();
   REQUIRE(outcome.has_value());
   REQUIRE(outcome->has_value());
+
+  auto                                    database = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  centurion::store::tool_call_repository  tools(database);
+  centurion::store::workflow_repository   runs(database);
+  centurion::service::agent_service       inspection(turns, tools, runs);
+  ::centurion::v1::GetAgentTurnRequest    request;
+  request.set_console_session_id(session);
+  const auto turn_id = database_text(workspace.database_path(), "SELECT id FROM agent_turns LIMIT 1");
+  REQUIRE(turn_id.has_value());
+  request.set_turn_id(*turn_id);
+  auto inspected = inspection.get(request, *principal);
+  INFO((inspected ? std::string_view{} : inspected.error().message()));
+  REQUIRE(inspected.has_value());
+  CHECK(inspected->snapshot().turn().status() == ::centurion::v1::AGENT_TURN_STATUS_RESPONSE_COMPLETE);
+  CHECK(inspected->snapshot().checkpoints_size() == 3);
+  CHECK(inspected->snapshot().attempts_size() == 3);
+  CHECK(inspected->snapshot().tool_calls_size() == 3);
+  CHECK(inspected->snapshot().fallbacks_size() == 0);
+  CHECK(inspected->snapshot().tool_calls(0).batch_ordinal() == 1U);
+  CHECK(inspected->snapshot().tool_calls(0).batch_position() == 1U);
+  CHECK(inspected->snapshot().tool_calls(1).batch_position() == 2U);
+  CHECK(inspected->snapshot().tool_calls(2).batch_ordinal() == 2U);
+  CHECK(inspected->snapshot().tool_calls(2).batch_position() == 1U);
+  std::string encoded;
+  REQUIRE(inspected->SerializeToString(&encoded));
+  CHECK(encoded.find("two supervised reads") == std::string::npos);
+
+  auto tools_only = request;
+  tools_only.mutable_view()->add_paths("tool_calls");
+  auto selected = inspection.get(tools_only, *principal);
+  REQUIRE(selected.has_value());
+  CHECK_FALSE(selected->snapshot().has_turn());
+  CHECK(selected->snapshot().checkpoints_size() == 0);
+  CHECK(selected->snapshot().attempts_size() == 0);
+  CHECK(selected->snapshot().tool_calls_size() == 3);
+  CHECK(selected->snapshot().fallbacks_size() == 0);
+  tools_only.mutable_view()->add_paths("raw_provider_bytes");
+  auto unsupported_view = inspection.get(tools_only, *principal);
+  REQUIRE_FALSE(unsupported_view.has_value());
+  CHECK(unsupported_view.error().code() == centurion::service::error_code::invalid_argument);
+
+  auto foreign = inspection.get(request, "centurion:test:foreign");
+  REQUIRE_FALSE(foreign.has_value());
+  CHECK(foreign.error().code() == centurion::service::error_code::not_found);
+  request.set_console_session_id("019c0000-0000-7000-8000-00000000ffff");
+  auto wrong_console = inspection.get(request, *principal);
+  REQUIRE_FALSE(wrong_console.has_value());
+  CHECK(wrong_console.error().code() == centurion::service::error_code::not_found);
 }
 
 TEST_CASE("generalized malformed or denied tool batches perform no workspace effect",

@@ -2101,8 +2101,9 @@ public:
   /** @brief Commit exactly one terminal outcome under all durable generation fences. @param request Terminal response or classified failure authority. @return Terminal turn or stale/conflicting replay error. */
   auto commit_terminal(const agent_turn_terminal_commit& request) -> std::expected<agent_turn, error>;
 
-  /** @brief Read a complete aggregate through its context console owner. @param principal Authenticated owner principal. @param turn_id Logical turn identity. @return Aggregate, empty for absent or unauthorized lineage, or a fail-closed store error. */
-  [[nodiscard]] auto inspect(std::string_view principal, std::string_view turn_id) const
+  /** @brief Read a complete aggregate through its context console owner. @param principal Authenticated owner principal. @param turn_id Logical turn identity. @param console_session_id Optional exact console authority required by a public request. @return Aggregate, empty for absent or unauthorized lineage, or a fail-closed store error. */
+  [[nodiscard]] auto inspect(std::string_view principal, std::string_view turn_id,
+                             std::optional<std::string_view> console_session_id = std::nullopt) const
       -> std::expected<std::optional<agent_turn_aggregate>, error>;
 };
 
