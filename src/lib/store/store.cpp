@@ -1224,17 +1224,6 @@ struct migrator::impl {
   std::vector<loaded_migration> migrations;
 };
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
-}
-
-auto error::code() const noexcept -> error_code {
-  return _code;
-}
-
-auto error::message() const noexcept -> std::string_view {
-  return _message;
-}
-
 database::database(std::unique_ptr<impl> implementation) : _impl(std::move(implementation)) {
 }
 

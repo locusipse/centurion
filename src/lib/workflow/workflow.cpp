@@ -195,17 +195,6 @@ struct workflow_worker::runtime_state {
   std::unordered_map<std::string, std::weak_ptr<execution_state>> executions_;
 };
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
-}
-
-auto error::code() const noexcept -> error_code {
-  return _code;
-}
-
-auto error::message() const noexcept -> std::string_view {
-  return _message;
-}
-
 auto evaluator_registry::register_evaluator(evaluator_registration registration) -> std::expected<void, error> {
   if (registration.engine_version_.empty() || !registration.handler_) {
     return std::unexpected(

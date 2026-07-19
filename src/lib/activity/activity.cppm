@@ -1,6 +1,7 @@
 export module centurion.activity;
 
 import centurion.async;
+import centurion.error;
 import centurion.store;
 import std;
 
@@ -16,30 +17,7 @@ export enum class error_code {
 };
 
 /** @brief Classified activity runtime error. */
-export class error {
-  error_code  _code;
-  std::string _message;
-
-public:
-  /**
-   * @brief Construct a classified activity runtime error.
-   * @param code Stable error classification.
-   * @param message Human-readable diagnostic.
-   */
-  error(error_code code, std::string message);
-
-  /**
-   * @brief Return the stable error classification.
-   * @return Activity runtime error code.
-   */
-  [[nodiscard]] auto code() const noexcept -> error_code;
-
-  /**
-   * @brief Return the human-readable diagnostic.
-   * @return Message owned by this error.
-   */
-  [[nodiscard]] auto message() const noexcept -> std::string_view;
-};
+export using error = centurion::basic_error<error_code>;
 
 /** @brief Terminal disposition returned by one activity handler attempt. */
 export enum class execution_status {
