@@ -50,9 +50,10 @@ only from digest-matching accepted assistant entries or accepted checkpointed
 owning activity results. The daemon-private interactive supervisor now consumes
 those writers to advance every legal state under live fences, enforce the frozen
 global ceilings, and single-assign terminal authority before publication.
-Generalized ordered tool batches, restart continuation reuse, provider fallback,
-workflow routing, capability/readiness publication, and GAP-009 closure remain
-unimplemented.
+Generalized ordered tool batches now use atomic admission plus stable
+turn/checkpoint/batch/position lineage and exact terminal-result reuse. Restart
+continuation reconstruction, provider fallback, workflow routing,
+capability/readiness publication, and GAP-009 closure remain unimplemented.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -1359,7 +1360,13 @@ ordinal, and stable batch position. Version-1 calls retain their current shape
 with null generalized lineage. Version-2 calls require the complete tuple, the
 same turn as their version-2 model attempt, and a checkpoint owned by that turn;
 the tuple is immutable and `(turn_id, batch_ordinal, batch_position)` is unique.
-Batch admission and continuation readiness remain repository/runtime work.
+The repository atomically admits a non-empty bounded batch only after validating
+one turn/checkpoint/batch lineage, contiguous unique positions and call keys,
+frozen definitions, live grants and run generations, and canonical arguments.
+The runtime dispatches under the frozen bounded concurrency policy, records each
+terminal result under live fences, waits for every member, and reconstructs the
+continuation in stable position order. Exact terminal calls are reused without
+repeating effects; any pre-admission member failure inserts no calls.
 
 The accepted version-1 states are `tool_call_accepted`, `tool_pending`,
 `tool_dispatched`, `tool_succeeded`, and `tool_failed`. Legal-transition

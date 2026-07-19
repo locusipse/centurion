@@ -135,16 +135,16 @@ TEST_CASE("fragmented OpenAI workspace tool call normalizes once into bounded ca
 
   auto normalized = centurion::daemon::normalize_openai_model_response(*response, snapshot(), definition());
   REQUIRE(normalized.has_value());
-  REQUIRE(normalized->tool_call_.has_value());
-  CHECK(normalized->tool_call_->provider_call_id_ == "provider-call-1");
-  CHECK(normalized->tool_call_->arguments_.normalized_path_ == "src/main.cpp");
-  CHECK(normalized->tool_call_->arguments_.offset_ == 0U);
-  CHECK(normalized->tool_call_->arguments_.length_ == 64U);
-  CHECK(normalized->tool_call_->canonical_arguments_json_ == R"json({"length":64,"offset":0,"path":"src/main.cpp"})json");
+  REQUIRE(normalized->tool_calls_.size() == 1U);
+  CHECK(normalized->tool_calls_.front().provider_call_id_ == "provider-call-1");
+  CHECK(normalized->tool_calls_.front().arguments_.normalized_path_ == "src/main.cpp");
+  CHECK(normalized->tool_calls_.front().arguments_.offset_ == 0U);
+  CHECK(normalized->tool_calls_.front().arguments_.length_ == 64U);
+  CHECK(normalized->tool_calls_.front().canonical_arguments_json_ == R"json({"length":64,"offset":0,"path":"src/main.cpp"})json");
 }
 
 TEST_CASE("model tool protocol fails closed for unauthorized unknown parallel mixed and malformed calls",
-          "[daemon][model][tool][security]") {
+          "[daemon][model][tool][security][SCN-1946]") {
   const auto compiled   = definition();
   const auto authorized = snapshot();
 
@@ -159,15 +159,17 @@ TEST_CASE("model tool protocol fails closed for unauthorized unknown parallel mi
     REQUIRE_FALSE(rejected.has_value());
     CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::unknown_tool);
   }
-  SECTION("parallel calls") {
+  SECTION("ordered batch") {
     auto response = tool_response();
     response.tool_calls_.push_back({.index_          = 1U,
                                     .id_             = "provider-call-2",
                                     .name_           = std::string(centurion::store::workspace_read_file_tool_name),
                                     .arguments_json_ = R"json({"path":"README.md"})json"});
-    auto rejected = centurion::daemon::normalize_openai_model_response(response, authorized, compiled);
-    REQUIRE_FALSE(rejected.has_value());
-    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::multiple_tool_calls);
+    auto normalized = centurion::daemon::normalize_openai_model_response(response, authorized, compiled);
+    REQUIRE(normalized.has_value());
+    REQUIRE(normalized->tool_calls_.size() == 2U);
+    CHECK(normalized->tool_calls_[0].provider_call_id_ == "provider-call-1");
+    CHECK(normalized->tool_calls_[1].provider_call_id_ == "provider-call-2");
   }
   SECTION("duplicate provider call identity at another index") {
     auto response = tool_response();
@@ -177,7 +179,19 @@ TEST_CASE("model tool protocol fails closed for unauthorized unknown parallel mi
                                     .arguments_json_ = R"json({"path":"README.md"})json"});
     auto rejected = centurion::daemon::normalize_openai_model_response(response, authorized, compiled);
     REQUIRE_FALSE(rejected.has_value());
-    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::multiple_tool_calls);
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::duplicate_tool_call);
+  }
+  SECTION("batch exceeds the frozen ceiling") {
+    auto lowered                                       = authorized;
+    lowered.limits_.maximum_sequential_calls_per_turn_ = 1U;
+    auto response                                      = tool_response();
+    response.tool_calls_.push_back({.index_          = 1U,
+                                    .id_             = "provider-call-2",
+                                    .name_           = std::string(centurion::store::workspace_read_file_tool_name),
+                                    .arguments_json_ = R"json({"path":"README.md"})json"});
+    auto rejected = centurion::daemon::normalize_openai_model_response(response, lowered, compiled);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::excess_tool_calls);
   }
   SECTION("mixed assistant content and tool call") {
     auto response     = tool_response();
@@ -298,5 +312,5 @@ TEST_CASE("non-tool normalized responses preserve existing text stream behavior"
   CHECK(normalized->content_ == response.content_);
   CHECK(normalized->finish_reason_ == response.finish_reason_);
   CHECK(normalized->usage_.total_tokens_ == 7U);
-  CHECK_FALSE(normalized->tool_call_.has_value());
+  CHECK(normalized->tool_calls_.empty());
 }

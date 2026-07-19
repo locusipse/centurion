@@ -39,6 +39,8 @@ export enum class model_tool_protocol_error {
   unauthorized_tool_call,
   unknown_tool,
   multiple_tool_calls,
+  excess_tool_calls,
+  duplicate_tool_call,
   mixed_terminal_output,
   invalid_arguments,
   invalid_continuation,
@@ -61,12 +63,12 @@ export struct accepted_model_tool_call {
 
 /** @brief Provider-neutral outcome of validating one complete normalized model response. */
 export struct normalized_model_response {
-  std::string                             provider_request_id_; /**< Provider request provenance. */
-  std::string                             model_;               /**< Concrete provider-reported model identity. */
-  std::string                             content_;             /**< Unmodified terminal assistant content. */
-  model::openai_chat::finish_reason       finish_reason_;       /**< Unmodified normalized terminal reason. */
-  model::openai_chat::usage               usage_;               /**< Unmodified provider token accounting. */
-  std::optional<accepted_model_tool_call> tool_call_;           /**< Sole accepted call, when the response requests a tool. */
+  std::string                           provider_request_id_; /**< Provider request provenance. */
+  std::string                           model_;               /**< Concrete provider-reported model identity. */
+  std::string                           content_;             /**< Unmodified terminal assistant content. */
+  model::openai_chat::finish_reason     finish_reason_;       /**< Unmodified normalized terminal reason. */
+  model::openai_chat::usage             usage_;               /**< Unmodified provider token accounting. */
+  std::vector<accepted_model_tool_call> tool_calls_;          /**< Accepted calls in stable provider batch order. */
 };
 
 /** @brief Provider-neutral continuation message reconstructed from one terminal durable tool call. */
@@ -77,10 +79,12 @@ export struct model_tool_continuation_message {
     tool_result,         /**< Exact recorded terminal tool-result message. */
   };
 
-  role        role_;                   /**< Assistant-call or tool-result position. */
-  std::string call_id_;                /**< Stable provider or logical call identifier shared by both messages. */
-  std::string tool_name_;              /**< Exact versioned tool name. */
-  std::string canonical_payload_json_; /**< Canonical arguments or exact recorded terminal result. */
+  role                       role_;                   /**< Assistant-call or tool-result position. */
+  std::string                call_id_;                /**< Stable provider or logical call identifier shared by both messages. */
+  std::string                tool_name_;              /**< Exact versioned tool name. */
+  std::string                canonical_payload_json_; /**< Canonical arguments or exact recorded terminal result. */
+  std::optional<std::size_t> batch_ordinal_{};        /**< Generalized durable batch, absent for legacy calls. */
+  std::optional<std::size_t> batch_position_{};       /**< Stable generalized position, absent for legacy calls. */
 };
 
 /**
@@ -111,7 +115,7 @@ export auto render_openai_chat_request(std::string_view model_name, std::string_
  * @param response Complete stream-normalized provider response.
  * @param snapshot Immutable empty or exact-one-tool agent snapshot.
  * @param definition Exact compiled tool definition referenced by the snapshot.
- * @return Preserved text response or one normalized bounded tool call.
+ * @return Preserved text response or one non-empty normalized bounded ordered tool batch.
  */
 export auto normalize_openai_model_response(const model::openai_chat::response& response,
                                             const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition)

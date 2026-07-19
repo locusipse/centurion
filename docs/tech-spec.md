@@ -47,8 +47,11 @@ daemon-private interactive generalized-turn supervisor now advances the durable
 legal states, checks one frozen attempt/token/tool/wall-time ceiling before
 effects, fences every transition, and single-assigns a terminal outcome before
 assistant publication. It drives repeated model continuations through the
-existing sequential read-tool seam. Generalized ordered tool-batch admission,
-restart continuation reconstruction, fallback execution, workflow-agent
+read-tool seam, including bounded provider-normalized ordered batches. Batch
+admission validates the complete frozen definition, capability, authority,
+canonical-argument, budget, and stable-position set atomically before any
+effect; terminal results are rendered back to the provider in original order.
+Restart continuation reconstruction, fallback execution, workflow-agent
 routing, artifact transfer, configuration, transport, gRPC
 dependency, readiness, and capability work are not implemented.
 Every delivered generalized-turn writer also compares its expected turn fence
@@ -1151,8 +1154,11 @@ identity rules, and input-checkpoint digest. Immediately after the frozen
 attempt and `request_dispatched` fact commit, the logical turn advances from
 `model_pending` to `model_streaming` before provider I/O; transport and provider
 failure therefore cannot leave a dispatched attempt projected as pending.
-Repeated ordered tool batches and
-all retries, repairs, continuations, and compatible `Auto` handoffs consume one
+Repeated ordered tool batches are implemented for interactive generalized
+turns. Each admitted call is bound to its turn, input checkpoint, batch ordinal,
+and stable position; continuation waits for the complete terminal batch and
+uses exact committed-result reuse. All retries, repairs, continuations, and
+compatible `Auto` handoffs consume one
 frozen global attempt/token/tool/wall-time/fallback budget. Explicit pins,
 authentication or permission failure, safety refusal, identity or protocol
 mismatch, tool-policy failure, and ambiguous dispatch never cross identities.
@@ -1329,8 +1335,9 @@ Policy may lower these values but cannot raise them for an already-admitted
 session. These keys and defaults are accepted design. The workspace tool
 runtime has landed; the corresponding `~/.centurion/config` parser entries and
 health advertisement remain. The first bounded read-tool loop and provider
-wiring have landed, but generalized multi-tool/multi-turn behavior remains
-roadmap work.
+wiring have landed, including ordered bounded multi-call batches for
+interactive generalized turns. Restart reconstruction, fallback, and workflow
+profile routing remain roadmap work.
 
 ## Persistence and concurrency
 

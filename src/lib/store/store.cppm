@@ -1064,6 +1064,10 @@ export struct new_tool_call {
   std::string                authorization_json_;         /**< Canonical bounded authorization evidence. */
   std::string                reconciliation_policy_json_; /**< Canonical bounded ambiguous-effect policy. */
   timestamp                  started_at_;                 /**< Durable admission time. */
+  std::optional<std::string> turn_id_{};                  /**< Generalized owning turn, absent for legacy calls. */
+  std::optional<std::string> input_checkpoint_id_{};      /**< Generalized accepted input boundary. */
+  std::optional<std::size_t> batch_ordinal_{};            /**< Generalized one-based batch ordinal. */
+  std::optional<std::size_t> batch_position_{};           /**< Stable one-based position within the batch. */
 };
 
 /** @brief Durable provider-neutral logical tool call with exact lineage and terminal authority. */
@@ -1096,6 +1100,11 @@ export struct tool_call {
   bool                       audit_hold_;                 /**< Whether explicit audit retention fences deletion. */
   timestamp                  started_at_;                 /**< Admission time. */
   std::optional<timestamp>   completed_at_;               /**< Terminal commitment time. */
+  std::size_t                record_version_{1U};         /**< Durable shape version; version 2 carries batch lineage. */
+  std::optional<std::string> turn_id_{};                  /**< Generalized owning turn, absent for legacy calls. */
+  std::optional<std::string> input_checkpoint_id_{};      /**< Generalized accepted input boundary. */
+  std::optional<std::size_t> batch_ordinal_{};            /**< Generalized one-based batch ordinal. */
+  std::optional<std::size_t> batch_position_{};           /**< Stable one-based position within the batch. */
 };
 
 /** @brief Request to atomically record one dispatch attempt and advance its logical call. */
@@ -1134,6 +1143,9 @@ public:
 
   /** @brief Admit or exactly replay one normalized logical call. @param request Agent/model/snapshot identity and typed arguments. @return Durable call or classified lineage/replay error. */
   auto admit(const new_tool_call& request) -> std::expected<tool_call, error>;
+
+  /** @brief Atomically admit one non-empty generalized ordered batch. @param requests Calls carrying one turn/checkpoint/batch and contiguous positions. @return Durable calls in batch order, or an error with no partial admission. */
+  auto admit_batch(std::span<const new_tool_call> requests) -> std::expected<std::vector<tool_call>, error>;
 
   /** @brief Read one logical call by identity. @param id Logical-call identity. @return Call, empty when absent, or store error. */
   [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<tool_call>, error>;

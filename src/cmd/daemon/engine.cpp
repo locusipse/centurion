@@ -1716,17 +1716,36 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("model_effect_finish_failed", finished.error());
       co_return fail("model_token_budget_exceeded");
     }
-    if (normalized->tool_call_) {
+    if (!normalized->tool_calls_.empty()) {
+      if (!turn_supervisor && normalized->tool_calls_.size() != 1U) {
+        auto finished = finish_failure("multiple_tool_calls", store::model_effect_kind::request_failed, latency);
+        if (!finished)
+          co_return agent_failure("model_effect_finish_failed", finished.error());
+        co_return fail("multiple_tool_calls");
+      }
       const auto call_budget =
           std::min<std::size_t>(input->maximum_tool_calls_, snapshot.limits_.maximum_sequential_calls_per_turn_);
-      if (snapshot.entries_.empty() || durable_calls.size() >= call_budget ||
-          durable_calls.size() >= snapshot.limits_.maximum_continuations_per_turn_) {
+      const auto completed_batches = static_cast<std::size_t>(std::ranges::count_if(
+          durable_calls, [](const auto& call) { return !call.batch_position_ || *call.batch_position_ == 1U; }));
+      if (snapshot.entries_.empty() ||
+          normalized->tool_calls_.size() > call_budget - std::min(call_budget, durable_calls.size()) ||
+          completed_batches >= snapshot.limits_.maximum_continuations_per_turn_) {
         auto finished = finish_failure("tool_budget_exceeded", store::model_effect_kind::request_failed, latency);
         if (!finished)
           co_return agent_failure("model_effect_finish_failed", finished.error());
         co_return fail("tool_budget_exceeded");
       }
-      const auto arguments_digest = crypto::sha256_hex(normalized->tool_call_->canonical_arguments_json_);
+      std::string batch_arguments{"["};
+      for (std::size_t index = 0; index < normalized->tool_calls_.size(); ++index) {
+        if (index != 0U)
+          batch_arguments.push_back(',');
+        batch_arguments += std::format("{{\"arguments\":{},\"call_key\":{},\"name\":{}}}",
+                                       normalized->tool_calls_[index].canonical_arguments_json_,
+                                       json_string(normalized->tool_calls_[index].provider_call_id_),
+                                       json_string(normalized->tool_calls_[index].tool_name_));
+      }
+      batch_arguments.push_back(']');
+      const auto arguments_digest = crypto::sha256_hex(batch_arguments);
       auto       finished         = repository.finish_model_attempt(
           {.effect_ = {.id_                  = terminal_effect_id,
                        .attempt_id_          = attempt_id,
@@ -1758,29 +1777,55 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return cancel();
       if (duration_exceeded())
         co_return deadline();
-      auto admitted = tool_calls.admit(
-          {.id_                 = identifiers(),
-           .session_id_         = session.id_,
-           .model_attempt_id_   = attempt_id,
-           .call_key_           = normalized->tool_call_->provider_call_id_,
-           .tool_snapshot_id_   = snapshot.id_,
-           .arguments_          = normalized->tool_call_->arguments_,
-           .provider_call_id_   = normalized->tool_call_->provider_call_id_,
-           .authorization_json_ = std::format("{{\"capability\":{}}}", json_string(store::workspace_read_file_capability)),
-           .reconciliation_policy_json_ = "{\"ambiguous_dispatch\":\"fail_closed\",\"effect\":\"idempotent_read\"}",
-           .started_at_                 = utc_now()});
-      if (!admitted)
-        co_return fail("tool_call_admission_failed", std::string(admitted.error().message()));
+      const auto                        batch_ordinal = completed_batches + 1U;
+      std::vector<store::new_tool_call> batch;
+      batch.reserve(normalized->tool_calls_.size());
+      for (std::size_t index = 0; index < normalized->tool_calls_.size(); ++index) {
+        auto& call = normalized->tool_calls_[index];
+        batch.push_back(
+            {.id_                 = identifiers(),
+             .session_id_         = session.id_,
+             .model_attempt_id_   = attempt_id,
+             .call_key_           = call.provider_call_id_,
+             .tool_snapshot_id_   = snapshot.id_,
+             .arguments_          = call.arguments_,
+             .provider_call_id_   = call.provider_call_id_,
+             .authorization_json_ = std::format("{{\"allowed\":true,\"batch\":{},\"capability\":{},\"position\":{}}}",
+                                                batch_ordinal, json_string(store::workspace_read_file_capability), index + 1U),
+             .reconciliation_policy_json_ =
+                 "{\"ambiguous_dispatch\":\"fail_closed\",\"effect\":\"idempotent_read\",\"max_concurrency\":1}",
+             .started_at_ = utc_now(),
+             .turn_id_    = turn_supervisor ? std::optional{turn_supervisor->turn().id_} : std::nullopt,
+             .input_checkpoint_id_ =
+                 turn_supervisor ? std::optional{turn_supervisor->turn().current_checkpoint_id_} : std::nullopt,
+             .batch_ordinal_  = turn_supervisor ? std::optional{batch_ordinal} : std::nullopt,
+             .batch_position_ = turn_supervisor ? std::optional{index + 1U} : std::nullopt});
+      }
+      std::expected<std::vector<store::tool_call>, store::error> admitted_batch =
+          turn_supervisor ? tool_calls.admit_batch(batch) : [&]() -> std::expected<std::vector<store::tool_call>, store::error> {
+        auto admitted = tool_calls.admit(batch.front());
+        if (!admitted)
+          return std::unexpected(std::move(admitted.error()));
+        return std::vector<store::tool_call>{std::move(*admitted)};
+      }();
+      if (!admitted_batch)
+        co_return fail("tool_call_admission_failed", std::string(admitted_batch.error().message()));
       if (tool_fault)
         tool_fault(tool_turn_fault_point::after_call_admission);
-      auto terminal = co_await dispatch_tool(std::move(*admitted));
-      if (!terminal)
-        co_return fail(terminal.error());
-      auto existing = std::ranges::find(durable_calls, terminal->id_, &store::tool_call::id_);
-      if (existing == durable_calls.end())
-        durable_calls.push_back(std::move(*terminal));
-      else
-        *existing = std::move(*terminal);
+      for (auto& admitted : *admitted_batch) {
+        auto terminal = co_await dispatch_tool(std::move(admitted));
+        if (!terminal)
+          co_return fail(terminal.error());
+        auto existing = std::ranges::find(durable_calls, terminal->id_, &store::tool_call::id_);
+        if (existing == durable_calls.end())
+          durable_calls.push_back(std::move(*terminal));
+        else
+          *existing = std::move(*terminal);
+      }
+      std::ranges::sort(durable_calls, [](const auto& left, const auto& right) {
+        return std::tuple{left.batch_ordinal_.value_or(0U), left.batch_position_.value_or(0U), left.started_at_, left.id_} <
+               std::tuple{right.batch_ordinal_.value_or(0U), right.batch_position_.value_or(0U), right.started_at_, right.id_};
+      });
       if (turn_supervisor) {
         if (auto recorded = turn_supervisor->transition(store::agent_turn_status::tool_results_recorded); !recorded)
           co_return agent_failure("agent_turn_transition_failed", recorded.error());

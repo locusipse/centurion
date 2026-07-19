@@ -167,28 +167,50 @@ auto append_continuation(std::string& messages, std::span<const model_tool_conti
                          const store::agent_tool_snapshot& snapshot, bool& first) -> bool {
   if (continuation.empty())
     return true;
-  if (snapshot.entries_.empty() || continuation.size() % 2U != 0U ||
-      continuation.size() / 2U > snapshot.limits_.maximum_continuations_per_turn_)
+  if (snapshot.entries_.empty() || continuation.size() % 2U != 0U)
     return false;
-  for (std::size_t index = 0; index < continuation.size(); index += 2U) {
-    const auto& assistant = continuation[index];
-    const auto& result    = continuation[index + 1U];
-    auto        arguments = parse_arguments(assistant.canonical_payload_json_, snapshot.limits_);
-    if (assistant.role_ != model_tool_continuation_message::role::assistant_tool_call ||
-        result.role_ != model_tool_continuation_message::role::tool_result || assistant.call_id_.empty() ||
-        assistant.call_id_ != result.call_id_ || assistant.tool_name_ != store::workspace_read_file_tool_name ||
-        assistant.tool_name_ != result.tool_name_ || !arguments || arguments->second != assistant.canonical_payload_json_ ||
-        !valid_json(result.canonical_payload_json_, snapshot.limits_.maximum_result_bytes_))
+  std::size_t index{};
+  std::size_t batch_count{};
+  while (index < continuation.size()) {
+    const auto  batch             = continuation[index].batch_ordinal_;
+    const auto  begin             = index;
+    std::size_t expected_position = 1U;
+    do {
+      const auto& assistant = continuation[index];
+      const auto& result    = continuation[index + 1U];
+      auto        arguments = parse_arguments(assistant.canonical_payload_json_, snapshot.limits_);
+      if (assistant.role_ != model_tool_continuation_message::role::assistant_tool_call ||
+          result.role_ != model_tool_continuation_message::role::tool_result || assistant.call_id_.empty() ||
+          assistant.call_id_ != result.call_id_ || assistant.tool_name_ != store::workspace_read_file_tool_name ||
+          assistant.tool_name_ != result.tool_name_ || assistant.batch_ordinal_ != result.batch_ordinal_ ||
+          assistant.batch_position_ != result.batch_position_ || (batch && assistant.batch_position_ != expected_position) ||
+          (!batch && assistant.batch_position_.has_value()) || !arguments ||
+          arguments->second != assistant.canonical_payload_json_ ||
+          !valid_json(result.canonical_payload_json_, snapshot.limits_.maximum_result_bytes_))
+        return false;
+      ++expected_position;
+      index += 2U;
+    } while (batch && index < continuation.size() && continuation[index].batch_ordinal_ == batch);
+    if (++batch_count > snapshot.limits_.maximum_continuations_per_turn_)
       return false;
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += std::format(
-        "{{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{{\"function\":{{\"arguments\":{},\"name\":{}}},"
-        "\"id\":{},\"type\":\"function\"}}]}}",
-        json_string(assistant.canonical_payload_json_), json_string(assistant.tool_name_), json_string(assistant.call_id_));
-    messages += std::format(",{{\"content\":{},\"role\":\"tool\",\"tool_call_id\":{}}}",
-                            json_string(result.canonical_payload_json_), json_string(result.call_id_));
+    messages += "{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[";
+    for (auto call_index = begin; call_index < index; call_index += 2U) {
+      const auto& assistant = continuation[call_index];
+      if (call_index != begin)
+        messages.push_back(',');
+      messages += std::format("{{\"function\":{{\"arguments\":{},\"name\":{}}},\"id\":{},\"type\":\"function\"}}",
+                              json_string(assistant.canonical_payload_json_), json_string(assistant.tool_name_),
+                              json_string(assistant.call_id_));
+    }
+    messages += "]}";
+    for (auto call_index = begin; call_index < index; call_index += 2U) {
+      const auto& result = continuation[call_index + 1U];
+      messages += std::format(",{{\"content\":{},\"role\":\"tool\",\"tool_call_id\":{}}}",
+                              json_string(result.canonical_payload_json_), json_string(result.call_id_));
+    }
   }
   return true;
 }
@@ -233,6 +255,10 @@ auto model_tool_protocol_error_name(model_tool_protocol_error value) noexcept ->
     return "unknown_tool";
   case model_tool_protocol_error::multiple_tool_calls:
     return "multiple_tool_calls";
+  case model_tool_protocol_error::excess_tool_calls:
+    return "excess_tool_calls";
+  case model_tool_protocol_error::duplicate_tool_call:
+    return "duplicate_tool_call";
   case model_tool_protocol_error::mixed_terminal_output:
     return "mixed_terminal_output";
   case model_tool_protocol_error::invalid_arguments:
@@ -266,7 +292,7 @@ auto normalize_openai_model_response(const model::openai_chat::response& respons
       .content_             = response.content_,
       .finish_reason_       = response.finish_reason_,
       .usage_               = response.usage_,
-      .tool_call_           = std::nullopt,
+      .tool_calls_          = {},
   };
   if (response.tool_calls_.empty()) {
     if (response.finish_reason_ == model::openai_chat::finish_reason::tool_calls)
@@ -277,26 +303,32 @@ auto normalize_openai_model_response(const model::openai_chat::response& respons
     return std::unexpected(model_tool_protocol_error::mixed_terminal_output);
   if (snapshot.entries_.empty())
     return std::unexpected(model_tool_protocol_error::unauthorized_tool_call);
-  if (response.tool_calls_.size() != 1U)
-    return std::unexpected(model_tool_protocol_error::multiple_tool_calls);
+  if (response.tool_calls_.size() > snapshot.limits_.maximum_sequential_calls_per_turn_)
+    return std::unexpected(model_tool_protocol_error::excess_tool_calls);
   if (!response.content_.empty())
     return std::unexpected(model_tool_protocol_error::mixed_terminal_output);
-  const auto& call = response.tool_calls_.front();
-  if (call.index_ != 0U)
-    return std::unexpected(model_tool_protocol_error::multiple_tool_calls);
-  if (call.id_.empty())
-    return std::unexpected(model_tool_protocol_error::invalid_arguments);
-  if (call.name_ != definition.name_)
-    return std::unexpected(model_tool_protocol_error::unknown_tool);
-  auto arguments = parse_arguments(call.arguments_json_, snapshot.limits_);
-  if (!arguments)
-    return std::unexpected(arguments.error());
-  result.tool_call_ = accepted_model_tool_call{
-      .provider_call_id_         = call.id_,
-      .tool_name_                = call.name_,
-      .arguments_                = std::move(arguments->first),
-      .canonical_arguments_json_ = std::move(arguments->second),
-  };
+  std::unordered_set<std::string_view> call_keys;
+  result.tool_calls_.reserve(response.tool_calls_.size());
+  for (std::size_t index = 0; index < response.tool_calls_.size(); ++index) {
+    const auto& call = response.tool_calls_[index];
+    if (call.index_ != index)
+      return std::unexpected(model_tool_protocol_error::multiple_tool_calls);
+    if (call.id_.empty())
+      return std::unexpected(model_tool_protocol_error::invalid_arguments);
+    if (!call_keys.emplace(call.id_).second)
+      return std::unexpected(model_tool_protocol_error::duplicate_tool_call);
+    if (call.name_ != definition.name_)
+      return std::unexpected(model_tool_protocol_error::unknown_tool);
+    auto arguments = parse_arguments(call.arguments_json_, snapshot.limits_);
+    if (!arguments)
+      return std::unexpected(arguments.error());
+    result.tool_calls_.push_back(accepted_model_tool_call{
+        .provider_call_id_         = call.id_,
+        .tool_name_                = call.name_,
+        .arguments_                = std::move(arguments->first),
+        .canonical_arguments_json_ = std::move(arguments->second),
+    });
+  }
   return result;
 }
 
@@ -328,11 +360,15 @@ auto model_tool_continuation(const store::agent_tool_snapshot& snapshot, const s
       model_tool_continuation_message{.role_                   = model_tool_continuation_message::role::assistant_tool_call,
                                       .call_id_                = call_id,
                                       .tool_name_              = call.tool_name_,
-                                      .canonical_payload_json_ = call.arguments_json_},
+                                      .canonical_payload_json_ = call.arguments_json_,
+                                      .batch_ordinal_          = call.batch_ordinal_,
+                                      .batch_position_         = call.batch_position_},
       model_tool_continuation_message{.role_                   = model_tool_continuation_message::role::tool_result,
                                       .call_id_                = call_id,
                                       .tool_name_              = call.tool_name_,
-                                      .canonical_payload_json_ = *terminal},
+                                      .canonical_payload_json_ = *terminal,
+                                      .batch_ordinal_          = call.batch_ordinal_,
+                                      .batch_position_         = call.batch_position_},
   };
 }
 
