@@ -35,6 +35,7 @@ class fake_source {
   bounded_replay_stream<test_item>::hint_callback callback_;
   std::function<void()>                           capture_hook_;
   std::function<void(stream_cursor)>              before_replay_;
+  std::size_t                                     completion_queries_{};
 
 public:
   auto append(test_item item) -> void {
@@ -94,6 +95,21 @@ public:
     return captured;
   }
 
+  /**
+   * Mirrors the daemon's terminal projection read: the source can never advance
+   * past `delivered` once a terminal item at or before it has committed.
+   */
+  auto complete(stream_cursor delivered) -> bool {
+    std::scoped_lock lock(mutex_);
+    ++completion_queries_;
+    return std::ranges::any_of(items_, [&](const test_item& item) { return item.terminal_ && item.cursor_ <= delivered; });
+  }
+
+  [[nodiscard]] auto completion_queries() const -> std::size_t {
+    std::scoped_lock lock(mutex_);
+    return completion_queries_;
+  }
+
   auto replay(stream_cursor after, stream_cursor through, std::size_t maximum_items)
       -> std::expected<std::vector<test_item>, stream_error> {
     std::function<void(stream_cursor)> hook;
@@ -124,7 +140,8 @@ auto make_stream(fake_source& source, bounded_stream_limits limits = {}) -> boun
       limits, [&](auto callback) { return source.subscribe(std::move(callback)); }, [&] { return source.high_water(); },
       [&](auto after, auto through, auto maximum) { return source.replay(after, through, maximum); },
       [](const test_item& item) { return item.cursor_; }, [](const test_item& item) { return item.payload_.size(); },
-      [](const test_item& item) { return item.terminal_; });
+      [](const test_item& item) { return item.terminal_; },
+      [&](stream_cursor delivered) { return source.complete(delivered); });
 }
 
 } // namespace
@@ -149,6 +166,76 @@ TEST_CASE("bounded stream subscribes before replay and closes the captured high-
   REQUIRE(result.has_value());
   REQUIRE(delivered.size() == 2U);
   CHECK(delivered == std::vector<stream_cursor>{1U, 2U});
+}
+
+TEST_CASE("bounded stream closes immediately when resumed at an already-terminal source", "[daemon][stream][terminal][resume]") {
+  using namespace std::chrono_literals;
+
+  // A caller that resumes at the terminal item's cursor has nothing left to
+  // receive, and no future commit will ever raise the hinted high-water mark or
+  // wake the subscription. Without an already-complete signal the stream idles
+  // to its deadline and reports `deadline_exceeded` for a clean close, so the
+  // deadline here is far longer than the assertion window: a regression shows up
+  // as a multi-second run plus the wrong status, never as a flake.
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "one"});
+  source.append({.cursor_ = 2U, .payload_ = "two", .terminal_ = true});
+  auto stream = make_stream(source, {.maximum_queued_items_ = 8U,
+                                     .maximum_queued_bytes_ = 1024U,
+                                     .replay_batch_items_   = 8U,
+                                     .keepalive_interval_   = 30s});
+
+  std::size_t      records{};
+  std::stop_source stop;
+  const auto       started_at = std::chrono::steady_clock::now();
+  auto             result     = stream.run(
+      2U,
+      [&](const auto&) {
+        ++records;
+        return true;
+      },
+      stop.get_token(), started_at + 30s);
+  const auto elapsed = std::chrono::steady_clock::now() - started_at;
+
+  REQUIRE(result.has_value());
+  CHECK(records == 0U);
+  CHECK(elapsed < 2s);
+  CHECK(source.completion_queries() >= 1U);
+}
+
+TEST_CASE("bounded stream keeps following a source that is not yet complete", "[daemon][stream][terminal][resume]") {
+  using namespace std::chrono_literals;
+
+  // The completion query must not short-circuit a live stream: with no terminal
+  // item committed the adapter has to keep waiting and then deliver the item
+  // that arrives after the resume cursor.
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "one"});
+  auto stream = make_stream(
+      source,
+      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 5ms});
+
+  std::vector<stream_cursor> item_cursors;
+  std::stop_source           stop;
+  std::jthread               committer([&](std::stop_token) {
+    source.wait_until_subscribed();
+    std::this_thread::sleep_for(20ms);
+    source.append({.cursor_ = 2U, .payload_ = "two", .terminal_ = true});
+  });
+
+  auto result = stream.run(
+      1U,
+      [&](const auto& record) {
+        if (record.kind_ == stream_record_kind::item) {
+          item_cursors.push_back(record.cursor_);
+        }
+        return true;
+      },
+      stop.get_token(), std::chrono::steady_clock::now() + 5s);
+  committer.join();
+
+  REQUIRE(result.has_value());
+  CHECK(item_cursors == std::vector<stream_cursor>{2U});
 }
 
 TEST_CASE("bounded stream emits cursor-stable keepalives until its deadline", "[daemon][stream][keepalive][deadline]") {

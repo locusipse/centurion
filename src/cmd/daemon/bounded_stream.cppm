@@ -102,7 +102,11 @@ struct stream_record {
  *
  * The adapter subscribes before capturing the durable high-water mark, drains
  * strictly monotonic replay pages through that mark, and then follows
- * coalesced post-commit hints. A producer reads the durable source while the
+ * coalesced post-commit hints. A stream closes successfully when it observes a
+ * terminal item, or when the source reports that it is already complete through
+ * the delivered cursor -- the case a caller resuming past a terminal item hits,
+ * where no future commit would ever wake the subscription. A producer reads the
+ * durable source while the
  * caller consumes a connection-local queue, so slow consumers terminate with
  * typed resumable overflow instead of applying backpressure to commit hooks or
  * growing memory without bound.
@@ -141,6 +145,22 @@ public:
   /** @brief Identify an item after which no later domain item can exist. */
   using terminal_source = std::function<bool(const Item&)>;
 
+  /**
+   * @brief Report whether the source is already complete through a cursor.
+   *
+   * A caller may resume from a cursor that already covers the source's terminal
+   * item. Nothing remains to deliver and no future commit will ever wake the
+   * hint subscription, so the adapter cannot learn about completion from the
+   * item flow; it must ask the durable projection instead. The callback returns
+   * true when no domain item after `delivered` can ever exist, which closes the
+   * stream successfully and promptly instead of idling to the deadline.
+   *
+   * The callback is invoked only when the adapter has drained through
+   * `delivered` and is about to wait, so a false answer is always re-asked
+   * after the next hint.
+   */
+  using completion_source = std::function<bool(stream_cursor delivered)>;
+
   /** @brief Consume one item or keepalive; false requests cancellation. */
   using sink = std::function<bool(const stream_record<Item>&)>;
 
@@ -169,12 +189,13 @@ private:
   cursor_source          _cursor;
   serialized_size_source _serialized_size;
   terminal_source        _terminal;
+  completion_source      _complete;
 
   [[nodiscard]] auto valid() const noexcept -> bool {
     return _limits.maximum_queued_items_ > 0U && _limits.maximum_queued_bytes_ > 0U && _limits.replay_batch_items_ > 0U &&
            _limits.keepalive_interval_ > std::chrono::milliseconds::zero() && static_cast<bool>(_subscribe) &&
            static_cast<bool>(_high_water) && static_cast<bool>(_replay) && static_cast<bool>(_cursor) &&
-           static_cast<bool>(_serialized_size) && static_cast<bool>(_terminal);
+           static_cast<bool>(_serialized_size) && static_cast<bool>(_terminal) && static_cast<bool>(_complete);
   }
 
   static auto fail_locked(shared_state& state, stream_error failure) -> void {
@@ -213,18 +234,39 @@ private:
 
         stream_cursor target{};
         {
-          std::unique_lock lock(state->mutex_);
+          std::scoped_lock lock(state->mutex_);
           if (state->failure_ || state->producer_complete_) {
             return;
           }
           target = state->hinted_high_water_;
-          if (target <= cursor) {
-            state->condition_.wait_until(lock, deadline, [&] {
-              return state->failure_.has_value() || state->producer_complete_ || thread_stop.stop_requested() ||
-                     caller_stop.stop_requested() || state->hinted_high_water_ > cursor;
-            });
-            continue;
+        }
+
+        if (target <= cursor) {
+          // Nothing durable remains to read. Ask the projection whether the
+          // source is already complete through `cursor` before waiting: a
+          // caller can resume from a cursor that already covers the terminal
+          // item, and in that case no future commit will ever raise the hinted
+          // high-water mark. Without this the wait below would idle to the
+          // deadline and report `deadline_exceeded` for what is a clean close.
+          // The query runs off-lock because it reads the durable source.
+          if (_complete(cursor)) {
+            std::scoped_lock lock(state->mutex_);
+            if (!state->failure_ && !state->producer_complete_) {
+              state->producer_complete_ = true;
+              state->condition_.notify_all();
+            }
+            return;
           }
+
+          // A hint may have landed while the projection was queried; the
+          // predicate re-reads the high-water mark under the lock, so the
+          // off-lock window cannot strand this wait.
+          std::unique_lock lock(state->mutex_);
+          state->condition_.wait_until(lock, deadline, [&] {
+            return state->failure_.has_value() || state->producer_complete_ || thread_stop.stop_requested() ||
+                   caller_stop.stop_requested() || state->hinted_high_water_ > cursor;
+          });
+          continue;
         }
 
         auto page = _replay(cursor, target, _limits.replay_batch_items_);
@@ -306,12 +348,14 @@ public:
    * @param cursor Extracts the durable cursor from an item.
    * @param serialized_size Measures the item's exact serialized queue bytes.
    * @param terminal Identifies the final possible domain item.
+   * @param complete Reports that the source can never advance past a cursor.
    */
   bounded_replay_stream(bounded_stream_limits limits, subscribe_source subscribe, high_water_source high_water,
                         replay_source replay, cursor_source cursor, serialized_size_source serialized_size,
-                        terminal_source terminal)
+                        terminal_source terminal, completion_source complete)
       : _limits(limits), _subscribe(std::move(subscribe)), _high_water(std::move(high_water)), _replay(std::move(replay)),
-        _cursor(std::move(cursor)), _serialized_size(std::move(serialized_size)), _terminal(std::move(terminal)) {
+        _cursor(std::move(cursor)), _serialized_size(std::move(serialized_size)), _terminal(std::move(terminal)),
+        _complete(std::move(complete)) {
   }
 
   /**
@@ -320,7 +364,8 @@ public:
    * @param consumer Receives durable items and non-mutating keepalives.
    * @param stop Caller cancellation token.
    * @param deadline Absolute steady-clock deadline for the stream.
-   * @return Success after a terminal item, or a typed resumable failure.
+   * @return Success after a terminal item or an already-complete source, or a
+   *         typed failure.
    */
   [[nodiscard]] auto run(stream_cursor after_cursor, const sink& consumer, std::stop_token stop,
                          std::chrono::steady_clock::time_point deadline) const -> std::expected<void, stream_error> {
