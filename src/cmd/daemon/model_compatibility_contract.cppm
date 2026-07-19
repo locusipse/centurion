@@ -316,9 +316,9 @@ export auto execute_compatibility_fixture(const reviewed_model_manifest_entry& e
              : std::expected<model::openai_chat::response, model::openai_chat::decode_error>{std::unexpected(done.error())};
     if (response) {
       const auto normalized = normalize_openai_model_response(*response, detail::snapshot(), detail::definition());
-      evidence.tool_calls_  = normalized && normalized->tool_call_ &&
-                                      normalized->tool_call_->arguments_.normalized_path_ == corpus.expected_tool_path_ &&
-                                      normalized->tool_call_->canonical_arguments_json_ == corpus.expected_tool_arguments_
+      evidence.tool_calls_  = normalized && normalized->tool_calls_.size() == 1U &&
+                                      normalized->tool_calls_.front().arguments_.normalized_path_ == corpus.expected_tool_path_ &&
+                                      normalized->tool_calls_.front().canonical_arguments_json_ == corpus.expected_tool_arguments_
                                   ? passed
                                   : failed;
     }

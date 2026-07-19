@@ -6220,7 +6220,8 @@ constexpr std::string_view tool_call_columns =
     "id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name, workspace_id, "
     "workspace_revision, workspace_grant_id, grant_revision, effect_class, capability, status, arguments_json, "
     "arguments_sha256, generation, provider_call_id, dispatch_evidence_json, result_json, result_sha256, error_json, "
-    "authorization_json, reconciliation_policy_json, retention_status, audit_hold, started_at, completed_at";
+    "authorization_json, reconciliation_policy_json, retention_status, audit_hold, started_at, completed_at, "
+    "record_version, turn_id, input_checkpoint_id, batch_ordinal, batch_position";
 
 auto parse_tool_call_status(std::string_view value) -> std::expected<tool_call_status, error> {
   if (value == "tool_call_accepted")
@@ -6451,6 +6452,15 @@ auto read_tool_call_row(sqlite3_stmt* row) -> std::expected<tool_call, error> {
       .audit_hold_                 = sqlite3_column_int(row, 25) != 0,
       .started_at_                 = from_milliseconds(sqlite3_column_int64(row, 26)),
       .completed_at_               = column_timestamp(row, 27),
+      .record_version_             = static_cast<std::size_t>(sqlite3_column_int64(row, 28)),
+      .turn_id_                    = optional_text(row, 29),
+      .input_checkpoint_id_        = optional_text(row, 30),
+      .batch_ordinal_              = sqlite3_column_type(row, 31) == SQLITE_NULL
+                                         ? std::nullopt
+                                         : std::optional{static_cast<std::size_t>(sqlite3_column_int64(row, 31))},
+      .batch_position_             = sqlite3_column_type(row, 32) == SQLITE_NULL
+                                         ? std::nullopt
+                                         : std::optional{static_cast<std::size_t>(sqlite3_column_int64(row, 32))},
   };
 }
 
@@ -6604,7 +6614,12 @@ auto tool_call_repository::admit(const new_tool_call& request) -> std::expected<
   if (!is_canonical_uuid_v7(request.id_) || !is_canonical_uuid_v7(request.session_id_) ||
       !is_canonical_uuid_v7(request.model_attempt_id_) || !is_canonical_uuid_v7(request.tool_snapshot_id_) ||
       request.call_key_.empty() || request.call_key_.size() > 512U ||
-      (request.provider_call_id_ && (request.provider_call_id_->empty() || request.provider_call_id_->size() > 512U)))
+      (request.provider_call_id_ && (request.provider_call_id_->empty() || request.provider_call_id_->size() > 512U)) ||
+      (request.turn_id_.has_value() != request.input_checkpoint_id_.has_value()) ||
+      (request.turn_id_.has_value() != request.batch_ordinal_.has_value()) ||
+      (request.turn_id_.has_value() != request.batch_position_.has_value()) ||
+      (request.turn_id_ && (!is_canonical_uuid_v7(*request.turn_id_) || !is_canonical_uuid_v7(*request.input_checkpoint_id_) ||
+                            *request.batch_ordinal_ == 0U || *request.batch_position_ == 0U)))
     return std::unexpected(error(error_code::invalid_data, "tool call identity or provider provenance is invalid"));
   auto* connection = _database->_impl->connection;
   if (auto valid = valid_bounded_json(connection, request.authorization_json_, 16384U, "tool authorization"); !valid)
@@ -6680,7 +6695,9 @@ WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
     if (value.model_attempt_id_ != request.model_attempt_id_ || value.tool_snapshot_id_ != request.tool_snapshot_id_ ||
         value.arguments_json_ != *arguments || value.arguments_sha256_ != arguments_digest ||
         value.provider_call_id_ != request.provider_call_id_ || value.authorization_json_ != request.authorization_json_ ||
-        value.reconciliation_policy_json_ != request.reconciliation_policy_json_)
+        value.reconciliation_policy_json_ != request.reconciliation_policy_json_ || value.turn_id_ != request.turn_id_ ||
+        value.input_checkpoint_id_ != request.input_checkpoint_id_ || value.batch_ordinal_ != request.batch_ordinal_ ||
+        value.batch_position_ != request.batch_position_)
       return std::unexpected(error(error_code::conflict, "tool call replay disagrees with durable logical identity"));
     if (auto committed = transaction.commit("commit exact tool call replay"); !committed)
       return std::unexpected(std::move(committed.error()));
@@ -6693,10 +6710,10 @@ INSERT INTO tool_calls (
   id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name,
   workspace_id, workspace_revision, workspace_grant_id, grant_revision, effect_class, capability,
   status, arguments_json, arguments_sha256, generation, provider_call_id, authorization_json,
-  reconciliation_policy_json, started_at
+  reconciliation_policy_json, started_at, record_version, turn_id, input_checkpoint_id, batch_ordinal, batch_position
 ) VALUES (
   ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-  'tool_call_accepted', ?14, ?15, 1, ?16, ?17, ?18, ?19
+  'tool_call_accepted', ?14, ?15, 1, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
 )
 )sql");
       !prepared)
@@ -6725,9 +6742,20 @@ INSERT INTO tool_calls (
   if (auto bound = bind_optional_text(connection, insert.get(), 16, request.provider_call_id_, "bind provider tool call id");
       !bound)
     return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 21, request.turn_id_, "bind generalized tool turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound =
+          bind_optional_text(connection, insert.get(), 22, request.input_checkpoint_id_, "bind generalized tool checkpoint");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(insert.get(), 9, sqlite3_column_int64(lineage.get(), 5)) != SQLITE_OK ||
       sqlite3_bind_int64(insert.get(), 11, sqlite3_column_int64(lineage.get(), 7)) != SQLITE_OK ||
       sqlite3_bind_int64(insert.get(), 19, to_milliseconds(request.started_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 20, request.turn_id_ ? 2 : 1) != SQLITE_OK ||
+      (request.batch_ordinal_ ? sqlite3_bind_int64(insert.get(), 23, static_cast<sqlite3_int64>(*request.batch_ordinal_))
+                              : sqlite3_bind_null(insert.get(), 23)) != SQLITE_OK ||
+      (request.batch_position_ ? sqlite3_bind_int64(insert.get(), 24, static_cast<sqlite3_int64>(*request.batch_position_))
+                               : sqlite3_bind_null(insert.get(), 24)) != SQLITE_OK ||
       sqlite3_step(insert.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert admitted tool call"));
   auto created = read_tool_call(connection, "id = ?1", request.id_);
@@ -6735,6 +6763,184 @@ INSERT INTO tool_calls (
     return std::unexpected(created ? error(error_code::sqlite, "inserted tool call is missing") : std::move(created.error()));
   auto result = std::move(**created);
   if (auto committed = transaction.commit("commit tool call admission"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto tool_call_repository::admit_batch(std::span<const new_tool_call> requests) -> std::expected<std::vector<tool_call>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot admit a tool batch into a closed database"));
+  if (requests.empty())
+    return std::unexpected(error(error_code::invalid_data, "generalized tool batch must be non-empty"));
+  const auto& first = requests.front();
+  if (!first.turn_id_ || !first.input_checkpoint_id_ || !first.batch_ordinal_ || *first.batch_ordinal_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "generalized tool batch lineage is incomplete"));
+  std::unordered_set<std::string_view> call_keys;
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    const auto& request = requests[index];
+    if (!is_canonical_uuid_v7(request.id_) || !is_canonical_uuid_v7(request.session_id_) ||
+        !is_canonical_uuid_v7(request.model_attempt_id_) || !is_canonical_uuid_v7(request.tool_snapshot_id_) ||
+        request.call_key_.empty() || request.call_key_.size() > 512U ||
+        (request.provider_call_id_ && (request.provider_call_id_->empty() || request.provider_call_id_->size() > 512U)) ||
+        request.turn_id_ != first.turn_id_ || request.input_checkpoint_id_ != first.input_checkpoint_id_ ||
+        request.batch_ordinal_ != first.batch_ordinal_ || request.batch_position_ != index + 1U ||
+        !call_keys.emplace(request.call_key_).second)
+      return std::unexpected(error(error_code::invalid_data, "generalized tool batch identity, order, or lineage is invalid"));
+  }
+
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin generalized tool batch admission"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  std::vector<tool_call> result;
+  result.reserve(requests.size());
+  for (const auto& request : requests) {
+    if (auto valid = valid_bounded_json(connection, request.authorization_json_, 16384U, "tool authorization"); !valid)
+      return std::unexpected(std::move(valid.error()));
+    if (auto valid = valid_bounded_json(connection, request.reconciliation_policy_json_, 16384U, "tool reconciliation policy");
+        !valid)
+      return std::unexpected(std::move(valid.error()));
+    statement lineage;
+    if (auto prepared = lineage.prepare(connection, R"sql(
+SELECT entries.tool_definition_id, definitions.name, definitions.effect_class, definitions.capability,
+       snapshots.workspace_id, snapshots.workspace_revision, snapshots.workspace_grant_id, snapshots.grant_revision,
+       snapshots.limits_json
+FROM agent_tool_snapshots AS snapshots
+JOIN agent_tool_snapshot_entries AS entries ON entries.snapshot_id = snapshots.id AND entries.ordinal = 1
+JOIN tool_definitions AS definitions ON definitions.id = entries.tool_definition_id
+JOIN model_attempts ON model_attempts.id = ?3 AND model_attempts.session_id = snapshots.session_id
+JOIN agent_turns ON agent_turns.id = ?5 AND agent_turns.session_id = snapshots.session_id
+  AND agent_turns.status = 'tool_calls_pending'
+JOIN agent_turn_checkpoints ON agent_turn_checkpoints.id = ?6 AND agent_turn_checkpoints.turn_id = agent_turns.id
+JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+  AND workflow_runs.control_generation = agent_turns.run_control_generation
+  AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+JOIN workspaces ON workspaces.id = snapshots.workspace_id AND workspaces.revision = snapshots.workspace_revision
+JOIN workspace_grants ON workspace_grants.id = snapshots.workspace_grant_id
+WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
+  AND model_attempts.turn_id = agent_turns.id AND model_attempts.input_checkpoint_id = agent_turn_checkpoints.id
+  AND model_attempts.record_version = 2
+  AND workspaces.status = 'active'
+  AND workspace_grants.workspace_id = snapshots.workspace_id
+  AND workspace_grants.revision = snapshots.grant_revision
+  AND workspace_grants.status = 'active'
+  AND workspace_grants.scopes_json = '["filesystem.workspace.read"]'
+  AND definitions.capability = 'filesystem.workspace.read'
+  AND (workspace_grants.expires_at IS NULL OR workspace_grants.expires_at > ?4)
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_tool_snapshot_entries AS extra
+    WHERE extra.snapshot_id = snapshots.id AND extra.ordinal <> 1
+  )
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    const std::array values{
+        std::pair{1, std::string_view(request.tool_snapshot_id_)},     std::pair{2, std::string_view(request.session_id_)},
+        std::pair{3, std::string_view(request.model_attempt_id_)},     std::pair{5, std::string_view(*request.turn_id_)},
+        std::pair{6, std::string_view(*request.input_checkpoint_id_)},
+    };
+    for (const auto& [index, value] : values) {
+      if (auto bound = bind_text(connection, lineage.get(), index, value, "bind generalized tool batch lineage"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(lineage.get(), 4, to_milliseconds(request.started_at_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized tool authorization time"));
+    if (sqlite3_step(lineage.get()) != SQLITE_ROW)
+      return std::unexpected(
+          error(error_code::invalid_state, "generalized tool batch authority or live turn fence no longer matches"));
+    auto definition_id = required_text(lineage.get(), 0, "tool lineage definition");
+    auto tool_name     = required_text(lineage.get(), 1, "tool lineage name");
+    auto effect        = required_text(lineage.get(), 2, "tool lineage effect");
+    auto capability    = required_text(lineage.get(), 3, "tool lineage capability");
+    auto workspace_id  = required_text(lineage.get(), 4, "tool lineage workspace");
+    auto grant_id      = required_text(lineage.get(), 6, "tool lineage grant");
+    auto limits_json   = required_text(lineage.get(), 8, "tool lineage limits");
+    if (!definition_id || !tool_name || !effect || !capability || !workspace_id || !grant_id || !limits_json ||
+        *tool_name != workspace_read_file_tool_name || *effect != "idempotent_read" ||
+        *capability != workspace_read_file_capability)
+      return std::unexpected(error(error_code::invalid_data, "generalized tool batch definition is not frozen authority"));
+    auto limits = parse_tool_limits(*limits_json);
+    if (!limits || requests.size() > limits->maximum_sequential_calls_per_turn_)
+      return std::unexpected(error(error_code::invalid_data, "generalized tool batch exceeds its frozen ceiling"));
+    auto arguments = canonical_workspace_read_arguments(request.arguments_, *limits);
+    if (!arguments)
+      return std::unexpected(std::move(arguments.error()));
+    const auto arguments_digest = crypto::sha256_hex(*arguments);
+
+    auto existing = read_tool_call(connection, "session_id = ?1 AND call_key = ?2", request.session_id_, request.call_key_);
+    if (!existing)
+      return std::unexpected(std::move(existing.error()));
+    if (*existing) {
+      const auto& value        = **existing;
+      const auto  exact_effect = value.tool_snapshot_id_ == request.tool_snapshot_id_ && value.arguments_json_ == *arguments &&
+                                 value.arguments_sha256_ == arguments_digest &&
+                                 value.provider_call_id_ == request.provider_call_id_ &&
+                                 value.reconciliation_policy_json_ == request.reconciliation_policy_json_;
+      const auto  exact_admission =
+          value.model_attempt_id_ == request.model_attempt_id_ && value.authorization_json_ == request.authorization_json_ &&
+          value.turn_id_ == request.turn_id_ && value.input_checkpoint_id_ == request.input_checkpoint_id_ &&
+          value.batch_ordinal_ == request.batch_ordinal_ && value.batch_position_ == request.batch_position_;
+      const auto terminal = value.status_ == tool_call_status::succeeded || value.status_ == tool_call_status::failed;
+      if (!exact_effect || (!terminal && !exact_admission))
+        return std::unexpected(error(error_code::conflict, "generalized tool batch replay disagrees with durable identity"));
+      result.push_back(value);
+      continue;
+    }
+
+    statement insert;
+    if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO tool_calls (
+  id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name,
+  workspace_id, workspace_revision, workspace_grant_id, grant_revision, effect_class, capability,
+  status, arguments_json, arguments_sha256, generation, provider_call_id, authorization_json,
+  reconciliation_policy_json, started_at, record_version, turn_id, input_checkpoint_id, batch_ordinal, batch_position
+) VALUES (
+  ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+  'tool_call_accepted', ?14, ?15, 1, ?16, ?17, ?18, ?19, 2, ?20, ?21, ?22, ?23
+)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    const std::array text_values{
+        std::pair{1, std::string_view(request.id_)},
+        std::pair{2, std::string_view(request.session_id_)},
+        std::pair{3, std::string_view(request.model_attempt_id_)},
+        std::pair{4, std::string_view(request.call_key_)},
+        std::pair{5, std::string_view(*definition_id)},
+        std::pair{6, std::string_view(request.tool_snapshot_id_)},
+        std::pair{7, std::string_view(*tool_name)},
+        std::pair{8, std::string_view(*workspace_id)},
+        std::pair{10, std::string_view(*grant_id)},
+        std::pair{12, std::string_view(*effect)},
+        std::pair{13, std::string_view(*capability)},
+        std::pair{14, std::string_view(*arguments)},
+        std::pair{15, std::string_view(arguments_digest)},
+        std::pair{17, std::string_view(request.authorization_json_)},
+        std::pair{18, std::string_view(request.reconciliation_policy_json_)},
+        std::pair{20, std::string_view(*request.turn_id_)},
+        std::pair{21, std::string_view(*request.input_checkpoint_id_)},
+    };
+    for (const auto& [index, value] : text_values) {
+      if (auto bound = bind_text(connection, insert.get(), index, value, "bind admitted generalized tool call"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_optional_text(connection, insert.get(), 16, request.provider_call_id_, "bind provider tool call id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(insert.get(), 9, sqlite3_column_int64(lineage.get(), 5)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 11, sqlite3_column_int64(lineage.get(), 7)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 19, to_milliseconds(request.started_at_)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 22, static_cast<sqlite3_int64>(*request.batch_ordinal_)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 23, static_cast<sqlite3_int64>(*request.batch_position_)) != SQLITE_OK ||
+        sqlite3_step(insert.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "insert admitted generalized tool batch call"));
+    auto created = read_tool_call(connection, "id = ?1", request.id_);
+    if (!created || !*created)
+      return std::unexpected(created ? error(error_code::sqlite, "inserted generalized tool call is missing")
+                                     : std::move(created.error()));
+    result.push_back(std::move(**created));
+  }
+  if (auto committed = transaction.commit("commit generalized tool batch admission"); !committed)
     return std::unexpected(std::move(committed.error()));
   return result;
 }
@@ -6748,13 +6954,20 @@ auto tool_call_repository::mark_pending(std::string_view id, std::uint64_t expec
   if (auto prepared = update.prepare(connection, R"sql(
 UPDATE tool_calls SET status = 'tool_pending'
 WHERE id = ?1 AND status = 'tool_call_accepted' AND generation = ?2
+  AND (record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = tool_calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
   if (auto bound = bind_text(connection, update.get(), 1, id, "bind pending tool call identity"); !bound)
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(update.get(), 2, static_cast<sqlite3_int64>(expected_generation)) != SQLITE_OK ||
-      sqlite3_step(update.get()) != SQLITE_DONE)
+      sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
     return std::unexpected(constraint_error(connection, "advance tool call to pending"));
   return require_updated_tool_call(connection, id, "advance to pending");
 }
@@ -6796,6 +7009,13 @@ WHERE calls.id = ?1 AND calls.status = 'tool_pending' AND calls.generation = ?2
   AND grants.scopes_json = '["filesystem.workspace.read"]'
   AND calls.capability = 'filesystem.workspace.read'
   AND (grants.expires_at IS NULL OR grants.expires_at > ?3)
+  AND (calls.record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -6941,6 +7161,13 @@ WHERE id = ?2 AND tool_call_id = ?3 AND captured_generation = ?4
 UPDATE tool_calls
 SET status = 'tool_succeeded', result_json = ?1, result_sha256 = ?2, completed_at = ?3
 WHERE id = ?4 AND status = 'tool_dispatched' AND generation = ?5
+  AND (record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = tool_calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -6953,7 +7180,7 @@ WHERE id = ?4 AND status = 'tool_dispatched' AND generation = ?5
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(call.get(), 3, to_milliseconds(completed_at)) != SQLITE_OK ||
       sqlite3_bind_int64(call.get(), 5, static_cast<sqlite3_int64>(expected_generation)) != SQLITE_OK ||
-      sqlite3_step(call.get()) != SQLITE_DONE)
+      sqlite3_step(call.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
     return std::unexpected(constraint_error(connection, "commit successful tool result"));
   auto result = require_updated_tool_call(connection, id, "successful completion");
   if (!result)
@@ -7017,6 +7244,13 @@ WHERE id = ?5 AND tool_call_id = ?6 AND captured_generation = ?7
   if (auto prepared = call.prepare(connection, R"sql(
 UPDATE tool_calls SET status = 'tool_failed', error_json = ?1, completed_at = ?2
 WHERE id = ?3 AND generation = ?4 AND status NOT IN ('tool_succeeded', 'tool_failed')
+  AND (record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = tool_calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -7026,7 +7260,7 @@ WHERE id = ?3 AND generation = ?4 AND status NOT IN ('tool_succeeded', 'tool_fai
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(call.get(), 2, to_milliseconds(completed_at)) != SQLITE_OK ||
       sqlite3_bind_int64(call.get(), 4, static_cast<sqlite3_int64>(expected_generation)) != SQLITE_OK ||
-      sqlite3_step(call.get()) != SQLITE_DONE)
+      sqlite3_step(call.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
     return std::unexpected(constraint_error(connection, "commit failed tool result"));
   auto result = require_updated_tool_call(connection, id, "failed completion");
   if (!result)

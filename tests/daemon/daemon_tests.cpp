@@ -3394,13 +3394,16 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
 
   CHECK(provider.chat_request_count() == 3U);
-  CHECK(reads.load(std::memory_order_relaxed) == 2U);
+  CHECK(reads.load(std::memory_order_relaxed) == 3U);
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 3);
-  CHECK(table_row_count(workspace.database_path(), "tool_calls") == 2);
-  CHECK(table_row_count(workspace.database_path(), "tool_call_attempts") == 2);
+  CHECK(table_row_count(workspace.database_path(), "tool_calls") == 3);
+  CHECK(table_row_count(workspace.database_path(), "tool_call_attempts") == 3);
   CHECK(database_text(workspace.database_path(),
                       "SELECT group_concat(status, ',') FROM (SELECT status FROM tool_calls ORDER BY started_at, id)") ==
-        "tool_succeeded,tool_succeeded");
+        "tool_succeeded,tool_succeeded,tool_succeeded");
+  CHECK(database_text(workspace.database_path(),
+                      "SELECT group_concat(record_version || ':' || batch_ordinal || ':' || batch_position, ',') "
+                      "FROM (SELECT * FROM tool_calls ORDER BY batch_ordinal, batch_position)") == "2:1:1,2:1:2,2:2:1");
   CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
         "response_complete|12");
   CHECK(database_text(workspace.database_path(),
@@ -3410,6 +3413,90 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
   daemon.join();
   REQUIRE(outcome.has_value());
   REQUIRE(outcome->has_value());
+}
+
+TEST_CASE("generalized malformed or denied tool batches perform no workspace effect",
+          "[daemon][console][chat][model][tool][workspace][batch][security][SCN-1945][SCN-1946]") {
+  using fault_point = centurion::daemon::tool_turn_fault_point;
+  struct rejected_case {
+    std::string_view fixture_;
+    std::string_view terminal_code_;
+  };
+  constexpr std::array cases{
+      rejected_case{"chat_workspace_tool_empty_batch.json", "mixed_terminal_output"},
+      rejected_case{"chat_workspace_tool_unknown_batch.json", "unknown_tool"},
+  };
+  for (std::size_t index = 0; index < cases.size(); ++index) {
+    DYNAMIC_SECTION(cases[index].terminal_code_) {
+      daemon_workspace  workspace;
+      fake_model_server provider(cases[index].fixture_);
+      const auto        project_root = workspace.database_path().parent_path() / std::format("rejected-batch-{}", index);
+      std::filesystem::create_directories(project_root);
+      {
+        std::ofstream note(project_root / "note.txt");
+        note << "must not be read";
+      }
+      std::atomic_size_t                              reads{};
+      std::optional<std::expected<void, std::string>> outcome;
+      const auto                                      port = static_cast<std::uint16_t>(48130U + index);
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome = centurion::daemon::run(centurion::daemon::configuration{
+            .database_path_            = workspace.database_path(),
+            .mode_                     = centurion::daemon::run_mode::continuous,
+            .max_activity_concurrency_ = 1,
+            .activity_poll_interval_   = std::chrono::milliseconds(1),
+            .shutdown_token_           = token,
+            .enable_listener_          = true,
+            .listener_port_            = port,
+            .listener_token_           = std::string(tcp_test_token),
+            .model_base_url_           = std::string(provider.base_url()),
+            .model_api_key_            = "test-key",
+            .tool_turn_fault_hook_ =
+                [&](fault_point observed) {
+                  if (observed == fault_point::after_filesystem_result_received)
+                    reads.fetch_add(1U, std::memory_order_relaxed);
+                },
+        });
+      });
+      const auto                                      session =
+          create_console_over_tcp(port, std::format("019c0000-0000-7000-8000-000000000e{:02x}", static_cast<unsigned>(index)));
+      const auto principal =
+          database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions ORDER BY created_at LIMIT 1");
+      REQUIRE(principal.has_value());
+      {
+        auto                                   database = open_database(workspace.database_path());
+        centurion::store::workspace_repository workspaces(database);
+        auto                                   registered = workspaces.register_root({
+            .id_                    = std::format("019c0000-0000-7000-8000-000000000f{:02x}", static_cast<unsigned>(index)),
+            .grant_id_              = std::format("019c0000-0000-7000-8000-0000000010{:02x}", static_cast<unsigned>(index)),
+            .workspace_key_         = std::format("host-native:rejected-batch-{}", index),
+            .display_name_          = "Rejected batch project",
+            .canonical_host_path_   = project_root.string(),
+            .canonical_daemon_path_ = project_root.string(),
+            .mount_mode_            = centurion::store::workspace_mount_mode::read_only,
+            .registration_mode_     = centurion::store::workspace_registration_mode::host_native,
+            .owner_principal_       = *principal,
+            .created_at_            = daemon_time(1'100 + static_cast<std::int64_t>(index)),
+        });
+        REQUIRE(registered.has_value());
+        REQUIRE(workspaces
+                    .select(*principal, session, registered->workspace_.id_, registered->workspace_.revision_,
+                            daemon_time(1'110 + static_cast<std::int64_t>(index)))
+                    .has_value());
+      }
+      static_cast<void>(
+          submit_chat_over_tcp(port, std::format("019c0000-0000-7000-8000-0000000011{:02x}", static_cast<unsigned>(index)),
+                               session, "reject this batch"));
+      wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "failed");
+      CHECK(reads.load(std::memory_order_relaxed) == 0U);
+      CHECK(table_row_count(workspace.database_path(), "tool_calls") == 0);
+      CHECK(table_row_count(workspace.database_path(), "tool_call_attempts") == 0);
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+    }
+  }
 }
 
 TEST_CASE("console-bound workflow agent shares workspace authority and freezes revocation on the next run",
@@ -3716,7 +3803,7 @@ TEST_CASE("sequential tool budget rejects the excess continuation without anothe
           "[daemon][console][chat][model][tool][workspace][budget][sequential][SCN-1950]") {
   using fault_point = centurion::daemon::tool_turn_fault_point;
   daemon_workspace  workspace;
-  fake_model_server provider("chat_workspace_tool_twice.json");
+  fake_model_server provider("chat_workspace_tool_sequential_twice.json");
   const auto        project_root = workspace.database_path().parent_path() / "tool-budget-project";
   std::filesystem::create_directories(project_root);
   {

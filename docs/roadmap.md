@@ -44,8 +44,9 @@ one terminal outcome, and permits assistant publication only after
 `response_complete`. The supervisor commits `model_streaming` immediately after
 the frozen attempt and durable dispatch fact, before provider I/O; corrupt
 pre-dispatch adapter state closes the undispatched attempt, turn, and session
-without a provider request. Generalized ordered tool-batch admission, restart
-continuation reconstruction, fallback, workflow-agent routing, filesystem
+without a provider request. Generalized ordered tool-batch admission, fenced
+terminal collection, and stable-order continuation rendering are implemented.
+Restart continuation reconstruction, fallback, workflow-agent routing, filesystem
 publication/reconciliation, service
 audit production, and readiness remain unimplemented. Interactive generalized
 attempts now compile and freeze the complete executable adapter/capability,
@@ -131,11 +132,13 @@ The accepted decisions are implemented only through later gated slices:
 3. **Admission slice complete:** add explicit generalized definition versions
    and atomically freeze turn/checkpoint, context, tool, routing, budget,
    deadline, and generation authority while preserving legacy replay.
-4. **Interactive supervisor slice complete:** the provider-neutral compiler and
-   daemon-private legal-turn supervisor are implemented and verified for repeated
-   model and existing sequential read-tool continuations under one frozen budget.
-   Generalized ordered tool batches, restart reuse, provider fallback, and
-   workflow-profile routing remain later runtime work.
+4. **Interactive supervisor and tool-batch slices complete:** the
+   provider-neutral compiler and daemon-private legal-turn supervisor are
+   implemented and verified for repeated
+   model continuations and atomically admitted ordered read-tool batches under
+   one frozen budget. Batch continuation waits for terminal fenced results and
+   preserves provider order. Restart reuse, provider fallback, and workflow-profile
+   routing remain later runtime work.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC

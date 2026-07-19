@@ -36,7 +36,7 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, provider-neutral handoff compilation, interactive pre-dispatch adapter freezing, and the interactive legal-turn supervisor are implemented, while generalized tool batches, restart reuse, fallback/workflow routing, readiness, and closure evidence remain open |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, provider-neutral handoff compilation, interactive pre-dispatch adapter freezing, the interactive legal-turn supervisor, and ordered tool batches are implemented, while restart reuse, fallback/workflow routing, readiness, and closure evidence remain open |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -63,8 +63,8 @@ gap: their additive common, generalized-turn inspection, and artifact service
 wire schemas plus golden compatibility fixtures have landed. Generalized-turn
 persistence, typed repositories, admission, and the handoff compiler have also
 landed, including exact canonical response-schema snapshot and handoff binding;
-the interactive legal-turn supervisor has also landed. Generalized ordered tool
-batches, restart reuse, fallback/workflow routing, and the complete artifact,
+the interactive legal-turn supervisor and atomic ordered tool batches have also
+landed. Restart reuse, fallback/workflow routing, and the complete artifact,
 configuration, transport,
 dependency, readiness, and release evidence remain unimplemented.
 
@@ -216,8 +216,10 @@ closing them:
   dispatch/recovery, startup recovery, and exact-result model continuation are
   implemented for that one bounded read-tool loop. The interactive generalized
   legal-turn supervisor now integrates that seam under frozen global ceilings.
-  Generalized ordered tool batches, restart continuation reconstruction, provider
-  fallback, and workflow routing remain unimplemented, so GAP-009 is not closed.
+  Atomic ordered tool-batch admission, fenced terminal collection, stable-order
+  continuation rendering, and exact terminal-result reuse are implemented.
+  Restart continuation reconstruction, provider fallback, and workflow routing
+  remain unimplemented, so GAP-009 is not closed.
   Their architecture is now fixed by
   [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
@@ -544,8 +546,10 @@ revalidate a complete executable adapter snapshot before provider dispatch,
 with corrupt snapshots failing closed. The interactive supervisor now advances
 the fenced legal turn states, drives repeated model and existing sequential
 read-tool continuations under one frozen global ceiling, and commits one terminal
-outcome before assistant publication. Generalized ordered tool batches, restart
-reuse, provider fallback and workflow-agent routing, runtime capability, and
+outcome before assistant publication. Ordered generalized tool batches now
+validate and admit atomically, execute under frozen policy, and continue only
+after all stable-position results are terminal. Restart reuse, provider fallback
+and workflow-agent routing, runtime capability, and
 readiness are not, so GAP-009 remains open.
 
 Trusted capability provenance follows
