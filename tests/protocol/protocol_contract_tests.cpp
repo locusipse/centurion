@@ -129,6 +129,29 @@ TEST_CASE("canonical service errors and typed safe details are additive", "[prot
   CHECK(field_number(centurion::v1::StreamKeepalive::descriptor(), "last_offset") == 2);
 }
 
+TEST_CASE("canonical errors preserve unknown additive fields across old-client round trips",
+          "[protocol][common][compatibility][unknown-field]") {
+  centurion::v1::ErrorDetail current;
+  current.set_code(centurion::v1::ERROR_CODE_ABORTED);
+  current.set_message("retryable conflict");
+  std::string encoded;
+  REQUIRE(current.SerializeToString(&encoded));
+  encoded.append("\x98\x06\x01", 3); // future field 99, varint value 1
+
+  centurion::v1::ErrorDetail old_client;
+  REQUIRE(old_client.ParseFromString(encoded));
+  const auto& unknown = old_client.GetReflection()->GetUnknownFields(old_client);
+  REQUIRE(unknown.field_count() == 1);
+  CHECK(unknown.field(0).number() == 99);
+
+  std::string forwarded;
+  REQUIRE(old_client.SerializeToString(&forwarded));
+  centurion::v1::ErrorDetail reparsed;
+  REQUIRE(reparsed.ParseFromString(forwarded));
+  CHECK(reparsed.GetReflection()->GetUnknownFields(reparsed).field_count() == 1);
+  CHECK(reparsed.code() == centurion::v1::ERROR_CODE_ABORTED);
+}
+
 TEST_CASE("AgentService freezes bounded authorized generalized-turn inspection", "[protocol][agent][golden]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.AgentService");
   REQUIRE(service != nullptr);

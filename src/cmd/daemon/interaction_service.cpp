@@ -332,7 +332,7 @@ interaction_service::interaction_service(store::interaction_repository& reposito
 auto interaction_service::list(const list_interactions_request& request, std::string_view principal) const
     -> std::expected<list_interactions_response, error> {
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   if (!is_uuid_v7(request.console_session_id()))
     return std::unexpected(error(error_code::invalid_argument, "console_session_id must be a canonical UUIDv7 value"));
   auto console = _consoles->session(principal, request.console_session_id());
@@ -374,7 +374,7 @@ auto interaction_service::list(const list_interactions_request& request, std::st
 auto interaction_service::answer(const answer_interaction_request& request, std::string_view principal)
     -> std::expected<answer_interaction_response, error> {
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.interaction_id()))
     return std::unexpected(error(error_code::invalid_argument,
                                  "request_id, console_session_id, and interaction_id must be canonical UUIDv7 values"));

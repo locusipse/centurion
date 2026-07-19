@@ -11,6 +11,8 @@ namespace {
 
 auto adapter_error(console_error failure) -> error {
   switch (failure.code()) {
+  case console_error_code::unauthenticated:
+    return {error_code::unauthenticated, std::string(failure.message())};
   case console_error_code::invalid_argument:
     return {error_code::invalid_argument, std::string(failure.message())};
   case console_error_code::not_found:

@@ -203,6 +203,8 @@ agent_service::agent_service(store::agent_turn_repository& turns, store::tool_ca
 
 auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std::string_view principal) const
     -> std::expected<::centurion::v1::GetAgentTurnResponse, error> {
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   auto view = selected_view(request.view());
   if (!view)
     return std::unexpected(std::move(view.error()));

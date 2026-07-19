@@ -20,6 +20,7 @@ namespace centurion::service {
 
 /** @brief Stable daemon-domain classification for console operation failures. */
 enum class console_error_code {
+  unauthenticated,
   invalid_argument,
   not_found,
   conflict,

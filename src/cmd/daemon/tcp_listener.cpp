@@ -146,10 +146,10 @@ auto is_valid_token_format(std::string_view token) -> bool {
 
 auto authenticate_frame(std::string_view expected_token, std::string_view payload) -> std::expected<std::string_view, error> {
   if (payload.size() < token_prefix_size) {
-    return std::unexpected(error(error_code::invalid_argument, "missing or truncated bearer token"));
+    return std::unexpected(error(error_code::unauthenticated, "missing or truncated bearer token"));
   }
   if (!crypto::constant_time_equal(payload.substr(0, token_prefix_size), expected_token)) {
-    return std::unexpected(error(error_code::invalid_argument, "invalid bearer token"));
+    return std::unexpected(error(error_code::unauthenticated, "invalid bearer token"));
   }
   return payload.substr(token_prefix_size);
 }

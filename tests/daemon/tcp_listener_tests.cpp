@@ -1237,7 +1237,7 @@ TEST_CASE("loopback listener rejects an oversized frame with a classified error"
   REQUIRE(streaming_frame.has_value());
   REQUIRE(streaming_frame->kind_ == frame_error);
   REQUIRE(detail.ParseFromString(streaming_frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
   ::close(streaming_fd);
 }
 
@@ -1253,7 +1253,7 @@ TEST_CASE("loopback listener rejects malformed protobuf and secret-bearing authe
   REQUIRE(denied->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(denied->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
   CHECK_FALSE(detail.message().contains(secret_fixture));
   CHECK_FALSE(detail.message().contains("secret-bearing-malformed-payload"));
   ::close(denied_fd);
@@ -1529,7 +1529,7 @@ TEST_CASE("loopback listener rejects a call with a missing or truncated bearer t
   REQUIRE(frame->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
 
   ::close(fd);
 }
@@ -1546,7 +1546,7 @@ TEST_CASE("loopback listener rejects a call with an invalid bearer token, and th
   REQUIRE(rejected->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(rejected->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
   ::close(fd);
 
   // Authentication precedes the application service and its writer queue.
@@ -1581,7 +1581,7 @@ TEST_CASE("loopback listener requires the bearer token on every call, not just m
   REQUIRE(frame->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
 
   ::close(fd);
 }

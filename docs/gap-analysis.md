@@ -70,9 +70,13 @@ compatible frozen route from it, and shares one global budget with same-route
 retry/repair. Workflow routing is selection-independent and freezes exact
 profile candidate provenance at admission. Owner-authorized bounded
 `GetAgentTurn` inspection and fail-closed generalized-runtime capability
-readiness are also implemented. List/watch inspection, complete artifact,
-configuration, transport, dependency, broader service readiness, and release
-evidence remain unimplemented.
+readiness are also implemented. The canonical error runtime seam now enforces
+bounded allowlisted metadata and typed details, deterministic retryability,
+all declared domain-code mappings, non-leaking not-found authorization, and
+unauthenticated credential failures across embedded and loopback adapters.
+List/watch inspection, complete artifact, field-mask/deadline semantics,
+configuration, gRPC transport, dependency, broader service readiness, and
+release evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -289,8 +293,9 @@ with capability negotiation and installed-console coverage. Canonical error
 enum values and typed safe details, field-mask projection, stream
 keepalive/cursor records, and the artifact common/service schema are frozen,
 integrated into generated C++, and covered by golden contract tests. Runtime
-validation and domain/adapter mapping, deadline/cancellation/idempotency
-behavior, bounded replay-to-live streams, artifact transfer and staging,
+canonical-error validation and embedded/loopback adapter mapping are now
+implemented. Deadline/cancellation/idempotency behavior, bounded replay-to-live
+streams, artifact transfer and staging,
 authenticated gRPC listeners and secure configuration, the vendored gRPC
 runtime, and capability/readiness evidence remain pending; GAP-013 remains
 open) and GAP-011/GAP-019
@@ -671,9 +676,10 @@ landed. Repositories, migration, frozen Lua production/replay, recovery, typed
 service, loopback transport dispatch, and catalog-v8 console execution have
 also landed. Canonical authorization error codes, typed details, field-mask
 projection, keepalive/cursor, and artifact wire records are frozen. Their
-validation and runtime semantics, bounded general streams, artifact transfer,
-and the fuller gRPC socket transport remain unimplemented, so GAP-013 remains
-open.
+canonical-error validation and embedded/loopback mapping semantics are
+implemented. Field masks, deadlines, bounded general streams, artifact
+transfer, and the fuller gRPC socket transport remain unimplemented, so
+GAP-013 remains open.
 
 The additive `model.proto` catalog, explanation, current-selection,
 revision-fenced mutation, and durable catalog-watch messages are also
@@ -682,9 +688,11 @@ opaque continuations, durable revision cursors, cancellation, capability
 negotiation, REPL commands, and TUI picker/watch consumer cover this model
 slice. Separately, canonical error enum values and typed safe details,
 field-mask projection, stream keepalive/cursor records, and the artifact
-common/service schema are frozen, generated, and golden-tested. Validation and
-domain/runtime mapping, deadline/cancellation/idempotency behavior, bounded
-replay-to-live behavior, artifact transfer and staging, authenticated gRPC
+common/service schema are frozen, generated, and golden-tested. Canonical-error
+domain/runtime mapping, retryability, and credential classification are
+implemented through the embedded/loopback seam. Field-mask,
+deadline/cancellation/idempotency behavior, bounded replay-to-live behavior,
+artifact transfer and staging, authenticated gRPC
 listeners, secure configuration, the vendored gRPC runtime, and
 capability/readiness evidence remain pending, so GAP-013 remains open.
 
