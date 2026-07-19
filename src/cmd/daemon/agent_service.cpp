@@ -211,30 +211,29 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
     return std::unexpected(service_error(std::move(aggregate.error())));
   if (!*aggregate)
     return std::unexpected(error(error_code::not_found, "agent turn was not found"));
-  if ((**aggregate).checkpoints_.size() > maximum_projection_items || (**aggregate).attempts_.size() > maximum_projection_items)
-    return std::unexpected(error(error_code::resource_exhausted, "agent turn inspection exceeds the bounded projection"));
-  std::size_t usage_rows{};
-  for (const auto& attempt : (**aggregate).attempts_) {
-    if (attempt.usage_.size() > maximum_projection_items - usage_rows)
-      return std::unexpected(error(error_code::resource_exhausted, "agent usage inspection exceeds the bounded projection"));
-    usage_rows += attempt.usage_.size();
+
+  std::optional<store::workflow_run> run;
+  if (view->turn) {
+    auto loaded = _runs->run((**aggregate).turn_.run_id_);
+    if (!loaded)
+      return std::unexpected(service_error(std::move(loaded.error())));
+    if (!*loaded)
+      return std::unexpected(error(error_code::failed_precondition, "agent turn run authority is missing"));
+    run = std::move(**loaded);
   }
 
-  auto run = _runs->run((**aggregate).turn_.run_id_);
-  if (!run)
-    return std::unexpected(service_error(std::move(run.error())));
-  if (!*run)
-    return std::unexpected(error(error_code::failed_precondition, "agent turn run authority is missing"));
-  auto calls = _tools->for_session((**aggregate).turn_.session_id_);
-  if (!calls)
-    return std::unexpected(service_error(std::move(calls.error())));
-  std::erase_if(*calls, [&](const auto& call) { return call.turn_id_ != std::optional{request.turn_id()}; });
-  if (calls->size() > maximum_projection_items)
-    return std::unexpected(error(error_code::resource_exhausted, "agent turn inspection exceeds the bounded projection"));
-  std::ranges::sort(*calls, {}, [](const auto& call) { return std::tie(call.batch_ordinal_, call.batch_position_, call.id_); });
+  std::vector<store::tool_call> calls;
+  if (view->tools) {
+    auto loaded = _tools->for_session((**aggregate).turn_.session_id_);
+    if (!loaded)
+      return std::unexpected(service_error(std::move(loaded.error())));
+    calls = std::move(*loaded);
+    std::erase_if(calls, [&](const auto& call) { return call.turn_id_ != std::optional{request.turn_id()}; });
+    std::ranges::sort(calls, {}, [](const auto& call) { return std::tie(call.batch_ordinal_, call.batch_position_, call.id_); });
+  }
   std::size_t prior_batch{};
   std::size_t prior_position{};
-  for (const auto& call : *calls) {
+  for (const auto& call : calls) {
     if (!call.input_checkpoint_id_ || !call.batch_ordinal_ || !call.batch_position_ ||
         (prior_batch == 0U && (*call.batch_ordinal_ != 1U || *call.batch_position_ != 1U)) ||
         (prior_batch != 0U &&
@@ -244,6 +243,31 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
       return std::unexpected(error(error_code::failed_precondition, "generalized tool lineage is incomplete"));
     prior_batch    = *call.batch_ordinal_;
     prior_position = *call.batch_position_;
+  }
+
+  const auto fallback_count =
+      static_cast<std::size_t>(std::ranges::count((**aggregate).attempts_, store::model_routing_reason::failover,
+                                                  [](const auto& attempt) { return attempt.attempt_.routing_reason_; }));
+  std::size_t selected_items{};
+  const auto  select_items = [&](std::size_t count) {
+    if (count > maximum_projection_items - selected_items)
+      return false;
+    selected_items += count;
+    return true;
+  };
+  if ((view->checkpoints && !select_items((**aggregate).checkpoints_.size())) ||
+      (view->attempts && !select_items((**aggregate).attempts_.size())) ||
+      (view->attempts &&
+       std::ranges::any_of((**aggregate).attempts_, [&](const auto& attempt) { return !select_items(attempt.usage_.size()); })) ||
+      (view->tools && !select_items(calls.size())) || (view->fallbacks && !select_items(fallback_count)))
+    return std::unexpected(error(error_code::resource_exhausted, "agent turn inspection exceeds the bounded projection"));
+  if (view->usage) {
+    std::size_t aggregate_usage_rows{};
+    for (const auto& attempt : (**aggregate).attempts_) {
+      if (attempt.usage_overflow_ || attempt.usage_.size() > maximum_projection_items - aggregate_usage_rows)
+        return std::unexpected(error(error_code::resource_exhausted, "agent usage aggregate exceeds the bounded projection"));
+      aggregate_usage_rows += attempt.usage_.size();
+    }
   }
 
   const auto admitted  = budget((**aggregate).turn_.budget_json_);
@@ -274,7 +298,7 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
       target->set_accepted_response_digest(*source.accepted_response_sha256_);
     if (source.failure_class_)
       target->set_failure_class(*source.failure_class_);
-    target->set_last_event_sequence((**run).last_event_sequence_);
+    target->set_last_event_sequence(run->last_event_sequence_);
     *target->mutable_created_at() = protobuf_timestamp(source.created_at_);
     *target->mutable_updated_at() = protobuf_timestamp(source.updated_at_);
     if (source.completed_at_)
@@ -360,7 +384,7 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
     aggregate_target->set_latency_milliseconds(aggregate_latency);
   }
   if (view->tools) {
-    for (const auto& source : *calls) {
+    for (const auto& source : calls) {
       auto* target = snapshot->add_tool_calls();
       target->set_id(source.id_);
       target->set_turn_id(*source.turn_id_);

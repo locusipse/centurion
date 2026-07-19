@@ -1145,31 +1145,61 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (session.status_ == store::agent_session_status::failed || session.status_ == store::agent_session_status::cancelled)
     co_return agent_failure(session.terminal_code_.value_or("agent_session_terminal"));
 
-  auto attempts = (**execution).model_attempts_;
+  auto                                       attempts = (**execution).model_attempts_;
+  std::optional<store::frozen_model_attempt> recovered_frozen_attempt;
   if (!attempts.empty() && attempts.back().attempt_.status_ == store::model_attempt_status::running) {
-    const auto& running     = attempts.back().attempt_;
-    const auto  now         = utc_now();
-    const auto  effect_id   = identifiers();
-    auto finished_ambiguous = repository.finish_model_attempt({.effect_ = {.id_         = effect_id,
-                                                                           .attempt_id_ = running.id_,
-                                                                           .ordinal_    = 2U,
-                                                                           .kind_ = store::model_effect_kind::response_ambiguous,
-                                                                           .provider_request_id_ = running.provider_request_id_,
-                                                                           .content_sha256_      = std::nullopt,
-                                                                           .finish_reason_       = std::nullopt,
-                                                                           .failure_class_ = "daemon_restart_after_dispatch",
-                                                                           .created_at_    = now},
-                                                               .usage_  = {.id_            = identifiers(),
-                                                                           .attempt_id_    = running.id_,
-                                                                           .effect_id_     = effect_id,
-                                                                           .input_tokens_  = 0U,
-                                                                           .output_tokens_ = 0U,
-                                                                           .cached_tokens_ = 0U,
-                                                                           .latency_ms_    = 0U,
-                                                                           .created_at_    = now}});
-    if (!finished_ambiguous)
-      co_return agent_failure("ambiguous_reconciliation_failed", std::string(finished_ambiguous.error().message()));
-    co_return ambiguous();
+    const auto& running = attempts.back().attempt_;
+    if (turn_supervisor) {
+      store::agent_turn_repository turns(*database);
+      auto                         aggregate = turns.inspect(input->principal_, turn_supervisor->turn().id_);
+      if (!aggregate || !*aggregate)
+        co_return agent_failure("agent_turn_recovery_failed", aggregate ? "generalized turn authority is unavailable"
+                                                                        : std::string(aggregate.error().message()));
+      turn_supervisor->replace((**aggregate).turn_);
+      generalized_turn = turn_supervisor->turn();
+      const auto frozen =
+          std::ranges::find((**aggregate).attempts_, running.id_, [](const auto& attempt) { return attempt.attempt_.id_; });
+      if (frozen == (**aggregate).attempts_.end())
+        co_return fail("agent_turn_recovery_failed", "running attempt lacks frozen adapter authority");
+      if (frozen->dispatch_authority_ == store::model_attempt_dispatch_authority::pending) {
+        if (turn_supervisor->turn().status_ != store::agent_turn_status::model_pending)
+          co_return fail("agent_turn_recovery_failed", "undispatched frozen attempt is not at the pending boundary");
+        recovered_frozen_attempt = *frozen;
+      } else {
+        if (turn_supervisor->turn().status_ == store::agent_turn_status::model_pending) {
+          if (auto streaming = turn_supervisor->transition(store::agent_turn_status::model_streaming); !streaming)
+            co_return agent_failure("agent_turn_recovery_failed", streaming.error());
+          generalized_turn = turn_supervisor->turn();
+        } else if (turn_supervisor->turn().status_ != store::agent_turn_status::model_streaming) {
+          co_return fail("agent_turn_recovery_failed", "dispatched frozen attempt has inconsistent turn state");
+        }
+      }
+    }
+    if (!recovered_frozen_attempt) {
+      const auto now       = utc_now();
+      const auto effect_id = identifiers();
+      auto       finished_ambiguous =
+          repository.finish_model_attempt({.effect_ = {.id_                  = effect_id,
+                                                       .attempt_id_          = running.id_,
+                                                       .ordinal_             = 2U,
+                                                       .kind_                = store::model_effect_kind::response_ambiguous,
+                                                       .provider_request_id_ = running.provider_request_id_,
+                                                       .content_sha256_      = std::nullopt,
+                                                       .finish_reason_       = std::nullopt,
+                                                       .failure_class_       = "daemon_restart_after_dispatch",
+                                                       .created_at_          = now},
+                                           .usage_  = {.id_            = identifiers(),
+                                                       .attempt_id_    = running.id_,
+                                                       .effect_id_     = effect_id,
+                                                       .input_tokens_  = 0U,
+                                                       .output_tokens_ = 0U,
+                                                       .cached_tokens_ = 0U,
+                                                       .latency_ms_    = 0U,
+                                                       .created_at_    = now}});
+      if (!finished_ambiguous)
+        co_return agent_failure("ambiguous_reconciliation_failed", std::string(finished_ambiguous.error().message()));
+      co_return ambiguous();
+    }
   }
 
   if (!attempts.empty() && attempts.back().attempt_.status_ == store::model_attempt_status::ambiguous) {
@@ -1512,7 +1542,7 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       next_routing_reason = store::model_routing_reason::repair;
   }
 
-  while (attempts.size() < maximum_attempts && route_index < routes.size()) {
+  while ((recovered_frozen_attempt || attempts.size() < maximum_attempts) && route_index < routes.size()) {
     if (cancellation.stop_requested())
       co_return cancel();
     if (duration_exceeded())
@@ -1537,8 +1567,9 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         tool_fault(tool_turn_fault_point::after_model_pending_commit);
     }
     const auto& route = routes[route_index];
-    const auto reason = attempts.empty()      ? store::model_routing_reason::initial
-                        : next_routing_reason ? *std::exchange(next_routing_reason, std::nullopt)
+    const auto reason = recovered_frozen_attempt ? recovered_frozen_attempt->attempt_.routing_reason_
+                        : attempts.empty()       ? store::model_routing_reason::initial
+                        : next_routing_reason    ? *std::exchange(next_routing_reason, std::nullopt)
                         : route.model_ == attempts.back().attempt_.model_ && route.provider_ == attempts.back().attempt_.provider_
                             ? store::model_routing_reason::retry
                             : store::model_routing_reason::failover;
@@ -1552,10 +1583,11 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       if (turn_supervisor)
         portable_handoff = std::move(*handoff);
     }
-    const auto attempt_id                 = identifiers();
+    const auto attempt_id                 = recovered_frozen_attempt ? recovered_frozen_attempt->attempt_.id_ : identifiers();
     const auto request_id                 = identifiers();
     const auto dispatch_effect_id         = identifiers();
-    const auto started_at                 = utc_now();
+    const auto started_at                 = recovered_frozen_attempt ? recovered_frozen_attempt->attempt_.started_at_ : utc_now();
+    const auto dispatched_at              = utc_now();
     const auto close_undispatched_attempt = [&](std::string_view code) {
       const auto effect_id = identifiers();
       static_cast<void>(repository.finish_model_attempt({.effect_ = {.id_         = effect_id,
@@ -1588,50 +1620,63 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                        aggregate ? "generalized turn authority is unavailable" : std::string(aggregate.error().message()));
       generalized_turn       = (**aggregate).turn_;
       const auto& checkpoint = (**aggregate).checkpoints_.back();
-      auto        adapter    = compile_executable_adapter_snapshot(route, *prepared, snapshot, **definition);
-      if (!adapter)
-        co_return fail("adapter_snapshot_validation_failed", adapter.error());
-      const auto adapter_snapshot_id = identifiers();
-      auto       frozen              = turns.freeze_model_attempt(
-          {.attempt_id_                       = attempt_id,
-           .snapshot_id_                      = adapter_snapshot_id,
-           .turn_id_                          = generalized_turn->id_,
-           .expected_generation_              = generalized_turn->generation_,
-           .expected_run_control_generation_  = generalized_turn->run_control_generation_,
-           .expected_cancellation_generation_ = generalized_turn->cancellation_generation_,
-           .continuation_ordinal_             = (**aggregate).attempts_.size() + 1U,
-           .provider_                         = route.provider_,
-           .model_                            = route.model_,
-           .endpoint_adapter_                 = route.endpoint_adapter_,
-           .routing_reason_                   = reason,
-           .provenance_              = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
-                                                                     .registry_generation_    = route.registry_generation_,
-                                                                     .discovery_snapshot_id_  = route.discovery_snapshot_id_,
-                                                                     .qualification_hash_     = route.qualification_hash_},
-           .routing_snapshot_id_     = *route.turn_routing_snapshot_id_,
-           .route_candidate_ordinal_ = *route.turn_route_candidate_ordinal_,
-           .routing_authority_kind_ =
-               input->context_kind_ == store::agent_context_kind::workflow_run ? "workflow_profile" : "console_turn",
-           .input_checkpoint_id_      = checkpoint.id_,
-           .adapter_profile_          = route.endpoint_adapter_,
-           .adapter_version_          = adapter->adapter_version_,
-           .adapter_manifest_json_    = adapter->adapter_manifest_json_,
-           .adapter_sha256_           = adapter->adapter_sha256_,
-           .capabilities_json_        = adapter->capabilities_json_,
-           .capabilities_sha256_      = adapter->capabilities_sha256_,
-           .prompt_compiler_version_  = prepared->compiler_version_,
-           .tokenizer_version_        = prepared->tokenizer_version_,
-           .tool_presentation_json_   = adapter->tool_presentation_json_,
-           .tool_presentation_sha256_ = adapter->tool_presentation_sha256_,
-           .response_schema_json_     = adapter->response_schema_json_,
-           .response_schema_sha256_   = adapter->response_schema_sha256_,
-           .identity_rules_json_      = adapter->identity_rules_json_,
-           .identity_rules_sha256_    = adapter->identity_rules_sha256_,
-           .input_checkpoint_sha256_  = checkpoint.content_sha256_,
-           .created_at_               = started_at});
-      if (!frozen) {
-        close_undispatched_attempt("adapter_snapshot_validation_failed");
-        co_return fail("adapter_snapshot_validation_failed", std::string(frozen.error().message()));
+      std::string adapter_snapshot_id;
+      if (recovered_frozen_attempt) {
+        if (recovered_frozen_attempt->attempt_.provider_ != route.provider_ ||
+            recovered_frozen_attempt->attempt_.model_ != route.model_ ||
+            recovered_frozen_attempt->input_checkpoint_id_ != checkpoint.id_ ||
+            recovered_frozen_attempt->adapter_snapshot_.turn_id_ != generalized_turn->id_ ||
+            recovered_frozen_attempt->dispatch_authority_ != store::model_attempt_dispatch_authority::pending)
+          co_return fail("adapter_snapshot_validation_failed", "recovered frozen attempt authority changed");
+        adapter_snapshot_id = recovered_frozen_attempt->adapter_snapshot_.id_;
+      } else {
+        auto adapter = compile_executable_adapter_snapshot(route, *prepared, snapshot, **definition);
+        if (!adapter)
+          co_return fail("adapter_snapshot_validation_failed", adapter.error());
+        adapter_snapshot_id = identifiers();
+        auto frozen         = turns.freeze_model_attempt(
+            {.attempt_id_                       = attempt_id,
+             .snapshot_id_                      = adapter_snapshot_id,
+             .turn_id_                          = generalized_turn->id_,
+             .expected_generation_              = generalized_turn->generation_,
+             .expected_run_control_generation_  = generalized_turn->run_control_generation_,
+             .expected_cancellation_generation_ = generalized_turn->cancellation_generation_,
+             .continuation_ordinal_             = (**aggregate).attempts_.size() + 1U,
+             .provider_                         = route.provider_,
+             .model_                            = route.model_,
+             .endpoint_adapter_                 = route.endpoint_adapter_,
+             .routing_reason_                   = reason,
+             .provenance_              = store::model_route_provenance{.registry_entry_version_ = route.registry_entry_version_,
+                                                                       .registry_generation_    = route.registry_generation_,
+                                                                       .discovery_snapshot_id_  = route.discovery_snapshot_id_,
+                                                                       .qualification_hash_     = route.qualification_hash_},
+             .routing_snapshot_id_     = *route.turn_routing_snapshot_id_,
+             .route_candidate_ordinal_ = *route.turn_route_candidate_ordinal_,
+             .routing_authority_kind_ =
+                 input->context_kind_ == store::agent_context_kind::workflow_run ? "workflow_profile" : "console_turn",
+             .input_checkpoint_id_      = checkpoint.id_,
+             .adapter_profile_          = route.endpoint_adapter_,
+             .adapter_version_          = adapter->adapter_version_,
+             .adapter_manifest_json_    = adapter->adapter_manifest_json_,
+             .adapter_sha256_           = adapter->adapter_sha256_,
+             .capabilities_json_        = adapter->capabilities_json_,
+             .capabilities_sha256_      = adapter->capabilities_sha256_,
+             .prompt_compiler_version_  = prepared->compiler_version_,
+             .tokenizer_version_        = prepared->tokenizer_version_,
+             .tool_presentation_json_   = adapter->tool_presentation_json_,
+             .tool_presentation_sha256_ = adapter->tool_presentation_sha256_,
+             .response_schema_json_     = adapter->response_schema_json_,
+             .response_schema_sha256_   = adapter->response_schema_sha256_,
+             .identity_rules_json_      = adapter->identity_rules_json_,
+             .identity_rules_sha256_    = adapter->identity_rules_sha256_,
+             .input_checkpoint_sha256_  = checkpoint.content_sha256_,
+             .created_at_               = started_at});
+        if (!frozen) {
+          close_undispatched_attempt("adapter_snapshot_validation_failed");
+          co_return fail("adapter_snapshot_validation_failed", std::string(frozen.error().message()));
+        }
+        if (tool_fault)
+          tool_fault(tool_turn_fault_point::after_model_attempt_freeze);
       }
       started =
           turns.dispatch_frozen_model_attempt({.attempt_id_                       = attempt_id,
@@ -1641,7 +1686,9 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
                                                .expected_generation_              = generalized_turn->generation_,
                                                .expected_run_control_generation_  = generalized_turn->run_control_generation_,
                                                .expected_cancellation_generation_ = generalized_turn->cancellation_generation_,
-                                               .dispatched_at_                    = started_at});
+                                               .dispatched_at_                    = dispatched_at});
+      if (started && tool_fault)
+        tool_fault(tool_turn_fault_point::after_model_dispatch_fact_commit);
     } else {
       started = repository.start_model_attempt(
           {.attempt_id_               = attempt_id,
@@ -1661,6 +1708,8 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
            .turn_route_candidate_ordinal_ = route.turn_route_candidate_ordinal_});
     }
     if (!started) {
+      if (recovered_frozen_attempt)
+        co_return agent_failure("model_attempt_start_failed", std::string(started.error().message()));
       close_undispatched_attempt(input->generalized_ ? "adapter_snapshot_validation_failed" : "model_attempt_start_failed");
       co_return fail(input->generalized_ ? "adapter_snapshot_validation_failed" : "model_attempt_start_failed",
                      std::string(started.error().message()));
@@ -1672,7 +1721,12 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     }
     if (tool_fault)
       tool_fault(tool_turn_fault_point::after_model_dispatch_commit);
-    attempts.push_back({.attempt_ = *started, .effects_ = {}, .usage_ = {}});
+    if (recovered_frozen_attempt) {
+      attempts.back().attempt_ = *started;
+      recovered_frozen_attempt.reset();
+    } else {
+      attempts.push_back({.attempt_ = *started, .effects_ = {}, .usage_ = {}});
+    }
     std::vector<model_tool_continuation_message> continuation;
     continuation.reserve(durable_calls.size() * 2U);
     for (const auto& call : durable_calls) {

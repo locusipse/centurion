@@ -3349,6 +3349,119 @@ TEST_CASE("generalized turn records model streaming immediately after durable di
   CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_sessions LIMIT 1") == "running");
 }
 
+TEST_CASE("generalized model attempt commit windows recover without duplicate dispatch",
+          "[daemon][console][chat][model][dispatch][restart][recovery][fault-matrix][SCN-1947]") {
+  using fault_point = centurion::daemon::tool_turn_fault_point;
+  struct recovery_case {
+    std::string_view name_;
+    fault_point      point_;
+    std::string_view crashed_turn_status_;
+    std::int64_t     crashed_dispatch_facts_;
+    std::string_view recovered_turn_status_;
+    std::size_t      expected_provider_requests_;
+    std::int64_t     expected_attempts_;
+  };
+  constexpr std::array cases{
+      recovery_case{"after frozen attempt", fault_point::after_model_attempt_freeze, "model_pending", 0, "completed", 2U, 2},
+      recovery_case{"after dispatch fact", fault_point::after_model_dispatch_fact_commit, "model_pending", 1, "failed", 0U, 1},
+  };
+
+  for (std::size_t index = 0; index < cases.size(); ++index) {
+    const auto& test = cases[index];
+    DYNAMIC_SECTION(test.name_) {
+      daemon_workspace  workspace;
+      fake_model_server provider("chat_success.json");
+      const auto        port  = static_cast<std::uint16_t>(48122U + index);
+      const auto        child = ::fork();
+      REQUIRE(child >= 0);
+      if (child == 0) {
+        const auto result = centurion::daemon::run({
+            .database_path_            = workspace.database_path(),
+            .mode_                     = centurion::daemon::run_mode::continuous,
+            .max_activity_concurrency_ = 1U,
+            .activity_poll_interval_   = std::chrono::milliseconds(1),
+            .enable_listener_          = true,
+            .listener_port_            = port,
+            .listener_token_           = std::string(tcp_test_token),
+            .model_base_url_           = std::string(provider.base_url()),
+            .model_api_key_            = "test-key",
+            .tool_turn_fault_hook_ =
+                [point = test.point_](fault_point observed) {
+                  if (observed == point)
+                    std::_Exit(89);
+                },
+        });
+        std::_Exit(result ? 0 : 2);
+      }
+
+      const auto session =
+          create_console_over_tcp(port, std::format("019c0000-0000-7000-8000-0000000013{:02x}", static_cast<unsigned>(index)));
+      static_cast<void>(
+          submit_chat_over_tcp(port, std::format("019c0000-0000-7000-8000-0000000014{:02x}", static_cast<unsigned>(index)),
+                               session, "recover model commit window"));
+      const auto child_status = wait_for_child_exit(child);
+      REQUIRE(WIFEXITED(child_status));
+      REQUIRE(WEXITSTATUS(child_status) == 89);
+      CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_turns LIMIT 1") == test.crashed_turn_status_);
+      CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
+      CHECK(table_row_count(workspace.database_path(), "model_attempt_adapter_snapshots") == 1);
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT CAST(count(*) AS TEXT) FROM model_effects WHERE kind = 'request_dispatched'") ==
+            std::to_string(test.crashed_dispatch_facts_));
+      CHECK(provider.chat_request_count() == 0U);
+      const auto frozen_attempt_id = database_text(workspace.database_path(), "SELECT id FROM model_attempts LIMIT 1");
+      const auto frozen_snapshot_id =
+          database_text(workspace.database_path(), "SELECT id FROM model_attempt_adapter_snapshots LIMIT 1");
+      REQUIRE(frozen_attempt_id.has_value());
+      REQUIRE(frozen_snapshot_id.has_value());
+
+      expire_activity_leases(workspace.database_path());
+      std::optional<std::expected<void, std::string>> outcome;
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                          .mode_                     = centurion::daemon::run_mode::continuous,
+                                          .max_activity_concurrency_ = 1U,
+                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                          .shutdown_token_           = token,
+                                          .enable_listener_          = true,
+                                          .listener_port_            = port,
+                                          .listener_token_           = std::string(tcp_test_token),
+                                          .model_base_url_           = std::string(provider.base_url()),
+                                          .model_api_key_            = "test-key"});
+      });
+      wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", test.recovered_turn_status_);
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+
+      CHECK(provider.chat_request_count() == test.expected_provider_requests_);
+      CHECK(table_row_count(workspace.database_path(), "model_attempts") == test.expected_attempts_);
+      CHECK(table_row_count(workspace.database_path(), "model_attempt_adapter_snapshots") == test.expected_attempts_);
+      CHECK(database_text(workspace.database_path(),
+                          std::format("SELECT CAST(count(*) AS TEXT) FROM model_attempts WHERE id='{}'", *frozen_attempt_id)) ==
+            "1");
+      CHECK(database_text(workspace.database_path(),
+                          std::format("SELECT CAST(count(*) AS TEXT) FROM model_attempt_adapter_snapshots WHERE id='{}'",
+                                      *frozen_snapshot_id)) == "1");
+      CHECK(database_text(workspace.database_path(),
+                          std::format("SELECT CAST(count(*) AS TEXT) FROM model_effects WHERE attempt_id='{}' AND kind="
+                                      "'request_dispatched'",
+                                      *frozen_attempt_id)) == "1");
+      if (test.recovered_turn_status_ == "completed") {
+        CHECK(database_text(workspace.database_path(),
+                            std::format("SELECT status FROM model_attempts WHERE id='{}'", *frozen_attempt_id)) == "failed");
+        CHECK(database_text(workspace.database_path(),
+                            "SELECT CAST(count(*) AS TEXT) FROM model_effects WHERE kind = 'request_dispatched'") == "2");
+      } else {
+        CHECK(database_text(workspace.database_path(), "SELECT status FROM model_attempts LIMIT 1") == "ambiguous");
+        CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_effects ORDER BY ordinal DESC LIMIT 1") ==
+              "daemon_restart_after_dispatch");
+      }
+    }
+  }
+}
+
 TEST_CASE("agent duration boundary fences provider responses before durable commit",
           "[daemon][console][chat][model][budget][duration][boundary]") {
   using fault_point = centurion::daemon::tool_turn_fault_point;
@@ -3662,7 +3775,7 @@ DROP TRIGGER model_effects_require_next_ordinal;
 WITH RECURSIVE ordinals(value) AS (
   SELECT 3
   UNION ALL
-  SELECT value + 1 FROM ordinals WHERE value < 256
+  SELECT value + 1 FROM ordinals WHERE value < 250
 )
 INSERT INTO model_effects (
   id, attempt_id, ordinal, kind, failure_class, created_at
@@ -3677,6 +3790,60 @@ SELECT
 FROM ordinals;
 WITH RECURSIVE ordinals(value) AS (
   SELECT 3
+  UNION ALL
+  SELECT value + 1 FROM ordinals WHERE value < 250
+)
+INSERT INTO model_usage (
+  id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
+)
+SELECT
+  printf('019cffff-ffff-7fff-8002-%012x', value),
+  (SELECT id FROM model_attempts ORDER BY ordinal LIMIT 1),
+  printf('019cffff-ffff-7fff-8001-%012x', value),
+  0,
+  0,
+  0,
+  0,
+  10000 + value
+FROM ordinals;
+)sql");
+  CHECK(table_row_count(workspace.database_path(), "model_usage") == 251);
+  auto attempts_only = request;
+  attempts_only.mutable_view()->add_paths("attempts");
+  auto attempts_at_bound = inspection.get(attempts_only, *principal);
+  REQUIRE(attempts_at_bound.has_value());
+  CHECK(attempts_at_bound->snapshot().attempts_size() == 3);
+  auto combined_overflow = inspection.get(request, *principal);
+  REQUIRE_FALSE(combined_overflow.has_value());
+  CHECK(combined_overflow.error().code() == centurion::service::error_code::resource_exhausted);
+  auto bounded_tools_only = request;
+  bounded_tools_only.mutable_view()->add_paths("tool_calls");
+  auto tools_with_unselected_usage = inspection.get(bounded_tools_only, *principal);
+  REQUIRE(tools_with_unselected_usage.has_value());
+  CHECK(tools_with_unselected_usage->snapshot().tool_calls_size() == 3);
+  auto bounded_aggregate = inspection.get(usage_only, *principal);
+  REQUIRE(bounded_aggregate.has_value());
+  CHECK(bounded_aggregate->snapshot().aggregate_usage().input_tokens() == 48U);
+
+  execute_database_sql(workspace.database_path(), R"sql(
+WITH RECURSIVE ordinals(value) AS (
+  SELECT 251
+  UNION ALL
+  SELECT value + 1 FROM ordinals WHERE value < 256
+)
+INSERT INTO model_effects (
+  id, attempt_id, ordinal, kind, failure_class, created_at
+)
+SELECT
+  printf('019cffff-ffff-7fff-8001-%012x', value),
+  (SELECT id FROM model_attempts ORDER BY ordinal LIMIT 1),
+  value,
+  'request_failed',
+  'synthetic_projection_bound',
+  10000 + value
+FROM ordinals;
+WITH RECURSIVE ordinals(value) AS (
+  SELECT 251
   UNION ALL
   SELECT value + 1 FROM ordinals WHERE value < 256
 )
@@ -3695,11 +3862,18 @@ SELECT
 FROM ordinals;
 )sql");
   CHECK(table_row_count(workspace.database_path(), "model_usage") == 257);
-  auto attempts_only = request;
-  attempts_only.mutable_view()->add_paths("attempts");
   auto attempts_overflow = inspection.get(attempts_only, *principal);
   REQUIRE_FALSE(attempts_overflow.has_value());
   CHECK(attempts_overflow.error().code() == centurion::service::error_code::resource_exhausted);
+  auto tools_with_unselected_usage_overflow = inspection.get(bounded_tools_only, *principal);
+  REQUIRE(tools_with_unselected_usage_overflow.has_value());
+  CHECK(tools_with_unselected_usage_overflow->snapshot().tool_calls_size() == 3);
+  auto aggregate_with_usage_overflow = inspection.get(usage_only, *principal);
+  REQUIRE_FALSE(aggregate_with_usage_overflow.has_value());
+  CHECK(aggregate_with_usage_overflow.error().code() == centurion::service::error_code::resource_exhausted);
+  auto default_overflow = inspection.get(request, *principal);
+  REQUIRE_FALSE(default_overflow.has_value());
+  CHECK(default_overflow.error().code() == centurion::service::error_code::resource_exhausted);
 
   auto foreign = inspection.get(request, "centurion:test:foreign");
   REQUIRE_FALSE(foreign.has_value());

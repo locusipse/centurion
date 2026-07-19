@@ -76,6 +76,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0026 — Durable console model selection and frozen turn routing](0026-durable-console-model-selection-and-frozen-routing.md) (accepted)
 - [0027 — Generalized durable agent turns and provider-neutral handoffs](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
 - [0028 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted)
+- [0029 — Model-attempt pre-dispatch state boundary](0029-model-attempt-predispatch-state-boundary.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -108,8 +109,10 @@ Registered workspace authority, installed read/write mapping, the first
 read-only tool capability, race-resistant file access, and canonical durable
 tool-call recovery are fixed by
 [ADR-0020](0020-durable-read-only-workspace-tool-boundary.md). The contract is
-accepted but remains unimplemented; GAP-005, GAP-007/GAP-008, and GAP-009 remain
-open beyond this bounded slice.
+implemented for registered workspace authority, installed mapping, the bounded
+read-only filesystem primitive, durable tool admission/execution/recovery, and
+exact-result continuation. Broader workspace capability and GAP-005,
+GAP-007/GAP-008, and GAP-009 closure evidence remain open beyond this slice.
 
 Workflow-started parity for the first read tool is fixed by
 [ADR-0021](0021-console-bound-workflow-agent-context.md): only a run durably
@@ -126,8 +129,11 @@ Generalized logical turns, provider-neutral checkpoints, repeated bounded tool
 batches, complete attempt-adapter snapshots, safe `Auto` handoffs, one frozen
 global budget, and legacy replay are fixed by
 [ADR-0027](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md).
-The contract is accepted but remains unimplemented; no generalized-turn schema,
-runtime capability, or GAP-009 closure is implied.
+The bounded M2/M3 slice now implements generalized persistence, interactive and
+workflow admission, the shared legal-turn supervisor, ordered tool/checkpoint
+continuations, safe `Auto` handoff, frozen budgets, and authorized
+`GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, artifact and
+transport work, aggregate release proof, and GAP-009 closure remain pending.
 
 Canonical cross-transport RPC semantics, bounded replay-to-live and artifact
 streams, artifact staging and publication, secure Unix and optional mutual-TLS
@@ -135,10 +141,11 @@ gRPC transports, completion ownership, and the pinned gRPC C++ 1.82.1
 dependency are fixed by
 [ADR-0028](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
 The additive common, generalized-turn inspection, and artifact service Protobuf
-schema and golden compatibility fixtures are delivered. Generalized-turn
-persistence and runtime semantics, artifact transfer implementation, listeners,
-secure service configuration, the vendored gRPC dependency, capabilities, and
-readiness remain pending; GAP-009 and GAP-013 remain open.
+schema and golden compatibility fixtures are delivered, together with the
+bounded generalized-turn persistence/runtime and `GetAgentTurn` slice.
+Artifact transfer, list/watch streams, listeners, secure service configuration,
+the vendored gRPC dependency, transport capabilities, and release readiness
+remain pending; GAP-009 and GAP-013 remain open.
 
 The per-attempt retry, repair, and failover ordering clarification is fixed by
 [ADR-0029](0029-model-attempt-predispatch-state-boundary.md): every new model

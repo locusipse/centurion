@@ -1601,8 +1601,7 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
   if (auto valid = validate_canonical_json(connection, request.adapter_manifest_json_, 65536U, "object", "adapter manifest");
       !valid)
     return std::unexpected(std::move(valid.error()));
-  if (auto valid =
-          validate_canonical_json(connection, request.tool_presentation_json_, 262144U, "object", "tool presentation");
+  if (auto valid = validate_canonical_json(connection, request.tool_presentation_json_, 262144U, "object", "tool presentation");
       !valid)
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_canonical_json(connection, request.identity_rules_json_, 65536U, "object", "adapter identity rules");
@@ -14519,7 +14518,7 @@ FROM model_effects WHERE attempt_id = ?1 ORDER BY ordinal
       statement usages;
       if (auto prepared = usages.prepare(connection, R"sql(
 SELECT id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
-FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id
+FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id LIMIT 257
 )sql");
           !prepared)
         return std::unexpected(std::move(prepared.error()));
@@ -16792,8 +16791,8 @@ FROM model_attempts WHERE id = ?1 AND record_version = 2
       adapter.capabilities_sha256_ != crypto::sha256_hex(adapter.capabilities_json_) ||
       adapter.tool_presentation_sha256_ != crypto::sha256_hex(adapter.tool_presentation_json_) ||
       adapter.identity_rules_sha256_ != crypto::sha256_hex(adapter.identity_rules_json_) ||
-      !valid_sha256(adapter.adapter_sha256_) ||
-      !valid_sha256(adapter.capabilities_sha256_) || !valid_sha256(adapter.tool_presentation_sha256_) ||
+      !valid_sha256(adapter.adapter_sha256_) || !valid_sha256(adapter.capabilities_sha256_) ||
+      !valid_sha256(adapter.tool_presentation_sha256_) ||
       adapter.response_schema_sha256_ != crypto::sha256_hex(adapter.response_schema_json_) ||
       !valid_sha256(adapter.response_schema_sha256_) || !valid_sha256(adapter.input_checkpoint_sha256_) ||
       !valid_sha256(adapter.identity_rules_sha256_) ||
@@ -16842,6 +16841,31 @@ WHERE turns.id = ?1 AND turns.id = ?5
   if (sqlite3_bind_int64(route.get(), 2, static_cast<sqlite3_int64>(adapter.route_candidate_ordinal_)) != SQLITE_OK ||
       sqlite3_step(route.get()) != SQLITE_ROW || sqlite3_column_int64(route.get(), 0) != 1)
     return std::unexpected(error(error_code::conflict, "frozen adapter route evidence is invalid"));
+
+  auto      dispatch_authority = model_attempt_dispatch_authority::pending;
+  statement dispatch;
+  if (auto prepared = dispatch.prepare(connection, R"sql(
+SELECT ordinal, provider_request_id
+FROM model_effects
+WHERE attempt_id = ?1 AND kind = 'request_dispatched'
+ORDER BY ordinal
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, dispatch.get(), 1, attempt_id, "bind frozen attempt dispatch authority"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto dispatch_step = sqlite3_step(dispatch.get());
+  if (dispatch_step == SQLITE_ROW) {
+    auto provider_request_id = required_text(dispatch.get(), 1, "model_effects.provider_request_id");
+    // A terminal provider response may replace the attempt's dispatch identity; a running attempt may not.
+    if (sqlite3_column_int64(dispatch.get(), 0) != 1 || !provider_request_id || !(*attempt)->provider_request_id_ ||
+        ((*attempt)->status_ == model_attempt_status::running && *provider_request_id != *(*attempt)->provider_request_id_) ||
+        sqlite3_step(dispatch.get()) != SQLITE_DONE)
+      return std::unexpected(error(error_code::conflict, "frozen attempt dispatch authority is inconsistent"));
+    dispatch_authority = model_attempt_dispatch_authority::dispatched;
+  } else if (dispatch_step != SQLITE_DONE || (*attempt)->provider_request_id_) {
+    return std::unexpected(error(error_code::conflict, "frozen attempt dispatch authority is inconsistent"));
+  }
   std::vector<model_usage> usage;
   statement                usages;
   if (auto prepared = usages.prepare(connection, R"sql(
@@ -16854,8 +16878,6 @@ FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id
     return std::unexpected(std::move(bound.error()));
   int usage_step{};
   while ((usage_step = sqlite3_step(usages.get())) == SQLITE_ROW) {
-    if (usage.size() == 256U)
-      return std::unexpected(error(error_code::conflict, "frozen attempt usage exceeds the inspection bound"));
     auto id               = required_text(usages.get(), 0, "model_usage.id");
     auto attempt_identity = required_text(usages.get(), 1, "model_usage.attempt_id");
     auto effect_id        = required_text(usages.get(), 2, "model_usage.effect_id");
@@ -16872,10 +16894,13 @@ FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id
   }
   if (usage_step != SQLITE_DONE)
     return std::unexpected(sqlite_error(connection, "read frozen attempt usage"));
+  const auto usage_overflow = usage.size() > 256U;
   return frozen_model_attempt{.attempt_              = std::move(**attempt),
                               .continuation_ordinal_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0)),
                               .input_checkpoint_id_  = std::move(*input_id),
                               .adapter_snapshot_     = std::move(**snapshot),
+                              .dispatch_authority_   = dispatch_authority,
+                              .usage_overflow_       = usage_overflow,
                               .usage_                = std::move(usage)};
 }
 

@@ -2010,13 +2010,21 @@ export struct model_usage {
   timestamp   created_at_;    /**< Accounting time. */
 };
 
+/** @brief Durable dispatch authority observed for a frozen model attempt. */
+export enum class model_attempt_dispatch_authority {
+  pending,   /**< No request-dispatched effect has committed. */
+  dispatched /**< The unique request-dispatched effect has committed. */
+};
+
 /** @brief Generalized attempt plus immutable adapter interpretation. */
 export struct frozen_model_attempt {
-  model_attempt                  attempt_;              /**< Running attempt with no dispatch fact yet. */
-  std::size_t                    continuation_ordinal_; /**< Turn-local continuation order. */
-  std::string                    input_checkpoint_id_;  /**< Accepted dispatch input. */
-  model_attempt_adapter_snapshot adapter_snapshot_;     /**< Complete executable interpretation. */
-  std::vector<model_usage>       usage_;                /**< Durable per-effect usage in request order. */
+  model_attempt                    attempt_;              /**< Attempt row paired with its durable dispatch classification. */
+  std::size_t                      continuation_ordinal_; /**< Turn-local continuation order. */
+  std::string                      input_checkpoint_id_;  /**< Accepted dispatch input. */
+  model_attempt_adapter_snapshot   adapter_snapshot_;     /**< Complete executable interpretation. */
+  model_attempt_dispatch_authority dispatch_authority_;   /**< Dispatch classification from the durable effect ledger. */
+  bool                             usage_overflow_;       /**< Whether more than the bounded usage projection can be loaded. */
+  std::vector<model_usage>         usage_;                /**< Durable per-effect usage in request order. */
 };
 
 /** @brief Generation-fenced dispatch fact for an already frozen generalized attempt. */
