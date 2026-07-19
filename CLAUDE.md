@@ -128,6 +128,7 @@ Presets (`cmake --list-presets`):
 |-----------|----------------|--------------------------------------|
 | `debug`   | Debug          | warnings-as-errors                   |
 | `asan`    | Debug          | + Address / UB sanitizers            |
+| `tsan`    | Debug          | + Thread sanitizer (excludes ASan)   |
 | `release` | RelWithDebInfo | optimized                            |
 
 Each configures into its own `build/<preset>/` so they coexist. Binaries land

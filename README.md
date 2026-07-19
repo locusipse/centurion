@@ -26,7 +26,7 @@ Modern C++23, built with CMake (4.3+) and Ninja using Homebrew LLVM clang +
 libc++. Configure, then build, via presets:
 
 ```sh
-cmake --preset debug          # or: release, asan
+cmake --preset debug          # or: release, asan, tsan
 cmake --build --preset debug
 ```
 

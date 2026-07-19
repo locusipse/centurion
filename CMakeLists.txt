@@ -120,7 +120,10 @@ install(
 # Options
 # ------------------------------------------------------------------------------
 option(CENTURION_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
-option(CENTURION_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds" OFF)
+set(CENTURION_SANITIZER
+    ""
+    CACHE STRING "Sanitizer set for Debug builds: 'address+undefined', 'thread', or empty for none")
+set_property(CACHE CENTURION_SANITIZER PROPERTY STRINGS "" "address+undefined" "thread")
 option(CENTURION_BUILD_CLI "Build the centurion CLI" ON)
 option(CENTURION_BUILD_DAEMON "Build the centurion daemon" ON)
 
@@ -180,11 +183,19 @@ endif()
 # C++ runtimes and generated implementation code use the same instrumentation
 # as their header consumers. In particular, Protobuf's inline contiguous-
 # container annotations are invalid when libprotobuf is built unsanitized but
-# Centurion is sanitized.
-if(CENTURION_ENABLE_SANITIZERS)
+# Centurion is sanitized. ASan/UBSan combine; TSan is mutually exclusive with
+# ASan at the compiler level, hence the single-choice selector.
+if(CENTURION_SANITIZER STREQUAL "address+undefined")
+  set(centurion_sanitize_flags -fsanitize=address,undefined)
+elseif(CENTURION_SANITIZER STREQUAL "thread")
+  set(centurion_sanitize_flags -fsanitize=thread)
+elseif(NOT CENTURION_SANITIZER STREQUAL "")
+  message(FATAL_ERROR "CENTURION_SANITIZER must be 'address+undefined', 'thread', or empty (got '${CENTURION_SANITIZER}')")
+endif()
+if(DEFINED centurion_sanitize_flags)
   if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang|GNU)$")
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_compile_options(${centurion_sanitize_flags} -fno-omit-frame-pointer)
+    add_link_options(${centurion_sanitize_flags} -fno-omit-frame-pointer)
   endif()
 endif()
 
@@ -266,4 +277,4 @@ message(STATUS "  Compiler ............. ${CMAKE_CXX_COMPILER_ID} "
 message(STATUS "  Build daemon ......... ${CENTURION_BUILD_DAEMON}")
 message(STATUS "  Build CLI ............ ${CENTURION_BUILD_CLI}")
 message(STATUS "  Warnings as errors ... ${CENTURION_WARNINGS_AS_ERRORS}")
-message(STATUS "  Sanitizers ........... ${CENTURION_ENABLE_SANITIZERS}")
+message(STATUS "  Sanitizer ............ ${CENTURION_SANITIZER}")
