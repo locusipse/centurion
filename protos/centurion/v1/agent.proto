@@ -110,6 +110,16 @@ message AgentCheckpoint {
   google.protobuf.Timestamp created_at = 9;
 }
 
+// AgentUsage is bounded redacted model accounting; aggregate rows use ordinal zero.
+message AgentUsage {
+  uint64 request_ordinal = 1;
+  uint64 input_tokens = 2;
+  uint64 output_tokens = 3;
+  uint64 cached_tokens = 4;
+  uint64 latency_milliseconds = 5;
+  google.protobuf.Timestamp recorded_at = 6;
+}
+
 // AgentAttempt is safe frozen attempt and route provenance.
 message AgentAttempt {
   string id = 1;
@@ -133,6 +143,7 @@ message AgentAttempt {
   string input_checkpoint_digest = 19;
   google.protobuf.Timestamp created_at = 20;
   google.protobuf.Timestamp completed_at = 21;
+  repeated AgentUsage usage = 22;
 }
 
 // AgentToolCall is safe logical-call inspection without raw arguments or bytes.
@@ -173,6 +184,7 @@ message AgentTurnSnapshot {
   repeated AgentAttempt attempts = 3;
   repeated AgentToolCall tool_calls = 4;
   repeated AgentFallback fallbacks = 5;
+  AgentUsage aggregate_usage = 6;
 }
 
 // AgentTurnEvent is one durable ordered inspection event.

@@ -320,15 +320,18 @@ auto freeze_request() -> centurion::store::freeze_model_attempt_adapter_request 
       .input_checkpoint_id_              = std::string(input_checkpoint_id),
       .adapter_profile_                  = "openai-chat",
       .adapter_version_                  = "1",
-      .adapter_sha256_                   = std::string(64, 'a'),
+      .adapter_manifest_json_            = "{}",
+      .adapter_sha256_                   = std::string(empty_object_sha256),
       .capabilities_json_                = "{}",
       .capabilities_sha256_              = std::string(empty_object_sha256),
       .prompt_compiler_version_          = "1",
       .tokenizer_version_                = "1",
-      .tool_presentation_sha256_         = std::string(64, 'b'),
+      .tool_presentation_json_           = "{}",
+      .tool_presentation_sha256_         = std::string(empty_object_sha256),
       .response_schema_json_             = R"json({"type":"object"})json",
       .response_schema_sha256_           = "a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
       .identity_rules_json_              = "{}",
+      .identity_rules_sha256_            = std::string(empty_object_sha256),
       .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
       .created_at_                       = centurion::store::timestamp(11ms),
   };
@@ -371,15 +374,18 @@ TEST_CASE("portable handoff contains only cited accepted authority", "[store][tu
       .input_checkpoint_id_              = std::string(input_checkpoint_id),
       .adapter_profile_                  = "openai-chat",
       .adapter_version_                  = "1",
-      .adapter_sha256_                   = std::string(64, 'a'),
+      .adapter_manifest_json_            = "{}",
+      .adapter_sha256_                   = std::string(empty_object_sha256),
       .capabilities_json_                = "{}",
       .capabilities_sha256_              = std::string(empty_object_sha256),
       .prompt_compiler_version_          = "1",
       .tokenizer_version_                = "1",
-      .tool_presentation_sha256_         = std::string(64, 'b'),
+      .tool_presentation_json_           = "{}",
+      .tool_presentation_sha256_         = std::string(empty_object_sha256),
       .response_schema_json_             = R"json({"type":"object"})json",
       .response_schema_sha256_           = "a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
       .identity_rules_json_              = "{}",
+      .identity_rules_sha256_            = std::string(empty_object_sha256),
       .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
       .created_at_                       = centurion::store::timestamp(11ms),
   });
@@ -712,15 +718,18 @@ TEST_CASE("generalized turn repository freezes one restart-safe owner-authorized
         .input_checkpoint_id_              = std::string(input_checkpoint_id),
         .adapter_profile_                  = "openai-chat",
         .adapter_version_                  = "1",
-        .adapter_sha256_                   = std::string(64, 'a'),
+        .adapter_manifest_json_            = "{}",
+        .adapter_sha256_                   = std::string(empty_object_sha256),
         .capabilities_json_                = "{}",
         .capabilities_sha256_              = std::string(empty_object_sha256),
         .prompt_compiler_version_          = "1",
         .tokenizer_version_                = "1",
-        .tool_presentation_sha256_         = std::string(64, 'b'),
+        .tool_presentation_json_           = "{}",
+        .tool_presentation_sha256_         = std::string(empty_object_sha256),
         .response_schema_json_             = R"json({"type":"object"})json",
         .response_schema_sha256_           = "a2c799262a3ce3c19ef5cdd983bf3d12b43ab3c426227091b909dcb7054738c0",
         .identity_rules_json_              = "{}",
+        .identity_rules_sha256_            = std::string(empty_object_sha256),
         .input_checkpoint_sha256_          = admission().initial_checkpoint_.content_sha256_,
         .created_at_                       = centurion::store::timestamp(11ms),
     });
@@ -945,15 +954,13 @@ UPDATE model_attempt_adapter_snapshots SET routing_snapshot_id = '019f1000-0000-
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
 UPDATE model_attempt_adapter_snapshots SET provider = 'corrupted-provider';
 )sql"},
-      corruption_case{"compiled adapter digest", R"sql(
-PRAGMA ignore_check_constraints = ON;
+      corruption_case{"compiled adapter canonical source", R"sql(
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
-UPDATE model_attempt_adapter_snapshots SET adapter_sha256 = 'broken';
+UPDATE model_attempt_adapter_snapshots SET adapter_manifest_json = '{"corrupted":true}';
 )sql"},
-      corruption_case{"tool-presentation digest", R"sql(
-PRAGMA ignore_check_constraints = ON;
+      corruption_case{"tool-presentation canonical source", R"sql(
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
-UPDATE model_attempt_adapter_snapshots SET tool_presentation_sha256 = 'broken';
+UPDATE model_attempt_adapter_snapshots SET tool_presentation_json = '{"corrupted":true}';
 )sql"},
       corruption_case{"response-schema digest", R"sql(
 PRAGMA ignore_check_constraints = ON;
@@ -968,9 +975,14 @@ UPDATE model_attempt_adapter_snapshots SET response_schema_json = '{"type":"arra
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
 UPDATE model_attempt_adapter_snapshots SET record_version = 1, response_schema_json = NULL;
 )sql"},
-      corruption_case{"identity rules canonical form", R"sql(
+      corruption_case{"identity rules canonical authority", R"sql(
 DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
-UPDATE model_attempt_adapter_snapshots SET identity_rules_json = ' { }';
+UPDATE model_attempt_adapter_snapshots SET identity_rules_json = '{"corrupted":true}';
+)sql"},
+      corruption_case{"identity rules valid digest", R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots
+SET identity_rules_sha256 = 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
 )sql"},
   };
 
@@ -1107,6 +1119,126 @@ TEST_CASE("concurrent terminal writers accept one generation-valid outcome", "[s
                                  .expected_cancellation_generation_ = 0,
                                  .transitioned_at_                  = centurion::store::timestamp(13ms)});
   REQUIRE_FALSE(stale.has_value());
+}
+
+TEST_CASE("retry pending boundary fences stale dispatch and attempt admission after reopen",
+          "[store][turn][routing][restart][recovery][SCN-1941][SCN-1947]") {
+  test_workspace workspace("retry-pending-fence");
+  {
+    auto database = open_database(workspace.database_path());
+    migrate(database);
+    seed_lineage(workspace.database_path());
+    seed_route(workspace.database_path());
+    centurion::store::agent_turn_repository turns(database);
+    REQUIRE(turns.admit(admission()).has_value());
+    auto frozen = freeze_test_attempt(turns);
+    REQUIRE(frozen.has_value());
+    REQUIRE(turns
+                .transition({.turn_id_                          = std::string(turn_id),
+                             .expected_status_                  = centurion::store::agent_turn_status::prepared,
+                             .target_status_                    = centurion::store::agent_turn_status::model_pending,
+                             .expected_generation_              = 1,
+                             .expected_run_control_generation_  = 0,
+                             .expected_cancellation_generation_ = 0,
+                             .transitioned_at_                  = centurion::store::timestamp(12ms)})
+                .has_value());
+    REQUIRE(turns
+                .dispatch_frozen_model_attempt({.attempt_id_                       = frozen->attempt_.id_,
+                                                .adapter_snapshot_id_              = frozen->adapter_snapshot_.id_,
+                                                .dispatch_effect_id_               = "019f1000-0000-7000-8000-000000000041",
+                                                .provider_request_id_              = "provider-request-1",
+                                                .expected_generation_              = 2,
+                                                .expected_run_control_generation_  = 0,
+                                                .expected_cancellation_generation_ = 0,
+                                                .dispatched_at_                    = centurion::store::timestamp(13ms)})
+                .has_value());
+    REQUIRE(turns
+                .transition({.turn_id_                          = std::string(turn_id),
+                             .expected_status_                  = centurion::store::agent_turn_status::model_pending,
+                             .target_status_                    = centurion::store::agent_turn_status::model_streaming,
+                             .expected_generation_              = 2,
+                             .expected_run_control_generation_  = 0,
+                             .expected_cancellation_generation_ = 0,
+                             .transitioned_at_                  = centurion::store::timestamp(13ms)})
+                .has_value());
+    execute_raw(workspace.database_path(), R"sql(
+UPDATE model_attempts
+SET status='failed',failure_class='rate_limited_short',completed_at=14
+WHERE id='019f1000-0000-7000-8000-000000000031';
+)sql");
+  }
+
+  auto                                    reopened = open_database(workspace.database_path());
+  centurion::store::agent_turn_repository turns(reopened);
+  REQUIRE(turns
+              .transition({.turn_id_                          = std::string(turn_id),
+                           .expected_status_                  = centurion::store::agent_turn_status::model_streaming,
+                           .target_status_                    = centurion::store::agent_turn_status::model_pending,
+                           .expected_generation_              = 3,
+                           .expected_run_control_generation_  = 0,
+                           .expected_cancellation_generation_ = 0,
+                           .transitioned_at_                  = centurion::store::timestamp(14ms)})
+              .has_value());
+  auto stale_transition = turns.transition({.turn_id_             = std::string(turn_id),
+                                            .expected_status_     = centurion::store::agent_turn_status::model_streaming,
+                                            .target_status_       = centurion::store::agent_turn_status::model_pending,
+                                            .expected_generation_ = 3,
+                                            .expected_run_control_generation_  = 0,
+                                            .expected_cancellation_generation_ = 0,
+                                            .transitioned_at_                  = centurion::store::timestamp(14ms)});
+  REQUIRE_FALSE(stale_transition.has_value());
+  CHECK(stale_transition.error().code() == centurion::store::error_code::conflict);
+
+  const auto stale_dispatch = turns.dispatch_frozen_model_attempt({
+      .attempt_id_                       = "019f1000-0000-7000-8000-000000000031",
+      .adapter_snapshot_id_              = "019f1000-0000-7000-8000-000000000032",
+      .dispatch_effect_id_               = "019f1000-0000-7000-8000-000000000041",
+      .provider_request_id_              = "provider-request-1",
+      .expected_generation_              = 3,
+      .expected_run_control_generation_  = 0,
+      .expected_cancellation_generation_ = 0,
+      .dispatched_at_                    = centurion::store::timestamp(13ms),
+  });
+  REQUIRE_FALSE(stale_dispatch.has_value());
+  CHECK(stale_dispatch.error().code() == centurion::store::error_code::conflict);
+
+  auto second_request                  = freeze_request();
+  second_request.attempt_id_           = "019f1000-0000-7000-8000-000000000042";
+  second_request.snapshot_id_          = "019f1000-0000-7000-8000-000000000043";
+  second_request.expected_generation_  = 4;
+  second_request.continuation_ordinal_ = 2;
+  second_request.routing_reason_       = centurion::store::model_routing_reason::retry;
+  second_request.created_at_           = centurion::store::timestamp(15ms);
+  auto stale_freeze                    = second_request;
+  stale_freeze.expected_generation_    = 3;
+  const auto rejected_stale_admission  = turns.freeze_model_attempt(stale_freeze);
+  REQUIRE_FALSE(rejected_stale_admission.has_value());
+  CHECK(rejected_stale_admission.error().code() == centurion::store::error_code::conflict);
+  const auto second = turns.freeze_model_attempt(second_request);
+  INFO((second ? std::string_view{} : second.error().message()));
+  REQUIRE(second.has_value());
+  REQUIRE(turns
+              .dispatch_frozen_model_attempt({.attempt_id_                       = second->attempt_.id_,
+                                              .adapter_snapshot_id_              = second->adapter_snapshot_.id_,
+                                              .dispatch_effect_id_               = "019f1000-0000-7000-8000-000000000044",
+                                              .provider_request_id_              = "provider-request-2",
+                                              .expected_generation_              = 4,
+                                              .expected_run_control_generation_  = 0,
+                                              .expected_cancellation_generation_ = 0,
+                                              .dispatched_at_                    = centurion::store::timestamp(16ms)})
+              .has_value());
+  REQUIRE(turns
+              .transition({.turn_id_                          = std::string(turn_id),
+                           .expected_status_                  = centurion::store::agent_turn_status::model_pending,
+                           .target_status_                    = centurion::store::agent_turn_status::model_streaming,
+                           .expected_generation_              = 4,
+                           .expected_run_control_generation_  = 0,
+                           .expected_cancellation_generation_ = 0,
+                           .transitioned_at_                  = centurion::store::timestamp(16ms)})
+              .has_value());
+  CHECK(scalar(workspace.database_path(), "SELECT generation FROM agent_turns") == 5);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_attempts") == 2);
+  CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_effects WHERE kind = 'request_dispatched'") == 2);
 }
 
 TEST_CASE("live workflow run fences reject stale generalized writers after pause and restart",

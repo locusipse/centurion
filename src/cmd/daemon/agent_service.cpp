@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <simdjson.h>
@@ -164,12 +165,13 @@ struct view_selection {
   bool attempts{true};
   bool tools{true};
   bool fallbacks{true};
+  bool usage{true};
 };
 
 auto selected_view(const ::google::protobuf::FieldMask& mask) -> std::expected<view_selection, error> {
   if (mask.paths().empty())
     return view_selection{};
-  view_selection        result{false, false, false, false, false};
+  view_selection        result{false, false, false, false, false, false};
   std::set<std::string> seen;
   for (const auto& path : mask.paths()) {
     if (!seen.insert(path).second)
@@ -184,6 +186,8 @@ auto selected_view(const ::google::protobuf::FieldMask& mask) -> std::expected<v
       result.tools = true;
     else if (path == "fallbacks")
       result.fallbacks = true;
+    else if (path == "aggregate_usage")
+      result.usage = true;
     else
       return std::unexpected(error(error_code::invalid_argument, "agent turn view contains an unsupported path"));
   }
@@ -209,6 +213,12 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
     return std::unexpected(error(error_code::not_found, "agent turn was not found"));
   if ((**aggregate).checkpoints_.size() > maximum_projection_items || (**aggregate).attempts_.size() > maximum_projection_items)
     return std::unexpected(error(error_code::resource_exhausted, "agent turn inspection exceeds the bounded projection"));
+  std::size_t usage_rows{};
+  for (const auto& attempt : (**aggregate).attempts_) {
+    if (attempt.usage_.size() > maximum_projection_items - usage_rows)
+      return std::unexpected(error(error_code::resource_exhausted, "agent usage inspection exceeds the bounded projection"));
+    usage_rows += attempt.usage_.size();
+  }
 
   auto run = _runs->run((**aggregate).turn_.run_id_);
   if (!run)
@@ -306,7 +316,7 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
       target->set_tokenizer_version(adapter.tokenizer_version_);
       target->set_tool_presentation_digest(adapter.tool_presentation_sha256_);
       target->set_response_schema_digest(adapter.response_schema_sha256_);
-      target->set_identity_rules_digest(centurion::crypto::sha256_hex(adapter.identity_rules_json_));
+      target->set_identity_rules_digest(adapter.identity_rules_sha256_);
       target->set_route_id(adapter.routing_snapshot_id_);
       target->set_route_candidate_ordinal(static_cast<std::uint32_t>(adapter.route_candidate_ordinal_));
       target->set_input_checkpoint_id(source.input_checkpoint_id_);
@@ -314,7 +324,40 @@ auto agent_service::get(const ::centurion::v1::GetAgentTurnRequest& request, std
       *target->mutable_created_at() = protobuf_timestamp(adapter.created_at_);
       if (source.attempt_.completed_at_)
         *target->mutable_completed_at() = protobuf_timestamp(*source.attempt_.completed_at_);
+      for (std::size_t index = 0; index < source.usage_.size(); ++index) {
+        const auto& usage        = source.usage_[index];
+        auto*       usage_target = target->add_usage();
+        usage_target->set_request_ordinal(index + 1U);
+        usage_target->set_input_tokens(usage.input_tokens_);
+        usage_target->set_output_tokens(usage.output_tokens_);
+        usage_target->set_cached_tokens(usage.cached_tokens_);
+        usage_target->set_latency_milliseconds(usage.latency_ms_);
+        *usage_target->mutable_recorded_at() = protobuf_timestamp(usage.created_at_);
+      }
     }
+  }
+  if (view->usage) {
+    std::uint64_t aggregate_input{};
+    std::uint64_t aggregate_output{};
+    std::uint64_t aggregate_cached{};
+    std::uint64_t aggregate_latency{};
+    const auto    add = [](std::uint64_t& target, std::size_t value) {
+      if (value > std::numeric_limits<std::uint64_t>::max() - target)
+        return false;
+      target += value;
+      return true;
+    };
+    for (const auto& attempt : (**aggregate).attempts_) {
+      for (const auto& usage : attempt.usage_)
+        if (!add(aggregate_input, usage.input_tokens_) || !add(aggregate_output, usage.output_tokens_) ||
+            !add(aggregate_cached, usage.cached_tokens_) || !add(aggregate_latency, usage.latency_ms_))
+          return std::unexpected(error(error_code::failed_precondition, "agent usage aggregate overflowed"));
+    }
+    auto* aggregate_target = snapshot->mutable_aggregate_usage();
+    aggregate_target->set_input_tokens(aggregate_input);
+    aggregate_target->set_output_tokens(aggregate_output);
+    aggregate_target->set_cached_tokens(aggregate_cached);
+    aggregate_target->set_latency_milliseconds(aggregate_latency);
   }
   if (view->tools) {
     for (const auto& source : *calls) {

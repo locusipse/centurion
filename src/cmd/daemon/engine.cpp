@@ -156,13 +156,16 @@ auto json_string(std::string_view value) -> std::string {
 
 struct executable_adapter_snapshot {
   std::string adapter_version_;
+  std::string adapter_manifest_json_;
   std::string adapter_sha256_;
   std::string capabilities_json_;
   std::string capabilities_sha256_;
+  std::string tool_presentation_json_;
   std::string tool_presentation_sha256_;
   std::string response_schema_json_;
   std::string response_schema_sha256_;
   std::string identity_rules_json_;
+  std::string identity_rules_sha256_;
 };
 
 auto json_boolean(bool value) -> std::string_view {
@@ -222,13 +225,16 @@ auto compile_executable_adapter_snapshot(const service::chat_model_route&       
   constexpr std::string_view response_schema = R"json({"type":"string"})json";
   return executable_adapter_snapshot{
       .adapter_version_          = std::string(adapter_version),
+      .adapter_manifest_json_    = adapter_manifest,
       .adapter_sha256_           = crypto::sha256_hex(adapter_manifest),
       .capabilities_json_        = capabilities,
       .capabilities_sha256_      = crypto::sha256_hex(capabilities),
+      .tool_presentation_json_   = tool_presentation,
       .tool_presentation_sha256_ = crypto::sha256_hex(tool_presentation),
       .response_schema_json_     = std::string(response_schema),
       .response_schema_sha256_   = crypto::sha256_hex(response_schema),
       .identity_rules_json_      = identity_rules,
+      .identity_rules_sha256_    = crypto::sha256_hex(identity_rules),
   };
 }
 
@@ -1522,10 +1528,13 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       co_return fail("model_token_budget_exceeded");
     if (!durable_calls.empty() && tool_fault)
       tool_fault(tool_turn_fault_point::before_continuation_provider_retry);
-    if (turn_supervisor && turn_supervisor->turn().status_ == store::agent_turn_status::tool_results_recorded) {
+    if (turn_supervisor && (turn_supervisor->turn().status_ == store::agent_turn_status::tool_results_recorded ||
+                            turn_supervisor->turn().status_ == store::agent_turn_status::model_streaming)) {
       if (auto pending = turn_supervisor->transition(store::agent_turn_status::model_pending); !pending)
         co_return agent_failure("agent_turn_transition_failed", pending.error());
       generalized_turn = turn_supervisor->turn();
+      if (tool_fault)
+        tool_fault(tool_turn_fault_point::after_model_pending_commit);
     }
     const auto& route = routes[route_index];
     const auto reason = attempts.empty()      ? store::model_routing_reason::initial
@@ -1606,15 +1615,18 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
            .input_checkpoint_id_      = checkpoint.id_,
            .adapter_profile_          = route.endpoint_adapter_,
            .adapter_version_          = adapter->adapter_version_,
+           .adapter_manifest_json_    = adapter->adapter_manifest_json_,
            .adapter_sha256_           = adapter->adapter_sha256_,
            .capabilities_json_        = adapter->capabilities_json_,
            .capabilities_sha256_      = adapter->capabilities_sha256_,
            .prompt_compiler_version_  = prepared->compiler_version_,
            .tokenizer_version_        = prepared->tokenizer_version_,
+           .tool_presentation_json_   = adapter->tool_presentation_json_,
            .tool_presentation_sha256_ = adapter->tool_presentation_sha256_,
            .response_schema_json_     = adapter->response_schema_json_,
            .response_schema_sha256_   = adapter->response_schema_sha256_,
            .identity_rules_json_      = adapter->identity_rules_json_,
+           .identity_rules_sha256_    = adapter->identity_rules_sha256_,
            .input_checkpoint_sha256_  = checkpoint.content_sha256_,
            .created_at_               = started_at});
       if (!frozen) {

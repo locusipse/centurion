@@ -1584,8 +1584,11 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
       !valid_text(request.prompt_compiler_version_, 128U) || !valid_text(request.tokenizer_version_, 128U) ||
       !valid_sha256(request.adapter_sha256_) || !valid_sha256(request.capabilities_sha256_) ||
       !valid_sha256(request.tool_presentation_sha256_) || !valid_sha256(request.response_schema_sha256_) ||
-      !valid_sha256(request.input_checkpoint_sha256_) ||
+      !valid_sha256(request.identity_rules_sha256_) || !valid_sha256(request.input_checkpoint_sha256_) ||
+      request.adapter_sha256_ != crypto::sha256_hex(request.adapter_manifest_json_) ||
       request.capabilities_sha256_ != crypto::sha256_hex(request.capabilities_json_) ||
+      request.tool_presentation_sha256_ != crypto::sha256_hex(request.tool_presentation_json_) ||
+      request.identity_rules_sha256_ != crypto::sha256_hex(request.identity_rules_json_) ||
       request.response_schema_sha256_ != crypto::sha256_hex(request.response_schema_json_))
     return std::unexpected(error(error_code::invalid_data, "generalized attempt adapter snapshot is incomplete or invalid"));
   const auto workflow_profile_authority = request.routing_authority_kind_ == "workflow_profile";
@@ -1593,6 +1596,13 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
       (workflow_profile_authority && request.routing_snapshot_id_ != request.turn_id_))
     return std::unexpected(error(error_code::invalid_data, "generalized attempt routing authority is invalid"));
   if (auto valid = validate_canonical_json(connection, request.capabilities_json_, 65536U, "object", "adapter capabilities");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_canonical_json(connection, request.adapter_manifest_json_, 65536U, "object", "adapter manifest");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid =
+          validate_canonical_json(connection, request.tool_presentation_json_, 262144U, "object", "tool presentation");
       !valid)
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_canonical_json(connection, request.identity_rules_json_, 65536U, "object", "adapter identity rules");
@@ -1637,14 +1647,17 @@ auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adap
         value.input_checkpoint_id_ != request.input_checkpoint_id_ || snapshot.id_ != request.snapshot_id_ ||
         snapshot.turn_id_ != request.turn_id_ || snapshot.adapter_profile_ != request.adapter_profile_ ||
         snapshot.adapter_version_ != request.adapter_version_ || snapshot.adapter_sha256_ != request.adapter_sha256_ ||
+        snapshot.adapter_manifest_json_ != request.adapter_manifest_json_ ||
         snapshot.capabilities_json_ != request.capabilities_json_ ||
         snapshot.capabilities_sha256_ != request.capabilities_sha256_ ||
         snapshot.prompt_compiler_version_ != request.prompt_compiler_version_ ||
         snapshot.tokenizer_version_ != request.tokenizer_version_ ||
+        snapshot.tool_presentation_json_ != request.tool_presentation_json_ ||
         snapshot.tool_presentation_sha256_ != request.tool_presentation_sha256_ ||
         snapshot.response_schema_json_ != request.response_schema_json_ ||
         snapshot.response_schema_sha256_ != request.response_schema_sha256_ ||
         snapshot.identity_rules_json_ != request.identity_rules_json_ ||
+        snapshot.identity_rules_sha256_ != request.identity_rules_sha256_ ||
         snapshot.routing_snapshot_id_ != request.routing_snapshot_id_ ||
         snapshot.route_candidate_ordinal_ != request.route_candidate_ordinal_ ||
         snapshot.routing_authority_kind_ != request.routing_authority_kind_ ||
@@ -1727,8 +1740,9 @@ INSERT INTO model_attempt_adapter_snapshots (
  id,attempt_id,turn_id,provider,model,adapter_profile,adapter_version,adapter_sha256,
  capabilities_json,capabilities_sha256,prompt_compiler_version,tokenizer_version,
  tool_presentation_sha256,response_schema_sha256,identity_rules_json,routing_snapshot_id,
- route_candidate_ordinal,input_checkpoint_sha256,created_at,record_version,response_schema_json,routing_authority_kind)
-VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20,?21)
+ route_candidate_ordinal,input_checkpoint_sha256,created_at,record_version,response_schema_json,routing_authority_kind,
+ adapter_manifest_json,tool_presentation_json,identity_rules_sha256)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20,?21,?22,?23,?24)
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -1750,7 +1764,10 @@ VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20
                                    std::pair{16, std::string_view(request.routing_snapshot_id_)},
                                    std::pair{18, std::string_view(request.input_checkpoint_sha256_)},
                                    std::pair{20, std::string_view(request.response_schema_json_)},
-                                   std::pair{21, std::string_view(request.routing_authority_kind_)}};
+                                   std::pair{21, std::string_view(request.routing_authority_kind_)},
+                                   std::pair{22, std::string_view(request.adapter_manifest_json_)},
+                                   std::pair{23, std::string_view(request.tool_presentation_json_)},
+                                   std::pair{24, std::string_view(request.identity_rules_sha256_)}};
   for (const auto& [index, value] : snapshot_values)
     if (auto bound = bind_text(connection, insert_snapshot.get(), index, value, "bind attempt adapter snapshot"); !bound)
       return std::unexpected(std::move(bound.error()));
@@ -15590,7 +15607,7 @@ auto legal_agent_turn_transition(agent_turn_status from, agent_turn_status to) n
   case agent_turn_status::model_pending:
     return to == agent_turn_status::model_streaming;
   case agent_turn_status::model_streaming:
-    return to == agent_turn_status::tool_calls_pending;
+    return to == agent_turn_status::tool_calls_pending || to == agent_turn_status::model_pending;
   case agent_turn_status::tool_calls_pending:
     return to == agent_turn_status::tool_results_recorded;
   case agent_turn_status::tool_results_recorded:
@@ -16643,10 +16660,12 @@ auto select_agent_turn_checkpoint(sqlite3* connection, std::string_view id)
 
 auto read_adapter_snapshot_row(sqlite3_stmt* row) -> std::expected<model_attempt_adapter_snapshot, error> {
   if (sqlite3_column_type(row, 19) != SQLITE_INTEGER || sqlite3_column_int64(row, 19) != 2 ||
-      sqlite3_column_type(row, 20) != SQLITE_TEXT || sqlite3_column_type(row, 21) != SQLITE_TEXT)
+      sqlite3_column_type(row, 20) != SQLITE_TEXT || sqlite3_column_type(row, 21) != SQLITE_TEXT ||
+      sqlite3_column_type(row, 22) != SQLITE_TEXT || sqlite3_column_type(row, 23) != SQLITE_TEXT ||
+      sqlite3_column_type(row, 24) != SQLITE_TEXT)
     return std::unexpected(
-        error(error_code::conflict, "generalized adapter snapshot lacks reconstructable response schema authority"));
-  std::array<std::expected<std::string, error>, 18> required{
+        error(error_code::conflict, "generalized adapter snapshot lacks reconstructable executable authority"));
+  std::array<std::expected<std::string, error>, 21> required{
       required_text(row, 0, "model_attempt_adapter_snapshots.id"),
       required_text(row, 1, "model_attempt_adapter_snapshots.attempt_id"),
       required_text(row, 2, "model_attempt_adapter_snapshots.turn_id"),
@@ -16665,6 +16684,9 @@ auto read_adapter_snapshot_row(sqlite3_stmt* row) -> std::expected<model_attempt
       required_text(row, 15, "model_attempt_adapter_snapshots.routing_snapshot_id"),
       required_text(row, 17, "model_attempt_adapter_snapshots.input_checkpoint_sha256"),
       required_text(row, 20, "model_attempt_adapter_snapshots.response_schema_json"),
+      required_text(row, 22, "model_attempt_adapter_snapshots.adapter_manifest_json"),
+      required_text(row, 23, "model_attempt_adapter_snapshots.tool_presentation_json"),
+      required_text(row, 24, "model_attempt_adapter_snapshots.identity_rules_sha256"),
   };
   if (!std::ranges::all_of(required, &decltype(required)::value_type::has_value))
     return std::unexpected(error(error_code::sqlite, "attempt adapter snapshot row is malformed"));
@@ -16677,15 +16699,18 @@ auto read_adapter_snapshot_row(sqlite3_stmt* row) -> std::expected<model_attempt
       .model_                    = std::move(*required[4]),
       .adapter_profile_          = std::move(*required[5]),
       .adapter_version_          = std::move(*required[6]),
+      .adapter_manifest_json_    = std::move(*required[18]),
       .adapter_sha256_           = std::move(*required[7]),
       .capabilities_json_        = std::move(*required[8]),
       .capabilities_sha256_      = std::move(*required[9]),
       .prompt_compiler_version_  = std::move(*required[10]),
       .tokenizer_version_        = std::move(*required[11]),
+      .tool_presentation_json_   = std::move(*required[19]),
       .tool_presentation_sha256_ = std::move(*required[12]),
       .response_schema_json_     = std::move(*required[17]),
       .response_schema_sha256_   = std::move(*required[13]),
       .identity_rules_json_      = std::move(*required[14]),
+      .identity_rules_sha256_    = std::move(*required[20]),
       .routing_snapshot_id_      = std::move(*required[15]),
       .route_candidate_ordinal_  = static_cast<std::size_t>(sqlite3_column_int64(row, 16)),
       .input_checkpoint_sha256_  = std::move(*required[16]),
@@ -16698,7 +16723,7 @@ constexpr std::string_view adapter_snapshot_columns =
     "id, attempt_id, turn_id, provider, model, adapter_profile, adapter_version, adapter_sha256, capabilities_json, "
     "capabilities_sha256, prompt_compiler_version, tokenizer_version, tool_presentation_sha256, response_schema_sha256, "
     "identity_rules_json, routing_snapshot_id, route_candidate_ordinal, input_checkpoint_sha256, created_at, record_version, "
-    "response_schema_json, routing_authority_kind";
+    "response_schema_json, routing_authority_kind, adapter_manifest_json, tool_presentation_json, identity_rules_sha256";
 
 auto select_adapter_snapshot(sqlite3* connection, std::string_view id)
     -> std::expected<std::optional<model_attempt_adapter_snapshot>, error> {
@@ -16763,11 +16788,18 @@ FROM model_attempts WHERE id = ?1 AND record_version = 2
   if (adapter.attempt_id_ != (*attempt)->id_ || adapter.turn_id_ != *turn_id || adapter.provider_ != (*attempt)->provider_ ||
       adapter.model_ != (*attempt)->model_ || !route_matches ||
       adapter.input_checkpoint_sha256_ != (**checkpoint).content_sha256_ ||
-      adapter.capabilities_sha256_ != crypto::sha256_hex(adapter.capabilities_json_) || !valid_sha256(adapter.adapter_sha256_) ||
+      adapter.adapter_sha256_ != crypto::sha256_hex(adapter.adapter_manifest_json_) ||
+      adapter.capabilities_sha256_ != crypto::sha256_hex(adapter.capabilities_json_) ||
+      adapter.tool_presentation_sha256_ != crypto::sha256_hex(adapter.tool_presentation_json_) ||
+      adapter.identity_rules_sha256_ != crypto::sha256_hex(adapter.identity_rules_json_) ||
+      !valid_sha256(adapter.adapter_sha256_) ||
       !valid_sha256(adapter.capabilities_sha256_) || !valid_sha256(adapter.tool_presentation_sha256_) ||
       adapter.response_schema_sha256_ != crypto::sha256_hex(adapter.response_schema_json_) ||
       !valid_sha256(adapter.response_schema_sha256_) || !valid_sha256(adapter.input_checkpoint_sha256_) ||
+      !valid_sha256(adapter.identity_rules_sha256_) ||
+      !validate_canonical_json(connection, adapter.adapter_manifest_json_, 65536U, "object", "adapter manifest") ||
       !validate_canonical_json(connection, adapter.capabilities_json_, 65536U, "object", "adapter capabilities") ||
+      !validate_canonical_json(connection, adapter.tool_presentation_json_, 262144U, "object", "tool presentation") ||
       !validate_canonical_json(connection, adapter.response_schema_json_, 131072U, "object", "adapter response schema") ||
       !validate_canonical_json(connection, adapter.identity_rules_json_, 65536U, "object", "adapter identity rules"))
     return std::unexpected(error(error_code::conflict, "frozen adapter snapshot failed integrity validation"));
@@ -16810,10 +16842,41 @@ WHERE turns.id = ?1 AND turns.id = ?5
   if (sqlite3_bind_int64(route.get(), 2, static_cast<sqlite3_int64>(adapter.route_candidate_ordinal_)) != SQLITE_OK ||
       sqlite3_step(route.get()) != SQLITE_ROW || sqlite3_column_int64(route.get(), 0) != 1)
     return std::unexpected(error(error_code::conflict, "frozen adapter route evidence is invalid"));
+  std::vector<model_usage> usage;
+  statement                usages;
+  if (auto prepared = usages.prepare(connection, R"sql(
+SELECT id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
+FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, usages.get(), 1, attempt_id, "bind frozen attempt usage"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  int usage_step{};
+  while ((usage_step = sqlite3_step(usages.get())) == SQLITE_ROW) {
+    if (usage.size() == 256U)
+      return std::unexpected(error(error_code::conflict, "frozen attempt usage exceeds the inspection bound"));
+    auto id               = required_text(usages.get(), 0, "model_usage.id");
+    auto attempt_identity = required_text(usages.get(), 1, "model_usage.attempt_id");
+    auto effect_id        = required_text(usages.get(), 2, "model_usage.effect_id");
+    if (!id || !attempt_identity || !effect_id)
+      return std::unexpected(error(error_code::sqlite, "model usage row is malformed"));
+    usage.push_back(model_usage{.id_            = std::move(*id),
+                                .attempt_id_    = std::move(*attempt_identity),
+                                .effect_id_     = std::move(*effect_id),
+                                .input_tokens_  = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 3)),
+                                .output_tokens_ = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 4)),
+                                .cached_tokens_ = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 5)),
+                                .latency_ms_    = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 6)),
+                                .created_at_    = from_milliseconds(sqlite3_column_int64(usages.get(), 7))});
+  }
+  if (usage_step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "read frozen attempt usage"));
   return frozen_model_attempt{.attempt_              = std::move(**attempt),
                               .continuation_ordinal_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0)),
                               .input_checkpoint_id_  = std::move(*input_id),
-                              .adapter_snapshot_     = std::move(**snapshot)};
+                              .adapter_snapshot_     = std::move(**snapshot),
+                              .usage_                = std::move(usage)};
 }
 
 } // namespace

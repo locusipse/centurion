@@ -70,6 +70,12 @@ FIELD	centurion.v1.AgentCheckpoint	source_reference_digest	6	1	9		-
 FIELD	centurion.v1.AgentCheckpoint	remaining_budget	7	1	11	.centurion.v1.AgentBudget	-
 FIELD	centurion.v1.AgentCheckpoint	artifact_ids	8	3	9		-
 FIELD	centurion.v1.AgentCheckpoint	created_at	9	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.AgentUsage	request_ordinal	1	1	4		-
+FIELD	centurion.v1.AgentUsage	input_tokens	2	1	4		-
+FIELD	centurion.v1.AgentUsage	output_tokens	3	1	4		-
+FIELD	centurion.v1.AgentUsage	cached_tokens	4	1	4		-
+FIELD	centurion.v1.AgentUsage	latency_milliseconds	5	1	4		-
+FIELD	centurion.v1.AgentUsage	recorded_at	6	1	11	.google.protobuf.Timestamp	-
 FIELD	centurion.v1.AgentAttempt	id	1	1	9		-
 FIELD	centurion.v1.AgentAttempt	turn_id	2	1	9		-
 FIELD	centurion.v1.AgentAttempt	ordinal	3	1	4		-
@@ -91,6 +97,7 @@ FIELD	centurion.v1.AgentAttempt	input_checkpoint_id	18	1	9		-
 FIELD	centurion.v1.AgentAttempt	input_checkpoint_digest	19	1	9		-
 FIELD	centurion.v1.AgentAttempt	created_at	20	1	11	.google.protobuf.Timestamp	-
 FIELD	centurion.v1.AgentAttempt	completed_at	21	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.AgentAttempt	usage	22	3	11	.centurion.v1.AgentUsage	-
 FIELD	centurion.v1.AgentToolCall	id	1	1	9		-
 FIELD	centurion.v1.AgentToolCall	turn_id	2	1	9		-
 FIELD	centurion.v1.AgentToolCall	checkpoint_id	3	1	9		-
@@ -119,6 +126,7 @@ FIELD	centurion.v1.AgentTurnSnapshot	checkpoints	2	3	11	.centurion.v1.AgentCheck
 FIELD	centurion.v1.AgentTurnSnapshot	attempts	3	3	11	.centurion.v1.AgentAttempt	-
 FIELD	centurion.v1.AgentTurnSnapshot	tool_calls	4	3	11	.centurion.v1.AgentToolCall	-
 FIELD	centurion.v1.AgentTurnSnapshot	fallbacks	5	3	11	.centurion.v1.AgentFallback	-
+FIELD	centurion.v1.AgentTurnSnapshot	aggregate_usage	6	1	11	.centurion.v1.AgentUsage	-
 FIELD	centurion.v1.AgentTurnEvent	id	1	1	9		-
 FIELD	centurion.v1.AgentTurnEvent	turn_id	2	1	9		-
 FIELD	centurion.v1.AgentTurnEvent	sequence	3	1	4		-

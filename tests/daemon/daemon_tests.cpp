@@ -849,6 +849,10 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
     REQUIRE(reverted->has_value());
+    REQUIRE(**reverted == 20);
+    reverted = migrations->revert(*database);
+    REQUIRE(reverted.has_value());
+    REQUIRE(reverted->has_value());
     REQUIRE(**reverted == 19);
     reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
@@ -2801,6 +2805,83 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
   }
 }
 
+TEST_CASE("retry and failover pending boundaries survive restart without duplicate provider I/O",
+          "[daemon][console][chat][model][routing][restart][recovery][SCN-1947][SCN-1948]") {
+  using fault_point = centurion::daemon::tool_turn_fault_point;
+  struct recovery_case {
+    std::string_view fixture_;
+    std::string_view first_failure_;
+    std::string_view expected_routes_;
+  };
+  constexpr std::array cases{
+      recovery_case{"chat_rate_limit_short.json", "rate_limited_short", "openai/gpt-5.4-mini:initial,openai/gpt-5.4-mini:retry"},
+      recovery_case{"chat_success.json", "rate_limited_long", "openai/gpt-5.4-mini:initial,openai/gpt-5.4:failover"},
+  };
+  std::uint16_t port = 48147U;
+  for (const auto& test : cases) {
+    DYNAMIC_SECTION(test.first_failure_) {
+      daemon_workspace  workspace;
+      fake_model_server provider(test.fixture_);
+      const auto        child = ::fork();
+      REQUIRE(child >= 0);
+      if (child == 0) {
+        const auto result = centurion::daemon::run({
+            .database_path_            = workspace.database_path(),
+            .mode_                     = centurion::daemon::run_mode::continuous,
+            .max_activity_concurrency_ = 1U,
+            .activity_poll_interval_   = std::chrono::milliseconds(1),
+            .enable_listener_          = true,
+            .listener_port_            = port,
+            .listener_token_           = std::string(tcp_test_token),
+            .model_base_url_           = std::string(provider.base_url()),
+            .model_api_key_            = "test-key",
+            .tool_turn_fault_hook_ =
+                [](fault_point point) {
+                  if (point == fault_point::after_model_pending_commit)
+                    std::_Exit(88);
+                },
+        });
+        std::_Exit(result ? 0 : 2);
+      }
+      const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000001271");
+      static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000001272", session, "recover pending"));
+      const auto status = wait_for_child_exit(child);
+      REQUIRE(WIFEXITED(status));
+      REQUIRE(WEXITSTATUS(status) == 88);
+      CHECK(provider.chat_request_count() == 1U);
+      CHECK(table_row_count(workspace.database_path(), "model_attempts") == 1);
+      CHECK(database_text(workspace.database_path(), "SELECT status FROM agent_turns") == "model_pending");
+      CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts") == test.first_failure_);
+
+      expire_activity_leases(workspace.database_path());
+      std::optional<std::expected<void, std::string>> outcome;
+      std::jthread                                    daemon([&](std::stop_token token) {
+        outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
+                                          .mode_                     = centurion::daemon::run_mode::continuous,
+                                          .max_activity_concurrency_ = 1U,
+                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                          .shutdown_token_           = token,
+                                          .enable_listener_          = true,
+                                          .listener_port_            = port,
+                                          .listener_token_           = std::string(tcp_test_token),
+                                          .model_base_url_           = std::string(provider.base_url()),
+                                          .model_api_key_            = "test-key"});
+      });
+      wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
+      CHECK(provider.chat_request_count() == 2U);
+      CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
+      CHECK(database_text(workspace.database_path(),
+                          "SELECT group_concat(provider || '/' || model || ':' || routing_reason, ',') "
+                          "FROM (SELECT * FROM model_attempts ORDER BY ordinal)") == test.expected_routes_);
+      daemon.request_stop();
+      daemon.join();
+      REQUIRE(outcome.has_value());
+      REQUIRE(outcome->has_value());
+      ++port;
+    }
+  }
+}
+
 TEST_CASE("interactive v2 rejects every mutated frozen routing authority before attempts after restart",
           "[daemon][console][chat][model][routing][authority][mutation][restart]") {
   struct mutation_case {
@@ -3028,8 +3109,8 @@ WHERE snapshots.record_version = 2
   CHECK(table_row_count(workspace.database_path(), "agent_tool_snapshot_entries") == 0);
   CHECK(table_row_count(workspace.database_path(), "agent_turns") == 1);
   CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 2);
-  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
-        "response_complete|5");
+  wait_for_database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1",
+                         "response_complete|7");
   CHECK(database_text(workspace.database_path(), R"sql(
 SELECT CAST(turns.accepted_response_ref = 'activity-result:' || activities.id AS TEXT) || '|' ||
        length(turns.accepted_response_sha256)
@@ -3536,6 +3617,13 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
   CHECK(inspected->snapshot().turn().status() == ::centurion::v1::AGENT_TURN_STATUS_RESPONSE_COMPLETE);
   CHECK(inspected->snapshot().checkpoints_size() == 3);
   CHECK(inspected->snapshot().attempts_size() == 3);
+  REQUIRE(inspected->snapshot().attempts(0).usage_size() == 1);
+  CHECK(inspected->snapshot().attempts(0).usage(0).input_tokens() == 8U);
+  CHECK(inspected->snapshot().attempts(0).usage(0).output_tokens() == 3U);
+  CHECK(inspected->snapshot().attempts(1).usage(0).input_tokens() == 16U);
+  CHECK(inspected->snapshot().attempts(2).usage(0).input_tokens() == 24U);
+  CHECK(inspected->snapshot().aggregate_usage().input_tokens() == 48U);
+  CHECK(inspected->snapshot().aggregate_usage().output_tokens() == 10U);
   CHECK(inspected->snapshot().tool_calls_size() == 3);
   CHECK(inspected->snapshot().fallbacks_size() == 0);
   CHECK(inspected->snapshot().tool_calls(0).batch_ordinal() == 1U);
@@ -3556,10 +3644,62 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
   CHECK(selected->snapshot().attempts_size() == 0);
   CHECK(selected->snapshot().tool_calls_size() == 3);
   CHECK(selected->snapshot().fallbacks_size() == 0);
+  CHECK_FALSE(selected->snapshot().has_aggregate_usage());
+  auto usage_only = request;
+  usage_only.mutable_view()->add_paths("aggregate_usage");
+  auto usage_selected = inspection.get(usage_only, *principal);
+  REQUIRE(usage_selected.has_value());
+  CHECK(usage_selected->snapshot().attempts_size() == 0);
+  CHECK(usage_selected->snapshot().aggregate_usage().input_tokens() == 48U);
+  CHECK(usage_selected->snapshot().aggregate_usage().output_tokens() == 10U);
   tools_only.mutable_view()->add_paths("raw_provider_bytes");
   auto unsupported_view = inspection.get(tools_only, *principal);
   REQUIRE_FALSE(unsupported_view.has_value());
   CHECK(unsupported_view.error().code() == centurion::service::error_code::invalid_argument);
+
+  execute_database_sql(workspace.database_path(), R"sql(
+DROP TRIGGER model_effects_require_next_ordinal;
+WITH RECURSIVE ordinals(value) AS (
+  SELECT 3
+  UNION ALL
+  SELECT value + 1 FROM ordinals WHERE value < 256
+)
+INSERT INTO model_effects (
+  id, attempt_id, ordinal, kind, failure_class, created_at
+)
+SELECT
+  printf('019cffff-ffff-7fff-8001-%012x', value),
+  (SELECT id FROM model_attempts ORDER BY ordinal LIMIT 1),
+  value,
+  'request_failed',
+  'synthetic_projection_bound',
+  10000 + value
+FROM ordinals;
+WITH RECURSIVE ordinals(value) AS (
+  SELECT 3
+  UNION ALL
+  SELECT value + 1 FROM ordinals WHERE value < 256
+)
+INSERT INTO model_usage (
+  id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
+)
+SELECT
+  printf('019cffff-ffff-7fff-8002-%012x', value),
+  (SELECT id FROM model_attempts ORDER BY ordinal LIMIT 1),
+  printf('019cffff-ffff-7fff-8001-%012x', value),
+  0,
+  0,
+  0,
+  0,
+  10000 + value
+FROM ordinals;
+)sql");
+  CHECK(table_row_count(workspace.database_path(), "model_usage") == 257);
+  auto attempts_only = request;
+  attempts_only.mutable_view()->add_paths("attempts");
+  auto attempts_overflow = inspection.get(attempts_only, *principal);
+  REQUIRE_FALSE(attempts_overflow.has_value());
+  CHECK(attempts_overflow.error().code() == centurion::service::error_code::resource_exhausted);
 
   auto foreign = inspection.get(request, "centurion:test:foreign");
   REQUIRE_FALSE(foreign.has_value());

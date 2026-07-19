@@ -38,6 +38,10 @@ console/run, accepted-entry, terminal-tool, and run/session artifact authority.
 Migration 0019 versions immutable attempt-adapter snapshots and persists the
 bounded canonical response-schema JSON required to recompute and verify its
 digest after restart; digest-only existing rows remain explicitly version 1.
+Migration 0020 preserves immutable migration-0016 bytes while adding
+workflow-profile routing authority and the canonical adapter-manifest,
+tool-presentation, and identity-digest sources required for complete restart
+reconstruction.
 The shared store layer now compiles a handoff from an existing checkpoint's
 committed references without adding schema authority: it revalidates context,
 accepted entries, terminal generalized tool results, authorized artifact
@@ -1104,12 +1108,13 @@ same canonical reference manifest embedded in that payload. Reopen and handoff
 compilation revalidate these bytes and durable authorities rather than trusting
 either representation independently.
 
-#### `model_attempt_adapter_snapshots` (migrations 0016 and 0019 schema)
+#### `model_attempt_adapter_snapshots` (migrations 0016, 0019, and 0020 schema)
 
 One immutable row per generalized attempt freezes the exact provider/model,
-compiled adapter profile/version/hash, capability JSON/hash, prompt compiler
-and tokenizer versions, tool-presentation hash, exact canonical bounded
-response-schema JSON and hash, identity rules, routing authority kind,
+compiled adapter profile/version plus exact canonical manifest/hash, capability
+JSON/hash, prompt compiler and tokenizer versions, exact canonical
+tool-presentation JSON/hash, exact canonical bounded response-schema JSON/hash,
+identity rules/hash, routing authority kind,
 lineage/candidate ordinal, and input-checkpoint digest. `console_turn` authority
 binds the migration-0015 routing snapshot; `workflow_profile` authority binds
 the owning turn's immutable input-checkpoint candidates and leaves the
@@ -1117,12 +1122,14 @@ console-routing attempt columns null. Insert validation binds the row to the
 attempt's exact version-2 turn, route candidate, provider/model and complete
 registry/discovery/qualification provenance, adapter-snapshot ID, and
 checkpoint digest; update and delete are rejected. Migration-0019 record
-version 2 is required for every new
-generalized freeze; the repository recomputes the response-schema SHA-256 from
-the exact JSON at freeze and reopen. Pre-0019 rows are version 1 with null schema
-JSON and cannot be reopened or handed off as reconstructable generalized
-authority. Provider-native session IDs remain optional same-route hints rather
-than recovery authority.
+version 2 is required for every new generalized freeze. Migration 0020 moves
+workflow-profile routing out of immutable migration 0016 and requires every new
+version-2 source representation; the repository recomputes adapter,
+capability, tool-presentation, response-schema, and identity SHA-256 values at
+freeze and reopen. Existing rows preserve their record version, but any row
+without all reconstructable sources cannot be reopened or handed off.
+Provider-native session IDs remain optional same-route hints rather than
+recovery authority.
 
 #### `model_usage`
 
@@ -1137,6 +1144,12 @@ than recovery authority.
 | `created_at` | Record time |
 
 Usage is append-only and drives budget consumption.
+
+Authorized `GetAgentTurn` inspection projects each durable usage row under its
+attempt and derives one checked aggregate over those rows. The aggregate uses
+request ordinal zero, carries no provider payload or cost metadata, and is
+available through the allowlisted `aggregate_usage` field-mask path after a
+fresh database open.
 
 Migration 0007 records one usage row for each terminal model effect, including
 non-negative input, output, cached-token, and latency counters. Inspection sums

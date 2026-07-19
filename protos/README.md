@@ -176,7 +176,10 @@ entry.
 
 `agent.proto` additively freezes authorized get/list/watch inspection for
 logical turns, accepted checkpoints, frozen model-attempt provenance, logical
-tool calls, fallback decisions, remaining budgets, and durable event cursors.
+tool calls, fallback decisions, remaining budgets, per-attempt durable usage,
+checked aggregate usage, and durable event cursors. `AgentAttempt.usage` uses
+field 22 and `AgentTurnSnapshot.aggregate_usage` uses field 6; aggregate usage
+is derived from the same redacted rows and uses request ordinal zero.
 Every request is scoped by `console_session_id`; the get projection uses an
 allowlisted field mask, and the watch carries either a committed event or a
 non-advancing keepalive. The capability key is

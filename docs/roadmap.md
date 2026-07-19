@@ -37,6 +37,10 @@ the exact bounded canonical response schema in version-2 adapter snapshots;
 freeze, restart reconstruction, and closed version-2 handoff validation bind
 those bytes to a recomputed SHA-256, while pre-migration digest-only snapshots
 remain explicitly legacy and cannot acquire synthetic generalized authority.
+Migration 0020 preserves the shipped migration-0016 checksum while adding
+workflow-profile routing and exact canonical adapter-manifest,
+tool-presentation, and identity-digest authority. Reopen recomputes every
+adapter, capability, tool, schema, and identity digest before dispatch.
 Shared interactive/workflow generalized execution supervision now advances the durable fenced
 legal states through repeated model and existing sequential read-tool
 continuations, applies frozen global ceilings before dispatch, commits exactly
@@ -44,7 +48,11 @@ one terminal outcome, and permits assistant publication only after
 `response_complete`. The supervisor commits `model_streaming` immediately after
 the frozen attempt and durable dispatch fact, before provider I/O; corrupt
 pre-dispatch adapter state closes the undispatched attempt, turn, and session
-without a provider request. Generalized ordered tool-batch admission, fenced
+without a provider request. ADR-0029 adds the legal
+`model_streaming -> model_pending` retry/repair/failover boundary, so every new
+attempt is pending before its dispatch fact and streaming only afterward.
+Authorized post-restart inspection includes bounded per-attempt durable usage
+and one checked aggregate projection. Generalized ordered tool-batch admission, fenced
 terminal collection, and stable-order continuation rendering are implemented.
 Restart continuation reconstruction now commits an exact
 provider-neutral tool-results checkpoint for every complete batch and rebuilds
@@ -1019,8 +1027,9 @@ the full agent/tool loop.
 The transport foundation, SSE framer, provider-neutral failure classifier, and
 OpenAI chat stream normalizer are implemented. The normalizer covers bounded
 text, usage, finish reasons, in-stream errors, and fragmented tool calls. Model
-discovery, request construction, capability routing, durability, and retry or
-failover execution remain open. ADR-0017 now accepts the SQLite trust,
+discovery, request construction, capability routing, durable attempts, and
+same-route retry plus safe Auto failover execution are implemented. ADR-0017
+accepts the SQLite trust,
 discovery-refresh, qualification, deterministic initial preference, frozen
 provenance, and stale-readiness contract. Its schema and repository transaction
 surface, seed qualification, daemon refresh orchestration, and authenticated

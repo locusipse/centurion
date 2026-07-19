@@ -221,8 +221,9 @@ TEST_CASE("run-control migration is reversible and preserves prior rows", "[stor
   control_workspace workspace("migration");
   auto              database = open_database(workspace.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 19U);
+  REQUIRE(migrator.run(database).value() == 20U);
 
+  REQUIRE(**migrator.revert(database) == 20);
   REQUIRE(**migrator.revert(database) == 19);
 
   auto reverted_checkpoint_authority = migrator.revert(database);
@@ -314,7 +315,8 @@ insert into activities (
    'completed-activity', 'legacy.activity', 'pure', '{}', '{}', 'completed', '{}',
    'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{}', '{}', 60, 61);
 )sql");
-  REQUIRE(migrator.run(database).value() == 11U);
+  REQUIRE(migrator.run(database).value() == 12U);
+  REQUIRE(**migrator.revert(database) == 20);
   REQUIRE(**migrator.revert(database) == 19);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where status = 'paused' and control_intent = 'pause' "
@@ -390,7 +392,7 @@ insert into activities (
   REQUIRE(second_revert.has_value());
   REQUIRE(second_revert->has_value());
   CHECK(**second_revert == 9);
-  REQUIRE(migrator.run(database).value() == 11U);
+  REQUIRE(migrator.run(database).value() == 12U);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from workflow_runs where control_generation = 1 and control_origin_run_id = id") == 2);
   CHECK(scalar(workspace.database_path(), "select cancellation_generation from activities where id = "

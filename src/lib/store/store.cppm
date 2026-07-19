@@ -1943,15 +1943,18 @@ export struct model_attempt_adapter_snapshot {
   std::string model_;                    /**< Exact model identity. */
   std::string adapter_profile_;          /**< Compiled adapter profile. */
   std::string adapter_version_;          /**< Compiled adapter version. */
+  std::string adapter_manifest_json_;    /**< Canonical compiled adapter authority. */
   std::string adapter_sha256_;           /**< Compiled adapter digest. */
   std::string capabilities_json_;        /**< Canonical executable capability set. */
   std::string capabilities_sha256_;      /**< Digest of exact capability JSON. */
   std::string prompt_compiler_version_;  /**< Frozen prompt compiler. */
   std::string tokenizer_version_;        /**< Frozen tokenizer. */
+  std::string tool_presentation_json_;   /**< Canonical rendered tool contract. */
   std::string tool_presentation_sha256_; /**< Frozen rendered tool-contract digest. */
   std::string response_schema_json_;     /**< Canonical bounded response schema. */
   std::string response_schema_sha256_;   /**< Frozen response-schema digest. */
   std::string identity_rules_json_;      /**< Canonical identity-validation rules. */
+  std::string identity_rules_sha256_;    /**< Digest of exact identity rules. */
   std::string routing_snapshot_id_;      /**< Frozen route-candidate set. */
   std::size_t route_candidate_ordinal_;  /**< Exact selected candidate. */
   std::string input_checkpoint_sha256_;  /**< Exact input checkpoint digest. */
@@ -1979,17 +1982,32 @@ export struct freeze_model_attempt_adapter_request {
   std::string            input_checkpoint_id_;                    /**< Accepted input checkpoint. */
   std::string            adapter_profile_;                        /**< Compiled adapter profile. */
   std::string            adapter_version_;                        /**< Compiled adapter version. */
+  std::string            adapter_manifest_json_;                  /**< Canonical compiled adapter authority. */
   std::string            adapter_sha256_;                         /**< Compiled adapter digest. */
   std::string            capabilities_json_;                      /**< Canonical executable capability set. */
   std::string            capabilities_sha256_;                    /**< Digest of exact capability JSON. */
   std::string            prompt_compiler_version_;                /**< Frozen prompt compiler. */
   std::string            tokenizer_version_;                      /**< Frozen tokenizer. */
+  std::string            tool_presentation_json_;                 /**< Canonical rendered tool contract. */
   std::string            tool_presentation_sha256_;               /**< Frozen tool-presentation digest. */
   std::string            response_schema_json_;                   /**< Canonical bounded response schema. */
   std::string            response_schema_sha256_;                 /**< Frozen response-schema digest. */
   std::string            identity_rules_json_;                    /**< Canonical identity-validation rules. */
+  std::string            identity_rules_sha256_;                  /**< Digest of exact identity rules. */
   std::string            input_checkpoint_sha256_;                /**< Exact input checkpoint digest. */
   timestamp              created_at_;                             /**< Shared attempt/snapshot freeze time. */
+};
+
+/** @brief Append-only token and latency accounting for one terminal request effect. */
+export struct model_usage {
+  std::string id_;            /**< Usage identity. */
+  std::string attempt_id_;    /**< Owning concrete attempt. */
+  std::string effect_id_;     /**< Terminal effect being accounted. */
+  std::size_t input_tokens_;  /**< Provider-reported or adapter-counted input tokens. */
+  std::size_t output_tokens_; /**< Provider-reported or adapter-counted output tokens. */
+  std::size_t cached_tokens_; /**< Cached subset of input tokens. */
+  std::size_t latency_ms_;    /**< Request latency. */
+  timestamp   created_at_;    /**< Accounting time. */
 };
 
 /** @brief Generalized attempt plus immutable adapter interpretation. */
@@ -1998,6 +2016,7 @@ export struct frozen_model_attempt {
   std::size_t                    continuation_ordinal_; /**< Turn-local continuation order. */
   std::string                    input_checkpoint_id_;  /**< Accepted dispatch input. */
   model_attempt_adapter_snapshot adapter_snapshot_;     /**< Complete executable interpretation. */
+  std::vector<model_usage>       usage_;                /**< Durable per-effect usage in request order. */
 };
 
 /** @brief Generation-fenced dispatch fact for an already frozen generalized attempt. */
@@ -2271,18 +2290,6 @@ export struct model_effect {
   std::optional<std::string> finish_reason_;       /**< Provider-neutral terminal reason. */
   std::optional<std::string> failure_class_;       /**< Stable failure class without raw diagnostic. */
   timestamp                  created_at_;          /**< Durable observation time. */
-};
-
-/** @brief Append-only token and latency accounting for one terminal request effect. */
-export struct model_usage {
-  std::string id_;            /**< Usage identity. */
-  std::string attempt_id_;    /**< Owning concrete attempt. */
-  std::string effect_id_;     /**< Terminal effect being accounted. */
-  std::size_t input_tokens_;  /**< Provider-reported or adapter-counted input tokens. */
-  std::size_t output_tokens_; /**< Provider-reported or adapter-counted output tokens. */
-  std::size_t cached_tokens_; /**< Cached subset of input tokens. */
-  std::size_t latency_ms_;    /**< Request latency. */
-  timestamp   created_at_;    /**< Accounting time. */
 };
 
 /** @brief Atomic terminal effect, usage, and attempt transition. */
