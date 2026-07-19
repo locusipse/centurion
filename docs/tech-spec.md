@@ -22,14 +22,19 @@ and
 are accepted and now govern the generalized-turn and complete-service-plane
 target architecture. Their additive common, generalized-turn inspection, and
 artifact service wire contracts plus golden descriptor fixtures are now
-implemented. Reversible persistence, typed turn repositories, and generalized
-chat/workflow admission are also implemented. New immutable
+implemented. Reversible persistence, typed turn repositories, generalized
+chat/workflow admission, and the provider-neutral handoff compiler are also
+implemented. The compiler projects only the current checkpoint's committed,
+owner-authorized context, accepted transcript, terminal tool-result, artifact,
+response-schema, and remaining-budget authority into canonical JSON with
+independently validated content and source-reference digests. New immutable
 `interactive.chat.turn` version 3 and `builtin.workflow-agent` version 2
 atomically freeze the session, exact context/tool/routing authority, one global
 budget and initial provider-neutral checkpoint before model I/O; legacy chat
 versions 1/2 and workflow-agent version 1 remain replay-only without synthesized
-children. The generalized runtime supervisor, artifact transfer, configuration,
-transport, gRPC dependency, readiness, and capability work is not implemented.
+children. Provider rendering and fallback integration, the generalized runtime
+supervisor, artifact transfer, configuration, transport, gRPC dependency,
+readiness, and capability work are not implemented.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) accepts the
 architecture for the first registered workspace and read-only tool. The

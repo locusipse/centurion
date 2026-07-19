@@ -108,8 +108,8 @@ INSERT INTO agent_context_snapshots (
  selected_entry_count,selected_bytes,selected_tokens,truncated,snapshot_sha256,created_at)
 VALUES ('019f1000-0000-7000-8000-000000000006','interactive_turn','019f1000-0000-7000-8000-000000000001',
  '019f1000-0000-7000-8000-000000000005','019f1000-0000-7000-8000-000000000003',
- '019f1000-0000-7000-8000-000000000004',null,'test','compiler','1','1',8,4096,1024,1,2,1,0,
- 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',5);
+ '019f1000-0000-7000-8000-000000000004',null,'test','compiler','1','1',8,4096,1024,1,93,24,0,
+ '7f40ca82bcd23a2a8367d82debd45409dd254e11183afa926b625dba46fd57b9',5);
 INSERT INTO agent_context_snapshot_entries (snapshot_id,ordinal,entry_id,sequence,kind,content_sha256)
 VALUES ('019f1000-0000-7000-8000-000000000006',1,'019f1000-0000-7000-8000-000000000002',1,'user_input',
  '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a');
@@ -177,6 +177,23 @@ auto checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kin
           .created_at_              = centurion::store::timestamp(10ms)};
 }
 
+auto cited_checkpoint(std::string id, centurion::store::agent_turn_checkpoint_kind kind, std::vector<std::string> artifacts = {},
+                      std::vector<std::string> tools = {}) -> centurion::store::new_agent_turn_checkpoint {
+  const std::vector<std::string> contexts{std::string(context_id)};
+  const std::vector<std::string> entries{"019f1000-0000-7000-8000-000000000002"};
+  return {.id_                      = std::move(id),
+          .kind_                    = kind,
+          .checkpoint_json_         = "{}",
+          .content_sha256_          = std::string(empty_object_sha256),
+          .source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(contexts, entries, tools, artifacts),
+          .context_references_      = contexts,
+          .entry_references_        = entries,
+          .tool_call_references_    = std::move(tools),
+          .artifact_references_     = std::move(artifacts),
+          .remaining_budget_json_   = "{}",
+          .created_at_              = centurion::store::timestamp(10ms)};
+}
+
 auto admission() -> centurion::store::new_agent_turn_admission {
   return {.id_                      = std::string(turn_id),
           .session_id_              = std::string(session_id),
@@ -191,7 +208,239 @@ auto admission() -> centurion::store::new_agent_turn_admission {
           .created_at_         = centurion::store::timestamp(10ms)};
 }
 
+auto freeze_test_attempt(centurion::store::agent_turn_repository& turns)
+    -> std::expected<centurion::store::frozen_model_attempt, centurion::store::error> {
+  return turns.freeze_model_attempt({
+      .attempt_id_                       = "019f1000-0000-7000-8000-000000000031",
+      .snapshot_id_                      = "019f1000-0000-7000-8000-000000000032",
+      .turn_id_                          = std::string(turn_id),
+      .expected_generation_              = 1,
+      .expected_run_control_generation_  = 0,
+      .expected_cancellation_generation_ = 0,
+      .continuation_ordinal_             = 1,
+      .provider_                         = "provider",
+      .model_                            = "model",
+      .endpoint_adapter_                 = "openai",
+      .routing_reason_                   = centurion::store::model_routing_reason::initial,
+      .provenance_                       = {.registry_entry_version_ = "entry-1",
+                                            .registry_generation_    = "registry-1",
+                                            .discovery_snapshot_id_  = "019f1000-0000-7000-8000-000000000021",
+                                            .qualification_hash_     = std::string(64, 'd')},
+      .routing_snapshot_id_              = "019f1000-0000-7000-8000-000000000024",
+      .route_candidate_ordinal_          = 1,
+      .input_checkpoint_id_              = std::string(input_checkpoint_id),
+      .adapter_profile_                  = "openai-chat",
+      .adapter_version_                  = "1",
+      .adapter_sha256_                   = std::string(64, 'a'),
+      .capabilities_json_                = "{}",
+      .capabilities_sha256_              = std::string(empty_object_sha256),
+      .prompt_compiler_version_          = "1",
+      .tokenizer_version_                = "1",
+      .tool_presentation_sha256_         = std::string(64, 'b'),
+      .response_schema_sha256_           = std::string(64, 'c'),
+      .identity_rules_json_              = "{}",
+      .input_checkpoint_sha256_          = std::string(empty_object_sha256),
+      .created_at_                       = centurion::store::timestamp(11ms),
+  });
+}
+
 } // namespace
+
+TEST_CASE("portable handoff contains only cited accepted authority", "[store][turn][handoff][SCN-1942]") {
+  test_workspace workspace("portable-handoff");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  seed_route(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+
+  auto frozen = turns.freeze_model_attempt({
+      .attempt_id_                       = "019f1000-0000-7000-8000-000000000031",
+      .snapshot_id_                      = "019f1000-0000-7000-8000-000000000032",
+      .turn_id_                          = std::string(turn_id),
+      .expected_generation_              = 1,
+      .expected_run_control_generation_  = 0,
+      .expected_cancellation_generation_ = 0,
+      .continuation_ordinal_             = 1,
+      .provider_                         = "provider",
+      .model_                            = "model",
+      .endpoint_adapter_                 = "openai",
+      .routing_reason_                   = centurion::store::model_routing_reason::initial,
+      .provenance_                       = {.registry_entry_version_ = "entry-1",
+                                            .registry_generation_    = "registry-1",
+                                            .discovery_snapshot_id_  = "019f1000-0000-7000-8000-000000000021",
+                                            .qualification_hash_     = std::string(64, 'd')},
+      .routing_snapshot_id_              = "019f1000-0000-7000-8000-000000000024",
+      .route_candidate_ordinal_          = 1,
+      .input_checkpoint_id_              = std::string(input_checkpoint_id),
+      .adapter_profile_                  = "openai-chat",
+      .adapter_version_                  = "1",
+      .adapter_sha256_                   = std::string(64, 'a'),
+      .capabilities_json_                = "{}",
+      .capabilities_sha256_              = std::string(empty_object_sha256),
+      .prompt_compiler_version_          = "1",
+      .tokenizer_version_                = "1",
+      .tool_presentation_sha256_         = std::string(64, 'b'),
+      .response_schema_sha256_           = std::string(64, 'c'),
+      .identity_rules_json_              = "{}",
+      .input_checkpoint_sha256_          = std::string(empty_object_sha256),
+      .created_at_                       = centurion::store::timestamp(11ms),
+  });
+  REQUIRE(frozen.has_value());
+
+  execute_raw(workspace.database_path(), R"sql(
+INSERT INTO workspaces (
+ id,kind,workspace_key,canonical_host_path,canonical_daemon_path,mount_mode,registration_mode,status,created_at,updated_at)
+VALUES ('019f1000-0000-7000-8000-000000000050','registered_root','handoff-workspace','/tmp/handoff','/tmp/handoff',
+ 'read_only','host_native','active',8,8);
+INSERT INTO workspace_grants (id,workspace_id,principal,scopes_json,status,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000051','019f1000-0000-7000-8000-000000000050',
+ 'centurion:test:turn-owner','["filesystem.workspace.read"]','active',8);
+INSERT INTO tool_definitions (
+ id,name,version,effect_class,capability,arguments_schema_json,result_schema_json,
+ implementation_version,definition_sha256,limits_json,created_at)
+VALUES ('019e0000-0000-7000-8000-000000000001','workspace.read_file.v1',1,'idempotent_read',
+ 'filesystem.workspace.read','{}','{}','1',
+ '0f8c2b74f6bf751b40a81c8e1251b30004fe17d0c06f0fadcb671cbc28099874','{}',8);
+INSERT INTO agent_tool_snapshots (
+ id,session_id,workspace_id,workspace_revision,workspace_grant_id,grant_revision,limits_json,snapshot_sha256,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000052','019f1000-0000-7000-8000-000000000007',
+ '019f1000-0000-7000-8000-000000000050',1,'019f1000-0000-7000-8000-000000000051',1,'{}',
+ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',9);
+INSERT INTO agent_tool_snapshot_entries (snapshot_id,ordinal,tool_definition_id,definition_sha256)
+VALUES ('019f1000-0000-7000-8000-000000000052',1,'019e0000-0000-7000-8000-000000000001',
+ '0f8c2b74f6bf751b40a81c8e1251b30004fe17d0c06f0fadcb671cbc28099874');
+INSERT INTO tool_calls (
+ id,session_id,model_attempt_id,call_key,tool_definition_id,tool_snapshot_id,tool_name,
+ workspace_id,workspace_revision,workspace_grant_id,grant_revision,effect_class,capability,status,
+ arguments_json,arguments_sha256,generation,provider_call_id,dispatch_evidence_json,result_json,result_sha256,
+ authorization_json,reconciliation_policy_json,started_at,completed_at,
+ record_version,turn_id,input_checkpoint_id,batch_ordinal,batch_position)
+VALUES ('019f1000-0000-7000-8000-000000000053','019f1000-0000-7000-8000-000000000007',
+ '019f1000-0000-7000-8000-000000000031','portable-call','019e0000-0000-7000-8000-000000000001',
+ '019f1000-0000-7000-8000-000000000052','workspace.read_file.v1',
+ '019f1000-0000-7000-8000-000000000050',1,'019f1000-0000-7000-8000-000000000051',1,
+ 'idempotent_read','filesystem.workspace.read','tool_succeeded','{"offset":0,"path":"README.md"}',
+ '2cbedfd179cca92485fba6bfbda73ca801d6014f4bcd15b82a5dd50d315949a5',1,'provider-private-call',
+ '{"raw_provider_error":"must-not-port"}','{"value":"accepted"}',
+ '668546e4807ba8f45b1f863a9ad662351165d97fdc759262936206be6a5933e2',
+ '{"decision":"allow"}','{}',10,11,2,'019f1000-0000-7000-8000-000000000008',
+ '019f1000-0000-7000-8000-000000000009',1,1);
+INSERT INTO artifacts (
+ id,run_id,session_id,kind,title,storage_uri,content_sha256,byte_size,media_type,
+ storage_class,chunk_size,inline_content,metadata_json,created_at)
+VALUES (
+ '019f1000-0000-7000-8000-000000000040','019f1000-0000-7000-8000-000000000003',
+ '019f1000-0000-7000-8000-000000000007','text','accepted artifact','secret://never-port',
+ '2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df',2,'text/plain',
+ 'inline',1024,'ok','{"secret":"never-port"}',11);
+)sql");
+  auto accepted =
+      cited_checkpoint("019f1000-0000-7000-8000-000000000041", centurion::store::agent_turn_checkpoint_kind::tool_results,
+                       {"019f1000-0000-7000-8000-000000000040"}, {"019f1000-0000-7000-8000-000000000053"});
+  accepted.created_at_ = centurion::store::timestamp(11ms);
+  REQUIRE(turns.append_checkpoint(turn_id, 1, accepted).has_value());
+
+  const auto request = centurion::store::compile_agent_turn_handoff_request{
+      .principal_           = std::string(owner),
+      .turn_id_             = std::string(turn_id),
+      .input_checkpoint_id_ = accepted.id_,
+      .checkpoint_id_       = "019f1000-0000-7000-8000-000000000042",
+      .expected_generation_ = 2,
+      .created_at_          = centurion::store::timestamp(12ms),
+  };
+  auto compiled = turns.compile_handoff(request);
+  INFO((compiled ? std::string_view{} : compiled.error().message()));
+  REQUIRE(compiled.has_value());
+  CHECK(compiled->checkpoint_json_.contains(R"json("content":{})json"));
+  CHECK(compiled->checkpoint_json_.contains("accepted artifact"));
+  CHECK(compiled->checkpoint_json_.contains(R"json("terminal":{"value":"accepted"})json"));
+  CHECK(compiled->checkpoint_json_.contains("2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"));
+  CHECK_FALSE(compiled->checkpoint_json_.contains("secret://never-port"));
+  CHECK_FALSE(compiled->checkpoint_json_.contains("never-port"));
+  CHECK_FALSE(compiled->checkpoint_json_.contains("raw_provider_error"));
+  CHECK_FALSE(compiled->checkpoint_json_.contains("provider-private-call"));
+  CHECK(compiled->remaining_budget_json_ == "{}");
+  CHECK(compiled->source_reference_sha256_ == accepted.source_reference_sha256_);
+
+  auto replay_request           = request;
+  replay_request.checkpoint_id_ = "019f1000-0000-7000-8000-000000000043";
+  replay_request.created_at_    = centurion::store::timestamp(13ms);
+  auto replay                   = turns.compile_handoff(replay_request);
+  REQUIRE(replay.has_value());
+  CHECK(replay->checkpoint_json_ == compiled->checkpoint_json_);
+  CHECK(replay->content_sha256_ == compiled->content_sha256_);
+  CHECK(replay->source_reference_sha256_ == compiled->source_reference_sha256_);
+  REQUIRE(turns.append_checkpoint(turn_id, 2, *compiled).has_value());
+}
+
+TEST_CASE("portable handoff fails closed on corrupted checkpoint authority", "[store][turn][handoff][SCN-1943]") {
+  test_workspace workspace("corrupt-handoff");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  execute_raw(workspace.database_path(), R"sql(
+DROP TRIGGER agent_turn_checkpoints_are_immutable;
+UPDATE agent_turn_checkpoints SET checkpoint_json = '{"partial_delta":"must-not-port"}'
+WHERE id = '019f1000-0000-7000-8000-000000000009';
+)sql");
+
+  auto corrupted = turns.compile_handoff({
+      .principal_           = std::string(owner),
+      .turn_id_             = std::string(turn_id),
+      .input_checkpoint_id_ = std::string(input_checkpoint_id),
+      .checkpoint_id_       = "019f1000-0000-7000-8000-000000000044",
+      .expected_generation_ = 1,
+      .created_at_          = centurion::store::timestamp(12ms),
+  });
+  REQUIRE_FALSE(corrupted.has_value());
+  CHECK(corrupted.error().code() == centurion::store::error_code::conflict);
+  CHECK(corrupted.error().message().size() <= 128U);
+  CHECK(scalar(workspace.database_path(), "select count(*) from agent_turn_checkpoints") == 1);
+
+  auto hidden = turns.compile_handoff({
+      .principal_           = "centurion:test:foreign",
+      .turn_id_             = std::string(turn_id),
+      .input_checkpoint_id_ = std::string(input_checkpoint_id),
+      .checkpoint_id_       = "019f1000-0000-7000-8000-000000000045",
+      .expected_generation_ = 1,
+      .created_at_          = centurion::store::timestamp(12ms),
+  });
+  REQUIRE_FALSE(hidden.has_value());
+  CHECK(hidden.error().message().size() <= 128U);
+}
+
+TEST_CASE("portable handoff fails closed on corrupted adapter provenance", "[store][turn][handoff][SCN-1943]") {
+  test_workspace workspace("corrupt-handoff-adapter");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  seed_route(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  REQUIRE(freeze_test_attempt(turns).has_value());
+  execute_raw(workspace.database_path(), R"sql(
+DROP TRIGGER model_attempt_adapter_snapshots_are_immutable;
+UPDATE model_attempt_adapter_snapshots SET capabilities_json = '{"changed":true}'
+WHERE id = '019f1000-0000-7000-8000-000000000032';
+)sql");
+
+  auto corrupted = turns.compile_handoff({
+      .principal_           = std::string(owner),
+      .turn_id_             = std::string(turn_id),
+      .input_checkpoint_id_ = std::string(input_checkpoint_id),
+      .checkpoint_id_       = "019f1000-0000-7000-8000-000000000046",
+      .expected_generation_ = 1,
+      .created_at_          = centurion::store::timestamp(12ms),
+  });
+  REQUIRE_FALSE(corrupted.has_value());
+  CHECK(corrupted.error().code() == centurion::store::error_code::conflict);
+  CHECK(corrupted.error().message().size() <= 128U);
+  CHECK(scalar(workspace.database_path(), "select count(*) from agent_turn_checkpoints") == 1);
+}
 
 TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[store][turn][SCN-1938]") {
   test_workspace workspace("aggregate");

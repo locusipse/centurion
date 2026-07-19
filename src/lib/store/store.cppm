@@ -2006,6 +2006,16 @@ export struct agent_turn_aggregate {
   std::vector<frozen_model_attempt>  attempts_;    /**< Attempts and immutable adapter snapshots in continuation order. */
 };
 
+/** @brief Request to compile one provider-neutral handoff from the current committed checkpoint. */
+export struct compile_agent_turn_handoff_request {
+  std::string   principal_;           /**< Authenticated owner of the turn context. */
+  std::string   turn_id_;             /**< Generalized turn to compile. */
+  std::string   input_checkpoint_id_; /**< Required current accepted checkpoint. */
+  std::string   checkpoint_id_;       /**< Fresh handoff-checkpoint UUIDv7. */
+  std::uint64_t expected_generation_; /**< Required current turn generation. */
+  timestamp     created_at_;          /**< Deterministic checkpoint creation time. */
+};
+
 /** @brief Typed repository for generalized turn admission, recovery boundaries, and state fencing. */
 export class agent_turn_repository {
   database* _database;
@@ -2020,6 +2030,14 @@ public:
   /** @brief Append one validated gap-free checkpoint and advance the turn pointer atomically. @param turn_id Owning non-terminal turn. @param expected_generation Required current generation. @param checkpoint Accepted provider-neutral boundary. @return Durable appended checkpoint or stale/invariant error. */
   auto append_checkpoint(std::string_view turn_id, std::uint64_t expected_generation, const new_agent_turn_checkpoint& checkpoint)
       -> std::expected<agent_turn_checkpoint, error>;
+
+  /**
+   * @brief Compile a portable handoff exclusively from the current committed authority.
+   * @param request Owner, turn/checkpoint fences, fresh identity, and creation time.
+   * @return An independently digest-validated handoff ready for append, or a bounded fail-closed error.
+   */
+  [[nodiscard]] auto compile_handoff(const compile_agent_turn_handoff_request& request) const
+      -> std::expected<new_agent_turn_checkpoint, error>;
 
   /** @brief Atomically freeze one generalized attempt and complete adapter snapshot before dispatch. @param request Exact turn, route, checkpoint, and executable adapter interpretation. @return Frozen attempt or lineage/invariant error. */
   auto freeze_model_attempt(const freeze_model_attempt_adapter_request& request) -> std::expected<frozen_model_attempt, error>;

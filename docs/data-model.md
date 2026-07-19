@@ -33,6 +33,11 @@ adds generalized model turns, checkpoints, attempt adapter snapshots, artifact
 and upload authority, and RPC audit classifications. Migration 0017 advances
 the workflow-context lineage trigger to accept the exact immutable generalized
 workflow-agent version 2 while preserving legacy version-1 admission.
+The shared store layer now compiles a handoff from an existing checkpoint's
+committed references without adding schema authority: it revalidates context,
+accepted entries, terminal generalized tool results, authorized artifact
+metadata, adapter response-schema provenance, and remaining-budget JSON before
+producing the next canonical checkpoint and both existing digests.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.

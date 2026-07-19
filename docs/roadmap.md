@@ -25,7 +25,11 @@ turn repository now admits turns with their initial checkpoint atomically,
 appends digest-validated checkpoints, freezes each generalized model attempt
 with its immutable adapter snapshot, enforces generation-fenced transitions
 and single-assignment terminal outcomes, and reconstructs owner-authorized
-aggregates after reopen. Generalized execution, filesystem
+aggregates after reopen. It now also compiles deterministic provider-neutral
+handoffs exclusively from digest-validated committed context, accepted
+transcript entries, terminal generalized tool results, authorized artifact
+references, response-schema provenance, and remaining budgets, while excluding
+provider-private and nonterminal state. Generalized execution, filesystem
 publication/reconciliation, service audit production, and readiness remain
 unimplemented. The admission slice is now complete: new immutable chat version
 3 and workflow-agent version 2 definitions atomically admit their logical turn
@@ -106,8 +110,9 @@ The accepted decisions are implemented only through later gated slices:
 3. **Admission slice complete:** add explicit generalized definition versions
    and atomically freeze turn/checkpoint, context, tool, routing, budget,
    deadline, and generation authority while preserving legacy replay.
-4. Implement repeated bounded model/tool continuations, provider-neutral
-   checkpoint compilation, and safe `Auto` handoff under one frozen budget.
+4. **Checkpoint compiler complete:** integrate it with repeated bounded
+   model/tool continuations and safe `Auto` handoff under one frozen budget;
+   provider rendering and fallback execution remain later runtime work.
 5. Complete canonical unary and bounded replay-to-live stream semantics and
    authorized artifact staging, transfer, publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
