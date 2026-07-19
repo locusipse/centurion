@@ -15190,7 +15190,7 @@ auto select_frozen_model_attempt(sqlite3* connection, std::string_view attempt_i
     return std::nullopt;
   statement query;
   if (auto prepared = query.prepare(connection, R"sql(
-SELECT continuation_ordinal, input_checkpoint_id, adapter_snapshot_id
+SELECT continuation_ordinal, input_checkpoint_id, adapter_snapshot_id, turn_id
 FROM model_attempts WHERE id = ?1 AND record_version = 2
 )sql");
       !prepared)
@@ -15204,12 +15204,45 @@ FROM model_attempts WHERE id = ?1 AND record_version = 2
     return std::unexpected(sqlite_error(connection, "read frozen model attempt"));
   auto input_id    = required_text(query.get(), 1, "model_attempts.input_checkpoint_id");
   auto snapshot_id = required_text(query.get(), 2, "model_attempts.adapter_snapshot_id");
-  if (!input_id || !snapshot_id)
+  auto turn_id     = required_text(query.get(), 3, "model_attempts.turn_id");
+  if (!input_id || !snapshot_id || !turn_id)
     return std::unexpected(error(error_code::conflict, "frozen model attempt aggregate is malformed"));
   auto snapshot = select_adapter_snapshot(connection, *snapshot_id);
   if (!snapshot || !*snapshot)
     return std::unexpected(snapshot ? error(error_code::conflict, "frozen adapter snapshot is missing")
                                     : std::move(snapshot.error()));
+  auto checkpoint = select_agent_turn_checkpoint(connection, *input_id);
+  if (!checkpoint || !*checkpoint)
+    return std::unexpected(checkpoint ? error(error_code::conflict, "frozen adapter checkpoint is missing")
+                                      : std::move(checkpoint.error()));
+  const auto& adapter       = **snapshot;
+  const auto  route_matches = (*attempt)->turn_routing_snapshot_id_ && (*attempt)->turn_route_candidate_ordinal_ &&
+                              adapter.routing_snapshot_id_ == *(*attempt)->turn_routing_snapshot_id_ &&
+                              adapter.route_candidate_ordinal_ == *(*attempt)->turn_route_candidate_ordinal_;
+  if (adapter.attempt_id_ != (*attempt)->id_ || adapter.turn_id_ != *turn_id || adapter.provider_ != (*attempt)->provider_ ||
+      adapter.model_ != (*attempt)->model_ || !route_matches ||
+      adapter.input_checkpoint_sha256_ != (**checkpoint).content_sha256_ ||
+      adapter.capabilities_sha256_ != crypto::sha256_hex(adapter.capabilities_json_) || !valid_sha256(adapter.adapter_sha256_) ||
+      !valid_sha256(adapter.capabilities_sha256_) || !valid_sha256(adapter.tool_presentation_sha256_) ||
+      !valid_sha256(adapter.response_schema_sha256_) || !valid_sha256(adapter.input_checkpoint_sha256_) ||
+      !validate_canonical_json(connection, adapter.capabilities_json_, 65536U, "object", "adapter capabilities") ||
+      !validate_canonical_json(connection, adapter.identity_rules_json_, 65536U, "object", "adapter identity rules"))
+    return std::unexpected(error(error_code::conflict, "frozen adapter snapshot failed integrity validation"));
+  statement route;
+  if (auto prepared = route.prepare(connection, R"sql(
+SELECT count(*) FROM console_turn_route_candidates
+WHERE routing_snapshot_id = ?1 AND ordinal = ?2 AND provider = ?3 AND model = ?4
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] :
+       std::array{std::pair{1, std::string_view(adapter.routing_snapshot_id_)}, std::pair{3, std::string_view(adapter.provider_)},
+                  std::pair{4, std::string_view(adapter.model_)}})
+    if (auto bound = bind_text(connection, route.get(), index, value, "bind frozen adapter route evidence"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(route.get(), 2, static_cast<sqlite3_int64>(adapter.route_candidate_ordinal_)) != SQLITE_OK ||
+      sqlite3_step(route.get()) != SQLITE_ROW || sqlite3_column_int64(route.get(), 0) != 1)
+    return std::unexpected(error(error_code::conflict, "frozen adapter route evidence is invalid"));
   return frozen_model_attempt{.attempt_              = std::move(**attempt),
                               .continuation_ordinal_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0)),
                               .input_checkpoint_id_  = std::move(*input_id),
