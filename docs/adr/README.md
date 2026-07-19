@@ -74,6 +74,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0024 — Vendored cryptographic primitives behind one crypto module](0024-vendored-crypto-module.md) (accepted)
 - [0025 — Exact multi-provider model trust and catalog states](0025-exact-multi-provider-model-trust.md) (accepted)
 - [0026 — Durable console model selection and frozen turn routing](0026-durable-console-model-selection-and-frozen-routing.md) (accepted)
+- [0027 — gRPC as the daemon transport](0027-grpc-daemon-transport.md) (proposed)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
