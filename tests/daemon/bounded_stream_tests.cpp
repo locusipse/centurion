@@ -140,8 +140,7 @@ auto make_stream(fake_source& source, bounded_stream_limits limits = {}) -> boun
       limits, [&](auto callback) { return source.subscribe(std::move(callback)); }, [&] { return source.high_water(); },
       [&](auto after, auto through, auto maximum) { return source.replay(after, through, maximum); },
       [](const test_item& item) { return item.cursor_; }, [](const test_item& item) { return item.payload_.size(); },
-      [](const test_item& item) { return item.terminal_; },
-      [&](stream_cursor delivered) { return source.complete(delivered); });
+      [](const test_item& item) { return item.terminal_; }, [&](stream_cursor delivered) { return source.complete(delivered); });
 }
 
 } // namespace
@@ -180,10 +179,9 @@ TEST_CASE("bounded stream closes immediately when resumed at an already-terminal
   fake_source source;
   source.append({.cursor_ = 1U, .payload_ = "one"});
   source.append({.cursor_ = 2U, .payload_ = "two", .terminal_ = true});
-  auto stream = make_stream(source, {.maximum_queued_items_ = 8U,
-                                     .maximum_queued_bytes_ = 1024U,
-                                     .replay_batch_items_   = 8U,
-                                     .keepalive_interval_   = 30s});
+  auto stream = make_stream(
+      source,
+      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 30s});
 
   std::size_t      records{};
   std::stop_source stop;
@@ -368,13 +366,18 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
   CHECK(replayed == std::vector<stream_cursor>{2U, 3U});
 }
 
-TEST_CASE("bounded stream enforces serialized-byte ceilings independently of item count", "[daemon][stream][overflow][bytes]") {
+TEST_CASE("an item larger than the byte ceiling is terminal, not resumable", "[daemon][stream][overflow][bytes]") {
+  using namespace std::chrono_literals;
+
+  // An item that exceeds the ceiling on its own cannot be queued from any queue
+  // state. Reporting it as `resource_exhausted` would tell the client to
+  // reconnect from the last safe cursor, where the producer re-reads the same
+  // item and overflows identically -- an unbounded reconnect loop with zero
+  // forward progress. It must carry its own terminal classification.
   fake_source source;
   source.append({.cursor_ = 1U, .payload_ = "oversized", .terminal_ = true});
-  auto stream = make_stream(source, {.maximum_queued_items_ = 8U,
-                                     .maximum_queued_bytes_ = 4U,
-                                     .replay_batch_items_   = 8U,
-                                     .keepalive_interval_   = std::chrono::seconds(1)});
+  auto stream = make_stream(
+      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 4U, .replay_batch_items_ = 8U, .keepalive_interval_ = 1s});
 
   bool             delivered{};
   std::stop_source stop;
@@ -384,15 +387,94 @@ TEST_CASE("bounded stream enforces serialized-byte ceilings independently of ite
         delivered = true;
         return true;
       },
-      stop.get_token(), std::chrono::steady_clock::now() + std::chrono::seconds(2));
+      stop.get_token(), std::chrono::steady_clock::now() + 2s);
 
   REQUIRE_FALSE(result.has_value());
   CHECK_FALSE(delivered);
-  CHECK(result.error().code_ == stream_error_code::resource_exhausted);
+  CHECK(result.error().code_ == stream_error_code::item_too_large);
+  CHECK(result.error().code_ != stream_error_code::resource_exhausted);
   REQUIRE(result.error().overflow_.has_value());
-  CHECK(result.error().overflow_->kind_ == stream_overflow_kind::bytes);
+  CHECK(result.error().overflow_->kind_ == stream_overflow_kind::item_too_large);
   CHECK(result.error().overflow_->limit_ == 4U);
   CHECK(result.error().overflow_->attempted_ == 9U);
+
+  // Demonstrate why the classification has to be terminal: reconnecting from the
+  // reported cursor reproduces the identical failure at the identical cursor.
+  auto reconnected = stream.run(
+      result.error().last_committed_cursor_, [](const auto&) { return true; }, stop.get_token(),
+      std::chrono::steady_clock::now() + 2s);
+  REQUIRE_FALSE(reconnected.has_value());
+  CHECK(reconnected.error().code_ == stream_error_code::item_too_large);
+  CHECK(reconnected.error().last_committed_cursor_ == result.error().last_committed_cursor_);
+}
+
+TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][stream][overflow][bytes][reconnect]") {
+  using namespace std::chrono_literals;
+
+  // The resumable case: every individual item fits under the ceiling, and only
+  // their sum while a slow consumer holds the queue exceeds it. Draining frees
+  // room, so reconnecting from the reported cursor must make forward progress.
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "a"});
+  source.append({.cursor_ = 2U, .payload_ = "bbbb"});
+  source.append({.cursor_ = 3U, .payload_ = "cc", .terminal_ = true});
+
+  std::latch            first_delivery_started(1);
+  std::binary_semaphore producer_gate(0);
+  std::binary_semaphore release_first_delivery(0);
+  source.set_before_replay([&](stream_cursor after) {
+    if (after == 1U) {
+      producer_gate.acquire();
+    }
+  });
+  auto constrained = make_stream(
+      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 5U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s});
+
+  std::optional<std::expected<void, stream_error>> first_result;
+  std::jthread                                     first([&](std::stop_token) {
+    std::stop_source stop;
+    first_result = constrained.run(
+        0U,
+        [&](const auto& record) {
+          REQUIRE(record.kind_ == stream_record_kind::item);
+          REQUIRE(record.cursor_ == 1U);
+          first_delivery_started.count_down();
+          release_first_delivery.acquire();
+          return true;
+        },
+        stop.get_token(), std::chrono::steady_clock::now() + 2s);
+  });
+
+  first_delivery_started.wait();
+  producer_gate.release();
+  std::this_thread::sleep_for(10ms);
+  release_first_delivery.release();
+  first.join();
+
+  REQUIRE(first_result.has_value());
+  REQUIRE_FALSE(first_result->has_value());
+  const auto& overflow = first_result->error();
+  CHECK(overflow.code_ == stream_error_code::resource_exhausted);
+  CHECK(overflow.last_committed_cursor_ == 1U);
+  REQUIRE(overflow.overflow_.has_value());
+  CHECK(overflow.overflow_->kind_ == stream_overflow_kind::bytes);
+  CHECK(overflow.overflow_->limit_ == 5U);
+  CHECK(overflow.overflow_->attempted_ == 6U);
+
+  source.set_before_replay({});
+  auto                       resumed = make_stream(source);
+  std::vector<stream_cursor> replayed;
+  std::stop_source           stop;
+  auto                       second_result = resumed.run(
+      overflow.last_committed_cursor_,
+      [&](const auto& record) {
+        replayed.push_back(record.cursor_);
+        return true;
+      },
+      stop.get_token(), std::chrono::steady_clock::now() + 2s);
+
+  REQUIRE(second_result.has_value());
+  CHECK(replayed == std::vector<stream_cursor>{2U, 3U});
 }
 
 TEST_CASE("bounded stream cancellation wakes an idle producer promptly", "[daemon][stream][cancel]") {

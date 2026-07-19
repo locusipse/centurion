@@ -12,19 +12,31 @@ export enum class stream_error_code {
   invalid_argument,   /**< The adapter configuration or resume cursor is invalid. */
   invalid_cursor,     /**< The durable source returned a non-monotonic or incomplete cursor range. */
   source_failure,     /**< The durable replay source could not be read. */
-  resource_exhausted, /**< The subscriber exceeded an item or serialized-byte queue ceiling. */
+  resource_exhausted, /**< The subscriber exceeded an item or serialized-byte queue ceiling; resumable. */
+  item_too_large,     /**< One item exceeds the serialized-byte ceiling outright; not resumable. */
   cancelled,          /**< The caller cancelled the stream or rejected a delivery. */
   deadline_exceeded,  /**< The stream deadline expired. */
   internal,           /**< A source or consumer callback violated its exception boundary. */
 };
 
-/** @brief Queue ceiling that caused a resumable stream overflow. */
+/** @brief Ceiling that rejected an item, and whether reconnecting can progress. */
 export enum class stream_overflow_kind {
-  items, /**< The queued-item ceiling was exceeded. */
-  bytes, /**< The queued serialized-byte ceiling was exceeded. */
+  items,          /**< The queued-item ceiling was exceeded; draining frees room. */
+  bytes,          /**< The queued serialized-byte ceiling was exceeded; draining frees room. */
+  item_too_large, /**< The item alone exceeds the byte ceiling; no queue state can admit it. */
 };
 
-/** @brief Typed resumable overflow evidence for a bounded subscriber. */
+/**
+ * @brief Typed overflow evidence for a bounded subscriber.
+ *
+ * `items` and `bytes` are resumable: the rejected item did not fit alongside
+ * what was already queued, so a client that reconnects from
+ * `last_committed_cursor_` with an empty queue makes forward progress.
+ * `item_too_large` is not: the item exceeds the byte ceiling on its own, so
+ * every reconnect re-reads it and overflows identically. It is reported with
+ * `stream_error_code::item_too_large` so a caller cannot mistake an
+ * unbounded reconnect loop for a resumable one.
+ */
 export struct stream_overflow {
   stream_overflow_kind kind_;                  /**< Ceiling that rejected the next item. */
   std::size_t          limit_;                 /**< Configured ceiling. */
@@ -37,7 +49,7 @@ export struct stream_error {
   stream_error_code              code_;                    /**< Stable failure classification. */
   std::string                    message_;                 /**< Bounded daemon-private diagnostic. */
   stream_cursor                  last_committed_cursor_{}; /**< Safe durable cursor for inspection or resumption. */
-  std::optional<stream_overflow> overflow_;                /**< Overflow evidence when resource exhausted. */
+  std::optional<stream_overflow> overflow_;                /**< Evidence for `resource_exhausted` and `item_too_large`. */
 };
 
 /**
@@ -56,17 +68,24 @@ export struct stream_error {
 }
 
 /**
- * @brief Build a typed resumable overflow failure for one exceeded ceiling.
+ * @brief Build a typed overflow failure for one exceeded ceiling.
+ *
+ * The classification is derived from the ceiling rather than supplied, so a
+ * non-resumable oversized item can never be reported as `resource_exhausted`
+ * and send a client into an unbounded reconnect loop.
+ *
  * @param kind Ceiling that rejected the next item.
  * @param message Bounded daemon-private diagnostic.
  * @param limit Configured ceiling.
  * @param attempted Queue size the rejected item would have produced.
- * @return A `resource_exhausted` failure awaiting its durable cursor.
+ * @return A resumable `resource_exhausted` or terminal `item_too_large`
+ *         failure awaiting its durable cursor.
  */
 [[nodiscard]] inline auto make_stream_overflow_error(stream_overflow_kind kind, std::string message, std::size_t limit,
                                                      std::size_t attempted) -> stream_error {
-  return stream_error{.code_                  = stream_error_code::resource_exhausted,
-                      .message_               = std::move(message),
+  return stream_error{.code_    = kind == stream_overflow_kind::item_too_large ? stream_error_code::item_too_large
+                                                                               : stream_error_code::resource_exhausted,
+                      .message_ = std::move(message),
                       .last_committed_cursor_ = {},
                       .overflow_ =
                           stream_overflow{.kind_ = kind, .limit_ = limit, .attempted_ = attempted, .last_committed_cursor_ = {}}};
@@ -105,11 +124,13 @@ struct stream_record {
  * coalesced post-commit hints. A stream closes successfully when it observes a
  * terminal item, or when the source reports that it is already complete through
  * the delivered cursor -- the case a caller resuming past a terminal item hits,
- * where no future commit would ever wake the subscription. A producer reads the
- * durable source while the
- * caller consumes a connection-local queue, so slow consumers terminate with
- * typed resumable overflow instead of applying backpressure to commit hooks or
- * growing memory without bound.
+ * where no future commit would ever wake the subscription.
+ *
+ * A producer reads the durable source while the caller consumes a
+ * connection-local queue, so slow consumers terminate with typed resumable
+ * overflow instead of applying backpressure to commit hooks or growing memory
+ * without bound. An item that exceeds the byte ceiling on its own is not
+ * resumable and terminates with `item_too_large` instead.
  *
  * Source callbacks must be bounded, must not suspend with a store transaction
  * open, and must honor their requested replay page size. The subscription
@@ -311,10 +332,22 @@ private:
                                                      _limits.maximum_queued_items_, attempted_items));
               return;
             }
+            const auto attempted_bytes = bytes > std::numeric_limits<std::size_t>::max() - state->queued_bytes_
+                                             ? std::numeric_limits<std::size_t>::max()
+                                             : state->queued_bytes_ + bytes;
+            // An item larger than the ceiling itself can never be queued, on an
+            // empty queue or any other. Reporting it as a resumable overflow
+            // would send the client back to the same cursor to re-read the same
+            // item and overflow identically, forever. Classify it separately so
+            // the failure is terminal, matching how the listener already treats
+            // an item that exceeds its serialization bound.
+            if (bytes > _limits.maximum_queued_bytes_) {
+              fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::item_too_large,
+                                                             "stream item exceeds the subscriber serialized-byte ceiling",
+                                                             _limits.maximum_queued_bytes_, attempted_bytes));
+              return;
+            }
             if (bytes > _limits.maximum_queued_bytes_ - std::min(state->queued_bytes_, _limits.maximum_queued_bytes_)) {
-              const auto attempted_bytes = bytes > std::numeric_limits<std::size_t>::max() - state->queued_bytes_
-                                               ? std::numeric_limits<std::size_t>::max()
-                                               : state->queued_bytes_ + bytes;
               fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::bytes,
                                                              "stream subscriber serialized-byte queue is exhausted",
                                                              _limits.maximum_queued_bytes_, attempted_bytes));
