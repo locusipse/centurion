@@ -80,11 +80,10 @@ public:
     {
       std::scoped_lock lock(mutex_);
       if (!callback_) {
-        return std::unexpected(
-            stream_error{.code_                  = stream_error_code::source_failure,
-                       .message_               = "capture occurred before subscription",
-                       .last_committed_cursor_ = {},
-                       .overflow_              = std::nullopt});
+        return std::unexpected(stream_error{.code_                  = stream_error_code::source_failure,
+                                            .message_               = "capture occurred before subscription",
+                                            .last_committed_cursor_ = {},
+                                            .overflow_              = std::nullopt});
       }
       captured = items_.empty() ? 0U : items_.back().cursor_;
       hook     = capture_hook_;
@@ -187,10 +186,9 @@ TEST_CASE("keepalives carry the last durable cursor without advancing it", "[dae
   // terminating failure's last-safe cursor on the item -- not past it.
   fake_source source;
   source.append({.cursor_ = 7U, .payload_ = "seven"});
-  auto stream = make_stream(source, {.maximum_queued_items_ = 8U,
-                                     .maximum_queued_bytes_ = 1024U,
-                                     .replay_batch_items_   = 8U,
-                                     .keepalive_interval_   = 5ms});
+  auto stream = make_stream(
+      source,
+      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 5ms});
 
   std::vector<stream_cursor> item_cursors;
   std::vector<stream_cursor> keepalive_cursors;
@@ -342,10 +340,9 @@ TEST_CASE("repeated cancellation races never strand an idle producer", "[daemon]
   // path repeatedly and vary when the stop arrives relative to subscription.
   for (std::size_t attempt = 0; attempt < 64U; ++attempt) {
     fake_source source;
-    auto        stream = make_stream(source, {.maximum_queued_items_ = 8U,
-                                              .maximum_queued_bytes_ = 1024U,
-                                              .replay_batch_items_   = 8U,
-                                              .keepalive_interval_   = 30s});
+    auto        stream = make_stream(
+        source,
+        {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 30s});
 
     std::stop_source                                 stop;
     std::optional<std::expected<void, stream_error>> result;

@@ -52,8 +52,7 @@ export struct stream_error {
  * @return A fully initialized failure awaiting its durable cursor.
  */
 [[nodiscard]] inline auto make_stream_error(stream_error_code code, std::string message) -> stream_error {
-  return stream_error{
-      .code_ = code, .message_ = std::move(message), .last_committed_cursor_ = {}, .overflow_ = std::nullopt};
+  return stream_error{.code_ = code, .message_ = std::move(message), .last_committed_cursor_ = {}, .overflow_ = std::nullopt};
 }
 
 /**
@@ -69,10 +68,8 @@ export struct stream_error {
   return stream_error{.code_                  = stream_error_code::resource_exhausted,
                       .message_               = std::move(message),
                       .last_committed_cursor_ = {},
-                      .overflow_              = stream_overflow{.kind_                  = kind,
-                                                                .limit_                 = limit,
-                                                                .attempted_             = attempted,
-                                                                .last_committed_cursor_ = {}}};
+                      .overflow_ =
+                          stream_overflow{.kind_ = kind, .limit_ = limit, .attempted_ = attempted, .last_committed_cursor_ = {}}};
 }
 
 /** @brief Item and serialized-byte budgets for one connection-local subscriber. */
@@ -267,9 +264,9 @@ private:
             }
             const auto attempted_items = state->queue_.size() + 1U;
             if (attempted_items > _limits.maximum_queued_items_) {
-              fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::items,
-                                                             "stream subscriber item queue is exhausted",
-                                                             _limits.maximum_queued_items_, attempted_items));
+              fail_locked(*state,
+                          make_stream_overflow_error(stream_overflow_kind::items, "stream subscriber item queue is exhausted",
+                                                     _limits.maximum_queued_items_, attempted_items));
               return;
             }
             if (bytes > _limits.maximum_queued_bytes_ - std::min(state->queued_bytes_, _limits.maximum_queued_bytes_)) {
@@ -405,7 +402,9 @@ public:
     // it blocks, stranding that waiter until its deadline instead of cancelling
     // promptly. Taking and releasing the lock closes the window.
     std::stop_callback wake_on_stop(stop, [state] {
-      { std::scoped_lock lock(state->mutex_); }
+      {
+        std::scoped_lock lock(state->mutex_);
+      }
       state->condition_.notify_all();
     });
     std::jthread       producer([this, state, after_cursor, deadline, stop](std::stop_token thread_stop) {
@@ -491,7 +490,8 @@ public:
         }
         bool accepted{};
         try {
-          accepted = consumer(stream_record<Item>{.kind_ = stream_record_kind::keepalive, .cursor_ = cursor, .item_ = std::nullopt});
+          accepted =
+              consumer(stream_record<Item>{.kind_ = stream_record_kind::keepalive, .cursor_ = cursor, .item_ = std::nullopt});
         } catch (...) {
           std::scoped_lock lock(state->mutex_);
           fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
