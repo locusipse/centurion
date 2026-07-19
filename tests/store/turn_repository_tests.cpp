@@ -1241,6 +1241,65 @@ WHERE id='019f1000-0000-7000-8000-000000000031';
   CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM model_effects WHERE kind = 'request_dispatched'") == 2);
 }
 
+TEST_CASE("turn inspection bounds nested usage with a one-row overflow sentinel", "[store][turn][inspection][usage][boundary]") {
+  test_workspace workspace("turn-inspection-usage-sentinel");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  seed_route(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  auto frozen = freeze_test_attempt(turns);
+  REQUIRE(frozen.has_value());
+  REQUIRE(turns
+              .transition({.turn_id_                          = std::string(turn_id),
+                           .expected_status_                  = centurion::store::agent_turn_status::prepared,
+                           .target_status_                    = centurion::store::agent_turn_status::model_pending,
+                           .expected_generation_              = 1,
+                           .expected_run_control_generation_  = 0,
+                           .expected_cancellation_generation_ = 0,
+                           .transitioned_at_                  = centurion::store::timestamp(12ms)})
+              .has_value());
+  REQUIRE(turns
+              .dispatch_frozen_model_attempt({.attempt_id_                       = frozen->attempt_.id_,
+                                              .adapter_snapshot_id_              = frozen->adapter_snapshot_.id_,
+                                              .dispatch_effect_id_               = "019f1000-0000-7000-8000-000000000041",
+                                              .provider_request_id_              = "provider-request-1",
+                                              .expected_generation_              = 2,
+                                              .expected_run_control_generation_  = 0,
+                                              .expected_cancellation_generation_ = 0,
+                                              .dispatched_at_                    = centurion::store::timestamp(13ms)})
+              .has_value());
+  execute_raw(workspace.database_path(), R"sql(
+DROP TRIGGER model_effects_require_next_ordinal;
+WITH RECURSIVE ordinals(value) AS (
+  SELECT 2 UNION ALL SELECT value + 1 FROM ordinals WHERE value < 258
+)
+INSERT INTO model_effects (id, attempt_id, ordinal, kind, failure_class, created_at)
+SELECT printf('019fffff-ffff-7fff-8001-%012x', value),
+       '019f1000-0000-7000-8000-000000000031', value, 'request_failed',
+       'synthetic_inspection_bound', 1000 + value
+FROM ordinals;
+WITH RECURSIVE ordinals(value) AS (
+  SELECT 2 UNION ALL SELECT value + 1 FROM ordinals WHERE value < 258
+)
+INSERT INTO model_usage (id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at)
+SELECT printf('019fffff-ffff-7fff-8002-%012x', value),
+       '019f1000-0000-7000-8000-000000000031',
+       printf('019fffff-ffff-7fff-8001-%012x', value), 0, 0, 0, 0, 1000 + value
+FROM ordinals;
+)sql");
+
+  auto inspected = turns.inspect(owner, turn_id);
+  INFO((inspected ? std::string_view{} : inspected.error().message()));
+  REQUIRE(inspected.has_value());
+  REQUIRE(inspected->has_value());
+  REQUIRE((**inspected).attempts_.size() == 1U);
+  CHECK((**inspected).attempts_.front().dispatch_authority_ == centurion::store::model_attempt_dispatch_authority::dispatched);
+  CHECK((**inspected).attempts_.front().usage_overflow_);
+  CHECK((**inspected).attempts_.front().usage_.size() == 257U);
+}
+
 TEST_CASE("live workflow run fences reject stale generalized writers after pause and restart",
           "[store][turn][run-control][recovery][SCN-1938][SCN-1941][SCN-1947]") {
   test_workspace workspace("live-run-fence");

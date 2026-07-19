@@ -14,9 +14,11 @@ and
 and indexed both decisions. This satisfies the architecture prerequisite for
 later generalized-turn and complete-service-plane work. The additive common,
 generalized-turn inspection, and artifact-transfer wire schemas plus golden
-descriptor compatibility fixtures have now landed before runtime consumers.
-They deliver no persistence, runtime, artifact bytes, listener, configuration,
-vendored gRPC source, capability, or readiness change. GAP-009 and GAP-013
+descriptor compatibility fixtures have now landed. The bounded M2/M3
+persistence, runtime supervision, capability probes, and owner-authorized
+`GetAgentTurn` consumer described below are also delivered; artifact bytes,
+list/watch streams, listeners, configuration, vendored gRPC source, transport
+readiness, and aggregate release proof remain pending. GAP-009 and GAP-013
 remain open. The reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
@@ -179,11 +181,12 @@ The accepted decisions are implemented only through later gated slices:
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
 
-At the present milestone the two ADRs, aligned documentation, additive wire
-freeze with generated-schema integration and golden compatibility fixtures,
-and migration-0016/0018 schema and repository substrate are complete. No generalized runtime
-consumer, transfer implementation, transport, dependency, capability, or
-readiness work is delivered by those slices.
+At the present milestone the ADRs, aligned documentation, additive wire freeze
+with generated-schema integration and golden compatibility fixtures,
+migration-0016/0018 substrate, bounded generalized runtime consumer,
+`GetAgentTurn`, and executable capability probes are complete. Transfer,
+list/watch stream, transport, dependency, packaging, and aggregate release
+readiness work remains pending.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

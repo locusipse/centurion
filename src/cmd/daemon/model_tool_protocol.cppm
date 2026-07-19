@@ -11,7 +11,9 @@ namespace centurion::daemon {
 /** @brief Test-only durable model/tool boundary observed by an inert-by-default fault hook. */
 export enum class tool_turn_fault_point {
   after_model_pending_commit,           /**< Retry/failover pending state committed before route attempt admission. */
-  after_model_dispatch_commit,          /**< Frozen model attempt and durable dispatch committed before provider I/O. */
+  after_model_attempt_freeze,           /**< Complete frozen attempt committed without a dispatch fact. */
+  after_model_dispatch_fact_commit,     /**< Durable dispatch fact committed before the streaming transition. */
+  after_model_dispatch_commit,          /**< Dispatch fact and streaming transition committed before provider I/O. */
   after_provider_response_received,     /**< Provider response received before any durable terminal interpretation. */
   after_provider_failure_commit,        /**< Classified provider failure committed before retry/fallback selection. */
   after_fallback_checkpoint_commit,     /**< Portable handoff committed before the next frozen candidate attempt. */

@@ -210,9 +210,11 @@ closing them:
   credential-free installed-stack proof have landed. The floating TUI picker,
   reducer/controller state, durable selection rehydration, exact search and
   filters, explanation, refresh/watch reload, and revision-fenced apply/cancel
-  behavior have now landed too. The broader generalized multi-turn/tool-loop
-  runtime-capability advertisement and readiness proof remain open, so this
-  accepted slice does not close GAP-009.
+  behavior have now landed too. Bounded generalized interactive/workflow turn
+  supervision, repeated tool/checkpoint continuation, safe `Auto` handoff, and
+  executable runtime-capability probes have also landed. Aggregate release
+  proof and the still-declared list/watch, artifact, and transport work remain
+  open, so this accepted slice does not close GAP-009.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
