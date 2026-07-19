@@ -1,0 +1,590 @@
+export module centurion.daemon.bounded_stream;
+
+import std;
+
+namespace centurion::service::detail {
+
+/** @brief Durable cursor type used by daemon replay-to-live streams. */
+export using stream_cursor = std::uint64_t;
+
+/** @brief Stable termination classifications produced by the bounded adapter. */
+export enum class stream_error_code {
+  invalid_argument,   /**< The adapter configuration or resume cursor is invalid. */
+  invalid_cursor,     /**< The durable source returned a non-monotonic or incomplete cursor range. */
+  source_failure,     /**< The durable replay source could not be read. */
+  resource_exhausted, /**< The subscriber exceeded an item or serialized-byte queue ceiling; resumable. */
+  item_too_large,     /**< One item exceeds the serialized-byte ceiling outright; not resumable. */
+  cancelled,          /**< The caller cancelled the stream or rejected a delivery. */
+  deadline_exceeded,  /**< The stream deadline expired. */
+  internal,           /**< A source or consumer callback violated its exception boundary. */
+};
+
+/** @brief Ceiling that rejected an item, and whether reconnecting can progress. */
+export enum class stream_overflow_kind {
+  items,          /**< The queued-item ceiling was exceeded; draining frees room. */
+  bytes,          /**< The queued serialized-byte ceiling was exceeded; draining frees room. */
+  item_too_large, /**< The item alone exceeds the byte ceiling; no queue state can admit it. */
+};
+
+/**
+ * @brief Typed overflow evidence for a bounded subscriber.
+ *
+ * `items` and `bytes` are resumable: the rejected item did not fit alongside
+ * what was already queued, so a client that reconnects from
+ * `last_committed_cursor_` with an empty queue makes forward progress.
+ * `item_too_large` is not: the item exceeds the byte ceiling on its own, so
+ * every reconnect re-reads it and overflows identically. It is reported with
+ * `stream_error_code::item_too_large` so a caller cannot mistake an
+ * unbounded reconnect loop for a resumable one.
+ */
+export struct stream_overflow {
+  stream_overflow_kind kind_;                  /**< Ceiling that rejected the next item. */
+  std::size_t          limit_;                 /**< Configured ceiling. */
+  std::size_t          attempted_;             /**< Queue size that the rejected item would have produced. */
+  stream_cursor        last_committed_cursor_; /**< Last item durably accepted by the consumer. */
+};
+
+/** @brief Typed failure returned when a bounded stream cannot continue. */
+export struct stream_error {
+  stream_error_code              code_;                    /**< Stable failure classification. */
+  std::string                    message_;                 /**< Bounded daemon-private diagnostic. */
+  stream_cursor                  last_committed_cursor_{}; /**< Safe durable cursor for inspection or resumption. */
+  std::optional<stream_overflow> overflow_;                /**< Evidence for `resource_exhausted` and `item_too_large`. */
+};
+
+/**
+ * @brief Build a typed failure with no overflow evidence.
+ *
+ * The adapter's callers supply the classification and a bounded diagnostic; the
+ * durable cursor is stamped later, under the shared-state lock, so it always
+ * reflects the last delivery the consumer actually accepted.
+ *
+ * @param code Stable failure classification.
+ * @param message Bounded daemon-private diagnostic.
+ * @return A fully initialized failure awaiting its durable cursor.
+ */
+[[nodiscard]] inline auto make_stream_error(stream_error_code code, std::string message) -> stream_error {
+  return stream_error{.code_ = code, .message_ = std::move(message), .last_committed_cursor_ = {}, .overflow_ = std::nullopt};
+}
+
+/**
+ * @brief Build a typed overflow failure for one exceeded ceiling.
+ *
+ * The classification is derived from the ceiling rather than supplied, so a
+ * non-resumable oversized item can never be reported as `resource_exhausted`
+ * and send a client into an unbounded reconnect loop.
+ *
+ * @param kind Ceiling that rejected the next item.
+ * @param message Bounded daemon-private diagnostic.
+ * @param limit Configured ceiling.
+ * @param attempted Queue size the rejected item would have produced.
+ * @return A resumable `resource_exhausted` or terminal `item_too_large`
+ *         failure awaiting its durable cursor.
+ */
+[[nodiscard]] inline auto make_stream_overflow_error(stream_overflow_kind kind, std::string message, std::size_t limit,
+                                                     std::size_t attempted) -> stream_error {
+  return stream_error{.code_    = kind == stream_overflow_kind::item_too_large ? stream_error_code::item_too_large
+                                                                               : stream_error_code::resource_exhausted,
+                      .message_ = std::move(message),
+                      .last_committed_cursor_ = {},
+                      .overflow_ =
+                          stream_overflow{.kind_ = kind, .limit_ = limit, .attempted_ = attempted, .last_committed_cursor_ = {}}};
+}
+
+/** @brief Item and serialized-byte budgets for one connection-local subscriber. */
+export struct bounded_stream_limits {
+  std::size_t               maximum_queued_items_{64U};          /**< Maximum queued domain records. */
+  std::size_t               maximum_queued_bytes_{256U * 1024U}; /**< Maximum queued serialized bytes. */
+  std::size_t               replay_batch_items_{64U};            /**< Maximum records requested in one durable read. */
+  std::chrono::milliseconds keepalive_interval_{15'000};         /**< Maximum idle time between keepalives. */
+};
+
+/** @brief Kind of one delivery produced by the replay-to-live adapter. */
+export enum class stream_record_kind {
+  item,      /**< A durable domain record that advances the cursor. */
+  keepalive, /**< A connection-local observation that does not advance the cursor. */
+};
+
+/**
+ * @brief One durable item or non-mutating keepalive delivered to a subscriber.
+ * @tparam Item Durable domain projection type.
+ */
+export template <class Item>
+struct stream_record {
+  stream_record_kind  kind_;   /**< Delivery kind. */
+  stream_cursor       cursor_; /**< Durable cursor, unchanged for keepalives. */
+  std::optional<Item> item_;   /**< Domain item for item records; empty for keepalives. */
+};
+
+/**
+ * @brief Daemon-private bounded subscribe-before-replay stream adapter.
+ *
+ * The adapter subscribes before capturing the durable high-water mark, drains
+ * strictly monotonic replay pages through that mark, and then follows
+ * coalesced post-commit hints. A stream closes successfully when it observes a
+ * terminal item, or when the source reports that it is already complete through
+ * the delivered cursor -- the case a caller resuming past a terminal item hits,
+ * where no future commit would ever wake the subscription.
+ *
+ * A producer reads the durable source while the caller consumes a
+ * connection-local queue, so slow consumers terminate with typed resumable
+ * overflow instead of applying backpressure to commit hooks or growing memory
+ * without bound. An item that exceeds the byte ceiling on its own is not
+ * resumable and terminates with `item_too_large` instead.
+ *
+ * Source callbacks must be bounded, must not suspend with a store transaction
+ * open, and must honor their requested replay page size. The subscription
+ * lifetime must synchronously fence in-flight hint callbacks when destroyed.
+ *
+ * @tparam Item Durable domain projection type.
+ */
+export template <class Item>
+class bounded_replay_stream {
+public:
+  /** @brief Non-blocking post-commit high-water hint callback. */
+  using hint_callback = std::function<void(stream_cursor)>;
+
+  /** @brief Type-erased RAII subscription lifetime retained for the stream. */
+  using subscription = std::shared_ptr<void>;
+
+  /** @brief Subscribe to post-commit hints before any durable read. */
+  using subscribe_source = std::function<std::expected<subscription, stream_error>(hint_callback)>;
+
+  /** @brief Read the current durable high-water mark after subscribing. */
+  using high_water_source = std::function<std::expected<stream_cursor, stream_error>()>;
+
+  /** @brief Read at most the requested number of items in `(after, through]`. */
+  using replay_source = std::function<std::expected<std::vector<Item>, stream_error>(stream_cursor after, stream_cursor through,
+                                                                                     std::size_t maximum_items)>;
+
+  /** @brief Extract the durable cursor from one replayed item. */
+  using cursor_source = std::function<stream_cursor(const Item&)>;
+
+  /** @brief Measure the exact serialized queue contribution of one item. */
+  using serialized_size_source = std::function<std::size_t(const Item&)>;
+
+  /** @brief Identify an item after which no later domain item can exist. */
+  using terminal_source = std::function<bool(const Item&)>;
+
+  /**
+   * @brief Report whether the source is already complete through a cursor.
+   *
+   * A caller may resume from a cursor that already covers the source's terminal
+   * item. Nothing remains to deliver and no future commit will ever wake the
+   * hint subscription, so the adapter cannot learn about completion from the
+   * item flow; it must ask the durable projection instead. The callback returns
+   * true when no domain item after `delivered` can ever exist, which closes the
+   * stream successfully and promptly instead of idling to the deadline.
+   *
+   * The callback is invoked only when the adapter has drained through
+   * `delivered` and is about to wait, so a false answer is always re-asked
+   * after the next hint.
+   */
+  using completion_source = std::function<bool(stream_cursor delivered)>;
+
+  /** @brief Consume one item or keepalive; false requests cancellation. */
+  using sink = std::function<bool(const stream_record<Item>&)>;
+
+private:
+  struct queued_item {
+    Item          item_;
+    stream_cursor cursor_;
+    std::size_t   bytes_;
+  };
+
+  struct shared_state {
+    std::mutex                  mutex_;
+    std::condition_variable     condition_;
+    std::deque<queued_item>     queue_;
+    std::size_t                 queued_bytes_{};
+    stream_cursor               delivered_cursor_{};
+    stream_cursor               hinted_high_water_{};
+    bool                        producer_complete_{};
+    std::optional<stream_error> failure_;
+  };
+
+  bounded_stream_limits  _limits;
+  subscribe_source       _subscribe;
+  high_water_source      _high_water;
+  replay_source          _replay;
+  cursor_source          _cursor;
+  serialized_size_source _serialized_size;
+  terminal_source        _terminal;
+  completion_source      _complete;
+
+  [[nodiscard]] auto valid() const noexcept -> bool {
+    return _limits.maximum_queued_items_ > 0U && _limits.maximum_queued_bytes_ > 0U && _limits.replay_batch_items_ > 0U &&
+           _limits.keepalive_interval_ > std::chrono::milliseconds::zero() && static_cast<bool>(_subscribe) &&
+           static_cast<bool>(_high_water) && static_cast<bool>(_replay) && static_cast<bool>(_cursor) &&
+           static_cast<bool>(_serialized_size) && static_cast<bool>(_terminal) && static_cast<bool>(_complete);
+  }
+
+  static auto fail_locked(shared_state& state, stream_error failure) -> void {
+    if (state.producer_complete_ || state.failure_) {
+      return;
+    }
+    failure.last_committed_cursor_ = state.delivered_cursor_;
+    if (failure.overflow_) {
+      failure.overflow_->last_committed_cursor_ = state.delivered_cursor_;
+    }
+    state.failure_ = std::move(failure);
+    state.queue_.clear();
+    state.queued_bytes_ = 0U;
+    state.condition_.notify_all();
+  }
+
+  auto produce(const std::shared_ptr<shared_state>& state, stream_cursor start_cursor,
+               std::chrono::steady_clock::time_point deadline, std::stop_token thread_stop, std::stop_token caller_stop) const
+      -> void {
+    auto fail = [&](stream_error failure) {
+      std::scoped_lock lock(state->mutex_);
+      fail_locked(*state, std::move(failure));
+    };
+
+    try {
+      auto cursor = start_cursor;
+      while (true) {
+        if (thread_stop.stop_requested() || caller_stop.stop_requested()) {
+          fail(make_stream_error(stream_error_code::cancelled, "stream cancelled"));
+          return;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+          fail(make_stream_error(stream_error_code::deadline_exceeded, "stream deadline exceeded"));
+          return;
+        }
+
+        stream_cursor target{};
+        {
+          std::scoped_lock lock(state->mutex_);
+          if (state->failure_ || state->producer_complete_) {
+            return;
+          }
+          target = state->hinted_high_water_;
+        }
+
+        if (target <= cursor) {
+          // Nothing durable remains to read. Ask the projection whether the
+          // source is already complete through `cursor` before waiting: a
+          // caller can resume from a cursor that already covers the terminal
+          // item, and in that case no future commit will ever raise the hinted
+          // high-water mark. Without this the wait below would idle to the
+          // deadline and report `deadline_exceeded` for what is a clean close.
+          // The query runs off-lock because it reads the durable source.
+          if (_complete(cursor)) {
+            std::scoped_lock lock(state->mutex_);
+            if (!state->failure_ && !state->producer_complete_) {
+              state->producer_complete_ = true;
+              state->condition_.notify_all();
+            }
+            return;
+          }
+
+          // A hint may have landed while the projection was queried; the
+          // predicate re-reads the high-water mark under the lock, so the
+          // off-lock window cannot strand this wait.
+          std::unique_lock lock(state->mutex_);
+          state->condition_.wait_until(lock, deadline, [&] {
+            return state->failure_.has_value() || state->producer_complete_ || thread_stop.stop_requested() ||
+                   caller_stop.stop_requested() || state->hinted_high_water_ > cursor;
+          });
+          continue;
+        }
+
+        auto page = _replay(cursor, target, _limits.replay_batch_items_);
+        if (!page) {
+          fail(std::move(page.error()));
+          return;
+        }
+        if (page->empty() || page->size() > _limits.replay_batch_items_) {
+          fail(make_stream_error(stream_error_code::invalid_cursor,
+                                 "durable replay did not advance within the requested page bound"));
+          return;
+        }
+
+        for (auto& item : *page) {
+          if (thread_stop.stop_requested() || caller_stop.stop_requested()) {
+            fail(make_stream_error(stream_error_code::cancelled, "stream cancelled"));
+            return;
+          }
+          if (std::chrono::steady_clock::now() >= deadline) {
+            fail(make_stream_error(stream_error_code::deadline_exceeded, "stream deadline exceeded"));
+            return;
+          }
+
+          const auto item_cursor = _cursor(item);
+          if (item_cursor <= cursor || item_cursor > target) {
+            fail(make_stream_error(stream_error_code::invalid_cursor,
+                                   "durable replay returned a non-monotonic or out-of-range cursor"));
+            return;
+          }
+          const auto bytes       = _serialized_size(item);
+          const auto is_terminal = _terminal(item);
+
+          {
+            std::scoped_lock lock(state->mutex_);
+            if (state->failure_ || state->producer_complete_) {
+              return;
+            }
+            const auto attempted_items = state->queue_.size() + 1U;
+            if (attempted_items > _limits.maximum_queued_items_) {
+              fail_locked(*state,
+                          make_stream_overflow_error(stream_overflow_kind::items, "stream subscriber item queue is exhausted",
+                                                     _limits.maximum_queued_items_, attempted_items));
+              return;
+            }
+            const auto attempted_bytes = bytes > std::numeric_limits<std::size_t>::max() - state->queued_bytes_
+                                             ? std::numeric_limits<std::size_t>::max()
+                                             : state->queued_bytes_ + bytes;
+            // An item larger than the ceiling itself can never be queued, on an
+            // empty queue or any other. Reporting it as a resumable overflow
+            // would send the client back to the same cursor to re-read the same
+            // item and overflow identically, forever. Classify it separately so
+            // the failure is terminal, matching how the listener already treats
+            // an item that exceeds its serialization bound.
+            if (bytes > _limits.maximum_queued_bytes_) {
+              fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::item_too_large,
+                                                             "stream item exceeds the subscriber serialized-byte ceiling",
+                                                             _limits.maximum_queued_bytes_, attempted_bytes));
+              return;
+            }
+            if (bytes > _limits.maximum_queued_bytes_ - std::min(state->queued_bytes_, _limits.maximum_queued_bytes_)) {
+              fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::bytes,
+                                                             "stream subscriber serialized-byte queue is exhausted",
+                                                             _limits.maximum_queued_bytes_, attempted_bytes));
+              return;
+            }
+            state->queue_.push_back(queued_item{.item_ = std::move(item), .cursor_ = item_cursor, .bytes_ = bytes});
+            state->queued_bytes_ += bytes;
+            cursor = item_cursor;
+            if (is_terminal) {
+              state->producer_complete_ = true;
+            }
+            state->condition_.notify_all();
+          }
+          if (is_terminal) {
+            return;
+          }
+        }
+      }
+    } catch (...) {
+      fail(make_stream_error(stream_error_code::internal, "stream source callback threw"));
+    }
+  }
+
+public:
+  /**
+   * @brief Construct a bounded adapter over one durable replay source.
+   * @param limits Per-subscriber queue, replay-page, and keepalive bounds.
+   * @param subscribe Establishes a hint subscription and returns its lifetime.
+   * @param high_water Captures the durable high-water mark after subscription.
+   * @param replay Reads a bounded page in an exclusive/inclusive cursor range.
+   * @param cursor Extracts the durable cursor from an item.
+   * @param serialized_size Measures the item's exact serialized queue bytes.
+   * @param terminal Identifies the final possible domain item.
+   * @param complete Reports that the source can never advance past a cursor.
+   */
+  bounded_replay_stream(bounded_stream_limits limits, subscribe_source subscribe, high_water_source high_water,
+                        replay_source replay, cursor_source cursor, serialized_size_source serialized_size,
+                        terminal_source terminal, completion_source complete)
+      : _limits(limits), _subscribe(std::move(subscribe)), _high_water(std::move(high_water)), _replay(std::move(replay)),
+        _cursor(std::move(cursor)), _serialized_size(std::move(serialized_size)), _terminal(std::move(terminal)),
+        _complete(std::move(complete)) {
+  }
+
+  /**
+   * @brief Deliver replay and live records until terminal completion or failure.
+   * @param after_cursor Exclusive durable resume cursor supplied by the caller.
+   * @param consumer Receives durable items and non-mutating keepalives.
+   * @param stop Caller cancellation token.
+   * @param deadline Absolute steady-clock deadline for the stream.
+   * @return Success after a terminal item or an already-complete source, or a
+   *         typed failure.
+   */
+  [[nodiscard]] auto run(stream_cursor after_cursor, const sink& consumer, std::stop_token stop,
+                         std::chrono::steady_clock::time_point deadline) const -> std::expected<void, stream_error> {
+    if (!valid() || !consumer || deadline <= std::chrono::steady_clock::now()) {
+      return std::unexpected(stream_error{.code_                  = stream_error_code::invalid_argument,
+                                          .message_               = "bounded stream configuration is invalid",
+                                          .last_committed_cursor_ = after_cursor,
+                                          .overflow_              = std::nullopt});
+    }
+    if (stop.stop_requested()) {
+      return std::unexpected(stream_error{.code_                  = stream_error_code::cancelled,
+                                          .message_               = "stream cancelled",
+                                          .last_committed_cursor_ = after_cursor,
+                                          .overflow_              = std::nullopt});
+    }
+
+    auto state                                           = std::make_shared<shared_state>();
+    state->delivered_cursor_                             = after_cursor;
+    state->hinted_high_water_                            = after_cursor;
+    std::weak_ptr                             weak_state = state;
+    std::expected<subscription, stream_error> subscribed;
+    try {
+      subscribed = _subscribe([weak_state](stream_cursor cursor) {
+        if (auto active = weak_state.lock()) {
+          std::scoped_lock lock(active->mutex_);
+          if (cursor > active->hinted_high_water_) {
+            active->hinted_high_water_ = cursor;
+            active->condition_.notify_all();
+          }
+        }
+      });
+    } catch (...) {
+      return std::unexpected(stream_error{.code_                  = stream_error_code::internal,
+                                          .message_               = "stream subscription callback threw",
+                                          .last_committed_cursor_ = after_cursor,
+                                          .overflow_              = std::nullopt});
+    }
+    if (!subscribed) {
+      auto failure                   = std::move(subscribed.error());
+      failure.last_committed_cursor_ = after_cursor;
+      return std::unexpected(std::move(failure));
+    }
+    if (!*subscribed) {
+      return std::unexpected(stream_error{.code_                  = stream_error_code::source_failure,
+                                          .message_               = "stream source returned an empty subscription",
+                                          .last_committed_cursor_ = after_cursor,
+                                          .overflow_              = std::nullopt});
+    }
+
+    std::expected<stream_cursor, stream_error> captured;
+    try {
+      captured = _high_water();
+    } catch (...) {
+      return std::unexpected(stream_error{.code_                  = stream_error_code::internal,
+                                          .message_               = "stream high-water callback threw",
+                                          .last_committed_cursor_ = after_cursor,
+                                          .overflow_              = std::nullopt});
+    }
+    if (!captured) {
+      auto failure                   = std::move(captured.error());
+      failure.last_committed_cursor_ = after_cursor;
+      return std::unexpected(std::move(failure));
+    }
+    if (*captured < after_cursor) {
+      return std::unexpected(stream_error{.code_                  = stream_error_code::invalid_cursor,
+                                          .message_               = "resume cursor is ahead of the durable high-water mark",
+                                          .last_committed_cursor_ = after_cursor,
+                                          .overflow_              = std::nullopt});
+    }
+    {
+      std::scoped_lock lock(state->mutex_);
+      state->hinted_high_water_ = std::max(state->hinted_high_water_, *captured);
+    }
+
+    // The stop callback must serialize against the shared-state mutex before it
+    // notifies. Both the producer and the consumer evaluate `stop_requested()`
+    // as part of a wait predicate under that mutex; a bare `notify_all` can land
+    // in the window after a waiter reads the not-yet-requested token but before
+    // it blocks, stranding that waiter until its deadline instead of cancelling
+    // promptly. Taking and releasing the lock closes the window.
+    std::stop_callback wake_on_stop(stop, [state] {
+      {
+        std::scoped_lock lock(state->mutex_);
+      }
+      state->condition_.notify_all();
+    });
+    std::jthread       producer([this, state, after_cursor, deadline, stop](std::stop_token thread_stop) {
+      produce(state, after_cursor, deadline, thread_stop, stop);
+    });
+
+    auto stop_producer = [&] {
+      {
+        std::scoped_lock lock(state->mutex_);
+        if (!state->producer_complete_ && !state->failure_) {
+          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream cancelled"));
+        }
+      }
+      producer.request_stop();
+      state->condition_.notify_all();
+      producer.join();
+    };
+
+    while (true) {
+      std::optional<queued_item>  delivery;
+      std::optional<stream_error> finished;
+      bool                        emit_keepalive = false;
+      {
+        std::unique_lock lock(state->mutex_);
+        if (stop.stop_requested()) {
+          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream cancelled"));
+        } else if (std::chrono::steady_clock::now() >= deadline) {
+          fail_locked(*state, make_stream_error(stream_error_code::deadline_exceeded, "stream deadline exceeded"));
+        }
+
+        if (!state->queue_.empty() && !state->failure_) {
+          delivery = std::move(state->queue_.front());
+          state->queue_.pop_front();
+          state->queued_bytes_ -= delivery->bytes_;
+        } else if (state->failure_) {
+          finished = state->failure_;
+        } else if (state->producer_complete_) {
+          break;
+        } else {
+          const auto keepalive_at = std::min(deadline, std::chrono::steady_clock::now() + _limits.keepalive_interval_);
+          const auto woke         = state->condition_.wait_until(lock, keepalive_at, [&] {
+            return !state->queue_.empty() || state->failure_.has_value() || state->producer_complete_ || stop.stop_requested();
+          });
+          emit_keepalive          = !woke && std::chrono::steady_clock::now() < deadline;
+        }
+      }
+
+      if (finished) {
+        stop_producer();
+        return std::unexpected(std::move(*finished));
+      }
+      if (delivery) {
+        bool accepted{};
+        try {
+          accepted = consumer(stream_record<Item>{
+              .kind_ = stream_record_kind::item, .cursor_ = delivery->cursor_, .item_ = std::move(delivery->item_)});
+        } catch (...) {
+          std::scoped_lock lock(state->mutex_);
+          fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
+          continue;
+        }
+        {
+          std::scoped_lock lock(state->mutex_);
+          if (accepted) {
+            state->delivered_cursor_ = delivery->cursor_;
+            if (state->failure_) {
+              state->failure_->last_committed_cursor_ = delivery->cursor_;
+              if (state->failure_->overflow_) {
+                state->failure_->overflow_->last_committed_cursor_ = delivery->cursor_;
+              }
+            }
+          } else {
+            fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
+          }
+        }
+        continue;
+      }
+      if (emit_keepalive) {
+        stream_cursor cursor{};
+        {
+          std::scoped_lock lock(state->mutex_);
+          cursor = state->delivered_cursor_;
+        }
+        bool accepted{};
+        try {
+          accepted =
+              consumer(stream_record<Item>{.kind_ = stream_record_kind::keepalive, .cursor_ = cursor, .item_ = std::nullopt});
+        } catch (...) {
+          std::scoped_lock lock(state->mutex_);
+          fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
+          continue;
+        }
+        if (!accepted) {
+          std::scoped_lock lock(state->mutex_);
+          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
+        }
+      }
+    }
+
+    stop_producer();
+    return {};
+  }
+};
+
+} // namespace centurion::service::detail

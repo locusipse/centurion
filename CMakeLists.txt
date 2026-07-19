@@ -121,6 +121,7 @@ install(
 # ------------------------------------------------------------------------------
 option(CENTURION_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(CENTURION_ENABLE_SANITIZERS "Enable ASan/UBSan in Debug builds" OFF)
+option(CENTURION_ENABLE_THREAD_SANITIZER "Enable ThreadSanitizer in Debug builds" OFF)
 option(CENTURION_BUILD_CLI "Build the centurion CLI" ON)
 option(CENTURION_BUILD_DAEMON "Build the centurion daemon" ON)
 
@@ -181,10 +182,27 @@ endif()
 # as their header consumers. In particular, Protobuf's inline contiguous-
 # container annotations are invalid when libprotobuf is built unsanitized but
 # Centurion is sanitized.
+if(CENTURION_ENABLE_SANITIZERS AND CENTURION_ENABLE_THREAD_SANITIZER)
+  message(FATAL_ERROR "CENTURION_ENABLE_SANITIZERS (ASan/UBSan) and CENTURION_ENABLE_THREAD_SANITIZER are mutually exclusive; "
+                      "configure the asan and tsan presets into their own build directories instead.")
+endif()
+
 if(CENTURION_ENABLE_SANITIZERS)
   if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang|GNU)$")
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  endif()
+endif()
+
+# ThreadSanitizer gets its own option and build directory. It cannot be combined
+# with ASan, and it carries the same whole-project instrumentation requirement:
+# the daemon's bounded stream adapter hands items across a producer thread and a
+# consumer loop, so an uninstrumented dependency would silently hide exactly the
+# races this build exists to surface.
+if(CENTURION_ENABLE_THREAD_SANITIZER)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang|GNU)$")
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread -fno-omit-frame-pointer)
   endif()
 endif()
 
@@ -266,4 +284,5 @@ message(STATUS "  Compiler ............. ${CMAKE_CXX_COMPILER_ID} "
 message(STATUS "  Build daemon ......... ${CENTURION_BUILD_DAEMON}")
 message(STATUS "  Build CLI ............ ${CENTURION_BUILD_CLI}")
 message(STATUS "  Warnings as errors ... ${CENTURION_WARNINGS_AS_ERRORS}")
-message(STATUS "  Sanitizers ........... ${CENTURION_ENABLE_SANITIZERS}")
+message(STATUS "  Sanitizers ........... ${CENTURION_ENABLE_SANITIZERS} (ASan/UBSan)")
+message(STATUS "  ThreadSanitizer ...... ${CENTURION_ENABLE_THREAD_SANITIZER}")

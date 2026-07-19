@@ -110,6 +110,20 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.service."
   PROPERTIES LABELS "daemon;service;unit")
 
+add_executable(centurion_bounded_stream_tests bounded_stream_tests.cpp)
+
+set_target_properties(centurion_bounded_stream_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_bounded_stream_tests
+  PRIVATE centurion::daemon_service centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_bounded_stream_tests
+  TEST_PREFIX "centurion.daemon.stream."
+  PROPERTIES LABELS "daemon;stream;concurrency;unit")
+
 add_executable(centurion_interaction_service_tests interaction_service_tests.cpp)
 
 target_compile_definitions(
