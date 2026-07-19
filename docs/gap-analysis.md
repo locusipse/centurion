@@ -36,7 +36,7 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, provider-neutral handoff compilation, and interactive pre-dispatch adapter freezing are implemented, while supervisor/model-tool execution, fallback/workflow routing, readiness, and closure evidence remain open |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md); M2 persistence, fenced repositories, generalized admission, provider-neutral handoff compilation, interactive pre-dispatch adapter freezing, and the interactive legal-turn supervisor are implemented, while generalized tool batches, restart reuse, fallback/workflow routing, readiness, and closure evidence remain open |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
@@ -63,7 +63,9 @@ gap: their additive common, generalized-turn inspection, and artifact service
 wire schemas plus golden compatibility fixtures have landed. Generalized-turn
 persistence, typed repositories, admission, and the handoff compiler have also
 landed, including exact canonical response-schema snapshot and handoff binding;
-the supervisor/runtime and complete artifact, configuration, transport,
+the interactive legal-turn supervisor has also landed. Generalized ordered tool
+batches, restart reuse, fallback/workflow routing, and the complete artifact,
+configuration, transport,
 dependency, readiness, and release evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
@@ -212,9 +214,11 @@ closing them:
   call/attempt persistence, synchronous filesystem primitive, bounded
   cancellation-aware blocking execution, provider rendering, durable
   dispatch/recovery, startup recovery, and exact-result model continuation are
-  implemented for that one bounded read-tool loop. The broader
-  generalized supervisor/model-tool loop and provider fallback execution remain
-  unimplemented, so GAP-009 is not closed. Their architecture is now fixed by
+  implemented for that one bounded read-tool loop. The interactive generalized
+  legal-turn supervisor now integrates that seam under frozen global ceilings.
+  Generalized ordered tool batches, restart continuation reconstruction, provider
+  fallback, and workflow routing remain unimplemented, so GAP-009 is not closed.
+  Their architecture is now fixed by
   [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
   snapshots, repeated bounded tool batches, safe `Auto` handoff, one frozen
@@ -537,8 +541,11 @@ repositories, exact checkpoint admission, response-authority commitment,
 generalized admission, owner-authorized inspection, handoff compiler, and
 restart fixtures are implemented. Interactive attempts now also freeze and
 revalidate a complete executable adapter snapshot before provider dispatch,
-with corrupt snapshots failing closed. The supervisor/model-tool/checkpoint
-loop, provider fallback and workflow-agent routing, runtime capability, and
+with corrupt snapshots failing closed. The interactive supervisor now advances
+the fenced legal turn states, drives repeated model and existing sequential
+read-tool continuations under one frozen global ceiling, and commits one terminal
+outcome before assistant publication. Generalized ordered tool batches, restart
+reuse, provider fallback and workflow-agent routing, runtime capability, and
 readiness are not, so GAP-009 remains open.
 
 Trusted capability provenance follows

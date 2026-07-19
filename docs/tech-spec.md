@@ -42,9 +42,14 @@ adapter snapshot from the selected frozen route, reviewed compatibility fixture,
 prepared prompt/tokenizer versions, immutable tool presentation, exact canonical
 response schema, response-identity rules, and current checkpoint; it persists and
 revalidates that snapshot before committing the provider-dispatch fact. Corrupt
-adapter or checkpoint provenance fails closed without provider I/O. The generalized
-runtime supervisor, repeated tool/checkpoint loop, fallback execution,
-workflow-agent routing, artifact transfer, configuration, transport, gRPC
+adapter or checkpoint provenance fails closed without provider I/O. The
+daemon-private interactive generalized-turn supervisor now advances the durable
+legal states, checks one frozen attempt/token/tool/wall-time ceiling before
+effects, fences every transition, and single-assigns a terminal outcome before
+assistant publication. It drives repeated model continuations through the
+existing sequential read-tool seam. Generalized ordered tool-batch admission,
+restart continuation reconstruction, fallback execution, workflow-agent
+routing, artifact transfer, configuration, transport, gRPC
 dependency, readiness, and capability work are not implemented.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning
@@ -1142,7 +1147,11 @@ raw provider errors, secrets, and nonterminal effects are excluded.
 Every request attempt freezes a complete executable adapter snapshot before
 dispatch: exact route and candidate lineage, adapter profile/version/hash,
 capabilities, prompt compiler and tokenizer, tool presentation, response schema,
-identity rules, and input-checkpoint digest. Repeated ordered tool batches and
+identity rules, and input-checkpoint digest. Immediately after the frozen
+attempt and `request_dispatched` fact commit, the logical turn advances from
+`model_pending` to `model_streaming` before provider I/O; transport and provider
+failure therefore cannot leave a dispatched attempt projected as pending.
+Repeated ordered tool batches and
 all retries, repairs, continuations, and compatible `Auto` handoffs consume one
 frozen global attempt/token/tool/wall-time/fallback budget. Explicit pins,
 authentication or permission failure, safety refusal, identity or protocol

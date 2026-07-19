@@ -26,6 +26,17 @@
           "[DONE]"
         ]
       }
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/event-stream"},
+        "stream": [
+          {"id":"provider-grounded-answer","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"grounded after two reads"},"finish_reason":"stop"}],"usage":{"prompt_tokens":24,"completion_tokens":5,"total_tokens":29}},
+          "[DONE]"
+        ]
+      }
     }
   ]
 }

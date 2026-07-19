@@ -1659,7 +1659,8 @@ SELECT ?1, turns.session_id,
 FROM agent_turns turns JOIN agent_sessions sessions ON sessions.id=turns.session_id
 JOIN agent_turn_checkpoints checkpoints ON checkpoints.id=?14 AND checkpoints.turn_id=turns.id
 WHERE turns.id=?16 AND turns.generation=?17 AND turns.run_control_generation=?18
- AND turns.cancellation_generation=?19 AND turns.status IN ('prepared','model_pending','tool_results_recorded')
+ AND turns.cancellation_generation=?19
+ AND turns.status IN ('prepared','model_pending','model_streaming','tool_results_recorded')
  AND turns.current_checkpoint_id=?14 AND checkpoints.content_sha256=?20 AND sessions.status='running'
  AND EXISTS (
    SELECT 1 FROM workflow_runs runs
@@ -13483,10 +13484,14 @@ auto console_repository::finish_model_attempt(const finish_model_attempt_request
     -> std::expected<model_attempt, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot finish model attempt on a closed database"));
-  const auto& effect = request.effect_;
-  const auto& usage  = request.usage_;
-  if (effect.attempt_id_ != usage.attempt_id_ || effect.id_ != usage.effect_id_ || effect.ordinal_ != 2U ||
-      effect.kind_ == model_effect_kind::request_dispatched || usage.cached_tokens_ > usage.input_tokens_ ||
+  const auto& effect               = request.effect_;
+  const auto& usage                = request.usage_;
+  const auto  pre_dispatch_failure = effect.ordinal_ == 1U && effect.kind_ == model_effect_kind::request_failed &&
+                                     !effect.provider_request_id_ && !effect.content_sha256_ && !effect.finish_reason_ &&
+                                     effect.failure_class_;
+  if (effect.attempt_id_ != usage.attempt_id_ || effect.id_ != usage.effect_id_ ||
+      (!pre_dispatch_failure && effect.ordinal_ != 2U) || effect.kind_ == model_effect_kind::request_dispatched ||
+      usage.cached_tokens_ > usage.input_tokens_ ||
       (activity_result_json && effect.kind_ != model_effect_kind::response_complete))
     return std::unexpected(error(error_code::invalid_data, "terminal model effect and usage lineage is invalid"));
   auto*              connection = _database->_impl->connection;
