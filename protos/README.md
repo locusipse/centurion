@@ -181,7 +181,11 @@ Every request is scoped by `console_session_id`; the get projection uses an
 allowlisted field mask, and the watch carries either a committed event or a
 non-advancing keepalive. The capability key is
 `centurion.agent.generalized_turns`; schema presence alone does not make that
-capability available.
+capability available. The daemon publishes version 1 only while the complete
+generalized chat runtime's executable prerequisite probes succeed. This key
+currently covers the bounded `GetAgentTurn` projection only; `ListAgentTurns`
+and `WatchAgentTurn` remain unavailable. It does not claim artifact,
+bounded-stream, gRPC transport, packaging, or release readiness.
 
 `artifact.proto` additively freezes metadata get/list, aligned-offset download,
 idempotent staging admission, generation-fenced ordered upload, committed-offset

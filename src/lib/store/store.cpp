@@ -2015,11 +2015,12 @@ WHERE id = ?6 AND status = ?7 AND generation = ?8
   return std::move(**result);
 }
 
-auto agent_turn_repository::inspect(std::string_view principal, std::string_view turn_id) const
+auto agent_turn_repository::inspect(std::string_view principal, std::string_view turn_id,
+                                    std::optional<std::string_view> console_session_id) const
     -> std::expected<std::optional<agent_turn_aggregate>, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot inspect an agent turn in a closed database"));
-  if (principal.empty() || !is_canonical_uuid_v7(turn_id))
+  if (principal.empty() || !is_canonical_uuid_v7(turn_id) || (console_session_id && !is_canonical_uuid_v7(*console_session_id)))
     return std::unexpected(error(error_code::invalid_data, "agent turn inspection scope is invalid"));
   auto*     connection = _database->_impl->connection;
   statement authority;
@@ -2030,6 +2031,7 @@ JOIN agent_sessions sessions ON sessions.id = turns.session_id
 JOIN agent_context_snapshots context ON context.id = sessions.context_snapshot_id
 JOIN console_sessions consoles ON consoles.id = context.console_session_id
 WHERE turns.id = ?1 AND consoles.owner_principal = ?2
+  AND (?3 IS NULL OR consoles.id = ?3)
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -2037,6 +2039,12 @@ WHERE turns.id = ?1 AND consoles.owner_principal = ?2
     return std::unexpected(std::move(bound.error()));
   if (auto bound = bind_text(connection, authority.get(), 2, principal, "bind inspected agent owner"); !bound)
     return std::unexpected(std::move(bound.error()));
+  if (console_session_id) {
+    if (auto bound = bind_text(connection, authority.get(), 3, *console_session_id, "bind inspected agent console"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  } else if (sqlite3_bind_null(authority.get(), 3) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind optional inspected agent console"));
+  }
   if (sqlite3_step(authority.get()) != SQLITE_ROW)
     return std::unexpected(sqlite_error(connection, "authorize agent turn inspection"));
   if (sqlite3_column_int64(authority.get(), 0) != 1)

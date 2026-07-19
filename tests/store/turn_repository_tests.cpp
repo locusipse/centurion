@@ -664,7 +664,8 @@ TEST_CASE("generalized adapter freeze binds exact canonical response schema", "[
   CHECK(too_large.error().code() == centurion::store::error_code::invalid_data);
 }
 
-TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[store][turn][SCN-1938]") {
+TEST_CASE("generalized turn repository freezes one restart-safe owner-authorized aggregate",
+          "[store][turn][SCN-1938][SCN-1951]") {
   test_workspace workspace("aggregate");
   {
     auto database = open_database(workspace.database_path());
@@ -751,7 +752,10 @@ TEST_CASE("generalized turn repository freezes one restart-safe aggregate", "[st
   auto                                    hidden = turns.inspect("centurion:test:foreign", turn_id);
   REQUIRE(hidden.has_value());
   CHECK_FALSE(hidden->has_value());
-  auto aggregate = turns.inspect(owner, turn_id);
+  auto wrong_console = turns.inspect(owner, turn_id, "019f1000-0000-7000-8000-000000000099");
+  REQUIRE(wrong_console.has_value());
+  CHECK_FALSE(wrong_console->has_value());
+  auto aggregate = turns.inspect(owner, turn_id, "019f1000-0000-7000-8000-000000000001");
   INFO((aggregate ? std::string_view{} : aggregate.error().message()));
   REQUIRE(aggregate.has_value());
   REQUIRE(aggregate->has_value());

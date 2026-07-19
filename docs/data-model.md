@@ -57,7 +57,9 @@ interactive and workflow-profile generalized turns. Workflow adapter snapshots
 use an explicit `console_turn` or `workflow_profile` authority kind; the latter
 validates its exact candidate ordinal and route provenance against the immutable
 input checkpoint while leaving console-routing columns null.
-Capability/readiness publication and GAP-009 closure remain unimplemented.
+Owner-authorized bounded `GetAgentTurn` inspection and fail-closed
+generalized-runtime capability/readiness publication are implemented;
+list/watch inspection and aggregate GAP-009 closure evidence remain pending.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -69,8 +71,9 @@ fix the generalized-turn, adapter-snapshot, artifact-upload, and RPC-audit
 invariants described below. Migration 0016 provides their reversible schema
 substrate, migration 0018 closes the checkpoint-reference guard defect, and the
 typed turn repository and admission compiler are implemented. Supervisor
-execution, transfer I/O, audit production, provider fallback, and public
-capabilities remain later gated work.
+execution, provider fallback, and bounded `GetAgentTurn` inspection/readiness
+are implemented. List/watch inspection, transfer I/O, audit production, broader
+service capabilities, and aggregate release proof remain later gated work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
