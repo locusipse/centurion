@@ -14,6 +14,13 @@ add_subdirectory(engine)
 
 add_executable(centuriond main.cpp)
 
+# The daemon's configuration policy (schema + invocation assembly) is a module
+# owned by the entry point, not by the engine library: it is composition-root
+# policy, and nothing links against it but centuriond itself.
+target_sources(
+  centuriond
+  PRIVATE FILE_SET CXX_MODULES FILES config.cppm)
+
 # Opt this target into `import std;` (experimental gate set in the top-level
 # CMakeLists.txt). Scoped here rather than globally so third-party libs aren't
 # forced to consume the std module.
