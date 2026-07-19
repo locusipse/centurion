@@ -1,4 +1,5 @@
 # Reusable Centurion libraries, ordered by their target dependencies.
+add_subdirectory(error)
 add_subdirectory(argparse)
 add_subdirectory(err)
 add_subdirectory(log)
