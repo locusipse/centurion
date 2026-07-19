@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <centurion/v1/workspace.pb.h>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -126,6 +127,114 @@ auto canonical_start_run_request(const start_run_request& request, bool auto_res
   return canonical;
 }
 
+constexpr std::array<std::string_view, 8> error_metadata_allowlist{"correlation_id", "limit",       "operation", "request_id",
+                                                                   "resource_type",  "retry_scope", "stream",    "trace_id"};
+
+auto valid_utf8(std::string_view value) noexcept -> bool {
+  std::size_t index{};
+  while (index < value.size()) {
+    const auto    lead = static_cast<unsigned char>(value[index]);
+    std::size_t   width{};
+    std::uint32_t codepoint{};
+    if (lead <= 0x7fU) {
+      width     = 1U;
+      codepoint = lead;
+    } else if (lead >= 0xc2U && lead <= 0xdfU) {
+      width     = 2U;
+      codepoint = lead & 0x1fU;
+    } else if (lead >= 0xe0U && lead <= 0xefU) {
+      width     = 3U;
+      codepoint = lead & 0x0fU;
+    } else if (lead >= 0xf0U && lead <= 0xf4U) {
+      width     = 4U;
+      codepoint = lead & 0x07U;
+    } else {
+      return false;
+    }
+    if (index + width > value.size())
+      return false;
+    for (std::size_t offset = 1U; offset < width; ++offset) {
+      const auto continuation = static_cast<unsigned char>(value[index + offset]);
+      if ((continuation & 0xc0U) != 0x80U)
+        return false;
+      codepoint = (codepoint << 6U) | (continuation & 0x3fU);
+    }
+    if ((width == 2U && codepoint < 0x80U) || (width == 3U && codepoint < 0x800U) || (width == 4U && codepoint < 0x10000U) ||
+        codepoint > 0x10ffffU || (codepoint >= 0xd800U && codepoint <= 0xdfffU))
+      return false;
+    index += width;
+  }
+  return true;
+}
+
+auto default_retryable(error_code code) noexcept -> bool {
+  return code == error_code::aborted || code == error_code::unavailable || code == error_code::deadline_exceeded;
+}
+
+template <typename Message>
+auto has_unknown_fields(const Message& message) -> bool {
+  return !message.GetReflection()->GetUnknownFields(message).empty();
+}
+
+auto valid_typed_detail(const ::google::protobuf::Any& detail) -> bool {
+  if (detail.ByteSizeLong() > error_limits::maximum_typed_detail_bytes)
+    return false;
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.FieldViolationDetail") {
+    ::centurion::v1::FieldViolationDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) && !value.field().empty() && value.field().size() <= 128U &&
+           value.description().size() <= 256U && valid_utf8(value.field()) && valid_utf8(value.description());
+  }
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.ResourceErrorDetail") {
+    ::centurion::v1::ResourceErrorDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) && !value.resource_type().empty() &&
+           value.resource_type().size() <= 64U && value.resource_id().size() <= 128U && valid_utf8(value.resource_type()) &&
+           valid_utf8(value.resource_id());
+  }
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.StreamCursorDetail") {
+    ::centurion::v1::StreamCursorDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) && !value.stream().empty() && value.stream().size() <= 64U &&
+           valid_utf8(value.stream());
+  }
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.WorkspaceErrorDetail") {
+    ::centurion::v1::WorkspaceErrorDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) &&
+           value.reason() != ::centurion::v1::WORKSPACE_FAILURE_REASON_UNSPECIFIED && value.workspace_id().size() <= 128U &&
+           value.required_capability().size() <= 128U && valid_utf8(value.workspace_id()) &&
+           valid_utf8(value.required_capability());
+  }
+  return false;
+}
+
+auto valid_error_options(std::string_view message, const error_options& options) -> bool {
+  if (message.empty() || message.size() > error_limits::maximum_message_bytes || !valid_utf8(message) ||
+      options.metadata_.size() > error_limits::maximum_metadata_entries ||
+      options.details_.size() > error_limits::maximum_typed_details || (options.retry_after_ && !options.retryable_))
+    return false;
+  std::size_t typed_bytes{};
+  for (std::size_t index = 0; index < options.metadata_.size(); ++index) {
+    const auto& [key, value] = options.metadata_[index];
+    if (!std::ranges::contains(error_metadata_allowlist, key) || value.size() > error_limits::maximum_metadata_value_bytes ||
+        !valid_utf8(value))
+      return false;
+    for (std::size_t previous = 0; previous < index; ++previous)
+      if (options.metadata_[previous].first == key)
+        return false;
+  }
+  for (const auto& detail : options.details_) {
+    if (!valid_typed_detail(detail))
+      return false;
+    typed_bytes += detail.ByteSizeLong();
+    if (typed_bytes > error_limits::maximum_typed_details_bytes)
+      return false;
+  }
+  if (options.retry_after_) {
+    const auto seconds = std::chrono::floor<std::chrono::seconds>(*options.retry_after_).time_since_epoch().count();
+    if (seconds < -62'135'596'800LL || seconds > 253'402'300'799LL)
+      return false;
+  }
+  return true;
+}
+
 auto service_error(store::error failure) -> error {
   switch (failure.code()) {
   case store::error_code::invalid_configuration:
@@ -154,6 +263,10 @@ auto service_error(store::error failure) -> error {
 
 auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode {
   switch (code) {
+  case error_code::unauthenticated:
+    return ::centurion::v1::ERROR_CODE_UNAUTHENTICATED;
+  case error_code::permission_denied:
+    return ::centurion::v1::ERROR_CODE_PERMISSION_DENIED;
   case error_code::invalid_argument:
     return ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT;
   case error_code::not_found:
@@ -162,12 +275,16 @@ auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode
     return ::centurion::v1::ERROR_CODE_ALREADY_EXISTS;
   case error_code::conflict:
     return ::centurion::v1::ERROR_CODE_CONFLICT;
+  case error_code::aborted:
+    return ::centurion::v1::ERROR_CODE_ABORTED;
   case error_code::failed_precondition:
     return ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION;
   case error_code::resource_exhausted:
     return ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED;
   case error_code::unavailable:
     return ::centurion::v1::ERROR_CODE_UNAVAILABLE;
+  case error_code::deadline_exceeded:
+    return ::centurion::v1::ERROR_CODE_DEADLINE_EXCEEDED;
   case error_code::cancelled:
     return ::centurion::v1::ERROR_CODE_CANCELLED;
   case error_code::internal:
@@ -177,11 +294,18 @@ auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode
 }
 
 auto service_error(const store::rpc_failure_outcome& failure) -> error {
-  const auto code = failure.error_code_ == "invalid_argument"      ? error_code::invalid_argument
+  const auto code = failure.error_code_ == "unauthenticated"       ? error_code::unauthenticated
+                    : failure.error_code_ == "permission_denied"   ? error_code::permission_denied
+                    : failure.error_code_ == "invalid_argument"    ? error_code::invalid_argument
                     : failure.error_code_ == "not_found"           ? error_code::not_found
                     : failure.error_code_ == "already_exists"      ? error_code::already_exists
                     : failure.error_code_ == "conflict"            ? error_code::conflict
+                    : failure.error_code_ == "aborted"             ? error_code::aborted
                     : failure.error_code_ == "failed_precondition" ? error_code::failed_precondition
+                    : failure.error_code_ == "resource_exhausted"  ? error_code::resource_exhausted
+                    : failure.error_code_ == "unavailable"         ? error_code::unavailable
+                    : failure.error_code_ == "deadline_exceeded"   ? error_code::deadline_exceeded
+                    : failure.error_code_ == "cancelled"           ? error_code::cancelled
                                                                    : error_code::internal;
   return error(code, failure.error_message_);
 }
@@ -534,7 +658,7 @@ auto admit_control(store::run_control_repository* repository, store::run_control
   if (repository == nullptr)
     return std::unexpected(error(error_code::unavailable, "run control is unavailable"));
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   if (!is_uuid_v7(request_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(run_id))
     return std::unexpected(
         error(error_code::invalid_argument, "request_id, console_session_id, and run_id must be canonical UUIDv7 values"));
@@ -596,11 +720,28 @@ auto semantic_sha256(std::string_view canonical_bytes) -> std::string {
   return crypto::sha256_hex(canonical_bytes);
 }
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
+error::error(error_code code, std::string message)
+    : error(code, std::move(message), error_options{.retryable_ = default_retryable(code)}) {
 }
 
 error::error(error_code code, std::string message, ::google::protobuf::Any typed_detail)
-    : _code(code), _message(std::move(message)), _typed_detail(std::move(typed_detail)) {
+    : error(code, std::move(message),
+            error_options{.retryable_ = default_retryable(code), .details_ = {std::move(typed_detail)}}) {
+}
+
+error::error(error_code code, std::string message, error_options options)
+    : _code(code), _message(std::move(message)), _retryable(options.retryable_), _retry_after(options.retry_after_),
+      _metadata(std::move(options.metadata_)), _typed_details(std::move(options.details_)) {
+  const error_options candidate{
+      .retryable_ = _retryable, .retry_after_ = _retry_after, .metadata_ = _metadata, .details_ = _typed_details};
+  if (!valid_error_options(_message, candidate)) {
+    _code        = error_code::internal;
+    _message     = "service error violated the canonical error contract";
+    _retryable   = false;
+    _retry_after = std::nullopt;
+    _metadata.clear();
+    _typed_details.clear();
+  }
 }
 
 auto error::code() const noexcept -> error_code {
@@ -615,8 +756,13 @@ auto error::detail() const -> error_detail {
   error_detail result;
   result.set_code(protobuf_error_code(_code));
   result.set_message(_message);
-  if (_typed_detail)
-    *result.add_details() = *_typed_detail;
+  result.set_retryable(_retryable);
+  if (_retry_after)
+    *result.mutable_retry_after() = protobuf_timestamp(*_retry_after);
+  for (const auto& [key, value] : _metadata)
+    (*result.mutable_metadata())[key] = value;
+  for (const auto& detail : _typed_details)
+    *result.add_details() = detail;
   return result;
 }
 
@@ -684,7 +830,7 @@ auto run_service::cancel_run(const cancel_run_request& request, std::string_view
 auto run_service::prepare_run_follow(const prepare_run_follow_request& request, std::string_view principal) const
     -> std::expected<prepare_run_follow_response, error> {
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.run_id()))
     return std::unexpected(error(error_code::invalid_argument, "console_session_id and run_id must be canonical UUIDv7 values"));
   if (_console_repository == nullptr)
@@ -708,7 +854,7 @@ auto run_service::prepare_run_follow(const prepare_run_follow_request& request, 
 auto run_service::start_run(const start_run_request& request, std::string_view principal)
     -> std::expected<start_run_response, error> {
   if (principal.empty()) {
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   }
   const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
 

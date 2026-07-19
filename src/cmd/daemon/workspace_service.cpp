@@ -76,18 +76,26 @@ auto valid_utf8(std::string_view value) noexcept -> bool {
 
 auto wire_error_code(error_code code) -> std::string {
   switch (code) {
+  case error_code::unauthenticated:
+    return "unauthenticated";
+  case error_code::permission_denied:
+    return "permission_denied";
   case error_code::invalid_argument:
     return "invalid_argument";
   case error_code::not_found:
     return "not_found";
   case error_code::conflict:
     return "conflict";
+  case error_code::aborted:
+    return "aborted";
   case error_code::failed_precondition:
     return "failed_precondition";
   case error_code::resource_exhausted:
     return "resource_exhausted";
   case error_code::unavailable:
     return "unavailable";
+  case error_code::deadline_exceeded:
+    return "deadline_exceeded";
   case error_code::already_exists:
     return "already_exists";
   case error_code::cancelled:
@@ -103,12 +111,17 @@ auto typed_error(error_code code, std::string message, ::centurion::v1::Workspac
                  std::optional<std::string_view> capability) -> error;
 
 auto replay_error(const store::rpc_failure_outcome& failure) -> error {
-  const auto code = failure.error_code_ == "invalid_argument"      ? error_code::invalid_argument
+  const auto code = failure.error_code_ == "unauthenticated"       ? error_code::unauthenticated
+                    : failure.error_code_ == "permission_denied"   ? error_code::permission_denied
+                    : failure.error_code_ == "invalid_argument"    ? error_code::invalid_argument
                     : failure.error_code_ == "not_found"           ? error_code::not_found
                     : failure.error_code_ == "conflict"            ? error_code::conflict
+                    : failure.error_code_ == "aborted"             ? error_code::aborted
                     : failure.error_code_ == "failed_precondition" ? error_code::failed_precondition
                     : failure.error_code_ == "resource_exhausted"  ? error_code::resource_exhausted
                     : failure.error_code_ == "unavailable"         ? error_code::unavailable
+                    : failure.error_code_ == "deadline_exceeded"   ? error_code::deadline_exceeded
+                    : failure.error_code_ == "cancelled"           ? error_code::cancelled
                                                                    : error_code::internal;
   if (failure.error_message_ == "workspace remains selected or has an active turn")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_ACTIVE_SELECTION, std::nullopt,
@@ -324,8 +337,10 @@ workspace_service::workspace_service(store::workspace_repository& workspaces, st
 auto workspace_service::register_workspace(const ::centurion::v1::RegisterWorkspaceRequest& request, std::string_view principal)
     -> std::expected<::centurion::v1::RegisterWorkspaceResponse, error> {
   const auto now = _clock();
-  if (principal.empty() || !is_uuid_v7(request.request_id()))
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal and canonical request_id are required"));
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (!is_uuid_v7(request.request_id()))
+    return std::unexpected(error(error_code::invalid_argument, "canonical request_id is required"));
   const auto fail = [&](error failure) -> std::expected<::centurion::v1::RegisterWorkspaceResponse, error> {
     return std::unexpected(std::move(failure));
   };
@@ -415,8 +430,9 @@ auto workspace_service::unregister_workspace(const ::centurion::v1::UnregisterWo
                                              std::string_view                                   principal)
     -> std::expected<::centurion::v1::UnregisterWorkspaceResponse, error> {
   const auto now = _clock();
-  if (principal.empty() || !is_uuid_v7(request.request_id()) || !is_uuid_v7(request.workspace_id()) ||
-      request.expected_revision() == 0U)
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.workspace_id()) || request.expected_revision() == 0U)
     return std::unexpected(error(error_code::invalid_argument, "workspace unregister identifiers and revision are invalid"));
   auto executed = _requests->execute(semantic_identity(request, principal, "UnregisterWorkspace"), now, [&]() {
     auto current = _workspaces->get(principal, request.workspace_id());
@@ -469,7 +485,7 @@ auto workspace_service::unregister_workspace(const ::centurion::v1::UnregisterWo
 auto workspace_service::list_workspaces(const ::centurion::v1::ListWorkspacesRequest& request, std::string_view principal) const
     -> std::expected<::centurion::v1::ListWorkspacesResponse, error> {
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   const auto page_size = request.page().page_size() == 0U ? default_page_size : request.page().page_size();
   if (page_size > maximum_page_size)
     return std::unexpected(error(error_code::resource_exhausted, "workspace page size exceeds the maximum"));
@@ -508,7 +524,9 @@ auto workspace_service::list_workspaces(const ::centurion::v1::ListWorkspacesReq
 
 auto workspace_service::show_workspace(const ::centurion::v1::ShowWorkspaceRequest& request, std::string_view principal) const
     -> std::expected<::centurion::v1::ShowWorkspaceResponse, error> {
-  if (principal.empty() || !is_uuid_v7(request.workspace_id()))
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (!is_uuid_v7(request.workspace_id()))
     return std::unexpected(error(error_code::invalid_argument, "workspace identity is invalid"));
   auto found = _workspaces->get(principal, request.workspace_id());
   if (!found)
@@ -524,8 +542,10 @@ auto workspace_service::show_workspace(const ::centurion::v1::ShowWorkspaceReque
 auto workspace_service::select_workspace(const ::centurion::v1::SelectWorkspaceRequest& request, std::string_view principal)
     -> std::expected<::centurion::v1::SelectWorkspaceResponse, error> {
   const auto now = _clock();
-  if (principal.empty() || !is_uuid_v7(request.request_id()) || !is_uuid_v7(request.console_session_id()) ||
-      !is_uuid_v7(request.workspace_id()) || request.expected_workspace_revision() == 0U)
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.workspace_id()) ||
+      request.expected_workspace_revision() == 0U)
     return std::unexpected(error(error_code::invalid_argument, "workspace selection identifiers and revision are invalid"));
   auto executed = _requests->execute(semantic_identity(request, principal, "SelectWorkspace"), now, [&]() {
     auto selected = _workspaces->select(principal, request.console_session_id(), request.workspace_id(),

@@ -278,6 +278,8 @@ auto fake_echo(activity::activity_context context) -> async::task<activity::exec
 
 auto console_error_class(service::console_error_code code) -> std::string_view {
   switch (code) {
+  case service::console_error_code::unauthenticated:
+    return "unauthenticated";
   case service::console_error_code::invalid_argument:
     return "invalid_argument";
   case service::console_error_code::not_found:

@@ -409,15 +409,21 @@ struct submit_failure {
 
 auto recoverable_submission_error(const ingress_error& error) -> bool {
   switch (error.code_) {
+  case ingress_error_code::unauthenticated:
+  case ingress_error_code::permission_denied:
+    return false;
   case ingress_error_code::invalid_argument:
     return !error.message_.contains("bearer token") && !error.message_.contains("authenticated principal");
   case ingress_error_code::not_found:
+  case ingress_error_code::already_exists:
   case ingress_error_code::conflict:
+  case ingress_error_code::aborted:
   case ingress_error_code::failed_precondition:
   case ingress_error_code::resource_exhausted:
     return true;
   case ingress_error_code::unavailable:
     return error.message_.contains("qualified model") || error.message_.contains("selected model is not currently qualified");
+  case ingress_error_code::deadline_exceeded:
   case ingress_error_code::cancelled:
   case ingress_error_code::internal:
     return false;

@@ -67,22 +67,34 @@ auto classify_config_error(const config::error& failure) -> ingress_error {
 /** @brief Map the wire `centurion.v1.ErrorCode` onto the CLI's exit-code buckets. */
 auto classify_wire_error(::centurion::v1::ErrorCode code) noexcept -> ingress_error_code {
   switch (code) {
+  case ::centurion::v1::ERROR_CODE_UNAUTHENTICATED:
+    return ingress_error_code::unauthenticated;
+  case ::centurion::v1::ERROR_CODE_PERMISSION_DENIED:
+    return ingress_error_code::permission_denied;
   case ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT:
     return ingress_error_code::invalid_argument;
   case ::centurion::v1::ERROR_CODE_NOT_FOUND:
     return ingress_error_code::not_found;
   case ::centurion::v1::ERROR_CODE_ALREADY_EXISTS:
+    return ingress_error_code::already_exists;
   case ::centurion::v1::ERROR_CODE_CONFLICT:
     return ingress_error_code::conflict;
+  case ::centurion::v1::ERROR_CODE_ABORTED:
+    return ingress_error_code::aborted;
   case ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION:
     return ingress_error_code::failed_precondition;
   case ::centurion::v1::ERROR_CODE_INTERNAL:
     return ingress_error_code::internal;
   case ::centurion::v1::ERROR_CODE_UNSPECIFIED:
-  case ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED:
-  case ::centurion::v1::ERROR_CODE_UNAVAILABLE:
-  case ::centurion::v1::ERROR_CODE_CANCELLED:
     return ingress_error_code::internal;
+  case ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED:
+    return ingress_error_code::resource_exhausted;
+  case ::centurion::v1::ERROR_CODE_UNAVAILABLE:
+    return ingress_error_code::unavailable;
+  case ::centurion::v1::ERROR_CODE_DEADLINE_EXCEEDED:
+    return ingress_error_code::deadline_exceeded;
+  case ::centurion::v1::ERROR_CODE_CANCELLED:
+    return ingress_error_code::cancelled;
   default:
     // The wire enum can technically carry a value outside the declared set
     // (proto3 enums are open on the wire); an untrusted peer sending one is

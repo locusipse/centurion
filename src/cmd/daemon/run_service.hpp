@@ -67,24 +67,55 @@ enum class run_control_action { pause, resume, cancel };
 /** @brief Non-blocking post-commit hint used to stop live work and wake supervisors. */
 using run_control_signal = std::function<void(std::string_view run_id, run_control_action action)>;
 
+/** @brief Millisecond-resolution UTC timestamp produced by the service clock. */
+using timestamp = std::chrono::sys_time<std::chrono::milliseconds>;
+
+/** @brief Source of millisecond UTC timestamps used for durable service writes. */
+using clock_source = std::function<timestamp()>;
+
 /** @brief Stable transport-independent application-service error classification. */
 enum class error_code {
+  unauthenticated,     /**< The request has no valid authenticated principal. */
+  permission_denied,   /**< The authenticated principal lacks an operation scope. */
   invalid_argument,    /**< Request fields or payloads are invalid. */
   not_found,           /**< A requested durable entity does not exist. */
   already_exists,      /**< A requested durable identity already exists. */
   conflict,            /**< Idempotency or optimistic expectations conflict. */
+  aborted,             /**< A retryable concurrency transaction was aborted. */
   failed_precondition, /**< The operation is not available in the current state. */
   resource_exhausted,  /**< A configured request or response bound was exceeded. */
   unavailable,         /**< A required daemon service is not ready. */
+  deadline_exceeded,   /**< The operation did not complete before its deadline. */
   cancelled,           /**< The operation was cancelled before completion. */
   internal,            /**< Durable data or an internal dependency failed. */
 };
 
+/** @brief Public bounds enforced by the canonical service-error encoder. */
+struct error_limits {
+  static constexpr std::size_t maximum_message_bytes        = 1024U; /**< Maximum UTF-8 diagnostic size. */
+  static constexpr std::size_t maximum_metadata_entries     = 8U;    /**< Maximum allowlisted metadata entries. */
+  static constexpr std::size_t maximum_metadata_value_bytes = 256U;  /**< Maximum UTF-8 metadata value size. */
+  static constexpr std::size_t maximum_typed_details        = 4U;    /**< Maximum typed safe detail count. */
+  static constexpr std::size_t maximum_typed_detail_bytes   = 4096U; /**< Maximum encoded size of one detail. */
+  static constexpr std::size_t maximum_typed_details_bytes  = 8192U; /**< Maximum encoded size of all details. */
+};
+
+/** @brief Optional bounded facts attached to one canonical service failure. */
+struct error_options {
+  bool                                             retryable_{};   /**< Whether retrying may succeed without changing input. */
+  std::optional<timestamp>                         retry_after_{}; /**< Earliest useful retry time, when known. */
+  std::vector<std::pair<std::string, std::string>> metadata_{};    /**< Safe key/value facts from the canonical allowlist. */
+  std::vector<::google::protobuf::Any>             details_{};     /**< Allowlisted typed safe facts. */
+};
+
 /** @brief Classified failure produced by the Protobuf application service. */
 class error {
-  error_code                             _code;
-  std::string                            _message;
-  std::optional<::google::protobuf::Any> _typed_detail;
+  error_code                                       _code;
+  std::string                                      _message;
+  bool                                             _retryable{};
+  std::optional<timestamp>                         _retry_after;
+  std::vector<std::pair<std::string, std::string>> _metadata;
+  std::vector<::google::protobuf::Any>             _typed_details;
 
 public:
   /**
@@ -94,8 +125,23 @@ public:
    */
   error(error_code code, std::string message);
 
-  /** @brief Construct a classified failure with one bounded typed detail. */
+  /**
+   * @brief Construct a classified failure with one bounded typed detail.
+   * @param code Stable application-service classification.
+   * @param message Human-readable diagnostic without secrets.
+   * @param typed_detail One allowlisted safe detail.
+   */
   error(error_code code, std::string message, ::google::protobuf::Any typed_detail);
+
+  /**
+   * @brief Construct a classified failure with bounded canonical options.
+   * @param code Stable application-service classification.
+   * @param message Human-readable diagnostic without secrets.
+   * @param options Retry and safe-detail facts; invalid options fail closed to an internal error.
+   * @note Metadata keys are limited to correlation_id, limit, operation, request_id,
+   * resource_type, retry_scope, stream, and trace_id.
+   */
+  error(error_code code, std::string message, error_options options);
 
   /**
    * @brief Return the stable service classification.
@@ -115,12 +161,6 @@ public:
    */
   [[nodiscard]] auto detail() const -> error_detail;
 };
-
-/** @brief Millisecond-resolution UTC timestamp produced by the service clock. */
-using timestamp = std::chrono::sys_time<std::chrono::milliseconds>;
-
-/** @brief Source of millisecond UTC timestamps used for durable service writes. */
-using clock_source = std::function<timestamp()>;
 
 /** @brief Bounded sink callback for incremental event delivery in follow_run. */
 class event_sink {

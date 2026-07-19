@@ -258,6 +258,147 @@ auto watch_request(std::string_view run_id, std::uint64_t after_sequence = 0) ->
 
 } // namespace
 
+TEST_CASE("canonical service errors map every domain code with stable retryability", "[service][error][contract]") {
+  using centurion::service::error;
+  using centurion::service::error_code;
+  struct expected_mapping {
+    error_code                 domain;
+    ::centurion::v1::ErrorCode wire;
+    bool                       retryable;
+  };
+  constexpr std::array mappings{
+      expected_mapping{error_code::unauthenticated, ::centurion::v1::ERROR_CODE_UNAUTHENTICATED, false},
+      expected_mapping{error_code::permission_denied, ::centurion::v1::ERROR_CODE_PERMISSION_DENIED, false},
+      expected_mapping{error_code::invalid_argument, ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT, false},
+      expected_mapping{error_code::not_found, ::centurion::v1::ERROR_CODE_NOT_FOUND, false},
+      expected_mapping{error_code::already_exists, ::centurion::v1::ERROR_CODE_ALREADY_EXISTS, false},
+      expected_mapping{error_code::conflict, ::centurion::v1::ERROR_CODE_CONFLICT, false},
+      expected_mapping{error_code::aborted, ::centurion::v1::ERROR_CODE_ABORTED, true},
+      expected_mapping{error_code::failed_precondition, ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION, false},
+      expected_mapping{error_code::resource_exhausted, ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED, false},
+      expected_mapping{error_code::unavailable, ::centurion::v1::ERROR_CODE_UNAVAILABLE, true},
+      expected_mapping{error_code::deadline_exceeded, ::centurion::v1::ERROR_CODE_DEADLINE_EXCEEDED, true},
+      expected_mapping{error_code::cancelled, ::centurion::v1::ERROR_CODE_CANCELLED, false},
+      expected_mapping{error_code::internal, ::centurion::v1::ERROR_CODE_INTERNAL, false},
+  };
+  for (const auto& mapping : mappings) {
+    const auto detail = error(mapping.domain, "safe diagnostic").detail();
+    CAPTURE(static_cast<int>(mapping.domain));
+    CHECK(detail.code() == mapping.wire);
+    CHECK(detail.retryable() == mapping.retryable);
+    CHECK_FALSE(detail.has_retry_after());
+    CHECK(detail.metadata().empty());
+    CHECK(detail.details().empty());
+  }
+}
+
+TEST_CASE("canonical service errors retain only bounded allowlisted safe facts", "[service][error][contract][boundary]") {
+  ::centurion::v1::FieldViolationDetail violation;
+  violation.set_field("request.goal");
+  violation.set_description("must be non-empty");
+  ::google::protobuf::Any packed;
+  REQUIRE(packed.PackFrom(violation));
+
+  const auto                        retry_at = centurion::service::timestamp(std::chrono::milliseconds(1'750'000'123'456));
+  centurion::service::error_options options{
+      .retryable_   = true,
+      .retry_after_ = retry_at,
+      .metadata_    = {{"operation", "StartRun"}, {"retry_scope", "same-request"}},
+      .details_     = {packed},
+  };
+  const auto detail =
+      centurion::service::error(centurion::service::error_code::aborted, "transaction was aborted", options).detail();
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_ABORTED);
+  CHECK(detail.retryable());
+  REQUIRE(detail.has_retry_after());
+  CHECK(detail.retry_after().seconds() == 1'750'000'123);
+  CHECK(detail.retry_after().nanos() == 456'000'000);
+  CHECK(detail.metadata().at("operation") == "StartRun");
+  CHECK(detail.metadata().at("retry_scope") == "same-request");
+  REQUIRE(detail.details_size() == 1);
+  ::centurion::v1::FieldViolationDetail unpacked;
+  REQUIRE(detail.details(0).UnpackTo(&unpacked));
+  CHECK(unpacked.field() == "request.goal");
+
+  SECTION("unknown metadata fails closed") {
+    options.metadata_   = {{"secret", "must-not-cross"}};
+    const auto rejected = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(rejected.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK_FALSE(rejected.retryable());
+    CHECK(rejected.metadata().empty());
+    CHECK(rejected.details().empty());
+    CHECK_FALSE(rejected.message().contains("must-not-cross"));
+  }
+
+  SECTION("metadata count and value boundaries are enforced") {
+    options.retry_after_ = std::nullopt;
+    options.metadata_    = {{"correlation_id", std::string(256U, 'a')},
+                            {"limit", "frame-bytes"},
+                            {"operation", "StartRun"},
+                            {"request_id", "request"},
+                            {"resource_type", "run"},
+                            {"retry_scope", "same-request"},
+                            {"stream", "run-events"},
+                            {"trace_id", "trace"}};
+    const auto accepted  = centurion::service::error(centurion::service::error_code::aborted, "bounded", options).detail();
+    CHECK(accepted.code() == ::centurion::v1::ERROR_CODE_ABORTED);
+    CHECK(accepted.metadata_size() == 8);
+
+    options.metadata_.front().second.push_back('x');
+    const auto oversized = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(oversized.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+
+    options.metadata_.front().second.resize(256U);
+    options.metadata_.push_back({"operation", "duplicate"});
+    const auto too_many = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(too_many.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+  }
+
+  SECTION("unknown typed details fail closed") {
+    ::google::protobuf::Any unknown;
+    unknown.set_type_url("type.googleapis.com/foreign.SecretDetail");
+    unknown.set_value("must-not-cross");
+    options.details_    = {unknown};
+    const auto rejected = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(rejected.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK(rejected.details().empty());
+  }
+
+  SECTION("typed detail count and unknown fields are rejected") {
+    options.retry_after_ = std::nullopt;
+    options.details_     = {packed, packed, packed, packed};
+    const auto accepted  = centurion::service::error(centurion::service::error_code::aborted, "bounded", options).detail();
+    CHECK(accepted.details_size() == 4);
+
+    options.details_.push_back(packed);
+    const auto too_many = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(too_many.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+
+    std::string encoded;
+    REQUIRE(violation.SerializeToString(&encoded));
+    encoded.append("\x98\x06\x01", 3);
+    ::centurion::v1::FieldViolationDetail future;
+    REQUIRE(future.ParseFromString(encoded));
+    ::google::protobuf::Any future_packed;
+    REQUIRE(future_packed.PackFrom(future));
+    options.details_   = {future_packed};
+    const auto unknown = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(unknown.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+  }
+
+  SECTION("oversized diagnostics and inconsistent retry timestamps fail closed") {
+    const auto oversized =
+        centurion::service::error(centurion::service::error_code::invalid_argument,
+                                  std::string(centurion::service::error_limits::maximum_message_bytes + 1U, 'x'))
+            .detail();
+    CHECK(oversized.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    options.retryable_      = false;
+    const auto inconsistent = centurion::service::error(centurion::service::error_code::conflict, "unsafe", options).detail();
+    CHECK(inconsistent.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK_FALSE(inconsistent.has_retry_after());
+  }
+}
+
 TEST_CASE("embedded service starts, gets, and replays a run", "[service][run]") {
   service_workspace workspace("start-get-watch");
   auto              connection = open_database(workspace.path() / "centurion.db");

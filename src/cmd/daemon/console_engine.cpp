@@ -643,6 +643,8 @@ auto hydrated_entry(store::console_repository& repository, const store::console_
 
 auto stable_failure_code(console_error_code code) -> std::optional<std::string_view> {
   switch (code) {
+  case console_error_code::unauthenticated:
+    return std::nullopt;
   case console_error_code::invalid_argument:
     return "invalid_argument";
   case console_error_code::not_found:
@@ -686,7 +688,7 @@ auto started_payload(const store::workflow_definition& definition, std::string_v
 
 auto validate_principal(const console_principal& principal) -> std::expected<void, console_error> {
   if (principal.id_.empty() || principal.id_.size() > 512U) {
-    return std::unexpected(console_error(console_error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(console_error(console_error_code::unauthenticated, "authenticated principal is required"));
   }
   return {};
 }

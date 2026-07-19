@@ -19,7 +19,12 @@ persistence, runtime supervision, capability probes, and owner-authorized
 `GetAgentTurn` consumer described below are also delivered; artifact bytes,
 list/watch streams, listeners, configuration, vendored gRPC source, transport
 readiness, and aggregate release proof remain pending. GAP-009 and GAP-013
-remain open. The reversible migration-0016 persistence slice has now landed:
+remain open. The canonical service-error runtime seam now maps every declared
+code, supplies deterministic retryability, rejects unbounded or non-allowlisted
+metadata and typed details, preserves non-leaking not-found authorization, and
+reports missing or invalid credentials as unauthenticated through embedded and
+loopback adapters. gRPC parity remains part of the later transport slice. The
+reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
 and upload staging, and redacted RPC audit classifications. The typed logical
@@ -172,8 +177,10 @@ The accepted decisions are implemented only through later gated slices:
    `GetAgentTurn` inspection and fail-closed generalized-runtime capability
    readiness are also complete; they do not imply `ListAgentTurns`,
    `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
-5. Complete canonical unary and bounded replay-to-live stream semantics and
-   authorized artifact staging, transfer, publication, and reconciliation.
+5. **Canonical error contract complete; broader service semantics pending:**
+   complete field-mask, deadline, cancellation, idempotency, and bounded
+   replay-to-live stream semantics plus authorized artifact staging, transfer,
+   publication, and reconciliation.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
    archive, integrate completion ownership, and deliver in-process, Unix, and
    optional mutual-TLS transports and protocol-only clients.
@@ -184,9 +191,10 @@ The accepted decisions are implemented only through later gated slices:
 At the present milestone the ADRs, aligned documentation, additive wire freeze
 with generated-schema integration and golden compatibility fixtures,
 migration-0016/0018 substrate, bounded generalized runtime consumer,
-`GetAgentTurn`, and executable capability probes are complete. Transfer,
-list/watch stream, transport, dependency, packaging, and aggregate release
-readiness work remains pending.
+`GetAgentTurn`, executable capability probes, and the bounded canonical
+service-error mapping/validation seam are complete. Field masks, deadlines,
+transfer, list/watch stream, gRPC transport, dependency, packaging, and
+aggregate release readiness work remains pending.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and
