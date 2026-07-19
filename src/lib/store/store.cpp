@@ -1215,9 +1215,12 @@ auto agent_turn_checkpoint_kind_name(agent_turn_checkpoint_kind value) noexcept 
 auto is_terminal_agent_turn_status(agent_turn_status value) noexcept -> bool;
 auto json_string_array(std::span<const std::string> values) -> std::string;
 auto valid_sha256(std::string_view value) noexcept -> bool;
+auto valid_bounded_json(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
+    -> std::expected<void, error>;
 auto validate_canonical_json(sqlite3* connection, std::string_view value, std::size_t maximum_bytes,
                              std::string_view required_type, std::string_view field) -> std::expected<void, error>;
 auto validate_checkpoint(sqlite3* connection, const new_agent_turn_checkpoint& checkpoint) -> std::expected<void, error>;
+auto tool_json_string(std::string_view value) -> std::string;
 auto select_agent_turn(sqlite3* connection, std::string_view id) -> std::expected<std::optional<agent_turn>, error>;
 auto select_agent_turn_checkpoint(sqlite3* connection, std::string_view id)
     -> std::expected<std::optional<agent_turn_checkpoint>, error>;
@@ -1225,6 +1228,10 @@ auto read_agent_turn_checkpoint_row(sqlite3* connection, sqlite3_stmt* row) -> s
 auto legal_agent_turn_transition(agent_turn_status from, agent_turn_status to) noexcept -> bool;
 auto select_frozen_model_attempt(sqlite3* connection, std::string_view attempt_id)
     -> std::expected<std::optional<frozen_model_attempt>, error>;
+auto load_agent_context_snapshot(sqlite3* connection, std::string_view activity_id)
+    -> std::expected<std::optional<agent_context_snapshot>, error>;
+auto rehydrate_agent_context(sqlite3* connection, const agent_context_snapshot& snapshot)
+    -> std::expected<prepared_agent_context, error>;
 } // namespace
 
 struct database::impl {
@@ -1860,6 +1867,317 @@ SELECT id FROM model_attempts WHERE turn_id = ?1 AND record_version = 2 ORDER BY
     result.attempts_.push_back(std::move(**attempt));
   }
   return result;
+}
+
+auto agent_turn_repository::compile_handoff(const compile_agent_turn_handoff_request& request) const
+    -> std::expected<new_agent_turn_checkpoint, error> {
+  constexpr std::size_t maximum_handoff_bytes = 1024U * 1024U;
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot compile a handoff from a closed database"));
+  if (request.principal_.empty() || !is_canonical_uuid_v7(request.turn_id_) ||
+      !is_canonical_uuid_v7(request.input_checkpoint_id_) || !is_canonical_uuid_v7(request.checkpoint_id_) ||
+      request.expected_generation_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "handoff compilation identity or generation is invalid"));
+
+  auto* connection = _database->_impl->connection;
+  auto  turn       = select_agent_turn(connection, request.turn_id_);
+  if (!turn)
+    return std::unexpected(std::move(turn.error()));
+  if (!*turn)
+    return std::unexpected(error(error_code::not_found, "handoff turn does not exist"));
+  if ((**turn).generation_ != request.expected_generation_ || (**turn).current_checkpoint_id_ != request.input_checkpoint_id_ ||
+      is_terminal_agent_turn_status((**turn).status_))
+    return std::unexpected(error(error_code::conflict, "handoff turn checkpoint or generation changed"));
+
+  statement owner;
+  if (auto prepared = owner.prepare(connection, R"sql(
+SELECT contexts.id, contexts.console_session_id
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots contexts ON contexts.id = sessions.context_snapshot_id
+JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
+WHERE turns.id = ?1 AND consoles.owner_principal = ?2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, owner.get(), 1, request.turn_id_, "bind handoff turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, owner.get(), 2, request.principal_, "bind handoff owner"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(owner.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::not_found, "handoff authority was not found"));
+  auto context_id = required_text(owner.get(), 0, "handoff context id");
+  auto console_id = required_text(owner.get(), 1, "handoff console id");
+  if (!context_id || !console_id)
+    return std::unexpected(error(error_code::conflict, "handoff owner lineage is malformed"));
+
+  auto source = select_agent_turn_checkpoint(connection, request.input_checkpoint_id_);
+  if (!source)
+    return std::unexpected(std::move(source.error()));
+  if (!*source || (**source).turn_id_ != request.turn_id_)
+    return std::unexpected(error(error_code::conflict, "handoff source checkpoint is missing or foreign"));
+  const auto source_input = new_agent_turn_checkpoint{
+      .id_                      = (**source).id_,
+      .kind_                    = (**source).kind_,
+      .checkpoint_json_         = (**source).checkpoint_json_,
+      .content_sha256_          = (**source).content_sha256_,
+      .source_reference_sha256_ = (**source).source_reference_sha256_,
+      .context_references_      = (**source).context_references_,
+      .entry_references_        = (**source).entry_references_,
+      .tool_call_references_    = (**source).tool_call_references_,
+      .artifact_references_     = (**source).artifact_references_,
+      .remaining_budget_json_   = (**source).remaining_budget_json_,
+      .created_at_              = (**source).created_at_,
+  };
+  if (auto valid = validate_checkpoint(connection, source_input); !valid)
+    return std::unexpected(error(error_code::conflict, "handoff source checkpoint failed integrity validation"));
+  if ((**source).context_references_ != std::vector<std::string>{*context_id})
+    return std::unexpected(error(error_code::conflict, "handoff context authority is incomplete or foreign"));
+
+  auto context = load_agent_context_snapshot(connection, (**turn).activity_id_);
+  if (!context || !*context || (**context).id_ != *context_id)
+    return std::unexpected(error(error_code::conflict, "handoff context authority is unavailable"));
+  auto hydrated = rehydrate_agent_context(connection, **context);
+  if (!hydrated)
+    return std::unexpected(error(error_code::conflict, "handoff context digest validation failed"));
+  if (auto valid = valid_bounded_json(connection, hydrated->rendered_context_json_, 1024U * 1024U, "handoff context payload");
+      !valid)
+    return std::unexpected(error(error_code::conflict, "handoff context payload failed integrity validation"));
+  statement canonical_context;
+  if (auto prepared = canonical_context.prepare(connection, "SELECT json(?1)"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, canonical_context.get(), 1, hydrated->rendered_context_json_, "bind handoff context");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(canonical_context.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "canonicalize handoff context"));
+  auto context_payload = required_text(canonical_context.get(), 0, "handoff context payload");
+  if (!context_payload)
+    return std::unexpected(error(error_code::conflict, "handoff context payload is malformed"));
+
+  std::unordered_map<std::string, agent_context_entry_ref> cited_entries;
+  for (const auto& entry : (**context).entries_)
+    cited_entries.emplace(entry.entry_id_, entry);
+
+  std::string entries_json{"["};
+  std::string decisions_json{"["};
+  bool        first_entry    = true;
+  bool        first_decision = true;
+  for (const auto& id : (**source).entry_references_) {
+    statement entry;
+    if (auto prepared = entry.prepare(connection, R"sql(
+SELECT entries.sequence, entries.kind, entries.content_json,
+       EXISTS(SELECT 1 FROM console_turns
+              WHERE response_entry_id = entries.id AND status = 'completed'),
+       EXISTS(SELECT 1 FROM rpc_requests
+              WHERE id = entries.rpc_request_id AND status = 'completed' AND response_ref = entries.id)
+FROM console_entries entries
+WHERE entries.id = ?1 AND entries.console_session_id = ?2
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, entry.get(), 1, id, "bind handoff entry"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, entry.get(), 2, *console_id, "bind handoff entry console"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(entry.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "handoff transcript reference is missing or foreign"));
+    auto kind    = required_text(entry.get(), 1, "handoff entry kind");
+    auto content = required_text(entry.get(), 2, "handoff entry content");
+    if (!kind || !content ||
+        validate_canonical_json(connection, *content, 128U * 1024U, "object", "handoff entry content").has_value() == false)
+      return std::unexpected(error(error_code::conflict, "handoff transcript content failed integrity validation"));
+    const auto cited = cited_entries.find(id);
+    if (cited != cited_entries.end() &&
+        (cited->second.sequence_ != static_cast<std::uint64_t>(sqlite3_column_int64(entry.get(), 0)) ||
+         cited->second.content_sha256_ != crypto::sha256_hex(*content)))
+      return std::unexpected(error(error_code::conflict, "handoff cited transcript digest changed"));
+
+    const auto item = std::format(R"json({{"content":{},"content_sha256":{},"id":{},"kind":{},"sequence":{}}})json", *content,
+                                  tool_json_string(crypto::sha256_hex(*content)), tool_json_string(id), tool_json_string(*kind),
+                                  sqlite3_column_int64(entry.get(), 0));
+    if (*kind == "user_input") {
+      if (cited == cited_entries.end())
+        return std::unexpected(error(error_code::conflict, "handoff user input lacks cited context authority"));
+      if (!first_entry)
+        entries_json += ',';
+      first_entry = false;
+      entries_json += item;
+    } else if (*kind == "assistant_output") {
+      if (sqlite3_column_int(entry.get(), 3) == 0)
+        return std::unexpected(error(error_code::conflict, "handoff assistant content is not accepted"));
+      if (!first_entry)
+        entries_json += ',';
+      first_entry = false;
+      entries_json += item;
+    } else if (*kind == "command_result") {
+      if (sqlite3_column_int(entry.get(), 4) == 0)
+        return std::unexpected(error(error_code::conflict, "handoff decision is not durably accepted"));
+      if (!first_decision)
+        decisions_json += ',';
+      first_decision = false;
+      decisions_json += item;
+    } else {
+      return std::unexpected(error(error_code::conflict, "handoff transcript kind is not portable authority"));
+    }
+  }
+  entries_json += ']';
+  decisions_json += ']';
+
+  std::string   tools_json{"["};
+  std::uint64_t prior_batch{};
+  std::uint64_t prior_position{};
+  for (std::size_t index = 0; index < (**source).tool_call_references_.size(); ++index) {
+    statement call;
+    if (auto prepared = call.prepare(connection, R"sql(
+SELECT batch_ordinal, batch_position, tool_name, arguments_json, arguments_sha256,
+       status, result_json, result_sha256, error_json, authorization_json,
+       coalesce(json_extract(authorization_json, '$.decision') = 'allow'
+                OR json_extract(authorization_json, '$.capability') = capability, 0)
+FROM tool_calls
+WHERE id = ?1 AND record_version = 2 AND turn_id = ?2
+  AND status IN ('tool_succeeded', 'tool_failed') AND completed_at IS NOT NULL
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, call.get(), 1, (**source).tool_call_references_[index], "bind handoff tool call");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, call.get(), 2, request.turn_id_, "bind handoff tool turn"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(call.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "handoff tool result is missing, foreign, or nonterminal"));
+    const auto batch         = static_cast<std::uint64_t>(sqlite3_column_int64(call.get(), 0));
+    const auto position      = static_cast<std::uint64_t>(sqlite3_column_int64(call.get(), 1));
+    auto       name          = required_text(call.get(), 2, "handoff tool name");
+    auto       arguments     = required_text(call.get(), 3, "handoff tool arguments");
+    auto       argument_hash = required_text(call.get(), 4, "handoff tool argument digest");
+    auto       status        = required_text(call.get(), 5, "handoff tool status");
+    auto       authorization = required_text(call.get(), 9, "handoff tool authorization");
+    if (!name || !arguments || !argument_hash || !status || !authorization || *argument_hash != crypto::sha256_hex(*arguments) ||
+        !validate_canonical_json(connection, *arguments, 64U * 1024U, "object", "handoff tool arguments") ||
+        !validate_canonical_json(connection, *authorization, 64U * 1024U, "object", "handoff tool authorization") ||
+        sqlite3_column_int(call.get(), 10) == 0 ||
+        (index != 0U && (batch < prior_batch || (batch == prior_batch && position <= prior_position))))
+      return std::unexpected(error(error_code::conflict, "handoff tool authority failed integrity or ordering validation"));
+    prior_batch              = batch;
+    prior_position           = position;
+    const auto terminal_json = *status == "tool_succeeded" ? optional_text(call.get(), 6) : optional_text(call.get(), 8);
+    if (!terminal_json)
+      return std::unexpected(error(error_code::conflict, "handoff terminal tool content is missing"));
+    const auto terminal_hash = *status == "tool_succeeded" ? optional_text(call.get(), 7)
+                                                           : std::optional<std::string>{crypto::sha256_hex(*terminal_json)};
+    if (!terminal_hash || *terminal_hash != crypto::sha256_hex(*terminal_json) ||
+        !validate_canonical_json(connection, *terminal_json, 1024U * 1024U, "object", "handoff tool result"))
+      return std::unexpected(error(error_code::conflict, "handoff terminal tool content failed digest validation"));
+    if (index != 0U)
+      tools_json += ',';
+    tools_json += std::format(
+        R"json({{"arguments":{},"arguments_sha256":{},"batch":{},"id":{},"name":{},"position":{},"status":{},"terminal":{},"terminal_sha256":{}}})json",
+        *arguments, tool_json_string(*argument_hash), batch, tool_json_string((**source).tool_call_references_[index]),
+        tool_json_string(*name), position, tool_json_string(*status), *terminal_json, tool_json_string(*terminal_hash));
+  }
+  tools_json += ']';
+
+  std::string artifacts_json{"["};
+  for (std::size_t index = 0; index < (**source).artifact_references_.size(); ++index) {
+    statement artifact;
+    if (auto prepared = artifact.prepare(connection, R"sql(
+SELECT kind, title, content_sha256, byte_size, media_type, storage_class, inline_content
+FROM artifacts WHERE id = ?1 AND run_id = ?2 AND (session_id IS NULL OR session_id = ?3)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, artifact.get(), 1, (**source).artifact_references_[index], "bind handoff artifact");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, artifact.get(), 2, (**turn).run_id_, "bind handoff artifact run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, artifact.get(), 3, (**turn).session_id_, "bind handoff artifact session"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(artifact.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "handoff artifact is missing or unauthorized"));
+    std::array required{required_text(artifact.get(), 0, "artifact kind"), required_text(artifact.get(), 1, "artifact title"),
+                        required_text(artifact.get(), 2, "artifact digest"),
+                        required_text(artifact.get(), 4, "artifact media type"),
+                        required_text(artifact.get(), 5, "artifact storage class")};
+    if (std::ranges::any_of(required, [](const auto& value) { return !value; }) || !valid_sha256(*required[2]))
+      return std::unexpected(error(error_code::conflict, "handoff artifact metadata failed integrity validation"));
+    if (*required[4] == "inline") {
+      auto inline_content = required_text(artifact.get(), 6, "artifact inline content");
+      if (!inline_content || inline_content->size() != static_cast<std::size_t>(sqlite3_column_int64(artifact.get(), 3)) ||
+          crypto::sha256_hex(*inline_content) != *required[2])
+        return std::unexpected(error(error_code::conflict, "handoff inline artifact content failed digest validation"));
+    }
+    if (index != 0U)
+      artifacts_json += ',';
+    artifacts_json +=
+        std::format(R"json({{"byte_size":{},"content_sha256":{},"id":{},"kind":{},"media_type":{},"title":{}}})json",
+                    sqlite3_column_int64(artifact.get(), 3), tool_json_string(*required[2]),
+                    tool_json_string((**source).artifact_references_[index]), tool_json_string(*required[0]),
+                    tool_json_string(*required[3]), tool_json_string(*required[1]));
+  }
+  artifacts_json += ']';
+
+  std::string response_schema{"null"};
+  statement   adapter;
+  if (auto prepared = adapter.prepare(connection, R"sql(
+SELECT snapshots.id, snapshots.response_schema_sha256, snapshots.capabilities_json,
+       snapshots.capabilities_sha256, snapshots.identity_rules_json,
+       snapshots.input_checkpoint_sha256, checkpoints.content_sha256
+FROM model_attempt_adapter_snapshots snapshots
+JOIN model_attempts attempts ON attempts.id = snapshots.attempt_id
+JOIN agent_turn_checkpoints checkpoints ON checkpoints.id = attempts.input_checkpoint_id
+WHERE snapshots.turn_id = ?1
+ORDER BY attempts.continuation_ordinal DESC LIMIT 1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, adapter.get(), 1, request.turn_id_, "bind handoff adapter turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto adapter_step = sqlite3_step(adapter.get());
+  if (adapter_step == SQLITE_ROW) {
+    std::array required{
+        required_text(adapter.get(), 0, "adapter snapshot id"),    required_text(adapter.get(), 1, "response schema digest"),
+        required_text(adapter.get(), 2, "adapter capabilities"),   required_text(adapter.get(), 3, "adapter capabilities digest"),
+        required_text(adapter.get(), 4, "adapter identity rules"), required_text(adapter.get(), 5, "adapter checkpoint digest"),
+        required_text(adapter.get(), 6, "checkpoint digest")};
+    if (std::ranges::any_of(required, [](const auto& value) { return !value; }) || !valid_sha256(*required[1]) ||
+        *required[3] != crypto::sha256_hex(*required[2]) || *required[5] != *required[6] ||
+        !validate_canonical_json(connection, *required[2], 64U * 1024U, "object", "adapter capabilities") ||
+        !validate_canonical_json(connection, *required[4], 64U * 1024U, "object", "adapter identity rules"))
+      return std::unexpected(error(error_code::conflict, "handoff adapter snapshot failed integrity validation"));
+    response_schema = std::format(R"json({{"sha256":{},"snapshot_id":{}}})json", tool_json_string(*required[1]),
+                                  tool_json_string(*required[0]));
+  } else if (adapter_step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read handoff adapter snapshot"));
+  }
+
+  const auto checkpoint_json = std::format(
+      R"json({{"artifacts":{},"context":{{"payload":{},"snapshot_id":{},"snapshot_sha256":{}}},"decisions":{},"entries":{},"predecessor":{{"content_sha256":{},"id":{}}},"record_version":2,"remaining_budget":{},"response_schema":{},"tool_calls":{}}})json",
+      artifacts_json, *context_payload, tool_json_string((**context).id_), tool_json_string((**context).snapshot_sha256_),
+      decisions_json, entries_json, tool_json_string((**source).content_sha256_), tool_json_string((**source).id_),
+      (**source).remaining_budget_json_, response_schema, tools_json);
+  if (checkpoint_json.size() > maximum_handoff_bytes)
+    return std::unexpected(error(error_code::invalid_data, "compiled handoff exceeds the portable checkpoint bound"));
+  const auto compiled = new_agent_turn_checkpoint{
+      .id_              = request.checkpoint_id_,
+      .kind_            = agent_turn_checkpoint_kind::handoff,
+      .checkpoint_json_ = checkpoint_json,
+      .content_sha256_  = crypto::sha256_hex(checkpoint_json),
+      .source_reference_sha256_ =
+          agent_turn_checkpoint_source_digest((**source).context_references_, (**source).entry_references_,
+                                              (**source).tool_call_references_, (**source).artifact_references_),
+      .context_references_    = (**source).context_references_,
+      .entry_references_      = (**source).entry_references_,
+      .tool_call_references_  = (**source).tool_call_references_,
+      .artifact_references_   = (**source).artifact_references_,
+      .remaining_budget_json_ = (**source).remaining_budget_json_,
+      .created_at_            = request.created_at_,
+  };
+  if (auto valid = validate_checkpoint(connection, compiled); !valid)
+    return std::unexpected(error(error_code::conflict, "compiled handoff failed canonical digest validation"));
+  return compiled;
 }
 
 struct migrator::impl {
