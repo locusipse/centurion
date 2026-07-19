@@ -1,7 +1,7 @@
 export module centurion.daemon.engine;
 
 import centurion.daemon.model_tool_protocol;
-import centurion.err;
+import centurion.daemon.error;
 import centurion.store;
 
 import std;
@@ -97,7 +97,7 @@ public:
    * @return Success, or an initialization error.
    * @post On failure, all runtime state acquired by the attempt has been stopped and released.
    */
-  auto initialize() -> std::expected<void, err::error>;
+  auto initialize() -> std::expected<void, error>;
 
   /**
    * @brief Report whether continuous supervisors are still active.
@@ -110,7 +110,7 @@ public:
    * @return Success, or a shutdown error from an owned supervisor.
    * @post All owned runtime state is released, including when a supervisor reports an error.
    */
-  auto shutdown() -> std::expected<void, err::error>;
+  auto shutdown() -> std::expected<void, error>;
 };
 
 } // namespace centurion::daemon

@@ -42,6 +42,7 @@ target_sources(
   PRIVATE app.cpp engine.cpp ingress.cpp
   PRIVATE FILE_SET daemon_private_modules TYPE CXX_MODULES FILES
           engine.cppm
+          error.cppm
   PUBLIC FILE_SET CXX_MODULES FILES app.cppm)
 
 set_target_properties(centurion_daemon_app PROPERTIES CXX_MODULE_STD ON)
@@ -58,7 +59,7 @@ target_link_libraries(
   centurion_daemon_app
   PUBLIC centurion::activity centurion::async centurion::protocol
          centurion::store centurion::workflow centurion::lua
-  PRIVATE centurion::daemon_service centurion::config centurion::crypto centurion::err centurion::identity
+  PRIVATE centurion::daemon_service centurion::config centurion::crypto centurion::error centurion::identity
           centurion::log centurion::options centurion::http centurion::model centurion::warnings simdjson)
 
 add_executable(centuriond main.cpp)

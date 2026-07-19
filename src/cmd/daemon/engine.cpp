@@ -20,7 +20,7 @@ import centurion.daemon.model_qualification;
 import centurion.daemon.model_refresh;
 import centurion.daemon.model_tool_protocol;
 import centurion.daemon.workspace_read;
-import centurion.err;
+import centurion.daemon.error;
 import centurion.http;
 import centurion.http.sse;
 import centurion.crypto;
@@ -1505,38 +1505,42 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   co_return agent_failure("model_routes_exhausted");
 }
 
-auto resolve_listener_port(const engine_configuration& configuration) -> std::expected<std::uint16_t, err::error> {
+auto resolve_listener_port(const engine_configuration& configuration) -> std::expected<std::uint16_t, error> {
   if (configuration.listener_port_) {
     return *configuration.listener_port_;
   }
   auto layout = config::resolve_paths(configuration.config_directory_override_);
   if (!layout) {
-    return std::unexpected(err::error(std::format("resolve ~/.centurion layout: {}", layout.error().message())));
+    return std::unexpected(error(error_code::endpoint, std::format("resolve ~/.centurion layout: {}", layout.error().message())));
   }
   if (auto ensured = config::ensure_directory(*layout); !ensured) {
-    return std::unexpected(err::error(std::format("ensure ~/.centurion directory: {}", ensured.error().message())));
+    return std::unexpected(
+        error(error_code::endpoint, std::format("ensure ~/.centurion directory: {}", ensured.error().message())));
   }
   auto port = config::resolve_endpoint_port(*layout);
   if (!port) {
-    return std::unexpected(err::error(std::format("resolve loopback endpoint port: {}", port.error().message())));
+    return std::unexpected(
+        error(error_code::endpoint, std::format("resolve loopback endpoint port: {}", port.error().message())));
   }
   return *port;
 }
 
-auto resolve_listener_token(const engine_configuration& configuration) -> std::expected<std::string, err::error> {
+auto resolve_listener_token(const engine_configuration& configuration) -> std::expected<std::string, error> {
   if (configuration.listener_token_) {
     return *configuration.listener_token_;
   }
   auto layout = config::resolve_paths(configuration.config_directory_override_);
   if (!layout) {
-    return std::unexpected(err::error(std::format("resolve ~/.centurion layout: {}", layout.error().message())));
+    return std::unexpected(error(error_code::endpoint, std::format("resolve ~/.centurion layout: {}", layout.error().message())));
   }
   if (auto ensured = config::ensure_directory(*layout); !ensured) {
-    return std::unexpected(err::error(std::format("ensure ~/.centurion directory: {}", ensured.error().message())));
+    return std::unexpected(
+        error(error_code::endpoint, std::format("ensure ~/.centurion directory: {}", ensured.error().message())));
   }
   auto token = config::ensure_bearer_token(*layout);
   if (!token) {
-    return std::unexpected(err::error(std::format("resolve loopback bearer token: {}", token.error().message())));
+    return std::unexpected(
+        error(error_code::endpoint, std::format("resolve loopback bearer token: {}", token.error().message())));
   }
   return std::move(*token);
 }
@@ -1598,43 +1602,46 @@ engine::~engine() {
   }
 }
 
-auto engine::initialize() -> std::expected<void, err::error> {
+auto engine::initialize() -> std::expected<void, error> {
   auto& runtime = *_state;
   if (runtime._initialized) {
-    return std::unexpected(err::error("daemon engine is already initialized"));
+    return std::unexpected(error(error_code::invalid_state, "daemon engine is already initialized"));
   }
   runtime._shutdown      = false;
-  const auto initialized = [&runtime]() -> std::expected<void, err::error> {
+  const auto initialized = [&runtime]() -> std::expected<void, error> {
     const auto& configuration = runtime._configuration;
     if (configuration.database_path_.empty() || configuration.max_activity_concurrency_ == 0 ||
         configuration.max_workflow_concurrency_ == 0 || configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
-      return std::unexpected(err::error("daemon configuration has an invalid database path or supervisor policy"));
+      return std::unexpected(
+          error(error_code::invalid_configuration, "daemon configuration has an invalid database path or supervisor policy"));
     }
 
     auto database = store::database::open(store::options{.path_ = configuration.database_path_});
     if (!database) {
-      return std::unexpected(err::error(std::string(database.error().message())));
+      return std::unexpected(error(error_code::store, std::string(database.error().message())));
     }
     runtime._database = std::make_unique<store::database>(std::move(*database));
     auto migrations   = store::migrator::load(configuration.migrations_path_);
     if (!migrations) {
-      return std::unexpected(err::error(std::string(migrations.error().message())));
+      return std::unexpected(error(error_code::store, std::string(migrations.error().message())));
     }
     auto migrated = migrations->run(*runtime._database);
     if (!migrated) {
-      return std::unexpected(err::error(std::string(migrated.error().message())));
+      return std::unexpected(error(error_code::store, std::string(migrated.error().message())));
     }
     log::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
     runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
     runtime._model_registry             = std::make_unique<store::model_registry_repository>(
         *runtime._database, [&runtime](std::uint64_t sequence) { runtime._model_catalog_subscription->publish_hint(sequence); });
     if (auto reconciled = reconcile_interactive_chat_seeds(*runtime._model_registry, utc_now()); !reconciled) {
-      return std::unexpected(err::error(std::format("reconcile trusted model registry: {}", reconciled.error().message())));
+      return std::unexpected(
+          error(error_code::recovery, std::format("reconcile trusted model registry: {}", reconciled.error().message())));
     }
     runtime._tool_registry = std::make_unique<store::tool_registry_repository>(*runtime._database);
     if (auto reconciled = runtime._tool_registry->reconcile(store::compiled_workspace_read_file_definition(utc_now()));
         !reconciled) {
-      return std::unexpected(err::error(std::format("reconcile compiled tool registry: {}", reconciled.error().message())));
+      return std::unexpected(
+          error(error_code::recovery, std::format("reconcile compiled tool registry: {}", reconciled.error().message())));
     }
     runtime._notifier           = std::make_unique<notify::run_notifier>();
     runtime._chat_prerequisites = std::make_shared<service::chat_prerequisite_gate>();
@@ -1735,21 +1742,23 @@ auto engine::initialize() -> std::expected<void, err::error> {
       notifier->publish(run_id, sequence);
       if (auto reconciled = consoles->reconcile(); !reconciled) {
         log::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
-                      reconciled.error().message());
+                   reconciled.error().message());
       }
     };
     runtime._workflows    = std::make_unique<store::workflow_repository>(*runtime._database, make_hook);
     runtime._run_controls = std::make_unique<store::run_control_repository>(*runtime._database, make_hook);
     runtime._interactions = std::make_unique<store::interaction_repository>(*runtime._database, make_hook);
     if (auto ensured = store::ensure_builtin_workflow_definition(*runtime._workflows, utc_now()); !ensured) {
-      return std::unexpected(err::error(std::format("ensure builtin workflow definition: {}", ensured.error().message())));
+      return std::unexpected(
+          error(error_code::store, std::format("ensure builtin workflow definition: {}", ensured.error().message())));
     }
     if (auto ensured = store::ensure_interactive_chat_workflow_definition(*runtime._workflows, utc_now()); !ensured) {
-      return std::unexpected(
-          err::error(std::format("ensure builtin interactive.chat.turn definition: {}", ensured.error().message())));
+      return std::unexpected(error(
+          error_code::store, std::format("ensure builtin interactive.chat.turn definition: {}", ensured.error().message())));
     }
     if (auto ensured = store::ensure_workflow_agent_run_definition(*runtime._workflows, utc_now()); !ensured) {
-      return std::unexpected(err::error(std::format("ensure builtin workflow agent.run definition: {}", ensured.error().message())));
+      return std::unexpected(
+          error(error_code::store, std::format("ensure builtin workflow agent.run definition: {}", ensured.error().message())));
     }
     if (configuration.mode_ == engine_mode::migrate_only) {
       return {};
@@ -1765,21 +1774,22 @@ auto engine::initialize() -> std::expected<void, err::error> {
           .auto_resume   = true,
       });
       if (!started) {
-        return std::unexpected(err::error(std::format("embedded start request failed: {}", started.error())));
+        return std::unexpected(error(error_code::execution, std::format("embedded start request failed: {}", started.error())));
       }
       log::info("Embedded service started run {} ({}) at event sequence {}", started->run_id, started->status,
-                   started->last_event_sequence);
+                started->last_event_sequence);
     }
 
     auto recovery = recover_workflows(*runtime._workflows, runtime._identifiers);
     if (!recovery) {
-      return std::unexpected(err::error(std::string(recovery.error().message())));
+      return std::unexpected(error(error_code::recovery, std::string(recovery.error().message())));
     }
     log::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
-                 recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
-                 recovery->deferred_);
+              recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
+              recovery->deferred_);
     if (auto reconciled = runtime._consoles->reconcile(); !reconciled) {
-      return std::unexpected(err::error(std::format("reconcile console projections: {}", reconciled.error().message())));
+      return std::unexpected(
+          error(error_code::recovery, std::format("reconcile console projections: {}", reconciled.error().message())));
     }
     log::info("Console projections reconciled before service readiness");
 
@@ -1790,19 +1800,19 @@ auto engine::initialize() -> std::expected<void, err::error> {
         .handler_        = fake_workflow,
     });
     if (!registered) {
-      return std::unexpected(err::error(std::string(registered.error().message())));
+      return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
     }
     for (const auto api : {lua::host_api::completion_v0, lua::host_api::durable_v1, lua::host_api::durable_v2}) {
       auto evaluator = lua::make_evaluator(api);
       if (!evaluator) {
-        return std::unexpected(err::error(evaluator.error()));
+        return std::unexpected(error(error_code::registration, evaluator.error()));
       }
       registered = runtime._evaluators->register_evaluator(workflow::evaluator_registration{
           .engine_version_ = std::string(lua::engine_version(api)),
           .handler_        = std::move(*evaluator),
       });
       if (!registered) {
-        return std::unexpected(err::error(std::string(registered.error().message())));
+        return std::unexpected(error(error_code::registration, std::string(registered.error().message())));
       }
     }
     auto chat_workflow_probe = runtime._chat_prerequisites->register_probe(
@@ -1831,7 +1841,8 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!chat_workflow_probe) {
-      return std::unexpected(err::error(std::format("register builtin chat workflow prerequisite: {}", chat_workflow_probe.error())));
+      return std::unexpected(error(error_code::registration,
+                                   std::format("register builtin chat workflow prerequisite: {}", chat_workflow_probe.error())));
     }
     auto prompt_compilation_probe = runtime._chat_prerequisites->register_probe(
         service::chat_prerequisite::prompt_compilation, [&runtime]() -> std::expected<void, std::string> {
@@ -1845,14 +1856,14 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!prompt_compilation_probe) {
-      return std::unexpected(
-          err::error(std::format("register prompt compilation prerequisite: {}", prompt_compilation_probe.error())));
+      return std::unexpected(error(error_code::registration, std::format("register prompt compilation prerequisite: {}",
+                                                                         prompt_compilation_probe.error())));
     }
     auto workflow_worker = workflow::workflow_worker::create(
         *runtime._workflows, *runtime._activities, *runtime._evaluators, utc_now, [&runtime] { return runtime._identifiers(); },
         runtime._interactions.get());
     if (!workflow_worker) {
-      return std::unexpected(err::error(std::string(workflow_worker.error().message())));
+      return std::unexpected(error(error_code::execution, std::string(workflow_worker.error().message())));
     }
     runtime._workflow_worker = std::make_unique<workflow::workflow_worker>(std::move(*workflow_worker));
 
@@ -1863,7 +1874,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
         .handler_       = fake_echo,
     });
     if (!activity_registered) {
-      return std::unexpected(err::error(std::string(activity_registered.error().message())));
+      return std::unexpected(error(error_code::registration, std::string(activity_registered.error().message())));
     }
     activity_registered = runtime._registry->register_activity(activity::activity_registration{
         .activity_type_ = std::string(store::interactive_chat_response_activity_type),
@@ -1894,7 +1905,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
         },
     });
     if (!activity_registered) {
-      return std::unexpected(err::error(std::string(activity_registered.error().message())));
+      return std::unexpected(error(error_code::registration, std::string(activity_registered.error().message())));
     }
     auto response_activity_probe = runtime._chat_prerequisites->register_probe(
         service::chat_prerequisite::console_response_activity, [&runtime]() -> std::expected<void, std::string> {
@@ -1908,8 +1919,8 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!response_activity_probe) {
-      return std::unexpected(
-          err::error(std::format("register console response activity prerequisite: {}", response_activity_probe.error())));
+      return std::unexpected(error(error_code::registration, std::format("register console response activity prerequisite: {}",
+                                                                         response_activity_probe.error())));
     }
     runtime._executor    = std::make_unique<async::thread_executor>();
     runtime._io_executor = std::make_unique<async::io_executor>();
@@ -1968,7 +1979,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
         },
     });
     if (!activity_registered) {
-      return std::unexpected(err::error(std::string(activity_registered.error().message())));
+      return std::unexpected(error(error_code::registration, std::string(activity_registered.error().message())));
     }
     auto routing_probe = runtime._chat_prerequisites->register_probe(
         service::chat_prerequisite::durable_model_routing, [&runtime]() -> std::expected<void, std::string> {
@@ -1981,7 +1992,8 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!routing_probe)
-      return std::unexpected(err::error(std::format("register model routing prerequisite: {}", routing_probe.error())));
+      return std::unexpected(
+          error(error_code::registration, std::format("register model routing prerequisite: {}", routing_probe.error())));
     auto session_probe = runtime._chat_prerequisites->register_probe(
         service::chat_prerequisite::agent_sessions, [&runtime]() -> std::expected<void, std::string> {
           if (!runtime._registry || !runtime._registry->find(store::interactive_chat_agent_activity_type)) {
@@ -1990,7 +2002,8 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!session_probe)
-      return std::unexpected(err::error(std::format("register agent session prerequisite: {}", session_probe.error())));
+      return std::unexpected(
+          error(error_code::registration, std::format("register agent session prerequisite: {}", session_probe.error())));
     auto loop_probe = runtime._chat_prerequisites->register_probe(
         service::chat_prerequisite::model_tool_loop, [&runtime]() -> std::expected<void, std::string> {
           const auto evidence = runtime._chat_prerequisites->runtime_evidence();
@@ -2001,7 +2014,8 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!loop_probe)
-      return std::unexpected(err::error(std::format("register model loop prerequisite: {}", loop_probe.error())));
+      return std::unexpected(
+          error(error_code::registration, std::format("register model loop prerequisite: {}", loop_probe.error())));
     runtime._blocking_executor = std::make_unique<async::blocking_executor>(async::blocking_executor_config{
         .worker_count_   = std::max<std::size_t>(2U, configuration.max_activity_concurrency_),
         .queue_capacity_ = std::max<std::size_t>(8U, configuration.max_activity_concurrency_ * 4U),
@@ -2018,7 +2032,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
                                                              },
                                                              utc_now, [&runtime] { return runtime._identifiers(); });
     if (!activity_worker) {
-      return std::unexpected(err::error(std::string(activity_worker.error().message())));
+      return std::unexpected(error(error_code::execution, std::string(activity_worker.error().message())));
     }
     runtime._activity_worker = std::make_unique<activity::activity_worker>(std::move(*activity_worker));
     auto lua_probe           = runtime._chat_prerequisites->register_probe(
@@ -2030,31 +2044,32 @@ auto engine::initialize() -> std::expected<void, err::error> {
           return {};
         });
     if (!lua_probe) {
-      return std::unexpected(err::error(std::format("register conversational Lua prerequisite: {}", lua_probe.error())));
+      return std::unexpected(
+          error(error_code::registration, std::format("register conversational Lua prerequisite: {}", lua_probe.error())));
     }
 
     if (configuration.mode_ == engine_mode::once) {
       auto recovered = runtime._activities->recover_expired(utc_now());
       auto fired     = runtime._activities->fire_due_timers(utc_now());
       if (!recovered || !fired) {
-        return std::unexpected(
-            err::error(!recovered ? std::string(recovered.error().message()) : std::string(fired.error().message())));
+        return std::unexpected(error(error_code::recovery, !recovered ? std::string(recovered.error().message())
+                                                                      : std::string(fired.error().message())));
       }
       async::task_scope work(*runtime._executor);
       while (true) {
         auto workflow_dispatched = runtime._workflow_worker->dispatch_one(work);
         if (!workflow_dispatched) {
-          return std::unexpected(err::error(std::string(workflow_dispatched.error().message())));
+          return std::unexpected(error(error_code::execution, std::string(workflow_dispatched.error().message())));
         }
         if (auto joined = work.join(); !joined.failures_.empty()) {
-          return std::unexpected(err::error("workflow worker failed during one-pass execution"));
+          return std::unexpected(error(error_code::execution, "workflow worker failed during one-pass execution"));
         }
         auto activity_dispatched = runtime._activity_worker->dispatch_one(work);
         if (!activity_dispatched) {
-          return std::unexpected(err::error(std::string(activity_dispatched.error().message())));
+          return std::unexpected(error(error_code::execution, std::string(activity_dispatched.error().message())));
         }
         if (auto joined = work.join(); !joined.failures_.empty()) {
-          return std::unexpected(err::error("activity worker failed during one-pass execution"));
+          return std::unexpected(error(error_code::execution, "activity worker failed during one-pass execution"));
         }
         if (!*workflow_dispatched && !*activity_dispatched) {
           break;
@@ -2071,7 +2086,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
                                               },
                                               utc_now, *runtime._executor);
     if (!activity_supervisor) {
-      return std::unexpected(err::error(std::string(activity_supervisor.error().message())));
+      return std::unexpected(error(error_code::execution, std::string(activity_supervisor.error().message())));
     }
     runtime._activity_supervisor = std::make_unique<activity::activity_supervisor>(std::move(*activity_supervisor));
     auto workflow_supervisor     = workflow::workflow_supervisor::create(
@@ -2099,7 +2114,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
         },
         *runtime._executor);
     if (!workflow_supervisor) {
-      return std::unexpected(err::error(std::string(workflow_supervisor.error().message())));
+      return std::unexpected(error(error_code::execution, std::string(workflow_supervisor.error().message())));
     }
     runtime._workflow_supervisor = std::make_unique<workflow::workflow_supervisor>(std::move(*workflow_supervisor));
     runtime._activity_outcome    = std::make_shared<std::optional<std::expected<void, activity::error>>>();
@@ -2108,14 +2123,14 @@ auto engine::initialize() -> std::expected<void, err::error> {
     runtime._daemon_scope        = std::make_unique<async::task_scope>(*runtime._executor);
     if (!runtime._daemon_scope->spawn(
             run_supervisor(*runtime._activity_supervisor, runtime._activity_outcome, runtime._outcome_mutex))) {
-      return std::unexpected(err::error("daemon scope rejected the activity supervisor"));
+      return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the activity supervisor"));
     }
     if (!runtime._daemon_scope->spawn(
             run_supervisor(*runtime._workflow_supervisor, runtime._workflow_outcome, runtime._outcome_mutex))) {
-      return std::unexpected(err::error("daemon scope rejected the workflow supervisor"));
+      return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the workflow supervisor"));
     }
     if (!runtime._daemon_scope->spawn(run_console_projection(*runtime._consoles, configuration.poll_interval_))) {
-      return std::unexpected(err::error("daemon scope rejected the continuous console terminal projector"));
+      return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the continuous console terminal projector"));
     }
 
     if (configuration.enable_listener_) {
@@ -2147,12 +2162,12 @@ auto engine::initialize() -> std::expected<void, err::error> {
           .bind_all_interfaces_ = container_bind_opt_in(),
       });
       if (!listener) {
-        return std::unexpected(err::error(std::format("start loopback TCP listener: {}", listener.error())));
+        return std::unexpected(error(error_code::listener, std::format("start loopback TCP listener: {}", listener.error())));
       }
       runtime._listener = std::move(*listener);
       log::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
-                   runtime._listener->loopback_only() ? "127.0.0.1" : "0.0.0.0", runtime._listener->port(),
-                   runtime._listener->loopback_only());
+                runtime._listener->loopback_only() ? "127.0.0.1" : "0.0.0.0", runtime._listener->port(),
+                runtime._listener->loopback_only());
     }
     return {};
   }();
@@ -2162,7 +2177,7 @@ auto engine::initialize() -> std::expected<void, err::error> {
     if (auto cleaned = shutdown(); !cleaned) {
       startup_error = std::format("{}; startup cleanup failed: {}", startup_error, cleaned.error().message());
     }
-    return std::unexpected(err::error(std::move(startup_error)));
+    return std::unexpected(error(initialized.error().code(), std::move(startup_error)));
   }
   runtime._initialized = true;
   return {};
@@ -2177,7 +2192,7 @@ auto engine::running() const -> bool {
   return !runtime._activity_outcome->has_value() && !runtime._workflow_outcome->has_value();
 }
 
-auto engine::shutdown() -> std::expected<void, err::error> {
+auto engine::shutdown() -> std::expected<void, error> {
   auto& runtime = *_state;
   if (runtime._shutdown && !runtime._database && !runtime._daemon_scope && !runtime._listener) {
     return {};
@@ -2247,7 +2262,7 @@ auto engine::shutdown() -> std::expected<void, err::error> {
   runtime._initialized = false;
 
   if (shutdown_error) {
-    return std::unexpected(err::error(std::move(*shutdown_error)));
+    return std::unexpected(error(error_code::shutdown, std::move(*shutdown_error)));
   }
   return {};
 }
