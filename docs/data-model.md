@@ -1080,7 +1080,7 @@ the normalized reference columns, and the budget value must equal
 | Kind | Required payload members and bindings |
 |---|---|
 | `input` | Context, immutable definition, routing, and tool-snapshot authority; embedded context identity equals the sole context reference |
-| `tool_results` | Current predecessor plus ordered terminal call identities and statuses equal to the durable generalized calls |
+| `tool_results` | Current predecessor plus ordered accepted call identity, batch/position, canonical arguments and digest, exact terminal bytes/status and digest equal to the durable generalized calls; the embedded source-reference digest and remaining global-budget projection equal their normalized columns |
 | `handoff` | Current predecessor, context capsule, ordinal-bound accepted entries/decisions, ordered terminal calls, ordered artifacts, and optional exact response-schema provenance |
 | `response` | Current predecessor plus one accepted owning console-entry or activity-result reference and exact content digest |
 

@@ -2066,6 +2066,190 @@ SELECT id FROM model_attempts WHERE turn_id = ?1 AND record_version = 2 ORDER BY
   return result;
 }
 
+auto agent_turn_repository::compile_tool_results(const compile_agent_turn_tool_results_request& request) const
+    -> std::expected<new_agent_turn_checkpoint, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot compile tool results from a closed database"));
+  if (request.principal_.empty() || !is_canonical_uuid_v7(request.turn_id_) || !is_canonical_uuid_v7(request.checkpoint_id_) ||
+      request.expected_generation_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "tool-results compilation identity or generation is invalid"));
+
+  auto* connection = _database->_impl->connection;
+  auto  turn       = select_agent_turn(connection, request.turn_id_);
+  if (!turn)
+    return std::unexpected(std::move(turn.error()));
+  if (!*turn)
+    return std::unexpected(error(error_code::not_found, "tool-results turn does not exist"));
+  if ((**turn).generation_ != request.expected_generation_ || (**turn).status_ != agent_turn_status::tool_results_recorded)
+    return std::unexpected(error(error_code::conflict, "tool-results turn generation or state changed"));
+
+  statement owner;
+  if (auto prepared = owner.prepare(connection, R"sql(
+SELECT contexts.id
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots contexts ON contexts.id = sessions.context_snapshot_id
+JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
+JOIN workflow_runs runs ON runs.id = turns.run_id
+WHERE turns.id = ?1 AND consoles.owner_principal = ?2
+  AND runs.control_generation = turns.run_control_generation
+  AND runs.cancellation_generation = turns.cancellation_generation
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, owner.get(), 1, request.turn_id_, "bind tool-results turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, owner.get(), 2, request.principal_, "bind tool-results owner"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(owner.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::not_found, "tool-results authority was not found"));
+
+  auto source = select_agent_turn_checkpoint(connection, (**turn).current_checkpoint_id_);
+  if (!source)
+    return std::unexpected(std::move(source.error()));
+  if (!*source || (**source).turn_id_ != request.turn_id_)
+    return std::unexpected(error(error_code::conflict, "tool-results predecessor is missing or foreign"));
+
+  std::string              tools_json{"["};
+  std::vector<std::string> call_references;
+  std::uint64_t            prior_batch{};
+  std::uint64_t            prior_position{};
+  statement                calls;
+  if (auto prepared = calls.prepare(connection, R"sql(
+SELECT id, batch_ordinal, batch_position, tool_name, arguments_json, arguments_sha256,
+       status, result_json, result_sha256, error_json, authorization_json,
+       CASE
+         WHEN json_type(authorization_json, '$.decision') IS NOT NULL
+           THEN json_type(authorization_json, '$.decision') = 'text'
+                AND json_extract(authorization_json, '$.decision') = 'allow'
+         ELSE json_type(authorization_json, '$.capability') = 'text'
+              AND json_extract(authorization_json, '$.capability') = capability
+       END
+FROM tool_calls
+WHERE turn_id = ?1 AND record_version = 2
+ORDER BY batch_ordinal, batch_position
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, calls.get(), 1, request.turn_id_, "bind checkpointed tool calls"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  while (sqlite3_step(calls.get()) == SQLITE_ROW) {
+    std::array required{
+        required_text(calls.get(), 0, "tool-results call id"),   required_text(calls.get(), 3, "tool-results name"),
+        required_text(calls.get(), 4, "tool-results arguments"), required_text(calls.get(), 5, "tool-results arguments digest"),
+        required_text(calls.get(), 6, "tool-results status"),    required_text(calls.get(), 10, "tool-results authorization")};
+    const auto batch    = static_cast<std::uint64_t>(sqlite3_column_int64(calls.get(), 1));
+    const auto position = static_cast<std::uint64_t>(sqlite3_column_int64(calls.get(), 2));
+    if (std::ranges::any_of(required, [](const auto& value) { return !value; }) || batch == 0U || position == 0U ||
+        (*required[4] != "tool_succeeded" && *required[4] != "tool_failed") || *required[3] != crypto::sha256_hex(*required[2]) ||
+        !validate_canonical_json(connection, *required[2], 64U * 1024U, "object", "tool-results arguments") ||
+        !validate_canonical_json(connection, *required[5], 64U * 1024U, "object", "tool-results authorization") ||
+        sqlite3_column_int(calls.get(), 11) == 0 || (call_references.empty() && (batch != 1U || position != 1U)) ||
+        (!call_references.empty() && (batch < prior_batch || (batch == prior_batch && position != prior_position + 1U) ||
+                                      (batch > prior_batch && (batch != prior_batch + 1U || position != 1U)))))
+      return std::unexpected(error(error_code::conflict, "tool-results batch is nonterminal, unauthorized, or out of order"));
+    const auto terminal        = *required[4] == "tool_succeeded" ? optional_text(calls.get(), 7) : optional_text(calls.get(), 9);
+    const auto terminal_digest = *required[4] == "tool_succeeded" ? optional_text(calls.get(), 8)
+                                 : terminal                       ? std::optional{crypto::sha256_hex(*terminal)}
+                                                                  : std::nullopt;
+    if (!terminal || !terminal_digest || *terminal_digest != crypto::sha256_hex(*terminal) ||
+        !validate_canonical_json(connection, *terminal, 1024U * 1024U, "object", "tool-results terminal content"))
+      return std::unexpected(error(error_code::conflict, "tool-results terminal content failed digest validation"));
+    if (!call_references.empty())
+      tools_json += ',';
+    tools_json += std::format(
+        R"json({{"arguments":{},"arguments_sha256":{},"batch":{},"id":{},"name":{},"position":{},"status":{},"terminal":{},"terminal_sha256":{}}})json",
+        *required[2], tool_json_string(*required[3]), batch, tool_json_string(*required[0]), tool_json_string(*required[1]),
+        position, tool_json_string(*required[4]), *terminal, tool_json_string(*terminal_digest));
+    call_references.push_back(std::move(*required[0]));
+    prior_batch    = batch;
+    prior_position = position;
+  }
+  tools_json += ']';
+  if (call_references.empty() || (**source).tool_call_references_.size() >= call_references.size() ||
+      !std::ranges::equal((**source).tool_call_references_,
+                          std::span<const std::string>(call_references).first((**source).tool_call_references_.size())))
+    return std::unexpected(error(error_code::conflict, "tool-results checkpoint has no new complete ordered batch"));
+
+  statement budget;
+  if (auto prepared = budget.prepare(connection, R"sql(
+SELECT json_extract(turns.budget_json, '$.maximum_attempts'),
+       json_extract(turns.budget_json, '$.maximum_fallbacks'),
+       json_extract(turns.budget_json, '$.maximum_tokens'),
+       json_extract(turns.budget_json, '$.maximum_tool_calls'),
+       json_extract(turns.budget_json, '$.maximum_wall_time_ms'),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2 AND routing_reason = 'failover'),
+       (SELECT coalesce(sum(input_tokens + output_tokens), 0) FROM model_usage
+        JOIN model_attempts attempts ON attempts.id = model_usage.attempt_id
+        WHERE attempts.turn_id = turns.id AND attempts.record_version = 2),
+       (SELECT count(*) FROM tool_calls WHERE turn_id = turns.id AND record_version = 2),
+       turns.deadline_at
+FROM agent_turns turns WHERE turns.id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, budget.get(), 1, request.turn_id_, "bind tool-results budget"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(budget.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "tool-results frozen budget is unavailable"));
+  for (int index = 0; index < 9; ++index)
+    if (sqlite3_column_type(budget.get(), index) != SQLITE_INTEGER || sqlite3_column_int64(budget.get(), index) < 0)
+      return std::unexpected(error(error_code::conflict, "tool-results frozen budget is malformed"));
+  const auto remaining = [&](int maximum, int consumed) {
+    const auto ceiling = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), maximum));
+    const auto used    = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), consumed));
+    return ceiling - std::min(ceiling, used);
+  };
+  auto wall_remaining = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), 4));
+  if (sqlite3_column_type(budget.get(), 9) == SQLITE_INTEGER) {
+    const auto deadline = sqlite3_column_int64(budget.get(), 9);
+    const auto now      = to_milliseconds(request.created_at_);
+    wall_remaining      = std::min(wall_remaining, deadline > now ? static_cast<std::uint64_t>(deadline - now) : std::uint64_t{});
+  }
+  const auto remaining_budget = std::format(
+      R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
+      remaining(0, 5), remaining(1, 6), remaining(2, 7), remaining(3, 8), wall_remaining);
+
+  auto references = new_agent_turn_checkpoint{
+      .id_                      = {},
+      .kind_                    = {},
+      .checkpoint_json_         = {},
+      .content_sha256_          = {},
+      .source_reference_sha256_ = {},
+      .context_references_      = (**source).context_references_,
+      .entry_references_        = (**source).entry_references_,
+      .tool_call_references_    = call_references,
+      .artifact_references_     = (**source).artifact_references_,
+      .remaining_budget_json_   = {},
+      .created_at_              = {},
+  };
+  const auto source_digest =
+      agent_turn_checkpoint_source_digest(references.context_references_, references.entry_references_,
+                                          references.tool_call_references_, references.artifact_references_);
+  const auto references_json = checkpoint_source_manifest(references);
+  const auto checkpoint_json = std::format(
+      R"json({{"predecessor":{{"content_sha256":{},"id":{}}},"record_version":2,"references":{},"remaining_budget":{},"source_reference_sha256":{},"tool_calls":{}}})json",
+      tool_json_string((**source).content_sha256_), tool_json_string((**source).id_), references_json, remaining_budget,
+      tool_json_string(source_digest), tools_json);
+  auto compiled = new_agent_turn_checkpoint{
+      .id_                      = request.checkpoint_id_,
+      .kind_                    = agent_turn_checkpoint_kind::tool_results,
+      .checkpoint_json_         = checkpoint_json,
+      .content_sha256_          = crypto::sha256_hex(checkpoint_json),
+      .source_reference_sha256_ = source_digest,
+      .context_references_      = std::move(references.context_references_),
+      .entry_references_        = std::move(references.entry_references_),
+      .tool_call_references_    = std::move(call_references),
+      .artifact_references_     = std::move(references.artifact_references_),
+      .remaining_budget_json_   = remaining_budget,
+      .created_at_              = request.created_at_,
+  };
+  if (auto valid = validate_checkpoint(connection, compiled); !valid)
+    return std::unexpected(error(error_code::conflict, "compiled tool results failed canonical validation"));
+  return compiled;
+}
+
 auto agent_turn_repository::compile_handoff(const compile_agent_turn_handoff_request& request) const
     -> std::expected<new_agent_turn_checkpoint, error> {
   constexpr std::size_t maximum_handoff_bytes = 1024U * 1024U;
@@ -15620,15 +15804,32 @@ END
       return valid;
     break;
   case agent_turn_checkpoint_kind::tool_results:
-    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$",
-                                                {"predecessor", "record_version", "references", "remaining_budget", "tool_calls"},
-                                                "tool-results checkpoint");
+    if (auto valid = json_object_has_exact_keys(
+            connection, checkpoint.checkpoint_json_, "$",
+            {"predecessor", "record_version", "references", "remaining_budget", "source_reference_sha256", "tool_calls"},
+            "tool-results checkpoint");
         !valid)
       return valid;
-    if (auto valid = json_array_objects_have_exact_keys(connection, checkpoint.checkpoint_json_, "$.tool_calls", {"id", "status"},
-                                                        "tool-results calls");
+    if (auto valid = json_array_objects_have_exact_keys(
+            connection, checkpoint.checkpoint_json_, "$.tool_calls",
+            {"arguments", "arguments_sha256", "batch", "id", "name", "position", "status", "terminal", "terminal_sha256"},
+            "tool-results calls");
         !valid)
       return valid;
+    {
+      statement source_digest;
+      if (auto prepared = source_digest.prepare(connection, "SELECT json_extract(?1, '$.source_reference_sha256')"); !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound =
+              bind_text(connection, source_digest.get(), 1, checkpoint.checkpoint_json_, "bind checkpoint source digest");
+          !bound)
+        return bound;
+      if (sqlite3_step(source_digest.get()) != SQLITE_ROW)
+        return std::unexpected(sqlite_error(connection, "read checkpoint source digest"));
+      auto embedded = required_text(source_digest.get(), 0, "checkpoint source digest");
+      if (!embedded || *embedded != checkpoint.source_reference_sha256_)
+        return std::unexpected(error(error_code::invalid_data, "checkpoint source digest disagrees with durable column"));
+    }
     break;
   case agent_turn_checkpoint_kind::handoff:
     if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$",
@@ -15896,25 +16097,7 @@ WHERE id = ?1 AND turn_id = ?2 AND record_version = 2
       return bound;
     if (sqlite3_step(call.get()) != SQLITE_ROW)
       return std::unexpected(error(error_code::conflict, "checkpoint tool reference is foreign or nonterminal"));
-    if (checkpoint.kind_ == agent_turn_checkpoint_kind::tool_results) {
-      statement embedded;
-      if (auto prepared = embedded.prepare(connection, R"sql(
-SELECT json_extract(value, '$.status')
-FROM json_each(?1, '$.tool_calls') WHERE json_extract(value, '$.id') = ?2
-)sql");
-          !prepared)
-        return std::unexpected(std::move(prepared.error()));
-      if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind embedded tool status"); !bound)
-        return bound;
-      if (auto bound = bind_text(connection, embedded.get(), 2, id, "bind embedded tool id"); !bound)
-        return bound;
-      if (sqlite3_step(embedded.get()) != SQLITE_ROW)
-        return std::unexpected(error(error_code::conflict, "checkpoint embedded tool result is missing"));
-      auto durable_status  = required_text(call.get(), 5, "durable tool status");
-      auto embedded_status = required_text(embedded.get(), 0, "embedded tool status");
-      if (!durable_status || !embedded_status || *durable_status != *embedded_status)
-        return std::unexpected(error(error_code::conflict, "checkpoint embedded tool status disagrees with durable result"));
-    } else if (checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+    if (checkpoint.kind_ == agent_turn_checkpoint_kind::tool_results || checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
       statement embedded;
       if (auto prepared = embedded.prepare(connection, R"sql(
 SELECT json_extract(value, '$.batch'), json_extract(value, '$.position'),
@@ -15925,15 +16108,15 @@ FROM json_each(?1, '$.tool_calls') WHERE json_extract(value, '$.id') = ?2
 )sql");
           !prepared)
         return std::unexpected(std::move(prepared.error()));
-      if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind handoff tool payload"); !bound)
+      if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind embedded tool status"); !bound)
         return bound;
-      if (auto bound = bind_text(connection, embedded.get(), 2, id, "bind handoff embedded tool id"); !bound)
+      if (auto bound = bind_text(connection, embedded.get(), 2, id, "bind embedded tool id"); !bound)
         return bound;
       if (sqlite3_step(embedded.get()) != SQLITE_ROW || sqlite3_column_type(embedded.get(), 0) != SQLITE_INTEGER ||
           sqlite3_column_type(embedded.get(), 1) != SQLITE_INTEGER ||
           sqlite3_column_int64(embedded.get(), 0) != sqlite3_column_int64(call.get(), 0) ||
           sqlite3_column_int64(embedded.get(), 1) != sqlite3_column_int64(call.get(), 1))
-        return std::unexpected(error(error_code::conflict, "handoff embedded tool ordering disagrees with durable result"));
+        return std::unexpected(error(error_code::conflict, "checkpoint embedded tool ordering disagrees with durable result"));
       for (const auto& [index, field] :
            std::array{std::pair{2, std::string_view("name")}, std::pair{3, std::string_view("arguments")},
                       std::pair{4, std::string_view("arguments digest")}, std::pair{5, std::string_view("status")},
@@ -15942,7 +16125,7 @@ FROM json_each(?1, '$.tool_calls') WHERE json_extract(value, '$.id') = ?2
         auto payload = required_text(embedded.get(), index, std::format("embedded tool {}", field));
         if (!durable || !payload || *durable != *payload)
           return std::unexpected(
-              error(error_code::conflict, std::format("handoff embedded tool {} disagrees with durable result", field)));
+              error(error_code::conflict, std::format("checkpoint embedded tool {} disagrees with durable result", field)));
       }
       auto       durable_status = required_text(call.get(), 5, "durable tool status");
       auto       terminal       = required_text(call.get(), 6, "durable terminal content");
@@ -15952,7 +16135,7 @@ FROM json_each(?1, '$.tool_calls') WHERE json_extract(value, '$.id') = ?2
                                              : std::nullopt;
       if (!payload_digest || !durable_digest || *payload_digest != *durable_digest)
         return std::unexpected(
-            error(error_code::conflict, "handoff embedded tool terminal digest disagrees with durable result"));
+            error(error_code::conflict, "checkpoint embedded tool terminal digest disagrees with durable result"));
     }
   }
 

@@ -3322,7 +3322,7 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
                       "SELECT json_extract(result_json, '$.model_effect.content.text') FROM activities "
                       "WHERE activity_type = 'agent.run'") == "grounded answer");
   CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
-        "response_complete|8");
+        "response_complete|9");
   CHECK(table_row_count(workspace.database_path(), "model_attempts") == 2);
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM model_attempts "
@@ -3405,7 +3405,7 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
                       "SELECT group_concat(record_version || ':' || batch_ordinal || ':' || batch_position, ',') "
                       "FROM (SELECT * FROM tool_calls ORDER BY batch_ordinal, batch_position)") == "2:1:1,2:1:2,2:2:1");
   CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") ==
-        "response_complete|12");
+        "response_complete|14");
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'assistant_output'") == "1");
 
@@ -3871,7 +3871,7 @@ TEST_CASE("sequential tool budget rejects the excess continuation without anothe
   CHECK(database_text(workspace.database_path(), "SELECT failure_class FROM model_attempts ORDER BY ordinal DESC LIMIT 1") ==
         "tool_budget_exceeded");
   CHECK(database_text(workspace.database_path(), "SELECT terminal_code FROM agent_sessions LIMIT 1") == "tool_budget_exceeded");
-  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") == "failed|8");
+  CHECK(database_text(workspace.database_path(), "SELECT status || '|' || generation FROM agent_turns LIMIT 1") == "failed|9");
 
   daemon.request_stop();
   daemon.join();
@@ -4130,7 +4130,7 @@ FROM workspaces;
 }
 
 TEST_CASE("workspace tool transaction boundaries recover from a reopened database without repeating completed reads",
-          "[daemon][console][chat][model][tool][workspace][restart][recovery][fault-matrix]") {
+          "[daemon][console][chat][model][tool][workspace][restart][recovery][fault-matrix][SCN-1947]") {
   using fault_point = centurion::daemon::tool_turn_fault_point;
   struct fault_case {
     std::string_view name_;
@@ -4141,6 +4141,7 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
     std::size_t      expected_provider_requests_;
     std::size_t      expected_restart_reads_;
     bool             terminal_result_committed_;
+    bool             continuation_checkpoint_committed_{};
   };
   constexpr std::array cases{
       fault_case{"before durable admission", fault_point::before_call_admission, "chat_workspace_tool_reproduced.json", "",
@@ -4155,8 +4156,10 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
                  "tool_dispatched", "failed", 1U, 0U, false},
       fault_case{"after terminal result commit", fault_point::after_terminal_result_commit, "chat_workspace_tool.json",
                  "tool_succeeded", "completed", 2U, 0U, true},
+      fault_case{"after continuation checkpoint", fault_point::after_continuation_checkpoint_commit, "chat_workspace_tool.json",
+                 "tool_succeeded", "completed", 2U, 0U, true, true},
       fault_case{"during continuation retry", fault_point::before_continuation_provider_retry, "chat_workspace_tool.json",
-                 "tool_succeeded", "completed", 2U, 0U, true},
+                 "tool_succeeded", "completed", 2U, 0U, true, true},
   };
 
   for (std::size_t index = 0; index < cases.size(); ++index) {
@@ -4233,6 +4236,18 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
       }
       const auto exact_result_before = database_text(workspace.database_path(), "SELECT result_json FROM tool_calls LIMIT 1");
       CHECK(exact_result_before.has_value() == test.terminal_result_committed_);
+      CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") ==
+            (test.continuation_checkpoint_committed_ ? 2 : 1));
+      if (test.continuation_checkpoint_committed_) {
+        CHECK(database_text(workspace.database_path(), R"sql(
+SELECT json_extract(checkpoint_json, '$.tool_calls[0].terminal')
+FROM agent_turn_checkpoints WHERE kind = 'tool_results'
+)sql") == exact_result_before);
+        CHECK(database_text(workspace.database_path(), R"sql(
+SELECT json_extract(checkpoint_json, '$.source_reference_sha256') = source_reference_sha256
+FROM agent_turn_checkpoints WHERE kind = 'tool_results'
+)sql") == "1");
+      }
       expire_activity_leases(workspace.database_path());
 
       std::atomic_size_t                              restart_reads{};
@@ -4278,6 +4293,12 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
         CHECK(database_text(workspace.database_path(), "SELECT json_extract(result_json, '$.content') FROM tool_calls LIMIT 1") ==
               "restart-stable workspace bytes");
         CHECK(provider.request_ledger_contains("restart-stable workspace bytes"));
+        CHECK(table_row_count(workspace.database_path(), "agent_turn_checkpoints") == 2);
+        CHECK(database_text(workspace.database_path(), R"sql(
+SELECT checkpoints.id = turns.current_checkpoint_id
+FROM agent_turn_checkpoints checkpoints JOIN agent_turns turns ON turns.id = checkpoints.turn_id
+WHERE checkpoints.kind = 'tool_results'
+)sql") == "1");
       }
     }
   }
