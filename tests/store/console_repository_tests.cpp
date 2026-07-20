@@ -845,6 +845,20 @@ TEST_CASE("console-linked run queries are bounded ordered and lineage authorized
     CHECK_FALSE(hidden->has_value());
   }
 
+  // Run-scoped lineage: the same facts without the caller naming a console.
+  auto owned_lineage = repository.run_lineage("principal:alice", first_run);
+  REQUIRE(owned_lineage.has_value());
+  CHECK(owned_lineage->linked_);
+  CHECK(owned_lineage->owned_);
+  auto foreign_lineage = repository.run_lineage("principal:bob", first_run);
+  REQUIRE(foreign_lineage.has_value());
+  CHECK(foreign_lineage->linked_);
+  CHECK_FALSE(foreign_lineage->owned_);
+  auto absent_lineage = repository.run_lineage("principal:alice", "01990000-0000-7000-8000-000000000099");
+  REQUIRE(absent_lineage.has_value());
+  CHECK_FALSE(absent_lineage->linked_);
+  CHECK_FALSE(absent_lineage->owned_);
+
   auto foreign_cursor = repository.linked_runs_page("principal:bob", "01990000-0000-7000-8000-000000000010", first_run, 1U);
   REQUIRE_FALSE(foreign_cursor.has_value());
   CHECK(foreign_cursor.error().code() == centurion::store::error_code::invalid_data);

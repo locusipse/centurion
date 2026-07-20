@@ -532,8 +532,10 @@ struct tcp_listener::impl {
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an
-      // empty capability are the baseline run/health surface and stay ungated (see
-      // task 5301 for the separately tracked WatchRun authorization gap).
+      // empty capability are the baseline run/health surface and stay ungated.
+      // WatchRun declares no capability key but is not ungated: run_service
+      // authorizes it per run against console lineage, including when the
+      // request omits console_session_id (task 5301).
       const auto capability = authorize_rpc_capability(
           active_operation, [&consoles](std::string_view key) { return consoles.advertised_capability(key); });
       if (!capability) {

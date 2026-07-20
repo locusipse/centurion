@@ -1478,6 +1478,75 @@ TEST_CASE("run service rejects invalid and missing requests", "[service][run][va
 // Scenario 1506 — follow_run on an unknown run id returns not_found before
 // any sink delivery.
 // ===========================================================================
+TEST_CASE("WatchRun cannot reach a foreign console's run by omitting console_session_id",
+          "[service][watch][authorization][lineage]") {
+  service_workspace workspace("watch-lineage");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              db            = open_database(database_path);
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  insert_follow_definition(repo);
+  create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
+  create_follow_run(repo, follow_run_id_2, "01981000-0000-7000-8000-0000000000b0");
+  advance_to_terminal(repo, follow_run_id, 1, "01981000-0000-7000-8000-0000000000a");
+  // Only the first run is claimed by a console session, and that session is
+  // owned by `principal:operator`.
+  link_control_console(database_path, follow_run_id);
+
+  centurion::store::console_repository consoles(db);
+  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  constexpr std::string_view           owner    = "principal:operator";
+  constexpr std::string_view           intruder = "principal:intruder";
+  constexpr std::string_view           console  = "01980000-0000-7000-8000-000000001080";
+
+  // The intruder is denied the console-named follow directive.
+  centurion::service::prepare_run_follow_request prepare;
+  prepare.set_console_session_id(std::string(console));
+  prepare.set_run_id(std::string(follow_run_id));
+  auto prepared = service.prepare_run_follow(prepare, intruder);
+  REQUIRE_FALSE(prepared.has_value());
+  CHECK(prepared.error().code() == centurion::service::error_code::not_found);
+
+  // The same principal must not reach the same run's events by dropping the
+  // field, and the rejection must be the same projection an absent run gives.
+  auto replay = watch_request(follow_run_id);
+  replay.set_replay_only(true);
+  CHECK_FALSE(replay.has_console_session_id());
+  auto denied = service.watch_run(replay, intruder);
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+
+  auto absent = watch_request("01981000-0000-7000-8000-000000009999");
+  absent.set_replay_only(true);
+  auto missing = service.watch_run(absent, intruder);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == denied.error().code());
+  CHECK(missing.error().message() == denied.error().message());
+
+  // The streaming path enforces the same rule and never touches its sink.
+  bool             sink_called = false;
+  std::stop_source stop;
+  auto             followed = service.follow_run(
+      watch_request(follow_run_id), [&](const auto&) { sink_called = true; }, stop.get_token(), intruder);
+  REQUIRE_FALSE(followed.has_value());
+  CHECK(followed.error().code() == centurion::service::error_code::not_found);
+  CHECK_FALSE(sink_called);
+
+  // The owning principal still reaches the run with the field omitted.
+  auto allowed = service.watch_run(replay, owner);
+  INFO((allowed.has_value() ? std::string_view{} : allowed.error().message()));
+  REQUIRE(allowed.has_value());
+  CHECK(allowed->size() == 4U);
+
+  // A run no console claims stays on the ungated baseline run surface.
+  auto unclaimed = watch_request(follow_run_id_2);
+  unclaimed.set_replay_only(true);
+  auto bare = service.watch_run(unclaimed, intruder);
+  INFO((bare.has_value() ? std::string_view{} : bare.error().message()));
+  REQUIRE(bare.has_value());
+  CHECK(bare->size() == 1U);
+}
+
 TEST_CASE("follow_run on unknown run id returns not_found before any sink delivery", "[service][follow][error]") {
   service_workspace workspace("follow-not-found");
   auto              db = open_database(workspace.path() / "centurion.db");
@@ -2084,7 +2153,9 @@ values ('01980000-0000-7000-8000-000000001098',
   REQUIRE(signals.size() == 3U);
   CHECK(signals.back() == centurion::service::run_control_action::cancel);
 
-  auto cancellation_events = service.watch_run(watch_request(run_id, 6));
+  // The run is claimed by `principal:operator`'s console, so replaying its
+  // events requires that lineage even though the request names no console.
+  auto cancellation_events = service.watch_run(watch_request(run_id, 6), "principal:operator");
   REQUIRE(cancellation_events.has_value());
   REQUIRE(cancellation_events->size() == 4U);
   CHECK((*cancellation_events)[0].event().payload_case() == ::centurion::v1::RunEvent::kCancelRequested);

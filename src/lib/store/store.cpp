@@ -10017,6 +10017,35 @@ WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND links.run_id = ?3
   return std::optional<console_linked_run>{std::move(*result)};
 }
 
+auto console_repository::run_lineage(std::string_view principal, std::string_view run_id) const
+    -> std::expected<console_run_lineage, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot query run console lineage from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  // One pass over the run's links: `linked` counts every claiming console and
+  // `owned` counts only the caller's, so an unlinked run and a foreign run are
+  // distinguishable to the caller of this repository (never to the RPC peer).
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT COUNT(*), COALESCE(SUM(sessions.owner_principal = ?1), 0)
+FROM console_run_links AS links
+JOIN console_sessions AS sessions ON sessions.id = links.console_session_id
+WHERE links.run_id = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind run lineage principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, run_id, "bind run lineage run id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query run console lineage"));
+  return console_run_lineage{.linked_ = sqlite3_column_int64(query.get(), 0) > 0,
+                             .owned_  = sqlite3_column_int64(query.get(), 1) > 0};
+}
+
 auto console_repository::linked_runs_page(std::string_view principal, std::string_view session_id,
                                           std::optional<std::string_view> after_run_id, std::size_t limit) const
     -> std::expected<std::vector<console_linked_run>, error> {
