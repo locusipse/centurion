@@ -2,7 +2,7 @@ export module centurion.daemon.bounded_stream;
 
 import std;
 
-namespace centurion::service::detail {
+namespace centurion::daemon {
 
 /** @brief Durable cursor type used by daemon replay-to-live streams. */
 export using stream_cursor = std::uint64_t;
@@ -587,4 +587,4 @@ public:
   }
 };
 
-} // namespace centurion::service::detail
+} // namespace centurion::daemon
