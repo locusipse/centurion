@@ -36,15 +36,18 @@ Modules are independent unless noted — mix and match:
   `etc.json`.
 - **`etc.argpcli`** — the whole CLI declared as one `constexpr` value and
   validated at compile time (invalid trees don't build); allocation-free
-  parsing, a fixed-size handler dispatch table, help pages rendered at
-  compile time, and constexpr completion queries. No dependencies.
+  parsing with declarative environment-variable fallback, list-splitting
+  delimiters, and integer range constraints, a fixed-size handler dispatch
+  table, help pages rendered at compile time, and constexpr completion
+  queries. No dependencies.
 - **`etc.log`** — `std::format`-checked logging over a pinned spdlog, with a
   `set_sink` observer so tests assert on records instead of scraping stderr.
   No `etc` dependencies; wraps spdlog privately.
 - **`etc.json`** — simdjson's dom API behind a module facade (`document` /
   `value` / `object` / `array`, RFC 6901 pointers, typed `get<T>`), plus a
-  writer with RFC 8259 escaping, non-finite-double rejection, and sticky
-  misuse errors. Uses `etc.error`; wraps simdjson privately.
+  writer with RFC 8259 escaping, non-finite-double rejection, sticky misuse
+  errors, and parsed-subtree re-emission (`writer::value(json::value)` /
+  `minify`). Uses `etc.error`; wraps simdjson privately.
 
 ## Requirements
 

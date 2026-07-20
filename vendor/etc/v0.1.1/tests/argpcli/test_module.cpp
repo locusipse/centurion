@@ -3,5 +3,5 @@
 import etc.argpcli;
 
 TEST_CASE("the public module exports its semantic version", "[module]") {
-  REQUIRE(etc::argpcli::version == "0.1.0");
+  REQUIRE(etc::argpcli::version == "0.1.1");
 }

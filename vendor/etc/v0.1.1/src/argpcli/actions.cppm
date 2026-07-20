@@ -15,16 +15,20 @@ namespace etc::argpcli {
 export enum class option_action_error_category {
   conversion_failed, ///< A value-bearing occurrence could not be converted.
   capacity_exceeded, ///< Caller-supplied append storage could not hold another value.
-  counter_overflow   ///< A bounded count destination cannot represent the exact count.
+  counter_overflow,  ///< A bounded count destination cannot represent the exact count.
+  out_of_range       ///< A converted integer violates the declared inclusive range.
 };
 
 /**
  * @brief Structured failure from allocation-free option-action application.
  *
  * The declaration identity is the declaring command/option pair recorded by the
- * raw occurrence, including when the option was inherited. Token text remains
+ * raw occurrence, including when the option was inherited (a positional failure
+ * records its slot in @ref positional_index_ instead). Token text remains
  * available through the caller-owned parse state; this value stores only stable
- * identity, conversion detail, and append-capacity detail.
+ * identity, conversion detail, append-capacity detail, and — for an
+ * out-of-range failure — the declared permitted range, so a renderer can name
+ * the argument and its bounds without re-deriving them.
  */
 export struct option_action_error {
   /** @brief Failure category. */
@@ -37,6 +41,12 @@ export struct option_action_error {
   std::size_t command_index_{npos};
   /** @brief Local index of the option within its declaring command. */
   std::size_t option_index_{npos};
+  /** @brief Local index of the related positional, or @ref npos for an option failure. */
+  std::size_t positional_index_{npos};
+  /** @brief Declared inclusive lower bound for an out-of-range failure; absent otherwise. */
+  integer_bound minimum_{};
+  /** @brief Declared inclusive upper bound for an out-of-range failure; absent otherwise. */
+  integer_bound maximum_{};
   /** @brief Total number of occurrences matching the requested option. */
   std::size_t matched_count_{};
   /** @brief Number of append values written before failure; zero for other actions. */
@@ -72,7 +82,13 @@ struct option_action_state {
   Value value_{};
   /** @brief Populated caller-owned append storage, empty for other actions. */
   std::span<Value> values_{};
-  /** @brief Number of matching occurrences applied. */
+  /**
+   * @brief Number of applied occurrences — or, for append, appended values.
+   *
+   * Append counts the values written (a delimited occurrence contributes one
+   * per non-empty segment), so @ref values always spans exactly @ref count_
+   * entries; every other action counts matching occurrences.
+   */
   std::size_t count_{};
   /** @brief Whether at least one matching occurrence was applied. */
   bool present_{};
@@ -95,8 +111,8 @@ struct option_action_state {
   }
 
   /**
-   * @brief Inspect how many matching occurrences were applied.
-   * @return The exact bounded occurrence count.
+   * @brief Inspect how many occurrences (or, for append, values) were applied.
+   * @return The exact bounded count; see @ref count_.
    */
   [[nodiscard]] constexpr auto count() const -> std::size_t {
     return count_;
@@ -132,6 +148,65 @@ template <auto Tree, std::size_t Command, std::size_t Option>
   }
 }
 
+// Whether a converted integer honors the declared inclusive bounds, read in
+// the value's own domain. The overload set follows the two integer result
+// types; validation guarantees bounds appear on no other kind.
+[[nodiscard]] constexpr auto within_bounds(std::int64_t value, integer_bound const& minimum,
+                                           integer_bound const& maximum) -> bool {
+  return (!minimum.present_ || value >= minimum.signed_) &&
+         (!maximum.present_ || value <= maximum.signed_);
+}
+
+[[nodiscard]] constexpr auto within_bounds(std::uint64_t value, integer_bound const& minimum,
+                                           integer_bound const& maximum) -> bool {
+  return (!minimum.present_ || value >= minimum.unsigned_) &&
+         (!maximum.present_ || value <= maximum.unsigned_);
+}
+
+// The number of appended values one occurrence text contributes: the whole
+// text when no delimiter is declared, otherwise its non-empty delimited
+// segments (empty segments are skipped, so `a,,b` contributes two and an
+// empty text contributes none).
+[[nodiscard]] constexpr auto appended_value_count(std::string_view text, char delimiter)
+    -> std::size_t {
+  if (delimiter == no_delimiter) {
+    return 1;
+  }
+  std::size_t count = 0;
+  std::size_t begin = 0;
+  while (begin <= text.size()) {
+    auto const end = std::min(text.find(delimiter, begin), text.size());
+    if (end > begin) {
+      ++count;
+    }
+    begin = end + 1;
+  }
+  return count;
+}
+
+// Feed each appended value of one occurrence text to `sink` in input order,
+// stopping at the sink's first reported failure. Segmentation matches
+// `appended_value_count` exactly.
+template <typename Sink>
+[[nodiscard]] constexpr auto for_each_appended_value(std::string_view text, char delimiter,
+                                                     Sink&& sink)
+    -> std::optional<option_action_error> {
+  if (delimiter == no_delimiter) {
+    return sink(text);
+  }
+  std::size_t begin = 0;
+  while (begin <= text.size()) {
+    auto const end = std::min(text.find(delimiter, begin), text.size());
+    if (end > begin) {
+      if (auto failure = sink(text.substr(begin, end - begin))) {
+        return failure;
+      }
+    }
+    begin = end + 1;
+  }
+  return std::nullopt;
+}
+
 } // namespace detail
 
 /**
@@ -147,22 +222,34 @@ template <auto Tree, std::size_t Command, std::size_t Option>
  * span. A separately bounded counter destination and its overflow category are
  * intentionally left to the checked-counter result policy.
  *
+ * An append option with a declared @ref option_node::value_delimiter_ splits
+ * every occurrence value (typed, environment-synthesized, or defaulted alike)
+ * into its non-empty delimited segments and appends one converted value per
+ * segment; without a delimiter each occurrence contributes exactly its whole
+ * value. An integer option or positional with declared
+ * @ref option_node::minimum_ / @ref option_node::maximum_ bounds checks every
+ * converted value against them, and a violation is a structured
+ * @ref option_action_error_category::out_of_range failure carrying the
+ * declaring identity and the permitted range.
+ *
  * Append capacity is supplied explicitly by the caller. The implementation
- * first counts matching occurrences without converting or writing. If the total
- * exceeds the supplied capacity, capacity failure takes precedence over any
- * conversion failure and no values are written. Otherwise conversion proceeds
- * in input order. A later conversion failure leaves the valid converted prefix
- * in caller storage and reports its exact length through
- * @ref option_action_error::written_count_, together with the total matching
- * count and append-capacity fields. For a non-append conversion failure,
- * `written_count_`, `required_capacity_`, and `available_capacity_` are zero;
- * `matched_count_` still reports the total matching occurrences.
+ * first counts the values the matching occurrences contribute without
+ * converting or writing. If the total exceeds the supplied capacity, capacity
+ * failure takes precedence over any conversion failure and no values are
+ * written. Otherwise conversion proceeds in input order. A later conversion
+ * failure leaves the valid converted prefix in caller storage and reports its
+ * exact length through @ref option_action_error::written_count_, together with
+ * the total matching count and append-capacity fields. For a non-append
+ * conversion failure, `written_count_`, `required_capacity_`, and
+ * `available_capacity_` are zero; `matched_count_` still reports the total
+ * matching occurrences.
  *
  * When no occurrence matched and the option declares a default, the default
- * text converts through the same converter and lands as the scalar (`set`) or
- * the single appended value (`append`); `present_` and `count_` stay zero, so
- * a caller can still distinguish "defaulted" from "supplied". Choosing the
- * public repeated result container remains separate result-population policy.
+ * text converts through the same converter (and the same delimiter splitting
+ * and range checks) and lands as the scalar (`set`) or the appended values
+ * (`append`); `present_` stays false, so a caller can still distinguish
+ * "defaulted" from "supplied". Choosing the public repeated result container
+ * remains separate result-population policy.
  *
  * @tparam Tree Canonical structural declaration passed as an `auto` NTTP.
  * @tparam Command Pre-order index of the command declaring the option.
@@ -182,35 +269,90 @@ apply_option_action(std::span<option_occurrence const> occurrences,
   using value_type = option_result_type<Tree, Command, Option>;
   constexpr auto action = Tree.nodes_[Command].options_[Option].action_;
   constexpr auto kind = Tree.nodes_[Command].options_[Option].value_;
+  constexpr auto delimiter = Tree.nodes_[Command].options_[Option].value_delimiter_;
+  constexpr auto minimum = Tree.nodes_[Command].options_[Option].minimum_;
+  constexpr auto maximum = Tree.nodes_[Command].options_[Option].maximum_;
   option_action_state<value_type> state{};
 
+  // Preflight: count matching occurrences and, for append, the values they
+  // contribute (a delimited occurrence contributes one per non-empty segment),
+  // so a capacity failure takes precedence and writes nothing.
   std::size_t matched_count = 0;
+  std::size_t required_values = 0;
   std::size_t first_excess_token_index = 0;
   for (auto const& occurrence : occurrences) {
     if (occurrence.command_index() != Command || occurrence.option_index() != Option) {
       continue;
     }
     if constexpr (action == option_action::append) {
-      if (matched_count == append_storage.size()) {
+      auto const contributed = detail::appended_value_count(occurrence.value(), delimiter);
+      if (required_values <= append_storage.size() &&
+          required_values + contributed > append_storage.size()) {
         first_excess_token_index = occurrence.token_index();
       }
+      required_values += contributed;
     }
     ++matched_count;
   }
 
   if constexpr (action == option_action::append) {
-    if (matched_count > append_storage.size()) {
+    if (required_values > append_storage.size()) {
       return std::unexpected(option_action_error{
           .category_ = option_action_error_category::capacity_exceeded,
           .token_index_ = first_excess_token_index,
           .command_index_ = Command,
           .option_index_ = Option,
           .matched_count_ = matched_count,
-          .required_capacity_ = matched_count,
+          .required_capacity_ = required_values,
           .available_capacity_ = append_storage.size(),
       });
     }
   }
+
+  // The structured range failure, shared by the set, append, and default
+  // paths; the permitted bounds travel with the error so a renderer can name
+  // them without re-deriving declaration data.
+  auto out_of_range_error = [&](std::size_t token_index) {
+    return option_action_error{
+        .category_ = option_action_error_category::out_of_range,
+        .token_index_ = token_index,
+        .command_index_ = Command,
+        .option_index_ = Option,
+        .minimum_ = minimum,
+        .maximum_ = maximum,
+        .matched_count_ = matched_count,
+    };
+  };
+
+  // Convert one contributed append value and write it; used by the occurrence
+  // walk and the default path alike so splitting, conversion, and range
+  // enforcement cannot diverge between them.
+  auto append_one = [&](std::string_view segment,
+                        std::size_t token_index) -> std::optional<option_action_error> {
+    auto converted = detail::convert_option_occurrence<Tree, Command, Option>(segment);
+    if (!converted) {
+      return option_action_error{
+          .category_ = option_action_error_category::conversion_failed,
+          .conversion_ = converted.error(),
+          .token_index_ = token_index,
+          .command_index_ = Command,
+          .option_index_ = Option,
+          .matched_count_ = matched_count,
+          .written_count_ = state.count_,
+          .required_capacity_ = required_values,
+          .available_capacity_ = append_storage.size(),
+      };
+    }
+    if constexpr ((kind == value_kind::signed_integer || kind == value_kind::unsigned_integer) &&
+                  (minimum.present_ || maximum.present_)) {
+      if (!detail::within_bounds(*converted, minimum, maximum)) {
+        return out_of_range_error(token_index);
+      }
+    }
+    append_storage[state.count_] = *converted;
+    ++state.count_;
+    return std::nullopt;
+  };
 
   for (auto const& occurrence : occurrences) {
     if (occurrence.command_index() != Command || occurrence.option_index() != Option) {
@@ -239,24 +381,25 @@ apply_option_action(std::span<option_occurrence const> occurrences,
               .matched_count_ = matched_count,
           });
         }
+        if constexpr ((kind == value_kind::signed_integer ||
+                       kind == value_kind::unsigned_integer) &&
+                      (minimum.present_ || maximum.present_)) {
+          if (!detail::within_bounds(*converted, minimum, maximum)) {
+            return std::unexpected(out_of_range_error(occurrence.token_index()));
+          }
+        }
         state.value_ = *converted;
       } else {
-        auto converted =
-            detail::convert_option_occurrence<Tree, Command, Option>(occurrence.value());
-        if (!converted) {
-          return std::unexpected(option_action_error{
-              .category_ = option_action_error_category::conversion_failed,
-              .conversion_ = converted.error(),
-              .token_index_ = occurrence.token_index(),
-              .command_index_ = Command,
-              .option_index_ = Option,
-              .matched_count_ = matched_count,
-              .written_count_ = state.count_,
-              .required_capacity_ = matched_count,
-              .available_capacity_ = append_storage.size(),
-          });
+        // Append: one converted value per contribution (the whole occurrence
+        // text, or each non-empty delimited segment), counted by `count_` so
+        // `values()` spans exactly what was written.
+        if (auto failure = detail::for_each_appended_value(
+                occurrence.value(), delimiter, [&](std::string_view segment) {
+                  return append_one(segment, occurrence.token_index());
+                })) {
+          return std::unexpected(*failure);
         }
-        append_storage[state.count_] = *converted;
+        continue;
       }
     } else if constexpr (action == option_action::set_true) {
       state.value_ = !occurrence.negated();
@@ -266,39 +409,50 @@ apply_option_action(std::span<option_occurrence const> occurrences,
     ++state.count_;
   }
 
-  // Apply the declared default when nothing was supplied. It is converted by
-  // the same converter as a real occurrence — an unconvertible default
-  // surfaces as a structured conversion failure, never a silent zero — and it
-  // is not an occurrence: `present_` stays false and `count_` stays zero.
+  // Apply the declared default when the option never occurred. It is
+  // converted by the same converter as a real occurrence — an unconvertible or
+  // out-of-range default surfaces as a structured failure, never a silent
+  // zero — and it is not an occurrence: `present_` stays false. An append
+  // default splits through the same delimiter rule as a supplied value.
   if constexpr ((action == option_action::set || action == option_action::append) &&
                 !Tree.nodes_[Command].options_[Option].default_value_.empty()) {
-    if (state.count_ == 0) {
-      if constexpr (action == option_action::append) {
-        if (append_storage.empty()) {
+    if (!state.present_) {
+      auto const default_text = Tree.nodes_[Command].options_[Option].default_value_.view();
+      if constexpr (action == option_action::set) {
+        auto converted = detail::convert_option_occurrence<Tree, Command, Option>(default_text);
+        if (!converted) {
+          return std::unexpected(option_action_error{
+              .category_ = option_action_error_category::conversion_failed,
+              .conversion_ = converted.error(),
+              .command_index_ = Command,
+              .option_index_ = Option,
+          });
+        }
+        if constexpr ((kind == value_kind::signed_integer ||
+                       kind == value_kind::unsigned_integer) &&
+                      (minimum.present_ || maximum.present_)) {
+          if (!detail::within_bounds(*converted, minimum, maximum)) {
+            return std::unexpected(out_of_range_error(0));
+          }
+        }
+        state.value_ = *converted;
+      } else {
+        auto const needed = detail::appended_value_count(default_text, delimiter);
+        if (needed > append_storage.size()) {
           return std::unexpected(option_action_error{
               .category_ = option_action_error_category::capacity_exceeded,
               .command_index_ = Command,
               .option_index_ = Option,
-              .required_capacity_ = 1,
-              .available_capacity_ = 0,
+              .required_capacity_ = needed,
+              .available_capacity_ = append_storage.size(),
           });
         }
-      }
-      auto converted = detail::convert_option_occurrence<Tree, Command, Option>(
-          Tree.nodes_[Command].options_[Option].default_value_.view());
-      if (!converted) {
-        return std::unexpected(option_action_error{
-            .category_ = option_action_error_category::conversion_failed,
-            .conversion_ = converted.error(),
-            .command_index_ = Command,
-            .option_index_ = Option,
-        });
-      }
-      if constexpr (action == option_action::set) {
-        state.value_ = *converted;
-      } else {
-        append_storage[0] = *converted;
-        state.values_ = append_storage.first(1);
+        if (auto failure = detail::for_each_appended_value(
+                default_text, delimiter,
+                [&](std::string_view segment) { return append_one(segment, 0); })) {
+          return std::unexpected(*failure);
+        }
+        state.values_ = append_storage.first(state.count_);
       }
       return state;
     }
@@ -422,8 +576,10 @@ consteval auto bindable_without_storage() -> bool {
  * argv storage; the tuple must not outlive it.
  *
  * The first failure wins and is reported with the grammar's structured error;
- * a failing positional conversion reports @ref option_action_error with
- * `option_index_` of @ref npos and the positional's token index.
+ * a failing positional conversion or range check reports
+ * @ref option_action_error with `option_index_` of @ref npos, the positional's
+ * slot in `positional_index_`, and its token index. Declared integer bounds
+ * are enforced on options and positionals alike (see @ref apply_option_action).
  *
  * @tparam Tree Canonical structural declaration passed as an `auto` NTTP.
  * @tparam Command Pre-order index of the command whose tuple is populated.
@@ -473,22 +629,44 @@ export template <auto Tree, std::size_t Command, typename State>
           }
           auto converted = detail::convert_positional_value<Tree, Command, Positionals>(
               state.positional_value(Positionals));
-          if (!converted) {
-            std::size_t token_index = 0;
-            for (auto const& occurrence : state.positionals().occurrences()) {
-              if (occurrence.positional_index() == Positionals) {
-                token_index = occurrence.token_index();
-                break;
-              }
+          std::size_t token_index = 0;
+          for (auto const& occurrence : state.positionals().occurrences()) {
+            if (occurrence.positional_index() == Positionals) {
+              token_index = occurrence.token_index();
+              break;
             }
+          }
+          if (!converted) {
             failure = option_action_error{
                 .category_ = option_action_error_category::conversion_failed,
                 .conversion_ = converted.error(),
                 .token_index_ = token_index,
                 .command_index_ = Command,
                 .option_index_ = npos,
+                .positional_index_ = Positionals,
             };
             return;
+          }
+          constexpr auto positional_kind = Tree.nodes_[Command].positionals_[Positionals].value_;
+          constexpr auto positional_minimum =
+              Tree.nodes_[Command].positionals_[Positionals].minimum_;
+          constexpr auto positional_maximum =
+              Tree.nodes_[Command].positionals_[Positionals].maximum_;
+          if constexpr ((positional_kind == value_kind::signed_integer ||
+                         positional_kind == value_kind::unsigned_integer) &&
+                        (positional_minimum.present_ || positional_maximum.present_)) {
+            if (!detail::within_bounds(*converted, positional_minimum, positional_maximum)) {
+              failure = option_action_error{
+                  .category_ = option_action_error_category::out_of_range,
+                  .token_index_ = token_index,
+                  .command_index_ = Command,
+                  .option_index_ = npos,
+                  .positional_index_ = Positionals,
+                  .minimum_ = positional_minimum,
+                  .maximum_ = positional_maximum,
+              };
+              return;
+            }
           }
           std::get<option_count + Positionals>(result) = *converted;
         }(),

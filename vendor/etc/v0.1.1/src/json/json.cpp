@@ -500,6 +500,99 @@ auto writer::null() -> writer& {
   return *this;
 }
 
+namespace detail {
+namespace {
+
+// Walk one parsed element and replay it through the writer's own public
+// surface, so structure tracking, escaping, and the float policy are exactly
+// the hand-written ones. The switch runs on the raw simdjson element (one
+// unwrap at the subtree root, then simdjson's own handles throughout), so
+// there is no facade re-read whose classification could drift mid-walk; the
+// per-type gets after the switch cannot fail on a parsed tape. Recursion depth
+// is bounded by the parser's own nesting limit.
+auto emit_element(writer& destination, simdjson::dom::element element) -> void {
+  switch (element.type()) {
+  case simdjson::dom::element_type::OBJECT: {
+    simdjson::dom::object object_value;
+    (void)element.get(object_value);
+    destination.begin_object();
+    for (auto const member : object_value) {
+      destination.key(member.key);
+      emit_element(destination, member.value);
+    }
+    destination.end_object();
+    break;
+  }
+  case simdjson::dom::element_type::ARRAY: {
+    simdjson::dom::array array_value;
+    (void)element.get(array_value);
+    destination.begin_array();
+    for (auto const entry : array_value) {
+      emit_element(destination, entry);
+    }
+    destination.end_array();
+    break;
+  }
+  case simdjson::dom::element_type::STRING: {
+    std::string_view text;
+    (void)element.get(text);
+    destination.value(text);
+    break;
+  }
+  case simdjson::dom::element_type::INT64: {
+    std::int64_t number{};
+    (void)element.get(number);
+    destination.value(number);
+    break;
+  }
+  case simdjson::dom::element_type::UINT64: {
+    std::uint64_t number{};
+    (void)element.get(number);
+    destination.value(number);
+    break;
+  }
+  case simdjson::dom::element_type::BIGINT: {
+    std::string_view digits;
+    (void)element.get_bigint().get(digits);
+    destination.number(digits);
+    break;
+  }
+  case simdjson::dom::element_type::DOUBLE: {
+    double number{};
+    (void)element.get(number);
+    destination.value(number);
+    break;
+  }
+  case simdjson::dom::element_type::BOOL: {
+    bool flag{};
+    (void)element.get(flag);
+    destination.value(flag);
+    break;
+  }
+  case simdjson::dom::element_type::NULL_VALUE:
+    destination.null();
+    break;
+  }
+}
+
+} // namespace
+} // namespace detail
+
+auto writer::value(etc::json::value const& element) -> writer& {
+  // A sticky error would silence every emitted piece anyway; skip the walk.
+  if (_error) {
+    return *this;
+  }
+  detail::emit_element(*this, detail::access::unwrap<simdjson::dom::element>(element));
+  return *this;
+}
+
+auto minify(etc::json::value const& element) -> std::expected<std::string, error> {
+  writer destination;
+  destination.value(element);
+  return destination.finish();
+}
+
 auto writer::number(std::string_view digits) -> writer& {
   // JSON integer grammar: optional '-', then "0" or a non-zero-led digit run.
   auto const magnitude = digits.starts_with('-') ? digits.substr(1) : digits;

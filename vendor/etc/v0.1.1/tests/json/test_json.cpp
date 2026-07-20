@@ -789,4 +789,114 @@ TEST_CASE("writer.number emits raw integer tokens that round-trip big integers",
   }
 }
 
+// ---------------------------------------------------------------------------
+// Subtree re-emission: writer.value(parsed value) and minify
+// ---------------------------------------------------------------------------
+
+TEST_CASE("minify re-emits every scalar type and container byte-stably", "[json][reemit]") {
+  // Structure, strings, and integers re-emit byte-identically from an
+  // already-minified source; floats go through the shortest-round-trip policy.
+  constexpr std::string_view minified =
+      R"({"array":[1,-2,3],"deep":{"inner":{"leaf":null}},"flag":true,"off":false,)"
+      R"("text":"hi","unsigned":18446744073709551615})";
+  auto document = json::document::parse(minified);
+  REQUIRE(document.has_value());
+
+  auto text = json::minify(document->root());
+  REQUIRE(text.has_value());
+  CHECK(*text == minified);
+
+  // Idempotence: re-parsing the emission and minifying again is a fixpoint,
+  // which is the structural round-trip in one check.
+  auto reparsed = json::document::parse(*text);
+  REQUIRE(reparsed.has_value());
+  CHECK(json::minify(reparsed->root()).value() == *text);
+}
+
+TEST_CASE("minify round-trips floats by value under the shortest form", "[json][reemit]") {
+  auto document = json::document::parse(R"({"half":0.5,"exp":1e2,"neg":-2.25})");
+  REQUIRE(document.has_value());
+  auto text = json::minify(document->root());
+  REQUIRE(text.has_value());
+
+  auto reparsed = json::document::parse(*text);
+  REQUIRE(reparsed.has_value());
+  CHECK(reparsed->at_pointer("/half")->get<double>().value() == 0.5);
+  CHECK(reparsed->at_pointer("/exp")->get<double>().value() == 100.0);
+  CHECK(reparsed->at_pointer("/neg")->get<double>().value() == -2.25);
+  // The spelling may legitimately differ ("1e2" → "100"); the value may not.
+}
+
+TEST_CASE("minify re-escapes unicode and control-character strings", "[json][reemit]") {
+  // UTF-8 passes through raw; C0 controls re-escape through the writer's own
+  // escaping (conventional two-character escapes, \u00XX otherwise).
+  auto document = json::document::parse("{\"s\":\"café \\u0001\\n\\t\\\" \\\\\"}");
+  REQUIRE(document.has_value());
+  auto text = json::minify(document->root());
+  REQUIRE(text.has_value());
+  CHECK(*text == "{\"s\":\"café \\u0001\\n\\t\\\" \\\\\"}");
+
+  auto reparsed = json::document::parse(*text);
+  REQUIRE(reparsed.has_value());
+  CHECK(reparsed->at_pointer("/s")->get<std::string_view>().value() ==
+        document->at_pointer("/s")->get<std::string_view>().value());
+}
+
+TEST_CASE("minify re-emits big integers through the digit path", "[json][reemit]") {
+  auto document = json::document::parse(R"({"huge":184467440737095516160,"tiny":-1})",
+                                        json::parse_options{.big_integers_ = true});
+  REQUIRE(document.has_value());
+  REQUIRE(document->at_pointer("/huge")->type() == json::value_type::big_integer);
+
+  auto text = json::minify(document->root());
+  REQUIRE(text.has_value());
+  CHECK(*text == R"({"huge":184467440737095516160,"tiny":-1})");
+}
+
+TEST_CASE("a parsed subtree embeds mid-document under a key", "[json][reemit]") {
+  auto document = json::document::parse(R"({"result":{"ok":true,"items":[1,2]},"noise":0})");
+  REQUIRE(document.has_value());
+  auto subtree = document->at_pointer("/result");
+  REQUIRE(subtree.has_value());
+
+  json::writer writer;
+  writer.begin_object()
+      .key("agent")
+      .value("worker-1")
+      .key("result")
+      .value(*subtree)
+      .key("attempt")
+      .value(2)
+      .end_object();
+  auto text = writer.finish();
+  REQUIRE(text.has_value());
+  CHECK(*text == R"({"agent":"worker-1","result":{"ok":true,"items":[1,2]},"attempt":2})");
+
+  // A scalar subtree composes inside an array like any other value overload.
+  json::writer array_writer;
+  array_writer.begin_array().value(*document->at_pointer("/noise")).end_array();
+  CHECK(array_writer.finish().value() == "[0]");
+}
+
+TEST_CASE("subtree emission respects the writer's sticky error", "[json][reemit]") {
+  auto document = json::document::parse(R"({"k":1})");
+  REQUIRE(document.has_value());
+
+  // A writer that already failed ignores the subtree and reports the first
+  // error at finish, exactly like every other value overload.
+  json::writer writer;
+  writer.value(1).value(2); // second root: sticky malformed_document
+  writer.value(document->root());
+  auto outcome = writer.finish();
+  REQUIRE_FALSE(outcome.has_value());
+  CHECK(outcome.error().code() == json::error_code::malformed_document);
+
+  // A subtree emitted where no value may go records the same misuse.
+  json::writer keyless;
+  keyless.begin_object().value(document->root()).end_object();
+  auto keyless_outcome = keyless.finish();
+  REQUIRE_FALSE(keyless_outcome.has_value());
+  CHECK(keyless_outcome.error().code() == json::error_code::malformed_document);
+}
+
 } // namespace

@@ -91,6 +91,78 @@ export inline constexpr capacities default_capacities{};
  */
 export inline constexpr char no_short_name = '\0';
 
+/**
+ * @brief The sentinel delimiter value meaning "this option's values are not split".
+ */
+export inline constexpr char no_delimiter = '\0';
+
+/**
+ * @brief An optional inclusive integer bound stored as a structural value.
+ *
+ * Backs the declarative range constraints of integer-kinded options and
+ * positionals. The bound is authored as a plain integer (`.minimum_ = 1`,
+ * `.maximum_ = 65535`) and stored in both 64-bit domains so the consuming
+ * value kind reads its own: a @ref value_kind::signed_integer argument reads
+ * @ref signed_, a @ref value_kind::unsigned_integer argument reads
+ * @ref unsigned_. A default-constructed bound is absent. The construction
+ * flags record when the authored value cannot live in one of the domains
+ * (a negative bound, or one above the signed maximum), so the `:validation`
+ * predicates reject a bound the argument's own domain cannot express instead
+ * of silently reinterpreting it.
+ */
+export struct integer_bound {
+  /** @brief Whether a bound was declared at all. */
+  bool present_{false};
+  /** @brief True when the authored value was negative (unrepresentable for unsigned kinds). */
+  bool negative_{false};
+  /** @brief True when the authored value exceeded the signed maximum (unrepresentable for signed kinds). */
+  bool oversized_{false};
+  /** @brief The bound read by signed-integer arguments. */
+  std::int64_t signed_{};
+  /** @brief The bound read by unsigned-integer arguments. */
+  std::uint64_t unsigned_{};
+
+  /** @brief Declare no bound. */
+  constexpr integer_bound() = default;
+
+  /**
+   * @brief Declare an inclusive bound from a signed integer.
+   * @param value The bound in the argument's own value domain.
+   */
+  template <std::signed_integral value_t>
+  constexpr integer_bound(value_t value)
+      : present_{true}, negative_{value < 0}, signed_{value},
+        unsigned_{static_cast<std::uint64_t>(value)} {
+  }
+
+  /**
+   * @brief Declare an inclusive bound from an unsigned integer.
+   * @param value The bound in the argument's own value domain.
+   */
+  template <std::unsigned_integral value_t>
+    requires(!std::same_as<value_t, bool>)
+  constexpr integer_bound(value_t value)
+      : present_{true},
+        oversized_{value > static_cast<std::make_unsigned_t<std::int64_t>>(
+                               std::numeric_limits<std::int64_t>::max())},
+        signed_{static_cast<std::int64_t>(value)}, unsigned_{value} {
+  }
+
+  /**
+   * @brief Whether a bound was declared.
+   * @return True when this value carries a bound.
+   */
+  [[nodiscard]] constexpr auto present() const -> bool {
+    return present_;
+  }
+
+  /**
+   * @brief Compare two bounds by their contents.
+   * @return True when presence, flags, and both stored domains match.
+   */
+  constexpr auto operator==(integer_bound const&) const -> bool = default;
+};
+
 // ---------------------------------------------------------------------------
 // Scalar metadata enumerations
 // ---------------------------------------------------------------------------
@@ -280,6 +352,41 @@ struct option_node {
   bool negatable_{false};
   /** @brief Rendered default value; empty means no declared default. */
   fixed_string<Caps.max_text_> default_value_{};
+  /**
+   * @brief Environment variable consulted when the option is absent; empty
+   *        means none.
+   *
+   * After a clean token walk, an option with zero occurrences whose named
+   * variable is set synthesizes one occurrence from the variable's value,
+   * before required-enforcement and defaults. Precedence is therefore
+   * flag > environment > default. For a value-taking action the variable's
+   * text is the occurrence value (and splits like any occurrence when
+   * @ref value_delimiter_ is declared); for the valueless boolean actions the
+   * variable's presence counts as one occurrence and its text is ignored.
+   */
+  fixed_string<Caps.max_text_> environment_name_{};
+  /**
+   * @brief Delimiter splitting one occurrence value into several appended
+   *        values, or @ref no_delimiter (the default) for no splitting.
+   *
+   * Meaningful only on @ref option_action::append options (the `:validation`
+   * predicate @ref etc::argpcli::coherent_delimiters rejects any other pairing).
+   * Empty segments are skipped, so `a,,b` appends two values and an empty
+   * occurrence value appends none.
+   */
+  char value_delimiter_{no_delimiter};
+  /**
+   * @brief Optional inclusive lower bound for integer value kinds.
+   *
+   * Enforced during typed conversion against the option's own domain
+   * (@ref value_kind::signed_integer reads the signed bound,
+   * @ref value_kind::unsigned_integer the unsigned one); a violation is a
+   * structured out-of-range action error naming the declaration and the
+   * permitted range. `minimum_ = 1` expresses "positive".
+   */
+  integer_bound minimum_{};
+  /** @brief Optional inclusive upper bound for integer value kinds; see @ref minimum_. */
+  integer_bound maximum_{};
   /** @brief Alternate long spellings for the option. */
   text_list<Caps, Caps.max_aliases_> aliases_{};
   /** @brief Value-completion metadata. */
@@ -309,6 +416,16 @@ struct positional_node {
   bool required_{true};
   /** @brief Maximum accepted occurrences; greater than one is repeated. */
   std::size_t maximum_count_{1};
+  /**
+   * @brief Optional inclusive lower bound for integer value kinds.
+   *
+   * Enforced during typed conversion exactly like the option-side
+   * @ref option_node::minimum_: the positional's own domain is read and a
+   * violation is a structured out-of-range action error.
+   */
+  integer_bound minimum_{};
+  /** @brief Optional inclusive upper bound for integer value kinds; see @ref minimum_. */
+  integer_bound maximum_{};
   /** @brief Value-completion metadata. */
   completion<Caps> completion_{};
 

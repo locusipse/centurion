@@ -614,6 +614,141 @@ consteval auto valid_completion_providers(command_tree<Caps> const& tree) -> boo
 }
 
 /**
+ * @brief Verify that value delimiters appear only on append options.
+ *
+ * A @ref option_node::value_delimiter_ splits one occurrence value into
+ * several appended values, so it is meaningful only under
+ * @ref option_action::append; on any other action a declared delimiter would
+ * either be ignored silently or change a single value's meaning. Options
+ * leaving the field at @ref no_delimiter are unaffected.
+ *
+ * @tparam Caps Capacity profile of the tree.
+ * @param tree Declaration tree to inspect.
+ * @return True when every declared delimiter accompanies an append action.
+ */
+export template <capacities Caps>
+consteval auto coherent_delimiters(command_tree<Caps> const& tree) -> bool {
+  for (std::size_t node = 0; node < tree.count_; ++node) {
+    auto const& command = tree.nodes_.at(node);
+    for (std::size_t index = 0; index < command.option_count_; ++index) {
+      auto const& option = command.options_.at(index);
+      if (option.value_delimiter_ != no_delimiter && option.action_ != option_action::append) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+namespace detail {
+
+// Whether a declared bound pair is coherent for one argument's value kind:
+// bounds may only accompany the integer kinds, and each present bound must be
+// expressible in that kind's own domain (no negative bound on an unsigned
+// argument, no above-signed-maximum bound on a signed one).
+consteval auto range_kind_coherent(value_kind kind, integer_bound const& minimum,
+                                   integer_bound const& maximum) -> bool {
+  if (!minimum.present_ && !maximum.present_) {
+    return true;
+  }
+  if (kind == value_kind::signed_integer) {
+    return !minimum.oversized_ && !maximum.oversized_;
+  }
+  if (kind == value_kind::unsigned_integer) {
+    return !minimum.negative_ && !maximum.negative_;
+  }
+  return false;
+}
+
+// Whether a declared bound pair is non-empty in the value kind's own domain.
+// Only consulted for pairs `range_kind_coherent` already accepted.
+consteval auto range_ordered(value_kind kind, integer_bound const& minimum,
+                             integer_bound const& maximum) -> bool {
+  if (!minimum.present_ || !maximum.present_) {
+    return true;
+  }
+  if (kind == value_kind::signed_integer) {
+    return minimum.signed_ <= maximum.signed_;
+  }
+  if (kind == value_kind::unsigned_integer) {
+    return minimum.unsigned_ <= maximum.unsigned_;
+  }
+  return true;
+}
+
+} // namespace detail
+
+/**
+ * @brief Verify that integer range constraints fit their argument's value kind.
+ *
+ * A @ref option_node::minimum_ / @ref option_node::maximum_ pair (and the
+ * positional equivalents) may only be declared on
+ * @ref value_kind::signed_integer or @ref value_kind::unsigned_integer
+ * arguments, and each present bound must be expressible in that kind's own
+ * 64-bit domain: an unsigned argument rejects a negative bound, a signed one
+ * rejects a bound above the signed maximum. Text, choice, boolean, and
+ * floating arguments carry no range vocabulary.
+ *
+ * @tparam Caps Capacity profile of the tree.
+ * @param tree Declaration tree to inspect.
+ * @return True when every declared bound sits on an integer argument and lives
+ *         in its domain.
+ */
+export template <capacities Caps>
+consteval auto coherent_ranges(command_tree<Caps> const& tree) -> bool {
+  for (std::size_t node = 0; node < tree.count_; ++node) {
+    auto const& command = tree.nodes_.at(node);
+    for (std::size_t index = 0; index < command.option_count_; ++index) {
+      auto const& option = command.options_.at(index);
+      if (!detail::range_kind_coherent(option.value_, option.minimum_, option.maximum_)) {
+        return false;
+      }
+    }
+    for (std::size_t index = 0; index < command.positional_count_; ++index) {
+      auto const& positional = command.positionals_.at(index);
+      if (!detail::range_kind_coherent(positional.value_, positional.minimum_,
+                                       positional.maximum_)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * @brief Verify that no integer range constraint is empty.
+ *
+ * When an argument declares both bounds, the minimum must not exceed the
+ * maximum in the argument's own domain — an empty range could never accept a
+ * value, so every supplied occurrence (and any default) would fail; that is a
+ * declaration mistake, not a runtime condition. Single-ended and absent
+ * ranges are always ordered.
+ *
+ * @tparam Caps Capacity profile of the tree.
+ * @param tree Declaration tree to inspect.
+ * @return True when every two-ended range contains at least one value.
+ */
+export template <capacities Caps>
+consteval auto ordered_ranges(command_tree<Caps> const& tree) -> bool {
+  for (std::size_t node = 0; node < tree.count_; ++node) {
+    auto const& command = tree.nodes_.at(node);
+    for (std::size_t index = 0; index < command.option_count_; ++index) {
+      auto const& option = command.options_.at(index);
+      if (!detail::range_ordered(option.value_, option.minimum_, option.maximum_)) {
+        return false;
+      }
+    }
+    for (std::size_t index = 0; index < command.positional_count_; ++index) {
+      auto const& positional = command.positionals_.at(index);
+      if (!detail::range_ordered(positional.value_, positional.minimum_, positional.maximum_)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * @brief Verify that synthesized names do not collide with declared names.
  *
  * The parser synthesizes a canonical `--no-<name>` negation for options whose
@@ -670,8 +805,9 @@ consteval auto distinct_generated_names(command_tree<Caps> const& tree) -> bool 
  * every semantic predicate in this partition: names, option-name and
  * command-name uniqueness, cross-level visible-option-spelling uniqueness along
  * each invocation path, visibility, positional ordering, action and default
- * coherence, constraint references, completion coherence, reserved
- * dynamic-provider identity, and generated-name distinctness. A representative
+ * coherence, delimiter and integer-range coherence, constraint references,
+ * completion coherence, reserved dynamic-provider identity, and generated-name
+ * distinctness. A representative
  * declaration asserts this once; a malformed one asserts the specific violated
  * predicate to pin its rule-specific marker.
  *
@@ -684,7 +820,8 @@ consteval auto valid(command_tree<Caps> const& tree) -> bool {
   return !overflowed(tree) && valid_names(tree) && unique_long_option_names(tree) &&
          unique_path_option_names(tree) && unique_command_names(tree) &&
          coherent_visibility(tree) && ordered_positionals(tree) && coherent_actions(tree) &&
-         coherent_defaults(tree) && valid_constraints(tree) && coherent_completion(tree) &&
+         coherent_defaults(tree) && coherent_delimiters(tree) && coherent_ranges(tree) &&
+         ordered_ranges(tree) && valid_constraints(tree) && coherent_completion(tree) &&
          valid_completion_providers(tree) && distinct_generated_names(tree);
 }
 

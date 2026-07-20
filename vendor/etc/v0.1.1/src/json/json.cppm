@@ -460,6 +460,23 @@ public:
   auto null() -> writer&;
 
   /**
+   * @brief Re-emit a parsed value — any type, containers recursively.
+   *
+   * Composes with @ref key and the begin/end calls like every other value
+   * overload, so a parsed subtree can be embedded mid-document under a key or
+   * inside an array. Strings are re-escaped by this writer's own escaping,
+   * integers and big integers re-emit their exact digits, and structure is
+   * preserved member-for-member. Floating-point members re-emit through the
+   * writer's shortest-round-trip float policy: the value is identical, but the
+   * text may not be byte-identical to the source spelling (`1e2` re-emits as
+   * `100`); structure, strings, and integers round-trip byte-identically.
+   *
+   * @param element The parsed value; borrows its document only for this call.
+   * @return This writer.
+   */
+  auto value(etc::json::value const& element) -> writer&;
+
+  /**
    * @brief Write a raw integer token from its digit string.
    *
    * The round-trip partner of @ref value::get_big_integer, and the escape
@@ -487,5 +504,19 @@ public:
    */
   [[nodiscard]] auto finish() -> std::expected<std::string, error>;
 };
+
+/**
+ * @brief Render a parsed value as minified JSON text.
+ *
+ * The one-call form of re-emission: a fresh @ref writer, one
+ * @ref writer::value(etc::json::value const&) call, and @ref writer::finish.
+ * The float policy and escaping are the writer's (see that overload for the
+ * byte-identity contract).
+ *
+ * @param element The parsed value to render; typically a document root or a
+ *        validated subtree.
+ * @return The minified JSON text, or the writer's first recorded error.
+ */
+export [[nodiscard]] auto minify(value const& element) -> std::expected<std::string, error>;
 
 } // namespace etc::json

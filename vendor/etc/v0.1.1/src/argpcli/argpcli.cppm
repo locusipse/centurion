@@ -22,6 +22,6 @@ import std;
 namespace etc::argpcli {
 
 /** @brief The semantic version of the argpcli module. */
-export inline constexpr std::string_view version = "0.1.0";
+export inline constexpr std::string_view version = "0.1.1";
 
 } // namespace etc::argpcli

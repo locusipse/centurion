@@ -77,6 +77,44 @@ aliases, and options inherited from ancestor commands are all handled. Typed
 conversion (`apply_option_action<tree, Command, Option>`) converts occurrences
 to the declared scalar with bounded append/count storage.
 
+## Environment fallback, list splitting, integer ranges
+
+Three declarative fields cover the common "CLI11-style" runtime policies
+without any callback:
+
+```cpp
+cli::opt({.long_name_ = "--jobs", .value_ = cli::value_kind::signed_integer,
+          .action_ = cli::option_action::set,
+          .default_value_ = "4",
+          .environment_name_ = "TOOL_JOBS",   // flag > env > default
+          .minimum_ = 1}),                    // "positive"; .maximum_ = 65535 → uint16-shaped
+cli::opt({.long_name_ = "--tag", .value_ = cli::value_kind::text,
+          .action_ = cli::option_action::append,
+          .environment_name_ = "TOOL_TAGS",
+          .value_delimiter_ = ','}),          // "a,,b" appends "a", "b"
+```
+
+- **`environment_name_`** — after a clean token walk, an option with zero
+  occurrences whose variable is set synthesizes one occurrence from the
+  variable's value (before required-enforcement and defaults, so it satisfies
+  `required_` and loses to a typed flag). Value-taking actions read the
+  variable's text; valueless boolean actions trigger on its presence. The
+  lookup is injectable: `parse<tree>(arguments, lookup)` takes any
+  `environment_lookup` callable, and the default (`process_environment`)
+  reads `std::getenv` at runtime — and reports every variable unset during
+  constant evaluation, so `constexpr` parses are unchanged.
+- **`value_delimiter_`** — append options only (compile-enforced): every
+  occurrence value (typed, environment, or default) splits into non-empty
+  segments, one appended value per segment; capacity preflight counts
+  segments.
+- **`minimum_` / `maximum_`** — inclusive bounds on the integer value kinds
+  (signed reads them as `int64`, unsigned as `uint64`; also on positionals).
+  Enforced during typed conversion: a violation is a structured
+  `option_action_error_category::out_of_range` carrying the declaring
+  identity and the permitted range. Incoherent declarations (delimiter on
+  non-append, range on a non-integer kind, minimum above maximum) fail to
+  compile.
+
 ## Dispatch
 
 ```cpp
@@ -131,7 +169,9 @@ truncated.
 | `cmd`, `cmds`, `opt`, `pos`, `options`, `positionals`, `command_aliases`, `option_aliases`, `constraints`, `constraint`, `members`, `*_completion` | Consteval authoring vocabulary. |
 | `capacities`, `declaration_profile<caps>` | Two-tier storage sizing. |
 | `borrowed_arguments`, `argument_cursor` | Token input (argv or pre-tokenized spans); everything borrows. |
-| `parse<tree>(...)` → `parse_state` | Selection + raw occurrences + first structured `parse_error`. |
+| `parse<tree>(...)` → `parse_state` | Selection + raw occurrences + environment fallback + first structured `parse_error`. |
+| `environment_lookup`, `process_environment` | Injectable environment seam for the fallback; the default reads `std::getenv`. |
+| `integer_bound` | Structural optional inclusive bound backing `minimum_`/`maximum_`. |
 | `apply_option_action<tree, C, O>` | Typed conversion of one option's occurrences. |
 | `command_result<tree, C>`, `bind_result<tree, C>(state)` | Derived per-command typed tuple, populated in one call (defaults applied, first failure structured). |
 | `dispatcher<tree>`, `find_command<tree>(...)` | Fixed-size handler table; consteval path→index resolution. |
@@ -144,13 +184,15 @@ truncated.
 - **Lifetime:** parse results and completion candidates borrow either the
   caller's argv storage or the tree's static storage; keep argv alive for the
   state's lifetime.
-- **Runtime enforcement:** after a clean token walk, `parse` enforces
-  `required_` options (local and inherited) and every declared constraint
-  group (`mutual_exclusion`, `at_least_one`, `exactly_one`), reporting
-  structured `missing_required_option` / `constraint_violation` errors.
-  Declared defaults land through `apply_option_action`/`bind_result`. An
-  undeclared `--help`/`-h` sets `help_requested()` instead of failing (a
-  declared spelling wins), and suppresses enforcement so help always renders.
+- **Runtime enforcement:** after a clean token walk, `parse` applies the
+  environment fallback, then enforces `required_` options (local and
+  inherited) and every declared constraint group (`mutual_exclusion`,
+  `at_least_one`, `exactly_one`), reporting structured
+  `missing_required_option` / `constraint_violation` errors. Declared
+  defaults, delimiter splitting, and integer ranges land through
+  `apply_option_action`/`bind_result`. An undeclared `--help`/`-h` sets
+  `help_requested()` instead of failing (a declared spelling wins), and
+  suppresses enforcement and the environment fallback so help always renders.
 - The module is partitioned (`:names`, `:declaration`, `:validation`,
   `:input`, `:parser`, `:option_grammar`, `:positional_grammar`,
   `:parse_errors`, `:parse_state`, `:conversion`, `:result`, `:actions`,

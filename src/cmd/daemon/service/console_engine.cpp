@@ -386,69 +386,6 @@ auto exact_model_identity(std::string_view value) -> std::optional<std::pair<std
   return std::pair{std::string(value.substr(0U, separator)), std::string(value.substr(separator + 1U))};
 }
 
-auto emit_json_value(etc::json::value val, etc::json::writer& out) -> void {
-  switch (val.type()) {
-  case etc::json::value_type::object:
-    out.begin_object();
-    if (auto obj = val.get_object()) {
-      for (auto member : *obj) {
-        out.key(member.key_);
-        emit_json_value(member.value_, out);
-      }
-    }
-    out.end_object();
-    break;
-  case etc::json::value_type::array:
-    out.begin_array();
-    if (auto arr = val.get_array()) {
-      for (auto element : *arr) {
-        emit_json_value(element, out);
-      }
-    }
-    out.end_array();
-    break;
-  case etc::json::value_type::string:
-    if (auto sv = val.get<std::string_view>()) {
-      out.value(*sv);
-    }
-    break;
-  case etc::json::value_type::signed_integer:
-    if (auto n = val.get<std::int64_t>()) {
-      out.value(*n);
-    }
-    break;
-  case etc::json::value_type::unsigned_integer:
-    if (auto n = val.get<std::uint64_t>()) {
-      out.value(*n);
-    }
-    break;
-  case etc::json::value_type::floating:
-    if (auto d = val.get<double>()) {
-      out.value(*d);
-    }
-    break;
-  case etc::json::value_type::boolean:
-    if (auto b = val.get<bool>()) {
-      out.value(*b);
-    }
-    break;
-  case etc::json::value_type::null:
-    out.null();
-    break;
-  case etc::json::value_type::big_integer:
-    if (auto digits = val.get_big_integer()) {
-      out.number(*digits);
-    }
-    break;
-  }
-}
-
-auto minify_json_value(etc::json::value val) -> std::expected<std::string, etc::json::error> {
-  etc::json::writer out;
-  emit_json_value(val, out);
-  return out.finish();
-}
-
 auto workflow_agent_prompt(std::string_view input) -> std::expected<std::string, console_error> {
   auto doc = etc::json::document::parse(input);
   if (!doc || doc->root().type() != etc::json::value_type::object)
@@ -2203,7 +2140,7 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
       !is_uuid_v7(effect_record_id) || response_commit_key.empty() || input_run_id != request.run_id_) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "response activity durable lineage is invalid"));
   }
-  auto content_json_r = minify_json_value(*content_val_r);
+  auto content_json_r = etc::json::minify(*content_val_r);
   if (!content_json_r) {
     return std::unexpected(console_error(console_error_code::internal, "failed to serialize model effect content"));
   }

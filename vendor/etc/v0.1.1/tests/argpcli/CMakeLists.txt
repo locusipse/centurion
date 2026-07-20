@@ -14,6 +14,9 @@ add_executable(etc_argpcli_tests
   test_option_action.cpp
   test_boolean_count.cpp
   test_enforcement.cpp
+  test_environment.cpp
+  test_value_delimiter.cpp
+  test_value_range.cpp
   test_driver.cpp
   test_dispatch.cpp
   test_help.cpp
@@ -115,6 +118,18 @@ etc_argpcli_add_build_fail_test(
   argpcli_compile_fail_declaration_default_value
   "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/declaration_default_value.cpp"
   "argpcli declaration: incoherent default value")
+etc_argpcli_add_build_fail_test(
+  argpcli_compile_fail_declaration_value_delimiter
+  "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/declaration_value_delimiter.cpp"
+  "argpcli declaration: delimiter on non-append option")
+etc_argpcli_add_build_fail_test(
+  argpcli_compile_fail_declaration_range_kind
+  "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/declaration_range_kind.cpp"
+  "argpcli declaration: range on non-integer value kind")
+etc_argpcli_add_build_fail_test(
+  argpcli_compile_fail_declaration_range_order
+  "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/declaration_range_order.cpp"
+  "argpcli declaration: minimum exceeds maximum")
 etc_argpcli_add_build_fail_test(
   argpcli_compile_fail_declaration_constraint_reference
   "${CMAKE_CURRENT_SOURCE_DIR}/compile_fail/declaration_constraint_reference.cpp"

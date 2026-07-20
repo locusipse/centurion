@@ -88,6 +88,32 @@ outside an object, member value without a key, unbalanced begin/end, more
 than one root → `error_code::malformed_document` at `finish()`), so a build
 chain needs exactly one check.
 
+### Re-emitting parsed values
+
+`writer::value` also accepts a parsed `json::value` — any type, containers
+recursively — and composes with `key()`/`begin_*` like every other overload,
+so a validated subtree embeds mid-document. `minify` is the one-call form
+(fresh writer, `value()`, `finish()`):
+
+```cpp
+auto doc     = etc::json::document::parse(reply_text);
+auto result  = doc->at_pointer("/result");            // validate, then re-emit
+
+etc::json::writer writer;
+writer.begin_object()
+    .key("agent").value("worker-1")
+    .key("result").value(*result)                     // embedded subtree
+    .end_object();
+
+auto compact = etc::json::minify(doc->root());        // expected<std::string, error>
+```
+
+Structure, strings, and integers (big integers included, via the digit path)
+re-emit byte-identically; floating-point members re-emit through the writer's
+shortest-round-trip policy — the value is identical, the spelling may not be
+(`1e2` → `100`). A sticky writer error suppresses the walk like any other
+value call.
+
 ## Key surface
 
 | Name | Description |
@@ -95,7 +121,8 @@ chain needs exactly one check.
 | `document` | Owns the parser and tape; move-only. `parse`, `root`, `at_pointer`. |
 | `value` | Trivially copyable handle. `type`, `get<T>`, `get_object`, `get_array`, `at_pointer`. |
 | `object` / `array` | Iterable facades; `size`, `begin`, `end`. Object iteration yields `member{key_, value_}`. |
-| `writer` | Append-only builder; `begin_/end_object`, `begin_/end_array`, `key`, `value(...)`, `number(digits)`, `null`, `finish` (one-shot). |
+| `writer` | Append-only builder; `begin_/end_object`, `begin_/end_array`, `key`, `value(...)` (scalars and parsed `json::value` subtrees), `number(digits)`, `null`, `finish` (one-shot). |
+| `minify(value)` | Render a parsed value (root or subtree) as minified text in one call. |
 | `parse_options` | Parse switches: `big_integers_` opt-in. |
 | `error_code` | `parse_failed, not_found, wrong_type, non_finite_number, malformed_document`. |
 | `value_type` | `object, array, string, signed_integer, unsigned_integer, big_integer, floating, boolean, null`. |

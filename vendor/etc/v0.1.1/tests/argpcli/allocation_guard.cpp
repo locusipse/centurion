@@ -247,7 +247,7 @@ TEST_CASE("reading static module metadata does not allocate", "[allocation]") {
   allocation_forbidden = true;
   auto const observed = etc::argpcli::version;
   allocation_forbidden = false;
-  REQUIRE(observed == "0.1.0");
+  REQUIRE(observed == "0.1.1");
 }
 
 TEST_CASE("built-in conversion paths do not allocate", "[allocation][conversion]") {

@@ -140,6 +140,59 @@ template <auto Tree>
 } // namespace detail
 
 /**
+ * @brief Contract for an injectable environment lookup.
+ *
+ * Mirrors `etc::config`'s environment-lookup seam in allocation-free form: the
+ * callable maps a variable name to its value, or `std::nullopt` when the
+ * variable is unset. Production parses use @ref process_environment (the
+ * default), which reads the real process environment; tests inject a fake.
+ * A returned view must outlive the parse state that stores it — the process
+ * environment satisfies this, and a test fake returns views of storage it
+ * keeps alive.
+ *
+ * @tparam Lookup Immutable callable queried once per candidate variable.
+ */
+export template <typename Lookup>
+concept environment_lookup =
+    std::invocable<Lookup const&, std::string_view> &&
+    std::convertible_to<std::invoke_result_t<Lookup const&, std::string_view>,
+                        std::optional<std::string_view>>;
+
+/**
+ * @brief The default environment lookup: the real process environment.
+ *
+ * Reads `std::getenv` at runtime; during constant evaluation there is no
+ * process environment, so every lookup reports the variable unset and a
+ * `constexpr` parse simply sees no fallback. Allocation-free: the
+ * NUL-terminated name is staged in a fixed stack buffer (a name longer than
+ * the buffer reports unset — declaration names are bounded far below it).
+ */
+export struct process_environment {
+  /**
+   * @brief Look one variable up in the process environment.
+   * @param name The variable name, e.g. `TOOL_LEVEL`.
+   * @return The variable's value, or `std::nullopt` when unset (always, in
+   *         constant evaluation).
+   */
+  [[nodiscard]] constexpr auto operator()(std::string_view name) const
+      -> std::optional<std::string_view> {
+    if consteval {
+      return std::nullopt;
+    }
+    std::array<char, 256> buffer{};
+    if (name.size() >= buffer.size()) {
+      return std::nullopt;
+    }
+    std::ranges::copy(name, buffer.begin());
+    char const* const value = std::getenv(buffer.data());
+    if (value == nullptr) {
+      return std::nullopt;
+    }
+    return std::string_view{value};
+  }
+};
+
+/**
  * @brief The whole outcome of parsing a token stream against a declaration tree.
  *
  * A single fixed-capacity value composing the three grammar stages: the matched
@@ -467,6 +520,62 @@ constexpr auto enforce_declarations(State const& state, std::size_t end_index) -
   return {};
 }
 
+// Synthesize occurrences from the environment, once the token walk itself
+// succeeded: every option reachable at the matched command (local and
+// inherited, walked root-first like requiredness) that declares an
+// environment name and recorded zero occurrences is looked up, and a set
+// variable becomes one occurrence appended to the bounded store. Running
+// before enforcement and before defaults are applied gives the declared
+// precedence flag > environment > default. The synthesized occurrence's
+// token_index_ is the end-of-input index (it corresponds to no argv token)
+// and its value borrows the lookup's storage. A full occurrence store is a
+// capacity_exceeded value, never a growth.
+template <auto Tree, typename State, typename Lookup>
+constexpr auto apply_environment_fallback(State& state, std::size_t end_index,
+                                          Lookup const& lookup) -> parse_error {
+  std::size_t const selected = state.command_index();
+  if (selected >= Tree.size()) {
+    return {};
+  }
+
+  std::array<std::size_t, Tree.size()> chain{};
+  std::size_t depth = 0;
+  for (std::size_t node = selected; node != npos; node = Tree.nodes_[node].parent_) {
+    chain[depth++] = node;
+  }
+
+  for (std::size_t step = depth; step != 0; --step) {
+    std::size_t const command = chain[step - 1];
+    auto const& declared = Tree.nodes_[command];
+    for (std::size_t option = 0; option < declared.option_count_; ++option) {
+      auto const& node = declared.options_[option];
+      if (node.environment_name_.empty() || state.option_present(command, option)) {
+        continue;
+      }
+      std::optional<std::string_view> const text = lookup(node.environment_name_.view());
+      if (!text) {
+        continue;
+      }
+      auto& store = state.options_;
+      if (store.count_ >= store.occurrences_.size()) {
+        return parse_error{.category_ = parse_error_category::capacity_exceeded,
+                           .token_index_ = end_index,
+                           .command_index_ = command,
+                           .option_index_ = option};
+      }
+      bool const takes_value = option_takes_value(node.action_);
+      store.occurrences_[store.count_] =
+          option_occurrence{.command_index_ = command,
+                            .option_index_ = option,
+                            .token_index_ = end_index,
+                            .value_ = takes_value ? *text : std::string_view{},
+                            .has_value_ = takes_value};
+      ++store.count_;
+    }
+  }
+  return {};
+}
+
 } // namespace detail
 
 /**
@@ -481,9 +590,13 @@ constexpr auto enforce_declarations(State const& state, std::size_t end_index) -
  * unknown command in command position, then a positional error (see the partition
  * overview for the exact precedence and the command-versus-positional rule). The
  * occurrence stores are populated regardless of where the walk failed. When the
- * token walk succeeds, declaration-level enforcement runs last: a missing
- * required option (local or inherited) or a violated constraint group is
- * reported with its declaring command and slot indices.
+ * token walk succeeds, the environment fallback runs next: an option (local or
+ * inherited) with zero occurrences whose declared environment variable is set
+ * through @p lookup synthesizes one occurrence from the variable's value, so a
+ * flag beats the environment and the environment beats the declared default.
+ * Declaration-level enforcement runs last: a missing required option (local or
+ * inherited, and satisfiable through the environment) or a violated constraint
+ * group is reported with its declaring command and slot indices.
  *
  * On return the cursor rests where the last stage left it. The parse allocates
  * nothing and throws nothing; a malformed input is reported through the state's
@@ -498,14 +611,18 @@ constexpr auto enforce_declarations(State const& state, std::size_t end_index) -
  *         @ref select_command rather than truncating the path silently.
  * @tparam MaxOptionOccurrences Fixed capacity of the option occurrence store.
  * @tparam MaxPositionalOccurrences Fixed capacity of the positional occurrence store.
+ * @tparam Lookup Environment lookup type; see @ref environment_lookup.
  * @param cursor The token cursor; consumed across all three stages and left at the
  *        first unconsumed token.
+ * @param lookup The environment accessor consulted by the fallback; a
+ *        synthesized occurrence's value borrows the lookup's storage.
  * @return The composed bounded parse state. Performs no dynamic allocation.
  */
 export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<Tree>,
                  std::size_t MaxOptionOccurrences = default_max_occurrences,
-                 std::size_t MaxPositionalOccurrences = default_max_positional_occurrences>
-[[nodiscard]] constexpr auto parse(argument_cursor& cursor)
+                 std::size_t MaxPositionalOccurrences = default_max_positional_occurrences,
+                 environment_lookup Lookup>
+[[nodiscard]] constexpr auto parse(argument_cursor& cursor, Lookup const& lookup)
     -> parse_state<detail::state_capacity<Tree>, MaxDepth, MaxOptionOccurrences,
                    MaxPositionalOccurrences> {
   parse_state<detail::state_capacity<Tree>, MaxDepth, MaxOptionOccurrences,
@@ -558,15 +675,53 @@ export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<
     error = {};
   }
 
+  // The environment fallback runs only over a clean token walk and before
+  // enforcement, so a set variable can satisfy a required option and a typed
+  // flag always wins over the environment. A help request suppresses it along
+  // with enforcement — help must render without consulting the environment.
+  if (!error.failed() && !result.help_) {
+    error = detail::apply_environment_fallback<Tree>(result, cursor.index(), lookup);
+  }
+
   // Declaration-level enforcement runs last, only over a clean token walk:
   // required options and constraint groups are judged against the recorded
-  // occurrences, so a stream-order failure keeps precedence.
+  // occurrences (environment-synthesized ones included), so a stream-order
+  // failure keeps precedence.
   if (!error.failed() && !result.help_) {
     error = detail::enforce_declarations<Tree>(result, cursor.index());
   }
 
   result.error_ = error;
   return result;
+}
+
+/**
+ * @brief Parse a token stream with the process environment as the fallback.
+ *
+ * The default-lookup overload of @ref parse: identical semantics with
+ * @ref process_environment supplying the environment, so declared
+ * @ref option_node::environment_name_ variables are read from the real process
+ * environment at runtime (and are simply unset during constant evaluation).
+ * Existing callers without environment declarations are unaffected.
+ *
+ * @tparam Tree The declaration tree value threaded as a non-type template
+ *         parameter (ADR 0005).
+ * @tparam MaxDepth Maximum representable selection path depth; defaults from
+ *         @p Tree's own depth.
+ * @tparam MaxOptionOccurrences Fixed capacity of the option occurrence store.
+ * @tparam MaxPositionalOccurrences Fixed capacity of the positional occurrence store.
+ * @param cursor The token cursor; consumed across all stages and left at the
+ *        first unconsumed token.
+ * @return The composed bounded parse state. Performs no dynamic allocation.
+ */
+export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<Tree>,
+                 std::size_t MaxOptionOccurrences = default_max_occurrences,
+                 std::size_t MaxPositionalOccurrences = default_max_positional_occurrences>
+[[nodiscard]] constexpr auto parse(argument_cursor& cursor)
+    -> parse_state<detail::state_capacity<Tree>, MaxDepth, MaxOptionOccurrences,
+                   MaxPositionalOccurrences> {
+  return parse<Tree, MaxDepth, MaxOptionOccurrences, MaxPositionalOccurrences>(
+      cursor, process_environment{});
 }
 
 /**
@@ -596,6 +751,37 @@ export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<
                    MaxPositionalOccurrences> {
   argument_cursor cursor{arguments};
   return parse<Tree, MaxDepth, MaxOptionOccurrences, MaxPositionalOccurrences>(cursor);
+}
+
+/**
+ * @brief Parse borrowed arguments with an injected environment lookup.
+ *
+ * The test-and-embedding seam of the environment fallback: identical to the
+ * default overload except that declared environment variables are resolved
+ * through @p lookup instead of the process environment.
+ *
+ * @tparam Tree The declaration tree value threaded as a non-type template
+ *         parameter (ADR 0005).
+ * @tparam MaxDepth Maximum representable selection path depth; defaults from
+ *         @p Tree's own depth.
+ * @tparam MaxOptionOccurrences Fixed capacity of the option occurrence store.
+ * @tparam MaxPositionalOccurrences Fixed capacity of the positional occurrence store.
+ * @tparam Lookup Environment lookup type; see @ref environment_lookup.
+ * @param arguments The borrowed argument tokens; caller-owned for the state's
+ *        lifetime.
+ * @param lookup The environment accessor consulted by the fallback; a
+ *        synthesized occurrence's value borrows the lookup's storage.
+ * @return The composed bounded parse state. Performs no dynamic allocation.
+ */
+export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<Tree>,
+                 std::size_t MaxOptionOccurrences = default_max_occurrences,
+                 std::size_t MaxPositionalOccurrences = default_max_positional_occurrences,
+                 environment_lookup Lookup>
+[[nodiscard]] constexpr auto parse(borrowed_arguments const& arguments, Lookup const& lookup)
+    -> parse_state<detail::state_capacity<Tree>, MaxDepth, MaxOptionOccurrences,
+                   MaxPositionalOccurrences> {
+  argument_cursor cursor{arguments};
+  return parse<Tree, MaxDepth, MaxOptionOccurrences, MaxPositionalOccurrences>(cursor, lookup);
 }
 
 } // namespace etc::argpcli
