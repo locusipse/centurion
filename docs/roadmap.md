@@ -8,9 +8,9 @@ Draft execution sequence for the product described in
 model before adding expensive model-driven behavior.
 
 The closing-contract milestone has accepted
-[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
-[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 and indexed both decisions. This satisfies the architecture prerequisite for
 later generalized-turn and complete-service-plane work. The additive common,
 generalized-turn inspection, and artifact-transfer wire schemas plus golden
@@ -62,7 +62,7 @@ one terminal outcome, and permits assistant publication only after
 `response_complete`. The supervisor commits `model_streaming` immediately after
 the frozen attempt and durable dispatch fact, before provider I/O; corrupt
 pre-dispatch adapter state closes the undispatched attempt, turn, and session
-without a provider request. ADR-0029 adds the legal
+without a provider request. ADR-0033 adds the legal
 `model_streaming -> model_pending` retry/repair/failover boundary, so every new
 attempt is pending before its dispatch fact and streaming only afterward.
 Authorized post-restart inspection includes bounded per-attempt durable usage

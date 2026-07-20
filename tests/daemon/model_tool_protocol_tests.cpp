@@ -1,6 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
-import centurion.daemon.model_tool_protocol;
+import centurion.daemon.model;
 import centurion.http.sse;
 import centurion.model.openai_chat;
 import centurion.store;

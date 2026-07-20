@@ -16,9 +16,9 @@ describe the current slice of each subsystem. General tools, skills, context
 capsules, broader model/tool behavior, and gRPC/local-socket/remote
 transports remain design or later roadmap work.
 
-[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
-[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 are accepted and now govern the generalized-turn and complete-service-plane
 target architecture. Their additive common, generalized-turn inspection, and
 artifact service wire contracts plus golden descriptor fixtures are now
@@ -1148,7 +1148,7 @@ Partial model turns require special care. A recorded completed tool call must
 never be repeated because a later stream or model connection failed. The next
 attempt receives the recorded call and result through the portable checkpoint.
 
-Per [ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md),
+Per [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md),
 a generalized logical turn advances through generation-fenced `prepared`,
 `model_pending`, `model_streaming`, `tool_calls_pending`, and
 `tool_results_recorded` states before exactly one terminal
@@ -1166,7 +1166,7 @@ identity rules, and input-checkpoint digest. Immediately after the frozen
 attempt and `request_dispatched` fact commit, the logical turn advances from
 `model_pending` to `model_streaming` before provider I/O; transport and provider
 failure therefore cannot leave a dispatched attempt projected as pending.
-Per ADR-0029, a terminal failed attempt commits `model_streaming` back to
+Per ADR-0033, a terminal failed attempt commits `model_streaming` back to
 `model_pending` before any retry, repair, continuation, or failover attempt is
 frozen. Recovery therefore observes a legal pre-dispatch boundary for every
 attempt while retaining one terminal turn authority.
@@ -1390,7 +1390,7 @@ socket transports. The workflow, agent, and store layers depend on neither gRPC
 channels nor socket types.
 
 The complete target contract is fixed by
-[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
 Every public operation declares capability and principal requirements, byte
 limits, canonical input handling, idempotency or achieved-state behavior,
 pagination or durable cursor semantics, deadlines and cancellation boundaries,
@@ -1671,7 +1671,7 @@ declared only in `cmake/dependencies.cmake`, cached and committed under
 `vendor/`, and linked to the narrowest relevant targets. Generated `.pb` and
 `.grpc.pb` sources are reproducible build outputs or checked-in generated
 artifacts according to a single recorded decision; do not mix both approaches.
-ADR-0028 selects gRPC C++ 1.82.1, compatible with the pinned Protobuf 35.1
+ADR-0032 selects gRPC C++ 1.82.1, compatible with the pinned Protobuf 35.1
 contract; vendoring and generated gRPC outputs remain pending implementation.
 
 ## Retention and workspace-tool content

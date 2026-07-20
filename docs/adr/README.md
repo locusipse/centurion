@@ -74,10 +74,13 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0024 — Vendored cryptographic primitives behind one crypto module](0024-vendored-crypto-module.md) (accepted)
 - [0025 — Exact multi-provider model trust and catalog states](0025-exact-multi-provider-model-trust.md) (accepted)
 - [0026 — Durable console model selection and frozen turn routing](0026-durable-console-model-selection-and-frozen-routing.md) (accepted)
-- [0027 — Generalized durable agent turns and provider-neutral handoffs](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
-- [0028 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted)
-- [0029 — Model-attempt pre-dispatch state boundary](0029-model-attempt-predispatch-state-boundary.md) (accepted)
-- [0030 — Non-resumable oversized-item stream termination and canonical status mapping](0030-non-resumable-oversized-item-stream-termination.md) (proposed)
+- [0027 — gRPC as the daemon transport](0027-grpc-daemon-transport.md) (superseded by 0032)
+- [0028 — Adopt locumipsum/etc for foundation modules](0028-adopt-etc-foundation-modules.md) (accepted)
+- [0029 — Declarative argument policy contributed upstream](0029-upstream-argpcli-declarative-arguments.md) (accepted; supersedes ADR-0028's argument post-parse-glue decision)
+- [0031 — Generalized durable agent turns and provider-neutral handoffs](0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
+- [0032 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted; supersedes ADR-0027's gRPC daemon-transport proposal)
+- [0033 — Model-attempt pre-dispatch state boundary](0033-model-attempt-predispatch-state-boundary.md) (accepted)
+- [0034 — Non-resumable oversized-item stream termination and canonical status mapping](0034-non-resumable-oversized-item-stream-termination.md) (proposed)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -129,7 +132,7 @@ accepted read-tool policy for new turns, and startup verifies both.
 Generalized logical turns, provider-neutral checkpoints, repeated bounded tool
 batches, complete attempt-adapter snapshots, safe `Auto` handoffs, one frozen
 global budget, and legacy replay are fixed by
-[ADR-0027](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md).
+[ADR-0031](0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md).
 The bounded M2/M3 slice now implements generalized persistence, interactive and
 workflow admission, the shared legal-turn supervisor, ordered tool/checkpoint
 continuations, safe `Auto` handoff, frozen budgets, and authorized
@@ -140,7 +143,7 @@ Canonical cross-transport RPC semantics, bounded replay-to-live and artifact
 streams, artifact staging and publication, secure Unix and optional mutual-TLS
 gRPC transports, completion ownership, and the pinned gRPC C++ 1.82.1
 dependency are fixed by
-[ADR-0028](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+[ADR-0032](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
 The additive common, generalized-turn inspection, and artifact service Protobuf
 schema and golden compatibility fixtures are delivered, together with the
 bounded generalized-turn persistence/runtime and `GetAgentTurn` slice.
@@ -149,9 +152,9 @@ the vendored gRPC dependency, transport capabilities, and release readiness
 remain pending; GAP-009 and GAP-013 remain open.
 
 The per-attempt retry, repair, and failover ordering clarification is fixed by
-[ADR-0029](0029-model-attempt-predispatch-state-boundary.md): every new model
+[ADR-0033](0033-model-attempt-predispatch-state-boundary.md): every new model
 attempt first commits a generation-fenced `model_pending` boundary, advances to
-`model_streaming` only after its dispatch fact commits, and retains ADR-0027's
+`model_streaming` only after its dispatch fact commits, and retains ADR-0031's
 single terminal authority and ambiguity rules.
 
 Transactional table rebuilds with populated foreign-key children are fixed by

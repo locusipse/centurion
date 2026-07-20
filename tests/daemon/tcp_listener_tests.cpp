@@ -1042,7 +1042,7 @@ TEST_CASE("a replay-only WatchRun outliving the unary default deadline keeps eve
   // and replace `output` wholesale with a single `deadline_exceeded` frame. For a
   // replay-only WatchRun that output vector holds the entire buffered event set, so
   // a replay outliving the 30s unary default destroyed committed domain events —
-  // which ADR-0028 forbids ("no committed domain event is discarded").
+  // which ADR-0032 forbids ("no committed domain event is discarded").
   //
   // Two things now prevent that: the transport wires `requested_deadline_` to the
   // stream's declared 24h maximum instead of inheriting the 30s unary default, and
@@ -1259,7 +1259,7 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
     ::centurion::v1::ErrorDetail detail;
     REQUIRE(detail.ParseFromString(rejected->payload_));
     CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
-    // ADR-0028 requires a *typed* last-safe durable cursor, not a cursor formatted
+    // ADR-0032 requires a *typed* last-safe durable cursor, not a cursor formatted
     // into the human-readable message. The message text is not the resume contract.
     REQUIRE(detail.details_size() == 1);
     ::centurion::v1::StreamCursorDetail resume;

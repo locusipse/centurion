@@ -26,7 +26,7 @@ Modern C++23, built with CMake (4.3+) and Ninja using Homebrew LLVM clang +
 libc++. Configure, then build, via presets:
 
 ```sh
-cmake --preset debug          # or: release, asan
+cmake --preset debug          # or: release, asan, tsan
 cmake --build --preset debug
 ```
 
@@ -582,7 +582,7 @@ compatible thereafter, and holds two files:
 
 | Path                    | Contents                                                                 | Written by |
 |--------------------------|---------------------------------------------------------------------------|------------|
-| `~/.centurion/config`    | A JSON object of settings. Currently just `{"port": <1-65535>}`, overriding the well-known default loopback port. Absent → built-in defaults apply; malformed JSON or an out-of-range value is a hard error, never a silent fallback. | The operator (optional) |
+| `~/.centurion/config`    | A JSON object of settings. The daemon accepts `port` (1-65535), `database`, `migrations`, `listen`, `max_activities`, and `max_workflows` — the keys of the schema declared in its composition root; each is also overridable by the matching `CENTURION_<KEY>` environment variable and its CLI flag. The CLI reads only `port`. Absent → built-in defaults apply; malformed JSON, an invalid value, or (for the daemon) an unknown key is a hard error, never a silent fallback. | The operator (optional) |
 | `~/.centurion/token`     | The daemon's loopback bearer token: 64 lowercase hex characters, owner-only (`0600`) permissions. | The daemon on native first use; the installed-stack installer seeds the same format before creating its file bind (question 814) |
 
 A native `centurion`/`centuriond` run creates `~/.centurion/` itself with
@@ -597,11 +597,13 @@ mkdir -p ~/.centurion && chmod 700 ~/.centurion
 **Endpoint discovery.** The daemon's loopback TCP port (consumed starting in
 M4's transport slice) resolves in this precedence order, each level
 overriding the last: the well-known built-in default (`47932`) < the `port`
-value in `~/.centurion/config` < the `CENTURION_PORT` environment variable.
-This is the GAP-011 precedence order (`built-in < system < user < project <
-invocation`) narrowed to the three concrete tiers this slice defines —
-`~/.centurion/config` is the "user" tier; no "system" or "project" tier is
-defined for Centurion configuration yet.
+value in `~/.centurion/config` < the `CENTURION_PORT` environment variable <
+the `--listen-port` flag. This is the GAP-011 precedence order (`built-in <
+system < user < project < invocation`) narrowed to the concrete tiers defined
+so far — `~/.centurion/config` is the "user" tier; no "system" or "project"
+tier is defined for Centurion configuration yet. The daemon applies the same
+tiering to every key in its configuration schema; the CLI resolves `port`
+through `centurion::config::resolve_endpoint_port` (no flag tier).
 
 **Accepted workspace-tool limits.** Version 1 freezes defaults of a 4 KiB
 canonical relative path, 256 KiB read, 384 KiB serialized result, eight
@@ -609,8 +611,8 @@ sequential calls, eight model continuations, a ten-second read deadline, and a
 one-second blocking-queue admission timeout into the compiled
 `workspace.read_file.v1` definition and each admitted agent snapshot. Policy
 may lower but cannot raise them for an admitted session. These are target
-configuration ceilings only: no corresponding keys are accepted by the current
-`~/.centurion/config`, whose only implemented setting remains `port`.
+configuration ceilings only: no corresponding keys exist in the daemon's
+configuration schema yet, so `~/.centurion/config` does not accept them.
 
 For the Compose stack, `scripts/compose.sh` validates that same JSON and
 precedence before invoking Docker. The resolved value is the host-loopback
@@ -702,7 +704,11 @@ needed once vendored.
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
 | [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
-| [CLI11](https://github.com/CLIUtils/CLI11)             | 2.6.2      | Command-line parsing |
+| [etc](https://github.com/locumipsum/etc)               | 0.1.2      | Foundation modules |
+
+etc is a private repository; vendoring or upgrading it requires an authorized
+GitHub token (`GITHUB_TOKEN=$(gh auth token) cmake --preset debug`). Ordinary
+builds read the committed `vendor/etc` tree and need no token (ADR-0028).
 
 Botan is vendored as its pristine release archive; a minimized amalgamation
 (SHA-256/384, base64, hex, system CSPRNG only) is generated from it at

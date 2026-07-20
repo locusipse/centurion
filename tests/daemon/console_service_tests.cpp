@@ -16,7 +16,7 @@
 #include <vector>
 
 import centurion.store;
-import centurion.daemon.model_qualification;
+import centurion.daemon.model;
 
 namespace {
 

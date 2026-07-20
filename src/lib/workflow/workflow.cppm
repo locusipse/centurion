@@ -1,6 +1,7 @@
 export module centurion.workflow;
 
 import centurion.async;
+import etc.error;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -17,30 +18,7 @@ export enum class error_code {
 };
 
 /** @brief Classified workflow runtime error. */
-export class error {
-  error_code  _code;
-  std::string _message;
-
-public:
-  /**
-   * @brief Construct a classified workflow runtime error.
-   * @param code Stable error classification.
-   * @param message Human-readable diagnostic.
-   */
-  error(error_code code, std::string message);
-
-  /**
-   * @brief Return the stable error classification.
-   * @return Workflow runtime error code.
-   */
-  [[nodiscard]] auto code() const noexcept -> error_code;
-
-  /**
-   * @brief Return the human-readable diagnostic.
-   * @return Message owned by this error.
-   */
-  [[nodiscard]] auto message() const noexcept -> std::string_view;
-};
+export using error = etc::basic_error<error_code>;
 
 /** @brief Terminal disposition returned by one workflow evaluation. */
 export enum class evaluation_status {

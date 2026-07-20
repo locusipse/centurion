@@ -35,19 +35,19 @@
     {
       "name": "asan",
       "inherits": "debug",
-      "displayName": "Debug + Sanitizers",
+      "displayName": "Debug + ASan/UBSan",
       "description": "Debug build with AddressSanitizer and UndefinedBehaviorSanitizer",
       "cacheVariables": {
-        "CENTURION_ENABLE_SANITIZERS": "ON"
+        "CENTURION_SANITIZER": "address+undefined"
       }
     },
     {
       "name": "tsan",
       "inherits": "debug",
-      "displayName": "Debug + ThreadSanitizer",
-      "description": "Debug build with ThreadSanitizer for the concurrency-bearing daemon paths",
+      "displayName": "Debug + TSan",
+      "description": "Debug build with ThreadSanitizer (mutually exclusive with ASan)",
       "cacheVariables": {
-        "CENTURION_ENABLE_THREAD_SANITIZER": "ON"
+        "CENTURION_SANITIZER": "thread"
       }
     },
     {

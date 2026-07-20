@@ -196,23 +196,6 @@ if(BUILD_TESTING)
       "CATCH_INSTALL_EXTRAS OFF")
 endif()
 
-# CLI11 — command-line parsing (subcommands, validation, env binding),
-# consumed exclusively through centurion::argparse.
-# https://github.com/CLIUtils/CLI11
-CPMAddPackage(
-  NAME CLI11
-  VERSION 2.6.2
-  URL https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.6.2.tar.gz
-  URL_HASH SHA256=c6ea6b2e5608b3ea8617999bd5f47420c71b2ebdb8dc4767c1034d1da5785711
-  EXCLUDE_FROM_ALL YES
-  SYSTEM YES
-  OPTIONS
-    "CLI11_BUILD_DOCS OFF"
-    "CLI11_BUILD_TESTS OFF"
-    "CLI11_BUILD_EXAMPLES OFF"
-    "CLI11_INSTALL OFF"
-    "CLI11_SINGLE_FILE OFF")
-
 # Botan — cryptographic primitives (SHA-256/384, system CSPRNG, base64,
 # constant-time comparison) consumed exclusively through centurion::crypto.
 # https://botan.randombit.net
@@ -296,6 +279,35 @@ if(uuidv7_ADDED)
   add_library(Uuidv7::Uuidv7 ALIAS uuidv7)
   target_include_directories(uuidv7 SYSTEM INTERFACE "${uuidv7_SOURCE_DIR}")
 endif()
+
+# etc — locumipsum's C++23 modules-first STL extension framework. Supplies the
+# foundation modules etc.error, etc.log, etc.config, etc.json, and etc.argpcli
+# (ADR-0028). Consumed as a subdirectory: etc detects non-top-level use and
+# adds only its library targets; this project supplies the toolchain, the
+# `import std;` opt-in, and the shared spdlog/simdjson dependencies (same
+# pinned versions on both sides), so this block must come after those two.
+#
+# The repository is private. Vendoring or upgrading needs an authorized token:
+#   GITHUB_TOKEN=$(gh auth token) cmake --preset debug
+# Ordinary configures read the committed vendor/etc tree and need no token.
+# CUSTOM_CACHE_KEY pins the vendor path independently of the auth argument
+# (CPM otherwise hashes all download args into the cache key, which would fork
+# the path on token presence). https://github.com/locumipsum/etc
+if(DEFINED ENV{GITHUB_TOKEN})
+  set(_etc_download_auth HTTP_HEADER "Authorization: Bearer $ENV{GITHUB_TOKEN}")
+else()
+  set(_etc_download_auth "")
+endif()
+
+CPMAddPackage(
+  NAME etc
+  VERSION 0.1.2
+  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.1.2.tar.gz
+  URL_HASH SHA256=0d0306e33e2b40ab484d9e8233f523c77431c171ee6887492ccbbcd6943c53ce
+  CUSTOM_CACHE_KEY v0.1.2
+  ${_etc_download_auth}
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
 
 # Abseil — support library required by Protocol Buffers.
 # https://github.com/abseil/abseil-cpp

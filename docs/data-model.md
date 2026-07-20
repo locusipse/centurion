@@ -68,9 +68,9 @@ All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
 
-[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
-[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 fix the generalized-turn, adapter-snapshot, artifact-upload, and RPC-audit
 invariants described below. Migration 0016 provides their reversible schema
 substrate, migration 0018 closes the checkpoint-reference guard defect, and the
@@ -1491,13 +1491,13 @@ interactive lifecycle cannot permanently fence workspace removal.
 | `uri` | Confined path or external identifier |
 | `git_sha` | Relevant Git revision |
 | `content_sha256` | Integrity hash |
-| `byte_size`, `media_type`, `storage_class`, `chunk_size` | Planned immutable published transfer contract under ADR-0028 |
+| `byte_size`, `media_type`, `storage_class`, `chunk_size` | Planned immutable published transfer contract under ADR-0032 |
 | `inline_content` | Optional size-limited textual content |
 | `metadata_json` | Typed metadata |
 | `created_at` | Record time |
 
 Large or binary artifact bodies remain on disk. Inline content has an explicit
-size ceiling. Under ADR-0028, sensitive storage URIs remain daemon-private and
+size ceiling. Under ADR-0032, sensitive storage URIs remain daemon-private and
 published size, chunk, and verified digest fields are immutable.
 
 #### `artifact_uploads` (migration 0016 schema)
@@ -1689,7 +1689,7 @@ Client event cursors are normally supplied on reconnect rather than persisted as
 server-side session state. An optional named subscription feature can later add
 a durable cursor table without changing event ordering.
 
-ADR-0028 keeps connection-local stream queues and keepalives outside SQLite.
+ADR-0032 keeps connection-local stream queues and keepalives outside SQLite.
 Run, console, and model sequences plus artifact offsets remain the sole durable
 resume authority. The planned audit extension stores no payload, secret,
 certificate, canonical host path, or artifact bytes. Migration 0016 creates

@@ -15,9 +15,9 @@ floating TUI model picker. Additional tool classes, skills, typed
 context/capsules, `ListAgentTurns`, `WatchAgentTurn`, artifact transfer, remote
 gRPC/TLS, and the complete workflow-command surface remain roadmap work.
 
-[ADR-0027](adr/0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
-[ADR-0028](adr/0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
 now accept the closing product boundaries for generalized agent work and the
 complete service plane. A generalized logical turn is daemon-owned, may span
 repeated bounded model/tool continuations, resumes only from provider-neutral

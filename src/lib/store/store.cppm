@@ -1,5 +1,6 @@
 export module centurion.store;
 
+import etc.error;
 import centurion.identity;
 import std;
 
@@ -30,30 +31,7 @@ export enum class error_code {
 };
 
 /** @brief Classified error returned by the durable store API. */
-export class error {
-  error_code  _code;
-  std::string _message;
-
-public:
-  /**
-   * @brief Construct a classified store error.
-   * @param code Stable failure classification.
-   * @param message Human-readable diagnostic context.
-   */
-  error(error_code code, std::string message);
-
-  /**
-   * @brief Return the stable failure classification.
-   * @return Store error code.
-   */
-  [[nodiscard]] auto code() const noexcept -> error_code;
-
-  /**
-   * @brief Return the human-readable diagnostic.
-   * @return Message owned by this error.
-   */
-  [[nodiscard]] auto message() const noexcept -> std::string_view;
-};
+export using error = etc::basic_error<error_code>;
 
 /** @brief Configuration applied whenever a durable SQLite database is opened. */
 export struct options {

@@ -130,17 +130,6 @@ struct activity_worker::runtime_state {
   std::unordered_multimap<std::string, std::weak_ptr<execution_state>> executions_;
 };
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
-}
-
-auto error::code() const noexcept -> error_code {
-  return _code;
-}
-
-auto error::message() const noexcept -> std::string_view {
-  return _message;
-}
-
 auto activity_registry::register_activity(activity_registration registration) -> std::expected<void, error> {
   if (registration.activity_type_.empty() || !registration.handler_) {
     return std::unexpected(error(error_code::invalid_registration, "activity registration requires a type and handler"));

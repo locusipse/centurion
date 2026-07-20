@@ -1,41 +1,10 @@
 export module centurion.config;
 
+export import :error;
+
 import std;
 
 namespace centurion::config {
-
-/** @brief Stable classification for configuration- and layout-directory failures. */
-export enum class error_code {
-  invalid_configuration, /**< The config file exists but is malformed, or a value is out of range. */
-  io,                    /**< A layout directory or file could not be read, created, or written. */
-  unresolved_home,       /**< No home directory could be determined for the current user. */
-};
-
-/** @brief Classified error returned by the configuration/layout API. */
-export class error {
-  error_code  _code;
-  std::string _message;
-
-public:
-  /**
-   * @brief Construct a classified configuration error.
-   * @param code Stable failure classification.
-   * @param message Human-readable diagnostic context.
-   */
-  error(error_code code, std::string message);
-
-  /**
-   * @brief Return the stable failure classification.
-   * @return Configuration error code.
-   */
-  [[nodiscard]] auto code() const noexcept -> error_code;
-
-  /**
-   * @brief Return the human-readable diagnostic.
-   * @return Message owned by this error.
-   */
-  [[nodiscard]] auto message() const noexcept -> std::string_view;
-};
 
 /**
  * @brief Resolved `~/.centurion/` configuration- and credential-directory layout.

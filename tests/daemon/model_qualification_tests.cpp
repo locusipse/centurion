@@ -1,9 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
-import centurion.daemon.model_qualification;
-import centurion.daemon.model_compatibility_contract;
-import centurion.daemon.model_adapter_profiles;
-import centurion.daemon.reviewed_model_manifest;
+import centurion.daemon.model;
 import centurion.model;
 import centurion.store;
 import std;

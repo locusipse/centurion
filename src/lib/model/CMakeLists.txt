@@ -14,4 +14,4 @@ set_target_properties(centurion_model PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_model
   PUBLIC centurion::http
-  PRIVATE centurion::options centurion::warnings simdjson::simdjson)
+  PRIVATE centurion::options centurion::warnings etc::json)

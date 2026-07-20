@@ -1,10 +1,7 @@
-module;
-
-#include <simdjson.h>
-
 module centurion.config;
 
 import centurion.crypto;
+import etc.json;
 import std;
 
 namespace centurion::config {
@@ -43,17 +40,6 @@ auto parse_port(std::string_view text) -> std::optional<std::uint16_t> {
 }
 
 } // namespace
-
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
-}
-
-auto error::code() const noexcept -> error_code {
-  return _code;
-}
-
-auto error::message() const noexcept -> std::string_view {
-  return _message;
-}
 
 auto resolve_paths(std::optional<std::filesystem::path> directory_override) -> std::expected<paths, error> {
   std::filesystem::path home;
@@ -106,37 +92,44 @@ auto load_file_settings(const paths& layout) -> std::expected<file_settings, err
     return file_settings{};
   }
 
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (const auto parse_error = parser.load(layout.config_.string()).get(document); parse_error) {
-    return std::unexpected(error(error_code::invalid_configuration, std::format("failed to parse {}: {}", layout.config_.string(),
-                                                                                simdjson::error_message(parse_error))));
+  std::ifstream stream(layout.config_, std::ios::binary);
+  if (!stream) {
+    return std::unexpected(error(error_code::invalid_configuration,
+                                 std::format("failed to parse {}: cannot open file", layout.config_.string())));
   }
+  const std::string text((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 
-  simdjson::dom::object object;
-  if (document.get(object)) {
+  const auto doc_result = etc::json::document::parse(text);
+  if (!doc_result) {
+    return std::unexpected(error(error_code::invalid_configuration,
+                                 std::format("failed to parse {}: {}", layout.config_.string(),
+                                             doc_result.error().message())));
+  }
+  const auto& doc = *doc_result;
+
+  if (!doc.root().get_object()) {
     return std::unexpected(
         error(error_code::invalid_configuration, std::format("{}: root must be a JSON object", layout.config_.string())));
   }
 
   file_settings settings;
-  const auto    port_field = object["port"];
-  if (const auto field_error = port_field.error(); field_error != simdjson::NO_SUCH_FIELD) {
-    if (field_error) {
-      return std::unexpected(
-          error(error_code::invalid_configuration, std::format("{}: \"port\" is invalid", layout.config_.string())));
-    }
-    std::int64_t port_value{};
-    if (port_field.get_int64().get(port_value)) {
+  const auto    port_result = doc.at_pointer("/port");
+  if (port_result) {
+    const auto int_result = port_result->get<std::int64_t>();
+    if (!int_result) {
       return std::unexpected(
           error(error_code::invalid_configuration, std::format("{}: \"port\" must be a JSON integer", layout.config_.string())));
     }
+    const auto port_value = *int_result;
     if (port_value < 1 || port_value > 65535) {
       return std::unexpected(
           error(error_code::invalid_configuration,
                 std::format("{}: \"port\" {} is outside the valid TCP port range 1-65535", layout.config_.string(), port_value)));
     }
     settings.port_ = static_cast<std::uint16_t>(port_value);
+  } else if (port_result.error().code() != etc::json::error_code::not_found) {
+    return std::unexpected(
+        error(error_code::invalid_configuration, std::format("{}: \"port\" is invalid", layout.config_.string())));
   }
 
   return settings;

@@ -1,10 +1,7 @@
-module;
-
-#include <spdlog/spdlog.h>
-
 module centurion.workflow;
 
 import centurion.async;
+import etc.log;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -198,17 +195,6 @@ struct workflow_worker::runtime_state {
   std::unordered_map<std::string, std::weak_ptr<execution_state>> executions_;
 };
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
-}
-
-auto error::code() const noexcept -> error_code {
-  return _code;
-}
-
-auto error::message() const noexcept -> std::string_view {
-  return _message;
-}
-
 auto evaluator_registry::register_evaluator(evaluator_registration registration) -> std::expected<void, error> {
   if (registration.engine_version_.empty() || !registration.handler_) {
     return std::unexpected(
@@ -363,7 +349,7 @@ auto workflow_worker::admit_one(const store::workflow_run& snapshot) -> std::exp
     }
     return std::unexpected(error(error_code::store, std::string(result.error().message())));
   }
-  spdlog::info("supervisor admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
+  etc::log::info("supervisor admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
   return true;
 }
 

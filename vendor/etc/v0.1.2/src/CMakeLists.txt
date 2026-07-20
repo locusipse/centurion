@@ -1,0 +1,5 @@
+add_subdirectory(error)
+add_subdirectory(config)
+add_subdirectory(argpcli)
+add_subdirectory(log)
+add_subdirectory(json)
