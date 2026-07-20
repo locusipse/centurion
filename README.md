@@ -704,8 +704,7 @@ needed once vendored.
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
 | [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
-| [CLI11](https://github.com/CLIUtils/CLI11)             | 2.6.2      | Command-line parsing |
-| [etc](https://github.com/locumipsum/etc)               | 0.1.1      | Foundation modules |
+| [etc](https://github.com/locumipsum/etc)               | 0.1.2      | Foundation modules |
 
 etc is a private repository; vendoring or upgrading it requires an authorized
 GitHub token (`GITHUB_TOKEN=$(gh auth token) cmake --preset debug`). Ordinary

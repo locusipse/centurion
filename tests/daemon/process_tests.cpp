@@ -375,6 +375,40 @@ auto seed_failed_console_turn(const std::filesystem::path& database_path) -> std
 
 } // namespace
 
+// The daemon's command-line grammar is one consteval argpcli declaration
+// (ADR-0028), so the bounds it enforces — the uint16 listener port, the
+// positive admission counts — are declaration data rather than post-parse
+// glue. These cases pin centurion's own wiring of those bounds through the
+// real binary; the grammar mechanism itself is upstream-tested.
+TEST_CASE("daemon invocation enforces its declared argument bounds", "[daemon][process][cli][arguments]") {
+  process_workspace workspace;
+
+  // Invocation diagnostics are emitted through the logging facade, whose
+  // default sink is stdout; the exit code is the contract either way, so the
+  // rendered text is matched across both captured streams.
+  const auto rejected = [&workspace](std::initializer_list<std::string> arguments) {
+    const auto result = run_command(workspace, CENTURION_DAEMON_BINARY, std::vector<std::string>(arguments));
+    CHECK(WIFEXITED(result.status));
+    CHECK(WEXITSTATUS(result.status) == 2);
+    return result.out + result.err;
+  };
+
+  // Above the uint16 ceiling: the declared maximum, previously the width of
+  // the CLI11 target type.
+  CHECK(rejected({"--listen-port", "70000"}).find("--listen-port") != std::string::npos);
+  // At or below zero: the declared minimum of one.
+  CHECK(rejected({"--max-activities", "0"}).find("--max-activities") != std::string::npos);
+  CHECK(rejected({"--max-workflows", "0"}).find("--max-workflows") != std::string::npos);
+  // Undeclared spellings stay rejected rather than silently ignored.
+  CHECK(rejected({"--not-a-flag"}).find("--not-a-flag") != std::string::npos);
+
+  // A help request is a successful outcome that renders the command's page.
+  const auto helped = run_command(workspace, CENTURION_DAEMON_BINARY, {"--help"});
+  CHECK(exited_successfully(helped.status));
+  CHECK(helped.out.find("centuriond") != std::string::npos);
+  CHECK(helped.out.find("--listen-port") != std::string::npos);
+}
+
 TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
           "[daemon][cli][process][signal][recovery]") {
   process_workspace workspace;

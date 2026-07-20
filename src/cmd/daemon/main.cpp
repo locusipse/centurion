@@ -8,7 +8,6 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-import centurion.argparse;
 import centurion.config;
 import centurion.daemon;
 import centurion.daemon.config;

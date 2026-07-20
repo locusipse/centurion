@@ -196,23 +196,6 @@ if(BUILD_TESTING)
       "CATCH_INSTALL_EXTRAS OFF")
 endif()
 
-# CLI11 — command-line parsing (subcommands, validation, env binding),
-# consumed exclusively through centurion::argparse.
-# https://github.com/CLIUtils/CLI11
-CPMAddPackage(
-  NAME CLI11
-  VERSION 2.6.2
-  URL https://github.com/CLIUtils/CLI11/archive/refs/tags/v2.6.2.tar.gz
-  URL_HASH SHA256=c6ea6b2e5608b3ea8617999bd5f47420c71b2ebdb8dc4767c1034d1da5785711
-  EXCLUDE_FROM_ALL YES
-  SYSTEM YES
-  OPTIONS
-    "CLI11_BUILD_DOCS OFF"
-    "CLI11_BUILD_TESTS OFF"
-    "CLI11_BUILD_EXAMPLES OFF"
-    "CLI11_INSTALL OFF"
-    "CLI11_SINGLE_FILE OFF")
-
 # Botan — cryptographic primitives (SHA-256/384, system CSPRNG, base64,
 # constant-time comparison) consumed exclusively through centurion::crypto.
 # https://botan.randombit.net
@@ -318,10 +301,10 @@ endif()
 
 CPMAddPackage(
   NAME etc
-  VERSION 0.1.1
-  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.1.1.tar.gz
-  URL_HASH SHA256=f3e42a671f23efa0b46c89a3892f19d8b6a333bf1f2560062dda4de75bceb3f2
-  CUSTOM_CACHE_KEY v0.1.1
+  VERSION 0.1.2
+  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.1.2.tar.gz
+  URL_HASH SHA256=0d0306e33e2b40ab484d9e8233f523c77431c171ee6887492ccbbcd6943c53ce
+  CUSTOM_CACHE_KEY v0.1.2
   ${_etc_download_auth}
   EXCLUDE_FROM_ALL YES
   SYSTEM YES)

@@ -29,7 +29,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centuriond
   PRIVATE centurion::daemon_app
-          centurion::argparse
+          etc::argpcli
           centurion::config
           etc::config
           etc::log
