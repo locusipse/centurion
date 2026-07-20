@@ -1425,6 +1425,37 @@ TEST_CASE("loopback listener shutdown drains an active follower promptly", "[ser
   ::close(fd);
 }
 
+TEST_CASE("loopback listener shutdown observes drain progress only through published edges",
+          "[service][tcp][listener][shutdown][concurrency]") {
+  fixture                    harness("shutdown-drain-race");
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000502";
+  create_run(*harness.writer, run_id);
+
+  // Several connections leave the loop thread mutating its connection list and
+  // in-flight job count exactly while the shutting-down thread evaluates the
+  // drain condition. The drain state is loop-owned, so the waiter must read
+  // only the edges the loop publishes; under ThreadSanitizer a waiter that
+  // reads the loop-owned fields directly reports here.
+  std::vector<int> sockets;
+  for (int index = 0; index < 6; ++index) {
+    const int fd = connect_loopback(harness.port());
+    REQUIRE(fd >= 0);
+    sockets.push_back(fd);
+    REQUIRE(send_request(fd, index % 2 == 0 ? method_watch_run : method_get_run,
+                         index % 2 == 0 ? watch_run_payload(run_id, 0, false) : get_run_payload(run_id)));
+  }
+
+  auto done = std::async(std::launch::async, [&harness] { harness.listener->shutdown(); });
+  REQUIRE(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+  done.get();
+  // Shutdown is idempotent and must not re-enter the wait once drained.
+  harness.listener->shutdown();
+
+  for (const int fd : sockets) {
+    ::close(fd);
+  }
+}
+
 TEST_CASE("loopback listener binds an ephemeral loopback port reachable only on 127.0.0.1", "[service][tcp][listener]") {
   fixture harness("loopback-bind");
   // A configured port of 0 resolves to a concrete ephemeral loopback port.
