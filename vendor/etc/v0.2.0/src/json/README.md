@@ -48,6 +48,48 @@ for (auto const element : tags) { /* element.get<...>() */ }
 `std::string_view` (borrowed), and `std::string` (owned copy). A `double`
 read also accepts integer-classified values.
 
+### Looking up by key
+
+`at_key` is the direct counterpart to `at_pointer`, and the right choice when
+the key is a runtime value:
+
+```cpp
+auto port = document->at_key("daemon");        // no "/" + key to build
+auto odd  = document->at_key("a/b");           // literal key, no RFC 6901 escaping
+```
+
+Two reasons to prefer it over composing a pointer. It allocates nothing —
+`at_pointer` needs a pointer *string*, so a runtime key means building
+`"/" + key` on what is often the hottest path in a service. And it is
+literal — a JSON pointer treats `/` as a separator and `~` as an escape
+introducer, so `at_pointer("/a/b")` does **not** find the key `a/b`; it looks
+for `b` inside `a`, silently. `at_key` takes the key exactly as given.
+
+### Reusing a parser
+
+`document::parse` builds a fresh parser per call, so each document allocates a
+new tape. For a loop that parses many documents — one per streaming event —
+reuse one parser instead:
+
+```cpp
+etc::json::parser parser;
+for (auto const event : events) {
+  auto document = parser.parse(event);          // reuses the tape
+  if (!document) { continue; }
+  auto id = document->at_key("id")->get<std::int64_t>().value();
+  auto text = document->at_key("delta")->get<std::string>().value();  // copied out
+}
+```
+
+> **Lifetime.** A document from a `parser` **borrows that parser's tape** — that
+> is what makes the reuse possible. It is invalidated by the parser's next
+> `parse` and by the parser's destruction, so only one document per parser is
+> usable at a time, and anything that must outlive the next parse has to be
+> copied (`get<std::string>`, not `get<std::string_view>`). `document::parse`
+> is unchanged and remains the safe default: it owns its tape outright, with no
+> relationship to any other document. Mix the two freely; reach for `parser`
+> only where the per-document allocation has been measured to matter.
+
 ### Big integers
 
 The strict default fails the parse on integers beyond 64-bit range. Opt in to
@@ -88,6 +130,32 @@ outside an object, member value without a key, unbalanced begin/end, more
 than one root → `error_code::malformed_document` at `finish()`), so a build
 chain needs exactly one check.
 
+Integers of any width write without a cast — `size_t`, `uint32_t`, `int16_t`
+and friends all select the right path by signedness, and `bool` still renders
+as `true`/`false` rather than `1`/`0`.
+
+### Splicing serialized JSON
+
+`raw_fragment` splices an already-serialized document in as one value, for
+composing a response out of sub-documents that are already text (a cached
+payload, a stored column, a nested result another function rendered):
+
+```cpp
+writer.begin_object()
+    .key("meta").value("v1")
+    .key("payload").raw_fragment(cached_json)   // appended verbatim
+    .end_object();
+```
+
+The fragment is **caller-asserted, not parsed** — avoiding the round-trip is
+the whole point. The writer does apply a cheap structural check (non-empty,
+brackets and braces balanced and correctly nested outside string literals, so
+`{"a":"}"}` passes) and records the sticky `malformed_document` error on
+failure, so a truncated fragment fails at `finish()` instead of emitting
+invalid JSON. Everything else inside the fragment — escaping, number syntax,
+colons between keys and values — remains yours to get right. When the source is
+a parsed `value`, pair it with `minify` and there is nothing to assert.
+
 ### Re-emitting parsed values
 
 `writer::value` also accepts a parsed `json::value` — any type, containers
@@ -118,10 +186,11 @@ value call.
 
 | Name | Description |
 |------|-------------|
-| `document` | Owns the parser and tape; move-only. `parse`, `root`, `at_pointer`. |
-| `value` | Trivially copyable handle. `type`, `get<T>`, `get_object`, `get_array`, `at_pointer`. |
+| `document` | Owns its tape (or borrows a `parser`'s); move-only. `parse`, `root`, `at_pointer`, `at_key`. |
+| `parser` | Reusable parser that keeps its buffers across documents; returns borrowing documents. |
+| `value` | Trivially copyable handle. `type`, `get<T>`, `get_object`, `get_array`, `at_pointer`, `at_key`. |
 | `object` / `array` | Iterable facades; `size`, `begin`, `end`. Object iteration yields `member{key_, value_}`. |
-| `writer` | Append-only builder; `begin_/end_object`, `begin_/end_array`, `key`, `value(...)` (scalars and parsed `json::value` subtrees), `number(digits)`, `null`, `finish` (one-shot). |
+| `writer` | Append-only builder; `begin_/end_object`, `begin_/end_array`, `key`, `value(...)` (any integer width, scalars, and parsed `json::value` subtrees), `number(digits)`, `raw_fragment(json)`, `null`, `finish` (one-shot). |
 | `minify(value)` | Render a parsed value (root or subtree) as minified text in one call. |
 | `parse_options` | Parse switches: `big_integers_` opt-in. |
 | `error_code` | `parse_failed, not_found, wrong_type, non_finite_number, malformed_document`. |

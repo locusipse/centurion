@@ -178,6 +178,160 @@ TEST_CASE("describe renders every constraint kind with its members", "[driver][d
   CHECK(cli::describe<quorum>(excess.error()) == "exactly one of --alpha, --beta is required");
 }
 
+// ---------------------------------------------------------------------------
+// describe(option_action_error): the typed-conversion counterpart
+// ---------------------------------------------------------------------------
+
+constexpr auto typed_tree = cli::cmd({
+    .name_ = "typed",
+    .summary_ = "Typed conversion diagnostics",
+    .options_ = cli::options(
+        cli::opt({.long_name_ = "--jobs",
+                  .description_ = "Worker count",
+                  .value_ = cli::value_kind::signed_integer,
+                  .action_ = cli::option_action::set,
+                  .minimum_ = 1,
+                  .maximum_ = 64}),
+        cli::opt({.long_name_ = "--depth",
+                  .description_ = "Recursion depth",
+                  .value_ = cli::value_kind::signed_integer,
+                  .action_ = cli::option_action::set,
+                  .minimum_ = 1}),
+        cli::opt({.long_name_ = "--port",
+                  .description_ = "Listen port",
+                  .value_ = cli::value_kind::unsigned_integer,
+                  .action_ = cli::option_action::set,
+                  .maximum_ = 65535U}),
+        cli::opt({.long_name_ = "--mode",
+                  .description_ = "Output mode",
+                  .value_ = cli::value_kind::choice,
+                  .action_ = cli::option_action::set,
+                  .completion_ = cli::choice_completion("json", "text")}),
+        cli::opt({.long_name_ = "--tag",
+                  .description_ = "Tags",
+                  .value_ = cli::value_kind::text,
+                  .action_ = cli::option_action::append}),
+        cli::opt({.long_name_ = "--verbose",
+                  .short_name_ = 'v',
+                  .description_ = "Chatty",
+                  .value_ = cli::value_kind::boolean,
+                  .action_ = cli::option_action::count})),
+});
+static_assert(cli::valid(typed_tree));
+
+template <std::size_t Count>
+auto typed_state(std::array<std::string_view, Count> const& storage) {
+  return cli::parse<typed_tree>(cli::borrowed_arguments::from_arguments(storage));
+}
+
+TEST_CASE("describe renders an out-of-range value with its declared bounds",
+          "[driver][diagnostic][typed]") {
+  SECTION("both bounds") {
+    std::array<std::string_view, 1> tokens{"--jobs=99"};
+    auto const applied =
+        cli::apply_option_action<typed_tree, 0, 0>(typed_state(tokens).options().occurrences());
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "value out of range for '--jobs' (expected 1 to 64)");
+  }
+  SECTION("only a minimum") {
+    std::array<std::string_view, 1> tokens{"--depth=0"};
+    auto const applied =
+        cli::apply_option_action<typed_tree, 0, 1>(typed_state(tokens).options().occurrences());
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "value out of range for '--depth' (expected at least 1)");
+  }
+  SECTION("only a maximum, rendered in the unsigned domain") {
+    std::array<std::string_view, 1> tokens{"--port=65536"};
+    auto const applied =
+        cli::apply_option_action<typed_tree, 0, 2>(typed_state(tokens).options().occurrences());
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "value out of range for '--port' (expected at most 65535)");
+  }
+}
+
+TEST_CASE("describe distinguishes the conversion failure kinds",
+          "[driver][diagnostic][typed]") {
+  SECTION("not a number at all") {
+    std::array<std::string_view, 1> tokens{"--jobs=lots"};
+    auto const applied =
+        cli::apply_option_action<typed_tree, 0, 0>(typed_state(tokens).options().occurrences());
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "invalid value for '--jobs': not a valid value");
+  }
+  SECTION("beyond the destination type, distinct from the declared range") {
+    std::array<std::string_view, 1> tokens{"--port=99999999999999999999"};
+    auto const applied =
+        cli::apply_option_action<typed_tree, 0, 2>(typed_state(tokens).options().occurrences());
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "invalid value for '--port': out of range for its type");
+  }
+  SECTION("not a declared choice") {
+    std::array<std::string_view, 1> tokens{"--mode=yaml"};
+    auto const applied =
+        cli::apply_option_action<typed_tree, 0, 3>(typed_state(tokens).options().occurrences());
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "invalid value for '--mode': not one of the permitted choices");
+  }
+}
+
+TEST_CASE("describe renders append capacity and counter overflow",
+          "[driver][diagnostic][typed]") {
+  SECTION("more values than the caller's storage holds") {
+    std::array<std::string_view, 2> tokens{"--tag=a", "--tag=b"};
+    std::array<std::string_view, 1> storage{};
+    auto const applied = cli::apply_option_action<typed_tree, 0, 4>(
+        typed_state(tokens).options().occurrences(), storage);
+    REQUIRE_FALSE(applied.has_value());
+    CHECK(cli::describe<typed_tree>(applied.error()) ==
+          "too many values for '--tag' (room for 1, got 2)");
+  }
+  SECTION("more occurrences than a bounded counter can represent") {
+    // Reaching this category through a real parse needs more occurrences than
+    // the narrowest counter can hold (256 for a uint8_t), which the occurrence
+    // store would reject first as capacity_exceeded. Detection is covered in
+    // the boolean/count suite; what is under test here is the rendering, so the
+    // error is stated directly.
+    cli::option_action_error const overflow{
+        .category_ = cli::option_action_error_category::counter_overflow,
+        .command_index_ = 0,
+        .option_index_ = 5,
+        .matched_count_ = 300,
+        .counter_limit_ = 255,
+    };
+    CHECK(cli::describe<typed_tree>(overflow) ==
+          "too many occurrences of '--verbose' (at most 255)");
+  }
+}
+
+TEST_CASE("describe names a positional as readily as an option",
+          "[driver][diagnostic][typed]") {
+  constexpr auto positional_tree = cli::cmd({
+      .name_ = "steps",
+      .summary_ = "Bounded positional",
+      .positionals_ = cli::positionals(cli::pos({.name_ = "count",
+                                                 .description_ = "Repetitions",
+                                                 .value_ = cli::value_kind::signed_integer,
+                                                 .required_ = false,
+                                                 .minimum_ = 1,
+                                                 .maximum_ = 100})),
+  });
+  static_assert(cli::valid(positional_tree));
+
+  std::array<std::string_view, 1> tokens{"0"};
+  auto const state =
+      cli::parse<positional_tree>(cli::borrowed_arguments::from_arguments(tokens));
+  auto const bound = cli::bind_result<positional_tree, 0>(state);
+  REQUIRE_FALSE(bound.has_value());
+  CHECK(cli::describe<positional_tree>(bound.error()) ==
+        "value out of range for 'count' (expected 1 to 100)");
+}
+
 TEST_CASE("run composes parse, help, diagnostics, and dispatch", "[driver]") {
   cli::dispatcher<tree> handlers;
   using state_type = decltype(handlers)::state_type;

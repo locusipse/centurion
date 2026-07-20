@@ -82,6 +82,7 @@ struct handle_storage {
 struct access;
 
 struct document_impl;
+struct parser_impl;
 
 } // namespace detail
 
@@ -144,6 +145,30 @@ public:
    *         @ref error_code::wrong_type with the parser's diagnostic preserved.
    */
   [[nodiscard]] auto at_pointer(std::string_view pointer) const -> std::expected<value, error>;
+
+  /**
+   * @brief Look one member up by its literal key.
+   *
+   * The direct counterpart to @ref at_pointer, and the right choice whenever
+   * the key is a runtime value. It differs on two points that matter:
+   *
+   * - **No composition.** @ref at_pointer needs a pointer *string*, so looking
+   *   up a runtime key means building `"/" + key` first — a heap allocation on
+   *   what is often the hottest path in a service. This takes the key as-is.
+   * - **No escaping.** A JSON pointer is RFC 6901, where `/` separates segments
+   *   and `~` introduces an escape, so a key containing either must be written
+   *   `~1` / `~0`. Passing such a key to @ref at_pointer unescaped does not
+   *   fail — it silently resolves somewhere else, or nowhere. This takes the
+   *   key **literally**, so `{"a/b": 1}` and `{"a~b": 1}` are reachable
+   *   without escaping.
+   *
+   * @param key The member name, matched literally and in full.
+   * @return The member's value, @ref error_code::not_found when this object
+   *         has no such member, or @ref error_code::wrong_type when this value
+   *         is not an object — the same classification @ref at_pointer uses,
+   *         with the parser's diagnostic preserved.
+   */
+  [[nodiscard]] auto at_key(std::string_view key) const -> std::expected<value, error>;
 
   /**
    * @brief Read a big integer's raw digit string.
@@ -332,10 +357,20 @@ export struct parse_options {
 export class document {
   friend struct detail::access;
 
-  /** @brief Owned parser, input copy, and root handle. */
-  std::unique_ptr<detail::document_impl> _impl;
+  /**
+   * @brief The owned parser and input copy, or null for a borrowed document.
+   *
+   * Non-null for a document from @ref document::parse, which owns its tape and
+   * is valid for as long as the object lives. Null for one from
+   * @ref parser::parse, whose tape belongs to that parser — see the lifetime
+   * note on @ref parser.
+   */
+  std::unique_ptr<detail::document_impl> _owned;
 
-  explicit document(std::unique_ptr<detail::document_impl> impl);
+  /** @brief Opaque embedded root element, into whichever tape backs it. */
+  detail::handle_storage _root{};
+
+  document(std::unique_ptr<detail::document_impl> owned, detail::handle_storage root);
 
 public:
   document(document const&) = delete;
@@ -377,6 +412,87 @@ public:
    *         @ref error_code::wrong_type with the parser's diagnostic preserved.
    */
   [[nodiscard]] auto at_pointer(std::string_view pointer) const -> std::expected<value, error>;
+
+  /**
+   * @brief Look one root member up by its literal key.
+   *
+   * Equivalent to `root().at_key(key)`; see @ref value::at_key for why a
+   * literal key lookup is preferable to composing a JSON pointer from a
+   * runtime key.
+   *
+   * @param key The member name, matched literally and in full.
+   * @return The member's value, or @ref error_code::not_found /
+   *         @ref error_code::wrong_type.
+   */
+  [[nodiscard]] auto at_key(std::string_view key) const -> std::expected<value, error>;
+};
+
+/**
+ * @brief A reusable parser that keeps its buffers across documents.
+ *
+ * @ref document::parse constructs a fresh parser per call, so every document
+ * pays for a new tape and string buffer. simdjson's own guidance is to reuse
+ * one parser across documents; this is that reuse. It is the right tool for a
+ * loop that parses many documents in sequence — one per streaming event, one
+ * per request — where the allocation, not the parsing, dominates.
+ *
+ * @par Lifetime contract — read this before choosing between the two entry points
+ * A @ref document returned here **borrows this parser's tape**; it does not own
+ * one. That is exactly what makes the reuse possible, and it means:
+ *
+ * - The document, and every @ref value, container, iterator, and
+ *   `std::string_view` obtained from it, is invalidated by the **next**
+ *   @ref parse on this parser and by this parser's destruction.
+ * - Only **one** document from a given parser is usable at a time. Parse,
+ *   read what you need, and let it go before parsing again; holding two and
+ *   reading the older one is undefined behavior, not a stale read.
+ * - Copy out anything that must outlive the next parse — `get<std::string>()`
+ *   rather than `get<std::string_view>()`.
+ *
+ * The safe default is unchanged and remains @ref document::parse: the document
+ * it returns owns its tape outright and is valid for its own lifetime, with no
+ * relationship to any other document. Reach for @ref parser only where the
+ * per-document allocation has been measured to matter, and where the
+ * parse-read-discard shape above holds. Nothing about @ref document::parse
+ * changes, and the two can be mixed freely.
+ *
+ * Move-only, like @ref document. Parsing on one parser from several threads
+ * concurrently is not supported; give each thread its own.
+ */
+export class parser {
+  /** @brief The owned simdjson parser whose buffers are reused. */
+  std::unique_ptr<detail::parser_impl> _impl;
+
+public:
+  /** @brief Construct a parser with no buffers yet allocated. */
+  parser();
+  parser(parser const&) = delete;
+  auto operator=(parser const&) -> parser& = delete;
+  /** @brief Transfer ownership of the reusable buffers. */
+  parser(parser&&) noexcept;
+  /** @brief Transfer ownership of the reusable buffers. @return This parser. */
+  auto operator=(parser&&) noexcept -> parser&;
+  ~parser();
+
+  /**
+   * @brief Parse JSON text, reusing this parser's buffers.
+   * @param text The JSON input; copied into this parser's buffer, so the
+   *        caller's storage may go away.
+   * @return The parsed document, borrowing this parser (see the class lifetime
+   *         contract), or @ref error_code::parse_failed carrying the parser's
+   *         diagnostic text.
+   */
+  [[nodiscard]] auto parse(std::string_view text) -> std::expected<document, error>;
+
+  /**
+   * @brief Parse JSON text with explicit behavior switches, reusing buffers.
+   * @param text The JSON input; copied into this parser's buffer.
+   * @param options Parse-time switches, e.g. big-integer acceptance.
+   * @return The parsed document, borrowing this parser, or
+   *         @ref error_code::parse_failed.
+   */
+  [[nodiscard]] auto parse(std::string_view text, parse_options options)
+      -> std::expected<document, error>;
 };
 
 /**
@@ -447,8 +563,37 @@ public:
   auto value(std::int64_t number) -> writer&;
   /** @brief Write an unsigned integer value. @param number The value. @return This writer. */
   auto value(std::uint64_t number) -> writer&;
-  /** @brief Write an `int` value as a signed integer. @param number The value. @return This writer. */
-  auto value(int number) -> writer&;
+
+  /**
+   * @brief Write any other integer, signed or unsigned.
+   *
+   * The fixed-width overloads alone cannot serve every integer type: on a
+   * platform where `std::size_t` is `unsigned long` while `std::uint64_t` is
+   * `unsigned long long` — macOS arm64, for one — `value(some_size_t)` matches
+   * `std::int64_t`, `std::uint64_t`, and `double` equally well and is
+   * ambiguous, so it fails to compile. This overload accepts the type exactly
+   * and routes it by signedness, which makes the exact match unambiguously
+   * best and removes the need for a call-site cast.
+   *
+   * `bool` is excluded so it keeps selecting @ref value(bool) and renders
+   * `true`/`false` rather than `1`/`0`; floating-point types are not integral
+   * and still select @ref value(double). Character types are integral and are
+   * therefore rendered as numbers — JSON has no character type, and a
+   * one-character string is spelled `value(std::string_view{&c, 1})`.
+   *
+   * @tparam integer_t Any integral type other than `bool`.
+   * @param number The value; rendered exactly as the fixed-width overloads do.
+   * @return This writer.
+   */
+  template <typename integer_t>
+    requires std::integral<integer_t> && (!std::same_as<std::remove_cv_t<integer_t>, bool>)
+  auto value(integer_t number) -> writer& {
+    if constexpr (std::signed_integral<integer_t>) {
+      return value(static_cast<std::int64_t>(number));
+    } else {
+      return value(static_cast<std::uint64_t>(number));
+    }
+  }
   /**
    * @brief Write a finite floating-point value.
    * @param number The value; NaN and infinities record
@@ -490,6 +635,38 @@ public:
    * @return This writer.
    */
   auto number(std::string_view digits) -> writer&;
+
+  /**
+   * @brief Splice an already-serialized JSON document in as one value.
+   *
+   * The escape hatch for composing a response out of sub-documents that are
+   * already text — a cached payload, a stored canonical column, a nested
+   * result another function rendered. @p json occupies exactly one value
+   * position, composing with @ref key and the begin/end calls like any other
+   * value, and its bytes are appended **verbatim**: commas and colons are
+   * still inserted around it, but nothing inside it is re-escaped, re-indented,
+   * or renumbered.
+   *
+   * @par Validation contract
+   * The fragment is *caller-asserted*, not parsed. Deliberately so — avoiding
+   * a parse round-trip is the entire point of this function, and re-parsing
+   * would make it slower than building the document natively. What it does do
+   * is a cheap structural check: the fragment must be non-empty and every
+   * `{}`/`[]` pair must balance and nest correctly outside of string literals
+   * (escapes inside strings are honored, so `{"a":"}"}` passes). A fragment
+   * that fails records the sticky @ref error_code::malformed_document, so the
+   * failure surfaces at @ref finish rather than as silently invalid output.
+   *
+   * The check is structural only. It does not verify that the fragment is
+   * valid JSON: correct escaping of the text *inside* the fragment, well-formed
+   * numbers, and the presence of colons between keys and values all remain the
+   * caller's responsibility. Pair it with @ref minify when the source is a
+   * parsed @ref value — that path is byte-stable and needs no assertion.
+   *
+   * @param json The serialized fragment; borrowed only for this call.
+   * @return This writer.
+   */
+  auto raw_fragment(std::string_view json) -> writer&;
 
   /**
    * @brief Complete the document and take its text.

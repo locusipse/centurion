@@ -211,7 +211,8 @@ truncated.
 | `apply_option_action<tree, C, O>` | Typed conversion of one option's occurrences. |
 | `command_result<tree, C>`, `bind_result<tree, C>(state)` | Derived per-command typed tuple, populated in one call (defaults applied, first failure structured). |
 | `dispatcher<tree>`, `find_command<tree>(...)` | Fixed-size handler table; consteval path→index resolution. |
-| `describe<tree>(error)`, `run<tree>(dispatcher, argc, argv)` | Diagnostic prose and the one-call parse→help→dispatch driver. |
+| `describe<tree>(parse_error)`, `describe<tree>(option_action_error)` | Diagnostic prose for token-walk and typed-conversion failures alike. |
+| `run<tree>(dispatcher, argc, argv)` | The one-call parse→help→dispatch driver. |
 | `help_page<tree, C>`, `help_pages<tree>`, `help_for<tree>` | Compile-time-rendered help. |
 | `complete<tree>(tokens, partial)` | Constexpr completion query. |
 
@@ -226,7 +227,10 @@ truncated.
   `at_least_one`, `exactly_one`), reporting structured
   `missing_required_option` / `constraint_violation` errors. Declared
   defaults, delimiter splitting, and integer ranges land through
-  `apply_option_action`/`bind_result`. An undeclared `--help`/`-h` sets
+  `apply_option_action`/`bind_result`, whose failures render through the
+  `describe(option_action_error)` overload — the typed-conversion counterpart
+  to the token-walk one, naming the argument and its declared bounds. An
+  undeclared `--help`/`-h` sets
   `help_requested()` instead of failing (a declared spelling wins), and
   suppresses enforcement and the environment fallback so help always renders.
 - The module is partitioned (`:names`, `:declaration`, `:validation`,

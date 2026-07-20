@@ -1,5 +1,6 @@
 module;
 
+#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
 module etc.log;
@@ -35,6 +36,43 @@ auto to_spdlog(level severity) -> spdlog::level::level_enum {
   return spdlog::level::info;
 }
 
+// Two console transports rather than spdlog's single default logger, so the
+// stream follows the severity: warn/error/critical are diagnostics and go to
+// stderr, trace/debug/info are progress and go to stdout. This is the
+// conventional Unix split — it is what lets a consumer pipe stdout for data
+// while diagnostics stay visible on the terminal, and what any process test
+// that greps stderr for an error already expects.
+//
+// spdlog's per-sink level is a *minimum*, so one logger with two sinks could
+// not cap stdout at info; routing at the call site is both simpler and exact.
+// The loggers are function-local statics, so construction happens once and is
+// thread-safe, and they take the module's current level at construction
+// because `set_level` may have run before the first record.
+//
+// The pattern is set explicitly rather than inherited. spdlog's default (`%+`)
+// interpolates the logger NAME, which the previous single unnamed default
+// logger rendered as nothing; two named loggers would silently start prefixing
+// every line with `[etc.progress]`. This release changes which stream a record
+// lands on and nothing else, so the line format is pinned here — timestamp,
+// color-wrapped level, message — and asserted by the tests.
+inline constexpr auto console_pattern = "[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v";
+
+auto console_for(level severity) -> spdlog::logger& {
+  static std::shared_ptr<spdlog::logger> const progress = [] {
+    auto logger = spdlog::stdout_color_mt("etc.progress");
+    logger->set_pattern(console_pattern);
+    logger->set_level(to_spdlog(current_level.load(std::memory_order_relaxed)));
+    return logger;
+  }();
+  static std::shared_ptr<spdlog::logger> const diagnostic = [] {
+    auto logger = spdlog::stderr_color_mt("etc.diagnostic");
+    logger->set_pattern(console_pattern);
+    logger->set_level(to_spdlog(current_level.load(std::memory_order_relaxed)));
+    return logger;
+  }();
+  return is_diagnostic(severity) ? *diagnostic : *progress;
+}
+
 } // namespace
 
 auto set_level(level minimum) -> void {
@@ -51,8 +89,9 @@ auto emit(level severity, std::string_view message, std::span<field const> field
   if (severity < current_level.load(std::memory_order_relaxed)) {
     return;
   }
+  auto& console = console_for(severity);
   if (fields.empty()) {
-    spdlog::log(to_spdlog(severity), "{}", message);
+    console.log(to_spdlog(severity), "{}", message);
   } else {
     // The transport line is a readable best effort: logfmt-style key=value
     // pairs after the message. The sink and to_json carry full fidelity.
@@ -64,7 +103,7 @@ auto emit(level severity, std::string_view message, std::span<field const> field
       std::visit([&line](auto const& value) { std::format_to(std::back_inserter(line), "{}", value); },
                  attached.value_);
     }
-    spdlog::log(to_spdlog(severity), "{}", line);
+    console.log(to_spdlog(severity), "{}", line);
   }
   // Copy the sink out under the lock and invoke it outside, so a sink that
   // itself logs (or replaces the sink) cannot re-enter the non-recursive

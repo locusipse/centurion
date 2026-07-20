@@ -301,10 +301,10 @@ endif()
 
 CPMAddPackage(
   NAME etc
-  VERSION 0.1.4
-  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.1.4.tar.gz
-  URL_HASH SHA256=dc6e880b5a4072f581d97db5dd8222b3a7d1890efe8b52d1b42fe45f0615a311
-  CUSTOM_CACHE_KEY v0.1.4
+  VERSION 0.2.0
+  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.2.0.tar.gz
+  URL_HASH SHA256=844397f1ba03765e2910d582ba2f36b40dacd704b8f797a9b314f229e3078abf
+  CUSTOM_CACHE_KEY v0.2.0
   ${_etc_download_auth}
   EXCLUDE_FROM_ALL YES
   SYSTEM YES)

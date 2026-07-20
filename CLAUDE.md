@@ -101,7 +101,7 @@ contracts and C++ generation), **Botan 3.12.0** (cryptographic primitives,
 consumed only via `centurion::crypto`; minimized amalgamation generated at
 configure time by upstream `configure.py` — see ADR-0024), **uuidv7-h
 0.1.6** (UUIDv7 generation, also wrapped by `centurion::crypto`), and
-**etc 0.1.4** (foundation modules `etc.error`, `etc.log`, `etc.config`,
+**etc 0.2.0** (foundation modules `etc.error`, `etc.log`, `etc.config`,
 `etc.json`, `etc.argpcli` — private repo, vendored per ADR-0028; upgrades
 need `GITHUB_TOKEN=$(gh auth token)`).
 

@@ -40,6 +40,12 @@ struct document_impl {
   simdjson::dom::element root_;
 };
 
+/** @brief The reusable parser behind @ref parser: buffers outlive each document. */
+struct parser_impl {
+  /** @brief The parser whose tape and string buffer are reused across parses. */
+  simdjson::dom::parser parser_;
+};
+
 // The single conversion point between facade types and the simdjson handles
 // inside their opaque storage.
 struct access {
@@ -59,8 +65,38 @@ struct access {
     return handle;
   }
 
+  // Pack a raw handle without going through a facade type, for the root element
+  // a `document` stores directly.
+  template <typename handle_t>
+    requires embeddable_handle<handle_t>
+  static auto pack(handle_t const& handle) -> handle_storage {
+    handle_storage storage;
+    std::memcpy(storage.bytes_.data(), &handle, sizeof(handle));
+    return storage;
+  }
+
+  template <typename handle_t>
+    requires embeddable_handle<handle_t>
+  static auto unpack(handle_storage const& storage) -> handle_t {
+    handle_t handle;
+    std::memcpy(&handle, storage.bytes_.data(), sizeof(handle));
+    return handle;
+  }
+
+  // A document that owns its tape: the impl keeps the parser alive.
   static auto make_document(std::unique_ptr<document_impl> impl) -> document {
-    return document{std::move(impl)};
+    auto root = pack(impl->root_);
+    return document{std::move(impl), root};
+  }
+
+  // A document that borrows a `parser`'s tape; it owns no impl, so the caller
+  // is responsible for the lifetime rule documented on `parser`.
+  static auto borrow_document(simdjson::dom::element const& root) -> document {
+    return document{nullptr, pack(root)};
+  }
+
+  static auto root_of(document const& owner) -> simdjson::dom::element {
+    return unpack<simdjson::dom::element>(owner._root);
   }
 };
 
@@ -99,6 +135,17 @@ auto resolve_pointer(simdjson::dom::element element, std::string_view pointer)
     -> std::expected<value, error> {
   simdjson::dom::element resolved;
   if (auto const raw = element.at_pointer(pointer).get(resolved); raw) {
+    return std::unexpected(to_error(raw, error_code::not_found));
+  }
+  return access::wrap<value>(resolved);
+}
+
+auto resolve_key(simdjson::dom::element element, std::string_view key)
+    -> std::expected<value, error> {
+  simdjson::dom::element resolved;
+  // at_key matches the member name literally: no pointer syntax, so no `/` or
+  // `~` escaping, and no composed lookup string to allocate.
+  if (auto const raw = element.at_key(key).get(resolved); raw) {
     return std::unexpected(to_error(raw, error_code::not_found));
   }
   return access::wrap<value>(resolved);
@@ -172,6 +219,10 @@ auto value::get_array() const -> std::expected<array, error> {
 
 auto value::at_pointer(std::string_view pointer) const -> std::expected<value, error> {
   return detail::resolve_pointer(detail::access::unwrap<simdjson::dom::element>(*this), pointer);
+}
+
+auto value::at_key(std::string_view key) const -> std::expected<value, error> {
+  return detail::resolve_key(detail::access::unwrap<simdjson::dom::element>(*this), key);
 }
 
 auto value::get_big_integer() const -> std::expected<std::string_view, error> {
@@ -253,7 +304,8 @@ auto array::end() const -> iterator {
 // document
 // ---------------------------------------------------------------------------
 
-document::document(std::unique_ptr<detail::document_impl> impl) : _impl{std::move(impl)} {
+document::document(std::unique_ptr<detail::document_impl> owned, detail::handle_storage root)
+    : _owned{std::move(owned)}, _root{root} {
 }
 document::document(document&&) noexcept = default;
 auto document::operator=(document&&) noexcept -> document& = default;
@@ -278,11 +330,43 @@ auto document::parse(std::string_view text, parse_options options)
 }
 
 auto document::root() const -> value {
-  return detail::access::wrap<value>(_impl->root_);
+  return detail::access::wrap<value>(detail::access::root_of(*this));
 }
 
 auto document::at_pointer(std::string_view pointer) const -> std::expected<value, error> {
-  return detail::resolve_pointer(_impl->root_, pointer);
+  return detail::resolve_pointer(detail::access::root_of(*this), pointer);
+}
+
+auto document::at_key(std::string_view key) const -> std::expected<value, error> {
+  return detail::resolve_key(detail::access::root_of(*this), key);
+}
+
+// ---------------------------------------------------------------------------
+// parser
+// ---------------------------------------------------------------------------
+
+parser::parser() : _impl{std::make_unique<detail::parser_impl>()} {
+}
+parser::parser(parser&&) noexcept = default;
+auto parser::operator=(parser&&) noexcept -> parser& = default;
+parser::~parser() = default;
+
+auto parser::parse(std::string_view text) -> std::expected<document, error> {
+  return parse(text, parse_options{});
+}
+
+auto parser::parse(std::string_view text, parse_options options)
+    -> std::expected<document, error> {
+  _impl->parser_.number_as_string(options.big_integers_);
+  // Same null-data guard as document::parse: simdjson memcpys the input
+  // unconditionally, so an empty view needs a non-null buffer.
+  char const* const data = text.data() != nullptr ? text.data() : "";
+  simdjson::dom::element root;
+  if (auto const raw = _impl->parser_.parse(data, text.size()).get(root); raw) {
+    return std::unexpected(detail::to_error(raw, error_code::parse_failed));
+  }
+  // The document borrows this parser's tape; the next parse invalidates it.
+  return detail::access::borrow_document(root);
 }
 
 // ---------------------------------------------------------------------------
@@ -474,10 +558,6 @@ auto writer::value(std::uint64_t number) -> writer& {
   return *this;
 }
 
-auto writer::value(int number) -> writer& {
-  return value(static_cast<std::int64_t>(number));
-}
-
 auto writer::value(double number) -> writer& {
   if (!std::isfinite(number)) {
     if (!_error) {
@@ -609,6 +689,92 @@ auto writer::number(std::string_view digits) -> writer& {
   if (ready_for_value()) {
     separate();
     _buffer.append(digits);
+  }
+  return *this;
+}
+
+namespace detail {
+namespace {
+
+// Structural pre-check for a caller-asserted fragment: non-empty, and every
+// bracket/brace balanced and correctly nested outside string literals.
+//
+// Deliberately NOT a parse — avoiding the round-trip is why raw_fragment
+// exists. This catches the failure that would otherwise be silent (a truncated
+// or mis-nested fragment producing invalid output that only breaks in the
+// consumer) while staying a single linear scan with no allocation beyond the
+// nesting stack.
+[[nodiscard]] auto fragment_is_structural(std::string_view json) -> bool {
+  std::vector<char> open;
+  bool in_string = false;
+  bool escaped = false;
+  bool has_content = false;
+
+  for (char const character : json) {
+    if (in_string) {
+      if (escaped) {
+        escaped = false;
+      } else if (character == '\\') {
+        escaped = true;
+      } else if (character == '"') {
+        in_string = false;
+      }
+      continue;
+    }
+    switch (character) {
+    case '"':
+      in_string = true;
+      has_content = true;
+      break;
+    case '{':
+    case '[':
+      open.push_back(character);
+      has_content = true;
+      break;
+    case '}':
+      if (open.empty() || open.back() != '{') {
+        return false;
+      }
+      open.pop_back();
+      break;
+    case ']':
+      if (open.empty() || open.back() != '[') {
+        return false;
+      }
+      open.pop_back();
+      break;
+    case ' ':
+    case '\t':
+    case '\n':
+    case '\r':
+      break;
+    default:
+      // A bare scalar (number, true/false/null) is a legitimate fragment.
+      has_content = true;
+      break;
+    }
+  }
+  // An unterminated string, an unclosed container, or nothing but whitespace
+  // would each emit output that cannot be parsed back.
+  return !in_string && open.empty() && has_content;
+}
+
+} // namespace
+} // namespace detail
+
+auto writer::raw_fragment(std::string_view json) -> writer& {
+  if (!detail::fragment_is_structural(json)) {
+    if (!_error) {
+      // The fragment is not embedded in the message: it is caller-supplied and
+      // may be arbitrarily large.
+      _error = error{error_code::malformed_document,
+                     "the spliced fragment is not structurally well-formed JSON"};
+    }
+    return *this;
+  }
+  if (ready_for_value()) {
+    separate();
+    _buffer.append(json);
   }
   return *this;
 }
