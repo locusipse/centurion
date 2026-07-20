@@ -1228,7 +1228,13 @@ TEST_CASE("loopback enforces per-operation request bounds and safe unknown-field
   ::close(fd);
 }
 
-TEST_CASE("loopback WatchRun serialization exhaustion preserves the last delivered cursor",
+// ADR-0034: an item that exceeds the serialization bound on its own is not
+// resumable. Reconnecting from the last-safe cursor re-reads the same item and
+// terminates identically, so the server must not report `resource_exhausted` and
+// promise forward progress that cannot happen. The second leg of this test
+// reconnects at the last-safe cursor and asserts the identical termination — the
+// unbounded reconnect loop the `internal` mapping exists to make visible.
+TEST_CASE("loopback WatchRun terminates an oversized item with internal and the last delivered cursor",
           "[service][tcp][listener][watch][serialization][resume]") {
   fixture                    harness("watch-serialization-bound");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000402";
@@ -1240,7 +1246,7 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
   commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000004b3",
                    std::format("{{\"padding\":\"{}\"}}", std::string(1024U * 1024U, 'x')));
 
-  const auto assert_resumable_exhaustion = [&harness, run_id](std::uint64_t cursor, bool replay_only) {
+  const auto assert_oversized_item_termination = [&harness, run_id](std::uint64_t cursor, bool replay_only) {
     const int fd = connect_loopback(harness.port());
     REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, cursor, replay_only)));
 
@@ -1258,9 +1264,15 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
     REQUIRE(rejected->kind_ == frame_error);
     ::centurion::v1::ErrorDetail detail;
     REQUIRE(detail.ParseFromString(rejected->payload_));
-    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+    // ADR-0034: the oversized item maps to `internal`, never `resource_exhausted`
+    // (which would promise a resumable reconnect) and never `out_of_range` (which
+    // reads as a cursor fault and invites the same retry; the wire enum has no
+    // out-of-range member, so `resource_exhausted` is the live wrong answer).
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK(detail.code() != ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
     // ADR-0032 requires a *typed* last-safe durable cursor, not a cursor formatted
     // into the human-readable message. The message text is not the resume contract.
+    // Under `internal` the cursor is operator inspection evidence, not a resume point.
     REQUIRE(detail.details_size() == 1);
     ::centurion::v1::StreamCursorDetail resume;
     REQUIRE(detail.details(0).UnpackTo(&resume));
@@ -1269,8 +1281,10 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
     ::close(fd);
   };
 
-  assert_resumable_exhaustion(0, false);
-  assert_resumable_exhaustion(3, true);
+  assert_oversized_item_termination(0, false);
+  // Reconnecting from the reported last-safe cursor re-reads the same oversized
+  // item and terminates identically: the non-resumability ADR-0034 classifies.
+  assert_oversized_item_termination(3, true);
 }
 
 TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener][security-gate]") {
