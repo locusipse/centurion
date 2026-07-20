@@ -129,10 +129,17 @@ auto parse_arguments(std::string_view value, const store::workspace_read_tool_li
       workspace_read_request{.path_ = std::move(*path), .offset_ = offset, .length_ = length}, limits);
   if (!normalized)
     return std::unexpected(model_tool_protocol_error::invalid_arguments);
-  const auto canonical = normalized->length_ ? std::format("{{\"length\":{},\"offset\":{},\"path\":{}}}", *normalized->length_,
-                                                           normalized->offset_, json_string(normalized->normalized_path_))
-                                             : std::format("{{\"offset\":{},\"path\":{}}}", normalized->offset_,
-                                                           json_string(normalized->normalized_path_));
+  // The writer's sticky error is unreachable for this fixed-shape body; the
+  // same holds for every converted body in this file.
+  etc::json::writer out;
+  out.begin_object();
+  if (normalized->length_) {
+    out.key("length").value(*normalized->length_);
+  }
+  out.key("offset").value(normalized->offset_);
+  out.key("path").value(normalized->normalized_path_);
+  out.end_object();
+  const auto canonical = out.finish().value_or(std::string{});
   return std::pair{std::move(*normalized), canonical};
 }
 
@@ -165,7 +172,12 @@ auto append_context(std::string& messages, std::string_view context_json, bool& 
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += std::format("{{\"content\":{},\"role\":{}}}", json_string(*text_sv), json_string(*role_sv));
+    etc::json::writer frag;
+    frag.begin_object();
+    frag.key("content").value(*text_sv);
+    frag.key("role").value(*role_sv);
+    frag.end_object();
+    messages += frag.finish().value_or(std::string{});
   }
   return true;
 }
@@ -190,12 +202,30 @@ auto append_continuation(std::string& messages, std::span<const model_tool_conti
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += std::format(
-        "{{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{{\"function\":{{\"arguments\":{},\"name\":{}}},"
-        "\"id\":{},\"type\":\"function\"}}]}}",
-        json_string(assistant.canonical_payload_json_), json_string(assistant.tool_name_), json_string(assistant.call_id_));
-    messages += std::format(",{{\"content\":{},\"role\":\"tool\",\"tool_call_id\":{}}}",
-                            json_string(result.canonical_payload_json_), json_string(result.call_id_));
+    etc::json::writer asst;
+    asst.begin_object();
+    asst.key("content").null();
+    asst.key("role").value("assistant");
+    asst.key("tool_calls").begin_array();
+    asst.begin_object();
+    asst.key("function").begin_object();
+    asst.key("arguments").value(assistant.canonical_payload_json_);
+    asst.key("name").value(assistant.tool_name_);
+    asst.end_object();
+    asst.key("id").value(assistant.call_id_);
+    asst.key("type").value("function");
+    asst.end_object();
+    asst.end_array();
+    asst.end_object();
+    messages += asst.finish().value_or(std::string{});
+    messages.push_back(',');
+    etc::json::writer res;
+    res.begin_object();
+    res.key("content").value(result.canonical_payload_json_);
+    res.key("role").value("tool");
+    res.key("tool_call_id").value(result.call_id_);
+    res.end_object();
+    messages += res.finish().value_or(std::string{});
   }
   return true;
 }

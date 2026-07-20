@@ -146,6 +146,21 @@ auto event(std::string data) -> http::sse::event {
   return {.type_ = "message", .data_ = std::move(data), .last_event_id_ = {}};
 }
 
+// Deliberately independent of `etc::json::writer`, unlike every other
+// serializer in this codebase (ADR-0028). Two reasons, both about keeping
+// this contract's evidence trustworthy:
+//
+//   * The expected request document below is the *expectation* in a
+//     byte-equality check against `render_openai_chat_request`, whose message
+//     array the writer now builds. An expectation built by the machinery it
+//     verifies checks only that the machinery agrees with itself.
+//   * The event builders synthesize what a *provider* puts on the wire. That
+//     shape is the foreign system's, not ours, and should not silently track
+//     changes to our own emitter.
+//
+// The corpus is reviewed literal text, so the minimal quote/backslash
+// escaping here is sufficient for it. Do not "deduplicate" this into the
+// shared writer.
 auto json_string(std::string_view value) -> std::string {
   std::string encoded{"\""};
   for (const auto character : value) {

@@ -103,44 +103,6 @@ auto owning_agent_contract(const store::agent_execution_state& execution)
   return std::unexpected("agent.run owning definition policy is not executable");
 }
 
-auto json_string(std::string_view value) -> std::string {
-  std::string result{"\""};
-  for (const char raw_character : value) {
-    const auto character = static_cast<unsigned char>(raw_character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (character < 0x20U)
-        result += std::format("\\u{:04x}", character);
-      else
-        result.push_back(static_cast<char>(character));
-    }
-  }
-  result.push_back('"');
-  return result;
-}
-
-
 auto fake_echo(activity::activity_context context) -> async::task<activity::execution_result> {
   co_await async::reschedule();
   co_return activity::execution_result{
@@ -177,23 +139,35 @@ auto console_error_class(service::console_error_code code) -> std::string_view {
 
 auto response_failure(const service::console_error& failure) -> activity::execution_result {
   const auto error_class = console_error_class(failure.code());
+  // Fixed-shape body; the writer's sticky error is unreachable.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("code").value(error_class);
+  out.key("retryable").value(false);
+  out.end_object();
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
       .result_json_   = std::nullopt,
       .error_class_   = std::string(error_class),
       .error_message_ = std::string(failure.message()),
-      .error_json_    = std::format(R"json({{"code":"{}","retryable":false}})json", error_class),
+      .error_json_    = out.finish().value_or(std::string{}),
       .retry_after_   = std::nullopt,
   };
 }
 
 auto agent_failure(std::string code, std::string message = "agent.run failed") -> activity::execution_result {
+  // Fixed-shape body; the writer's sticky error is unreachable.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("code").value(std::string_view{code});
+  out.key("retryable").value(false);
+  out.end_object();
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
       .result_json_   = std::nullopt,
       .error_class_   = code,
       .error_message_ = std::move(message),
-      .error_json_    = std::format(R"json({{"code":{},"retryable":false}})json", json_string(code)),
+      .error_json_    = out.finish().value_or(std::string{}),
       .retry_after_   = std::nullopt,
   };
 }
@@ -776,8 +750,16 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (!loaded_calls)
     co_return agent_failure("tool_history_unavailable", std::string(loaded_calls.error().message()));
   auto       durable_calls   = std::move(*loaded_calls);
+  // Fixed-shape body; the writer's sticky error is unreachable.
   const auto tool_error_json = [](std::string_view classification) {
-    return std::format("{{\"error\":{{\"class\":{}}}}}", json_string(classification));
+    etc::json::writer out;
+    out.begin_object();
+    out.key("error");
+    out.begin_object();
+    out.key("class").value(classification);
+    out.end_object();
+    out.end_object();
+    return out.finish().value_or(std::string{});
   };
   auto dispatch_tool = [&](store::tool_call call) -> async::task<std::expected<store::tool_call, std::string>> {
     if (call.status_ == store::tool_call_status::succeeded || call.status_ == store::tool_call_status::failed)
@@ -1284,14 +1266,22 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("agent_duration_budget_exceeded");
       }
       auto admitted = tool_calls.admit(
-          {.id_                 = identifiers(),
-           .session_id_         = session.id_,
-           .model_attempt_id_   = attempt_id,
-           .call_key_           = normalized->tool_call_->provider_call_id_,
-           .tool_snapshot_id_   = snapshot.id_,
-           .arguments_          = normalized->tool_call_->arguments_,
-           .provider_call_id_   = normalized->tool_call_->provider_call_id_,
-           .authorization_json_ = std::format("{{\"capability\":{}}}", json_string(store::workspace_read_file_capability)),
+          {.id_               = identifiers(),
+           .session_id_       = session.id_,
+           .model_attempt_id_ = attempt_id,
+           .call_key_         = normalized->tool_call_->provider_call_id_,
+           .tool_snapshot_id_ = snapshot.id_,
+           .arguments_        = normalized->tool_call_->arguments_,
+           .provider_call_id_ = normalized->tool_call_->provider_call_id_,
+           .authorization_json_ =
+               []() {
+                 // Fixed-shape body; the writer's sticky error is unreachable.
+                 etc::json::writer out;
+                 out.begin_object();
+                 out.key("capability").value(store::workspace_read_file_capability);
+                 out.end_object();
+                 return out.finish().value_or(std::string{});
+               }(),
            .reconciliation_policy_json_ = "{\"ambiguous_dispatch\":\"fail_closed\",\"effect\":\"idempotent_read\"}",
            .started_at_                 = utc_now()});
       if (!admitted)
@@ -1325,21 +1315,41 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed, code, utc_now()));
       co_return agent_failure(code);
     }
-    const auto assistant_content = std::format(R"json({{"text":{}}})json", json_string(normalized->content_));
+    // Fixed-shape bodies; the writer's sticky error is unreachable.
+    etc::json::writer content_out;
+    content_out.begin_object();
+    content_out.key("text").value(normalized->content_);
+    content_out.end_object();
+    const auto        assistant_content = content_out.finish().value_or(std::string{});
     const auto assistant_digest  = crypto::sha256_hex(assistant_content);
-    const auto result_json =
-        input->context_kind_ == store::agent_context_kind::workflow_run
-            ? std::format(
-                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"context_kind":"workflow_run","model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"run_id":{},"schema_version":1}})json",
-                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
-                  json_string(terminal_effect_id), json_string(context.claim_.activity_.run_id_))
-            : std::format(
-                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"response_commit_key":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
-                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
-                  json_string(terminal_effect_id), json_string(*input->response_commit_key_),
-                  json_string(context.claim_.activity_.run_id_), json_string(*input->turn_id_));
+    const bool        workflow_run      = input->context_kind_ == store::agent_context_kind::workflow_run;
+    etc::json::writer result_out;
+    result_out.begin_object();
+    result_out.key("agent_activity_id").value(context.claim_.activity_.id_);
+    result_out.key("agent_session_id").value(session.id_);
+    result_out.key("console_session_id").value(input->console_session_id_);
+    if (workflow_run)
+      result_out.key("context_kind").value("workflow_run");
+    result_out.key("model_effect");
+    result_out.begin_object();
+    result_out.key("attempt_id").value(attempt_id);
+    result_out.key("content");
+    result_out.begin_object();
+    result_out.key("text").value(normalized->content_);
+    result_out.end_object();
+    result_out.key("content_sha256").value(assistant_digest);
+    result_out.key("final").value(true);
+    result_out.key("record_id").value(terminal_effect_id);
+    result_out.key("status").value("response_complete");
+    result_out.end_object();
+    if (!workflow_run)
+      result_out.key("response_commit_key").value(*input->response_commit_key_);
+    result_out.key("run_id").value(context.claim_.activity_.run_id_);
+    result_out.key("schema_version").value(std::int64_t{1});
+    if (!workflow_run)
+      result_out.key("turn_id").value(*input->turn_id_);
+    result_out.end_object();
+    const auto result_json = result_out.finish().value_or(std::string{});
     if (cancellation.stop_requested()) {
       if (auto reconciled = finish_failure("cancelled", store::model_effect_kind::request_failed, latency); !reconciled)
         co_return agent_failure("model_effect_finish_failed", reconciled.error());
