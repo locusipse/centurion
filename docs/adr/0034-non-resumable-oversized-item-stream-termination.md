@@ -1,6 +1,6 @@
 # 0034 — Non-resumable oversized-item stream termination and canonical status mapping
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-07-20
 
 ## Context
