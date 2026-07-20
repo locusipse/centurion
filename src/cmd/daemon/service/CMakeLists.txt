@@ -15,7 +15,8 @@
 #     no generated Protobuf header is included outside this directory.
 #
 # That constraint is a property of Protobuf, not of the transport, so it
-# outlives the planned move to gRPC (see docs/adr/0027). The clean C++ modules
+# outlives the planned move to gRPC (see docs/adr/0032, which supersedes the
+# original 0027 proposal). The clean C++ modules
 # in this directory are ordinary module units and are here because they belong
 # to this library, not because of the exception.
 # ------------------------------------------------------------------------------

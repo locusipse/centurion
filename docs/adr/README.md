@@ -77,6 +77,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0027 — gRPC as the daemon transport](0027-grpc-daemon-transport.md) (superseded by 0032)
 - [0028 — Adopt locumipsum/etc for foundation modules](0028-adopt-etc-foundation-modules.md) (accepted)
 - [0029 — Declarative argument policy contributed upstream](0029-upstream-argpcli-declarative-arguments.md) (accepted; supersedes ADR-0028's argument post-parse-glue decision)
+- 0030 — intentionally unused. Renumbering the epic's 0027–0030 to 0031–0034 left this number with no ADR; per the never-reuse convention above it stays vacant rather than being assigned to a future decision.
 - [0031 — Generalized durable agent turns and provider-neutral handoffs](0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
 - [0032 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted; supersedes ADR-0027's gRPC daemon-transport proposal)
 - [0033 — Model-attempt pre-dispatch state boundary](0033-model-attempt-predispatch-state-boundary.md) (accepted)
