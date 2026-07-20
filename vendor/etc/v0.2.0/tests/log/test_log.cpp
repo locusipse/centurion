@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <unistd.h> // POSIX: dup, dup2, close — for capturing the real streams
 
 import std;
 import etc.log;
@@ -6,6 +7,67 @@ import etc.log;
 namespace {
 
 namespace log = etc::log;
+
+// Capture what the console transport actually writes to fd 1 and fd 2.
+//
+// The severity split is a property of the real file descriptors, not of
+// anything observable through the module's own API, so asserting it means
+// redirecting the descriptors and reading the bytes back. Anything less would
+// re-assert the routing table rather than the routing.
+struct stream_capture {
+  std::filesystem::path out_path_;
+  std::filesystem::path err_path_;
+  int saved_out_{-1};
+  int saved_err_{-1};
+
+  stream_capture() {
+    auto const unique = std::to_string(::getpid());
+    out_path_ = std::filesystem::temp_directory_path() / ("etc-log-out-" + unique);
+    err_path_ = std::filesystem::temp_directory_path() / ("etc-log-err-" + unique);
+
+    std::fflush(stdout);
+    std::fflush(stderr);
+    saved_out_ = ::dup(1);
+    saved_err_ = ::dup(2);
+
+    auto redirect = [](std::filesystem::path const& path, int descriptor) {
+      std::FILE* file = std::fopen(path.c_str(), "w");
+      ::dup2(::fileno(file), descriptor);
+      std::fclose(file);
+    };
+    redirect(out_path_, 1);
+    redirect(err_path_, 2);
+  }
+
+  ~stream_capture() {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    ::dup2(saved_out_, 1);
+    ::dup2(saved_err_, 2);
+    ::close(saved_out_);
+    ::close(saved_err_);
+    std::error_code ignored;
+    std::filesystem::remove(out_path_, ignored);
+    std::filesystem::remove(err_path_, ignored);
+  }
+
+  stream_capture(stream_capture const&) = delete;
+  auto operator=(stream_capture const&) -> stream_capture& = delete;
+
+  [[nodiscard]] auto captured(std::filesystem::path const& path) const -> std::string {
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::ifstream file{path};
+    return std::string{std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{}};
+  }
+
+  [[nodiscard]] auto out() const -> std::string {
+    return captured(out_path_);
+  }
+  [[nodiscard]] auto err() const -> std::string {
+    return captured(err_path_);
+  }
+};
 
 // Captures every record the sink observes and restores a clean logging state
 // on scope exit so tests cannot leak configuration into each other.
@@ -237,6 +299,116 @@ TEST_CASE("structured fields reach the sink in emission order", "[log][structure
   CHECK(observed[0].first == "first");
   CHECK(observed[1].first == "second");
   CHECK(observed[2].first == "third");
+}
+
+TEST_CASE("is_diagnostic classifies the stderr half of the split", "[log][stream]") {
+  static_assert(!log::is_diagnostic(log::level::trace));
+  static_assert(!log::is_diagnostic(log::level::debug));
+  static_assert(!log::is_diagnostic(log::level::info));
+  static_assert(log::is_diagnostic(log::level::warn));
+  static_assert(log::is_diagnostic(log::level::error));
+  static_assert(log::is_diagnostic(log::level::critical));
+  SUCCEED();
+}
+
+TEST_CASE("the console transport splits severities across stdout and stderr",
+          "[log][stream]") {
+  // Asserted against the real file descriptors: a consumer piping stdout must
+  // get progress only, and a process test grepping stderr must find the
+  // diagnostics without also capturing stdout.
+  std::string out;
+  std::string err;
+  {
+    stream_capture streams;
+    log::set_level(log::level::trace);
+    log::trace("trace-line");
+    log::debug("debug-line");
+    log::info("info-line");
+    log::warn("warn-line");
+    log::error("error-line");
+    log::critical("critical-line");
+    out = streams.out();
+    err = streams.err();
+  }
+  log::set_level(log::level::info);
+
+  for (auto const progress : {"trace-line", "debug-line", "info-line"}) {
+    INFO("progress line: " << progress);
+    CHECK(out.find(progress) != std::string::npos);
+    CHECK(err.find(progress) == std::string::npos);
+  }
+  for (auto const diagnostic : {"warn-line", "error-line", "critical-line"}) {
+    INFO("diagnostic line: " << diagnostic);
+    CHECK(err.find(diagnostic) != std::string::npos);
+    CHECK(out.find(diagnostic) == std::string::npos);
+  }
+}
+
+TEST_CASE("structured records honor the stream split too", "[log][stream][structured]") {
+  std::string out;
+  std::string err;
+  {
+    stream_capture streams;
+    log::set_level(log::level::trace);
+    log::info("progress-fields", {{"k", 1}});
+    log::error("diagnostic-fields", {{"k", 2}});
+    out = streams.out();
+    err = streams.err();
+  }
+  log::set_level(log::level::info);
+
+  CHECK(out.find("progress-fields") != std::string::npos);
+  CHECK(out.find("k=1") != std::string::npos);
+  CHECK(err.find("diagnostic-fields") != std::string::npos);
+  CHECK(err.find("k=2") != std::string::npos);
+  CHECK(out.find("diagnostic-fields") == std::string::npos);
+}
+
+TEST_CASE("the split changes the stream and nothing about the line", "[log][stream][format]") {
+  // Routing to two named loggers would inherit spdlog's `%+` pattern and start
+  // prefixing every line with the logger name. The transport line must remain
+  // `[timestamp] [level] message`, so it is pinned here rather than left to a
+  // default that a dependency bump could move.
+  std::string out;
+  {
+    stream_capture streams;
+    log::set_level(log::level::info);
+    log::info("shaped");
+    out = streams.out();
+  }
+
+  // Strip the ANSI color the console sink wraps the level in.
+  std::string plain;
+  for (std::size_t index = 0; index < out.size(); ++index) {
+    if (out[index] == '\x1b') {
+      while (index < out.size() && out[index] != 'm') {
+        ++index;
+      }
+      continue;
+    }
+    plain.push_back(out[index]);
+  }
+
+  std::regex const shape{R"(^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] \[info\] shaped\n$)"};
+  INFO("captured: " << plain);
+  CHECK(std::regex_match(plain, shape));
+  CHECK(plain.find("etc.progress") == std::string::npos); // no logger-name field
+}
+
+TEST_CASE("an installed sink still observes both halves of the split",
+          "[log][stream][sink]") {
+  // The split routes the transport; it must never hide a record from a sink.
+  capture sink;
+  {
+    stream_capture streams;
+    log::info("to-stdout");
+    log::error("to-stderr");
+  }
+  log::set_level(log::level::info);
+
+  REQUIRE(sink.records_.size() == 2);
+  CHECK(sink.records_[0] == std::pair{log::level::info, std::string{"to-stdout"}});
+  CHECK(sink.records_[1] == std::pair{log::level::error, std::string{"to-stderr"}});
 }
 
 TEST_CASE("level_name maps every severity to its stable spelling", "[log][level]") {

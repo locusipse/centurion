@@ -10,6 +10,26 @@ namespace etc::log {
 export enum class level { trace, debug, info, warn, error, critical };
 
 /**
+ * @brief Whether a level is routed to stderr rather than stdout.
+ *
+ * The console transport follows the conventional Unix split: `warn`, `error`,
+ * and `critical` are diagnostics and go to **stderr**; `trace`, `debug`, and
+ * `info` are progress and go to **stdout**. A consumer can therefore pipe
+ * stdout for data while diagnostics stay on the terminal, and a process test
+ * can grep stderr for an error without also capturing stdout.
+ *
+ * The split governs only the console transport. An installed sink
+ * (@ref set_sink) still observes every record at every level regardless of
+ * which stream the transport used.
+ *
+ * @param severity Level to classify.
+ * @return True when the level is written to stderr.
+ */
+export [[nodiscard]] constexpr auto is_diagnostic(level severity) -> bool {
+  return severity >= level::warn;
+}
+
+/**
  * @brief The lower-case name of a level, e.g. `"warn"`.
  * @param severity Level to name.
  * @return A static view of the level's canonical spelling.
@@ -89,7 +109,10 @@ export auto set_level(level minimum) -> void;
  * @brief Install an observer invoked for every emitted record.
  *
  * The sink observes records after level filtering, in addition to the backend
- * transport, so tests can assert on log output without scraping stderr. An
+ * transport, so tests can assert on log output without scraping the console.
+ * It receives every record at every level, including those the transport
+ * routed to stderr (see @ref is_diagnostic) — the stream split never hides a
+ * record from an observer. An
  * empty function removes the current sink. The sink may be invoked from any
  * thread that logs; installation is serialized against delivery. The sink is
  * invoked outside the module's lock, so it may itself log or replace the sink

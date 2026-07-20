@@ -1,5 +1,7 @@
 export module etc.argpcli:driver;
 
+import :actions;
+import :conversion;
 import :declaration;
 import :dispatch;
 import :help;
@@ -139,6 +141,137 @@ export template <auto Tree>
     }
     break;
   }
+  }
+  return text;
+}
+
+namespace detail {
+
+// Name the argument a typed-conversion failure concerns: an option by its
+// canonical long name, a positional by its declared name. Both are read from
+// the tree, so a renderer never needs the declaration threaded alongside the
+// error.
+template <auto Tree>
+auto append_argument_name(std::string& text, option_action_error const& failure) -> void {
+  if (failure.command_index_ >= Tree.size()) {
+    return;
+  }
+  auto const& command = Tree.nodes_[failure.command_index_];
+  if (failure.option_index_ != npos && failure.option_index_ < command.option_count_) {
+    append_quoted(text, command.options_[failure.option_index_].long_name_.view());
+    return;
+  }
+  if (failure.positional_index_ != npos && failure.positional_index_ < command.positional_count_) {
+    append_quoted(text, command.positionals_[failure.positional_index_].name_.view());
+  }
+}
+
+// Render the declared inclusive range in the argument's own domain. Validation
+// guarantees bounds only ever sit on an integer kind, and that each present
+// bound is expressible there, so the signed/unsigned choice below is exact.
+template <auto Tree>
+auto append_permitted_range(std::string& text, option_action_error const& failure) -> void {
+  auto const& minimum = failure.minimum_;
+  auto const& maximum = failure.maximum_;
+  auto unsigned_domain = [&] {
+    if (failure.command_index_ >= Tree.size()) {
+      return false;
+    }
+    auto const& command = Tree.nodes_[failure.command_index_];
+    if (failure.option_index_ != npos && failure.option_index_ < command.option_count_) {
+      return command.options_[failure.option_index_].value_ == value_kind::unsigned_integer;
+    }
+    if (failure.positional_index_ != npos &&
+        failure.positional_index_ < command.positional_count_) {
+      return command.positionals_[failure.positional_index_].value_ ==
+             value_kind::unsigned_integer;
+    }
+    return false;
+  }();
+  auto render = [&](integer_bound const& bound) {
+    if (unsigned_domain) {
+      std::format_to(std::back_inserter(text), "{}", bound.unsigned_);
+    } else {
+      std::format_to(std::back_inserter(text), "{}", bound.signed_);
+    }
+  };
+
+  if (minimum.present() && maximum.present()) {
+    text.append(" (expected ");
+    render(minimum);
+    text.append(" to ");
+    render(maximum);
+    text.push_back(')');
+  } else if (minimum.present()) {
+    text.append(" (expected at least ");
+    render(minimum);
+    text.push_back(')');
+  } else if (maximum.present()) {
+    text.append(" (expected at most ");
+    render(maximum);
+    text.push_back(')');
+  }
+}
+
+} // namespace detail
+
+/**
+ * @brief Render a typed-conversion failure as one line of terminal prose.
+ *
+ * The @ref option_action_error counterpart of @ref describe(parse_error const&):
+ * where that renders the token walk's failures, this renders what
+ * @ref apply_option_action and @ref bind_result report — a value that parsed as
+ * a token but could not become the declared type. Every consumer of those two
+ * otherwise hand-writes this, and the range wording is the part that diverges.
+ *
+ * Declaration context (the argument's name, and the declared bounds for an
+ * out-of-range failure) is read from @p Tree, so the caller passes only the
+ * error. The prose matches the sibling overload's style: lower-case, no
+ * trailing period, offending text quoted.
+ *
+ * @tparam Tree The declaration tree the error refers into.
+ * @param failure The structured failure from a typed-conversion call.
+ * @return The rendered message; never empty, since every category names a
+ *         failure (unlike a `parse_error`, which has a `none` state).
+ */
+export template <auto Tree>
+[[nodiscard]] auto describe(option_action_error const& failure) -> std::string {
+  std::string text;
+  switch (failure.category_) {
+  case option_action_error_category::conversion_failed:
+    text = "invalid value for ";
+    detail::append_argument_name<Tree>(text, failure);
+    switch (failure.conversion_.category_) {
+    case conversion_error_category::invalid:
+      text.append(": not a valid value");
+      break;
+    case conversion_error_category::out_of_range:
+      text.append(": out of range for its type");
+      break;
+    case conversion_error_category::non_finite:
+      text.append(": not a finite number");
+      break;
+    case conversion_error_category::unknown_choice:
+      text.append(": not one of the permitted choices");
+      break;
+    }
+    break;
+  case option_action_error_category::out_of_range:
+    text = "value out of range for ";
+    detail::append_argument_name<Tree>(text, failure);
+    detail::append_permitted_range<Tree>(text, failure);
+    break;
+  case option_action_error_category::capacity_exceeded:
+    text = "too many values for ";
+    detail::append_argument_name<Tree>(text, failure);
+    std::format_to(std::back_inserter(text), " (room for {}, got {})",
+                   failure.available_capacity_, failure.required_capacity_);
+    break;
+  case option_action_error_category::counter_overflow:
+    text = "too many occurrences of ";
+    detail::append_argument_name<Tree>(text, failure);
+    std::format_to(std::back_inserter(text), " (at most {})", failure.counter_limit_);
+    break;
   }
   return text;
 }

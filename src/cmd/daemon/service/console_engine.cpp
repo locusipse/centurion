@@ -259,18 +259,6 @@ auto selection_value_from(const store::console_model_selection& source) -> conso
           .replayed_                   = source.replayed_};
 }
 
-auto json_string(std::string_view value) -> std::string;
-
-// `etc::json::writer` overloads on the fixed-width integer types, and here
-// neither `std::size_t` nor `std::uint32_t` is one of them, so an unqualified
-// count would convert equally well to several overloads. Widening explicitly
-// picks the unsigned one and renders the same digits the retired `std::format`
-// bodies did. Constrained to unsigned so a signed field fails to compile
-// rather than silently wrapping through a huge positive value.
-constexpr auto number(std::unsigned_integral auto value) -> std::uint64_t {
-  return static_cast<std::uint64_t>(value);
-}
-
 auto refresh_result_json(const model_refresh_value& result) -> std::string {
   // The writer's sticky error is unreachable for fixed-shape bodies — all
   // structural calls are balanced and every value is typed.
@@ -279,7 +267,7 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
   out.begin_object();
   out.key("admission_ready").value(result.admission_ready_);
   out.key("completed_at_unix_ms").value(static_cast<std::int64_t>(completed));
-  out.key("discovered_count").value(number(result.discovered_count_));
+  out.key("discovered_count").value(result.discovered_count_);
   out.key("error_category");
   if (result.error_category_) {
     out.value(*result.error_category_);
@@ -298,7 +286,7 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
   } else {
     out.null();
   }
-  out.key("qualified_count").value(number(result.qualified_count_));
+  out.key("qualified_count").value(result.qualified_count_);
   out.key("readiness_detail").value(result.readiness_detail_);
   out.key("replayed").value(result.replayed_);
   out.key("snapshot_id").value(result.snapshot_id_);
@@ -308,7 +296,7 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
   out.key("readiness_state").value(result.readiness_state_);
   out.key("readiness_reason").value(result.readiness_reason_);
   out.key("status").value(result.succeeded_ ? "succeeded" : "failed");
-  out.key("unqualified_count").value(number(result.unqualified_count_));
+  out.key("unqualified_count").value(result.unqualified_count_);
   out.end_object();
   return out.finish().value_or(std::string{});
 }
@@ -327,49 +315,6 @@ auto run_control_result_json(const console_run_control_value& result) -> std::st
   out.key("run_status").value(result.run_status_);
   out.end_object();
   return out.finish().value_or(std::string{});
-}
-
-auto json_string(std::string_view value) -> std::string {
-  std::string result;
-  result.reserve(value.size() + 2U);
-  result.push_back('"');
-  constexpr char hex[] = "0123456789abcdef";
-  for (const auto character : value) {
-    const auto byte = static_cast<unsigned char>(character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (byte < 0x20U) {
-        result += "\\u00";
-        result.push_back(hex[byte >> 4U]);
-        result.push_back(hex[byte & 0x0fU]);
-      } else {
-        result.push_back(character);
-      }
-    }
-  }
-  result.push_back('"');
-  return result;
 }
 
 auto catalog_entry_json(const model_catalog_value& value) -> std::string {
@@ -430,19 +375,19 @@ auto catalog_entry_json(const model_catalog_value& value) -> std::string {
   }
   out.key("context_limit");
   if (value.context_limit_) {
-    out.value(number(*value.context_limit_));
+    out.value(*value.context_limit_);
   } else {
     out.null();
   }
   out.key("output_limit");
   if (value.output_limit_) {
-    out.value(number(*value.output_limit_));
+    out.value(*value.output_limit_);
   } else {
     out.null();
   }
   out.key("priority");
   if (value.priority_) {
-    out.value(number(*value.priority_));
+    out.value(*value.priority_);
   } else {
     out.null();
   }
@@ -505,7 +450,7 @@ auto catalog_entry_json(const model_catalog_value& value) -> std::string {
   }
   out.key("console_selection_revision");
   if (value.console_selection_revision_) {
-    out.value(number(*value.console_selection_revision_));
+    out.value(*value.console_selection_revision_);
   } else {
     out.null();
   }
@@ -551,7 +496,7 @@ auto model_selection_json(const console_model_selection_value& value) -> std::st
   out.begin_object();
   out.key("id").value(value.id_);
   out.key("console_session_id").value(value.console_session_id_);
-  out.key("revision").value(number(value.revision_));
+  out.key("revision").value(value.revision_);
   out.key("mode").value(value.mode_);
   out.key("provider");
   if (value.provider_) {
@@ -621,7 +566,7 @@ auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string
     out.key("qualification_set_digest").value(route.qualification_set_digest_);
     out.key("qualification_version").value(route.qualification_version_);
     out.key("qualified_generation_id").value(route.qualified_generation_id_);
-    out.key("qualified_route_ordinal").value(number(route.qualified_route_ordinal_));
+    out.key("qualified_route_ordinal").value(route.qualified_route_ordinal_);
     out.key("registry_entry_id").value(route.registry_entry_id_);
     out.key("registry_entry_version").value(route.registry_entry_version_);
     out.key("registry_generation").value(route.registry_generation_);
@@ -660,14 +605,12 @@ auto blank(std::string_view value) noexcept -> bool {
 }
 
 auto json_array(const std::vector<std::string>& values) -> std::string {
-  std::string result{"["};
-  for (std::size_t index = 0; index < values.size(); ++index) {
-    if (index != 0U)
-      result.push_back(',');
-    result += json_string(values[index]);
-  }
-  result.push_back(']');
-  return result;
+  etc::json::writer out;
+  out.begin_array();
+  for (const auto& v : values)
+    out.value(v);
+  out.end_array();
+  return out.finish().value_or(std::string{});
 }
 
 auto interaction_status_name(console_interaction_status status) -> std::string_view {
@@ -697,50 +640,96 @@ auto parse_interaction_status(std::string_view value) -> std::optional<console_i
 }
 
 auto interaction_json(const console_interaction_value& interaction) -> std::string {
-  return std::format("{{\"id\":{},\"run_id\":{},\"interaction_version\":{},\"interaction_type\":{},"
-                     "\"interaction_status\":{},\"prompt\":{},\"options\":{},\"response\":{},"
-                     "\"requested_event_sequence\":{},\"terminal_event_sequence\":{},\"requested_at_ms\":{},"
-                     "\"resolved_at_ms\":{},\"expires_at_ms\":{}}}",
-                     json_string(interaction.id_), json_string(interaction.run_id_), interaction.interaction_version_,
-                     json_string(interaction.type_), json_string(interaction_status_name(interaction.status_)),
-                     json_string(interaction.prompt_), json_array(interaction.options_),
-                     interaction.response_ ? json_string(*interaction.response_) : "null", interaction.requested_event_sequence_,
-                     interaction.terminal_event_sequence_ ? std::to_string(*interaction.terminal_event_sequence_) : "null",
-                     interaction.requested_at_ms_,
-                     interaction.resolved_at_ms_ ? std::to_string(*interaction.resolved_at_ms_) : "null",
-                     interaction.expires_at_ms_ ? std::to_string(*interaction.expires_at_ms_) : "null");
+  etc::json::writer out;
+  out.begin_object();
+  out.key("id").value(interaction.id_);
+  out.key("run_id").value(interaction.run_id_);
+  out.key("interaction_version").value(interaction.interaction_version_);
+  out.key("interaction_type").value(interaction.type_);
+  out.key("interaction_status").value(interaction_status_name(interaction.status_));
+  out.key("prompt").value(interaction.prompt_);
+  out.key("options").begin_array();
+  for (const auto& opt : interaction.options_)
+    out.value(opt);
+  out.end_array();
+  out.key("response");
+  if (interaction.response_) {
+    out.value(*interaction.response_);
+  } else {
+    out.null();
+  }
+  out.key("requested_event_sequence").value(interaction.requested_event_sequence_);
+  out.key("terminal_event_sequence");
+  if (interaction.terminal_event_sequence_) {
+    out.value(*interaction.terminal_event_sequence_);
+  } else {
+    out.null();
+  }
+  out.key("requested_at_ms").value(interaction.requested_at_ms_);
+  out.key("resolved_at_ms");
+  if (interaction.resolved_at_ms_) {
+    out.value(*interaction.resolved_at_ms_);
+  } else {
+    out.null();
+  }
+  out.key("expires_at_ms");
+  if (interaction.expires_at_ms_) {
+    out.value(*interaction.expires_at_ms_);
+  } else {
+    out.null();
+  }
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto descriptor_json(const command_descriptor& command) -> std::string {
-  std::string arguments{"["};
-  for (std::size_t index = 0; index < command.arguments_.size(); ++index) {
-    if (index != 0U)
-      arguments.push_back(',');
-    const auto& argument = command.arguments_[index];
-    arguments += std::format("{{\"name\":{},\"required\":{},\"repeated\":{},\"candidates\":{}}}", json_string(argument.name_),
-                             argument.required_, argument.repeated_, json_array(argument.candidates_));
+  etc::json::writer out;
+  out.begin_object();
+  out.key("key").value(command.key_);
+  out.key("path").begin_array();
+  for (const auto& p : command.path_)
+    out.value(p);
+  out.end_array();
+  out.key("summary").value(command.summary_);
+  out.key("usage").value(command.usage_);
+  out.key("mutating").value(command.mutating_);
+  out.key("available").value(command.available_);
+  out.key("required_capability");
+  if (command.required_capability_) {
+    out.value(*command.required_capability_);
+  } else {
+    out.null();
   }
-  arguments += ']';
-  return std::format("{{\"key\":{},\"path\":{},\"summary\":{},\"usage\":{},\"mutating\":{},\"available\":{},"
-                     "\"required_capability\":{},\"arguments\":{}}}",
-                     json_string(command.key_), json_array(command.path_), json_string(command.summary_),
-                     json_string(command.usage_), command.mutating_, command.available_,
-                     command.required_capability_ ? json_string(*command.required_capability_) : "null", arguments);
+  out.key("arguments").begin_array();
+  for (const auto& argument : command.arguments_) {
+    out.begin_object();
+    out.key("name").value(argument.name_);
+    out.key("required").value(argument.required_);
+    out.key("repeated").value(argument.repeated_);
+    out.key("candidates").begin_array();
+    for (const auto& c : argument.candidates_)
+      out.value(c);
+    out.end_array();
+    out.end_object();
+  }
+  out.end_array();
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto catalog_json(const command_catalog& catalog, const std::optional<std::string_view> selected = std::nullopt) -> std::string {
-  std::string commands{"["};
-  auto        first = true;
+  etc::json::writer out;
+  out.begin_object();
+  out.key("version").value(catalog.version_);
+  out.key("commands").begin_array();
   for (const auto& command : catalog.commands_) {
     if (selected && command.key_ != *selected)
       continue;
-    if (!first)
-      commands.push_back(',');
-    commands += descriptor_json(command);
-    first = false;
+    out.raw_fragment(descriptor_json(command));
   }
-  commands.push_back(']');
-  return std::format("{{\"version\":{},\"commands\":{}}}", catalog.version_, commands);
+  out.end_array();
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto parse_failure(command_parse_error failure) -> console_error {
@@ -884,11 +873,20 @@ auto started_payload(const store::workflow_definition& definition, std::string_v
     origin = "WORKFLOW_ORIGIN_IMPORTED";
     break;
   }
-  return std::format("{{\"workflow\":{{\"id\":{},\"name\":{},\"version\":{},\"source_sha256\":{},\"origin\":{},"
-                     "\"lua_version\":{},\"engine_version\":{}}},\"input\":{}}}",
-                     json_string(definition.id_), json_string(definition.name_), definition.version_,
-                     json_string(definition.source_sha256_), json_string(origin), json_string(definition.lua_version_),
-                     json_string(definition.engine_version_), input_json);
+  etc::json::writer out;
+  out.begin_object();
+  out.key("workflow").begin_object();
+  out.key("id").value(definition.id_);
+  out.key("name").value(definition.name_);
+  out.key("version").value(definition.version_);
+  out.key("source_sha256").value(definition.source_sha256_);
+  out.key("origin").value(origin);
+  out.key("lua_version").value(definition.lua_version_);
+  out.key("engine_version").value(definition.engine_version_);
+  out.end_object();
+  out.key("input").raw_fragment(input_json);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto validate_principal(const console_principal& principal) -> std::expected<void, console_error> {
@@ -1651,9 +1649,19 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     const auto& command          = *resolved;
     const auto  request_entry_id = identifiers();
     const auto  result_entry_id  = identifiers();
-    const auto  request_content =
-        std::format("{{\"catalog_version\":{},\"command_key\":{},\"arguments\":{},\"text\":{}}}", catalog.version_,
-                    json_string(command.key_), json_array(parsed->arguments_), json_string(request.input_));
+    const auto  request_content  = [&] {
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value(command.key_);
+      wr.key("arguments").begin_array();
+      for (const auto& arg : parsed->arguments_)
+        wr.value(arg);
+      wr.end_array();
+      wr.key("text").value(request.input_);
+      wr.end_object();
+      return wr.finish().value_or(std::string{});
+    }();
 
     auto admit_transcript = [&](std::string result_content) -> std::expected<submit_console_result, console_error> {
       if (result_content.size() > maximum_entry_bytes) {
@@ -1688,7 +1696,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     if (!command.available_) {
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(catalog.version_));
+      wr.key("catalog_version").value(catalog.version_);
       wr.key("command_key").value(command.key_);
       wr.key("status").value("unavailable");
       wr.key("summary").value("command capability is unavailable");
@@ -1716,8 +1724,14 @@ auto console_engine::submit(const console_principal& principal, const submit_con
           selected = found->key_;
         }
       }
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"help\",\"status\":\"ok\",\"catalog\":{}}}",
-                                          catalog.version_, catalog_json(catalog, selected)));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("help");
+      wr.key("status").value("ok");
+      wr.key("catalog").raw_fragment(catalog_json(catalog, selected));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "session.show") {
@@ -1728,7 +1742,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         return std::unexpected(console_error(console_error_code::not_found, "console session does not exist"));
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
       wr.key("command_key").value("session.show");
       wr.key("status").value("ok");
       wr.key("session").begin_object();
@@ -1754,21 +1768,34 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       const auto has_more = sessions->size() > command_page_size;
       if (has_more)
         sessions->pop_back();
-      std::string items{"["};
-      for (std::size_t index = 0; index < sessions->size(); ++index) {
-        if (index != 0U)
-          items.push_back(',');
-        const auto& session = (*sessions)[index];
-        items += std::format("{{\"id\":{},\"title\":{},\"session_status\":{},\"last_entry_sequence\":{}}}",
-                             json_string(session.id_), session.title_ ? json_string(*session.title_) : "null",
-                             json_string(session.status_ == store::console_session_status::open ? "open" : "closed"),
-                             session.last_entry_sequence_);
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
+      wr.key("command_key").value("session.list");
+      wr.key("status").value("ok");
+      wr.key("sessions").begin_array();
+      for (const auto& session : *sessions) {
+        wr.begin_object();
+        wr.key("id").value(session.id_);
+        wr.key("title");
+        if (session.title_) {
+          wr.value(*session.title_);
+        } else {
+          wr.null();
+        }
+        wr.key("session_status").value(session.status_ == store::console_session_status::open ? "open" : "closed");
+        wr.key("last_entry_sequence").value(session.last_entry_sequence_);
+        wr.end_object();
       }
-      items.push_back(']');
-      return admit_transcript(std::format(
-          "{{\"catalog_version\":{},\"command_key\":\"session.list\",\"status\":\"ok\",\"sessions\":{},"
-          "\"next_page_token\":{}}}",
-          daemon_command_catalog().version_, items, has_more ? json_string(std::to_string(command_page_size)) : "null"));
+      wr.end_array();
+      wr.key("next_page_token");
+      if (has_more) {
+        wr.value(std::to_string(command_page_size));
+      } else {
+        wr.null();
+      }
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "models.list") {
@@ -1783,18 +1810,24 @@ auto console_engine::submit(const console_principal& principal, const submit_con
            .state_      = parsed->arguments_.size() < 2U ? std::nullopt : std::optional<std::string>{parsed->arguments_[1]}});
       if (!page)
         return durable_error(std::move(page.error()));
-      std::string entries{"["};
-      for (std::size_t index = 0U; index < page->entries_.size(); ++index) {
-        if (index != 0U)
-          entries.push_back(',');
-        entries += catalog_entry_json(page->entries_[index]);
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("models.list");
+      wr.key("status").value("ok");
+      wr.key("models").begin_array();
+      for (const auto& entry : page->entries_)
+        wr.raw_fragment(catalog_entry_json(entry));
+      wr.end_array();
+      wr.key("next_page_token");
+      if (page->next_page_token_) {
+        wr.value(*page->next_page_token_);
+      } else {
+        wr.null();
       }
-      entries.push_back(']');
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"models.list\",\"status\":\"ok\","
-                                          "\"models\":{},\"next_page_token\":{},\"snapshot\":{}}}",
-                                          catalog.version_, entries,
-                                          page->next_page_token_ ? json_string(*page->next_page_token_) : "null",
-                                          catalog_snapshot_json(page->snapshot_)));
+      wr.key("snapshot").raw_fragment(catalog_snapshot_json(page->snapshot_));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "models.explain") {
@@ -1812,24 +1845,30 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                    .historical_frozen_use_limit_    = 32U});
       if (!explanation)
         return durable_error(std::move(explanation.error()));
-      std::string uses{"["};
-      for (std::size_t index = 0U; index < explanation->historical_frozen_uses_.size(); ++index) {
-        if (index != 0U)
-          uses.push_back(',');
-        const auto& use = explanation->historical_frozen_uses_[index];
-        uses += std::format("{{\"turn_id\":{},\"selection_revision\":{},\"selection_mode\":{},\"route_generation_id\":{},"
-                            "\"registry_entry_id\":{},\"registry_entry_version\":{},\"registry_generation\":{},"
-                            "\"discovery_snapshot_id\":{},\"qualification_hash\":{}}}",
-                            json_string(use.turn_id_), use.selection_revision_, json_string(use.selection_mode_),
-                            json_string(use.route_generation_id_), json_string(use.registry_entry_id_),
-                            json_string(use.registry_entry_version_), json_string(use.registry_generation_),
-                            json_string(use.discovery_snapshot_id_), json_string(use.qualification_hash_));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("models.explain");
+      wr.key("status").value("ok");
+      wr.key("model").raw_fragment(catalog_entry_json(explanation->entry_));
+      wr.key("snapshot").raw_fragment(catalog_snapshot_json(explanation->snapshot_));
+      wr.key("historical_frozen_uses").begin_array();
+      for (const auto& use : explanation->historical_frozen_uses_) {
+        wr.begin_object();
+        wr.key("turn_id").value(use.turn_id_);
+        wr.key("selection_revision").value(use.selection_revision_);
+        wr.key("selection_mode").value(use.selection_mode_);
+        wr.key("route_generation_id").value(use.route_generation_id_);
+        wr.key("registry_entry_id").value(use.registry_entry_id_);
+        wr.key("registry_entry_version").value(use.registry_entry_version_);
+        wr.key("registry_generation").value(use.registry_generation_);
+        wr.key("discovery_snapshot_id").value(use.discovery_snapshot_id_);
+        wr.key("qualification_hash").value(use.qualification_hash_);
+        wr.end_object();
       }
-      uses.push_back(']');
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"models.explain\",\"status\":\"ok\","
-                                          "\"model\":{},\"snapshot\":{},\"historical_frozen_uses\":{}}}",
-                                          catalog.version_, catalog_entry_json(explanation->entry_),
-                                          catalog_snapshot_json(explanation->snapshot_), uses));
+      wr.end_array();
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "models.select") {
@@ -1857,9 +1896,14 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       auto selected = select_model(principal, selection);
       if (!selected)
         return durable_error(std::move(selected.error()));
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"models.select\",\"status\":\"ok\","
-                                          "\"selection\":{}}}",
-                                          catalog.version_, model_selection_json(*selected)));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("models.select");
+      wr.key("status").value("ok");
+      wr.key("selection").raw_fragment(model_selection_json(*selected));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "models.refresh") {
@@ -1867,10 +1911,14 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       auto       refreshed    = refresh_models(principal, operation_id, crypto::sha256_hex("centurion.v1/models.refresh"));
       if (!refreshed)
         return durable_error(std::move(refreshed.error()));
-      return admit_transcript(
-          std::format("{{\"catalog_version\":{},\"command_key\":\"models.refresh\",\"refresh\":{},\"status\":{}}}",
-                      daemon_command_catalog().version_, refresh_result_json(*refreshed),
-                      json_string(refreshed->succeeded_ ? "ok" : "failed")));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
+      wr.key("command_key").value("models.refresh");
+      wr.key("refresh").raw_fragment(refresh_result_json(*refreshed));
+      wr.key("status").value(refreshed->succeeded_ ? "ok" : "failed");
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "interaction.list") {
@@ -1890,21 +1938,27 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                       .page_token_ = parsed->arguments_.size() == 2U ? parsed->arguments_[1] : std::string{}});
       if (!page)
         return durable_error(std::move(page.error()));
-      std::string items{"["};
-      for (std::size_t index = 0; index < page->interactions_.size(); ++index) {
-        if (index != 0U)
-          items.push_back(',');
-        items += interaction_json(page->interactions_[index]);
-      }
-      items.push_back(']');
       const auto pending_page_mode =
           *status == console_interaction_status::pending ? (parsed->arguments_.size() == 2U ? "merge" : "replace") : "none";
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"interaction.list\",\"status\":\"ok\","
-                                          "\"interaction_status\":{},\"interactions\":{},\"next_page_token\":{},"
-                                          "\"pending_page_mode\":{}}}",
-                                          catalog.version_, json_string(interaction_status_name(*status)), items,
-                                          page->next_page_token_.empty() ? "null" : json_string(page->next_page_token_),
-                                          json_string(pending_page_mode)));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("interaction.list");
+      wr.key("status").value("ok");
+      wr.key("interaction_status").value(interaction_status_name(*status));
+      wr.key("interactions").begin_array();
+      for (const auto& interaction : page->interactions_)
+        wr.raw_fragment(interaction_json(interaction));
+      wr.end_array();
+      wr.key("next_page_token");
+      if (page->next_page_token_.empty()) {
+        wr.null();
+      } else {
+        wr.value(page->next_page_token_);
+      }
+      wr.key("pending_page_mode").value(pending_page_mode);
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "interaction.answer") {
@@ -1923,13 +1977,19 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                          .answer_             = std::move(answer)});
       if (!result)
         return durable_error(std::move(result.error()));
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"interaction.answer\",\"status\":\"ok\","
-                                          "\"resolved_interaction_id\":{},\"interaction\":{},\"run_event_sequence\":{},"
-                                          "\"run_released\":{},\"replayed\":{},\"achieved_state\":{}}}",
-                                          catalog.version_, json_string(result->interaction_.id_),
-                                          interaction_json(result->interaction_), result->run_event_sequence_,
-                                          result->run_released_ ? "true" : "false", result->replayed_ ? "true" : "false",
-                                          result->achieved_state_ ? "true" : "false"));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("interaction.answer");
+      wr.key("status").value("ok");
+      wr.key("resolved_interaction_id").value(result->interaction_.id_);
+      wr.key("interaction").raw_fragment(interaction_json(result->interaction_));
+      wr.key("run_event_sequence").value(result->run_event_sequence_);
+      wr.key("run_released").value(result->run_released_);
+      wr.key("replayed").value(result->replayed_);
+      wr.key("achieved_state").value(result->achieved_state_);
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "run.list") {
@@ -1951,17 +2011,23 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       const auto has_more = runs->size() > command_page_size;
       if (has_more)
         runs->pop_back();
-      std::string items{"["};
-      for (std::size_t index = 0; index < runs->size(); ++index) {
-        if (index != 0U)
-          items.push_back(',');
-        items += linked_run_json((*runs)[index]);
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("run.list");
+      wr.key("status").value("ok");
+      wr.key("runs").begin_array();
+      for (const auto& run : *runs)
+        wr.raw_fragment(linked_run_json(run));
+      wr.end_array();
+      wr.key("next_page_token");
+      if (has_more) {
+        wr.value(run_page_token(runs->back().id_));
+      } else {
+        wr.null();
       }
-      items.push_back(']');
-      const auto next_page_token = has_more ? json_string(run_page_token(runs->back().id_)) : "null";
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"run.list\",\"status\":\"ok\",\"runs\":{},"
-                                          "\"next_page_token\":{}}}",
-                                          catalog.version_, items, next_page_token));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "run.show") {
@@ -1973,8 +2039,14 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         return std::unexpected(domain_error(std::move(run.error())));
       if (!*run)
         return durable_error(console_error(console_error_code::not_found, "workflow run does not exist"));
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":\"run.show\",\"status\":\"ok\",\"run\":{}}}",
-                                          catalog.version_, linked_run_json(**run)));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value("run.show");
+      wr.key("status").value("ok");
+      wr.key("run").raw_fragment(linked_run_json(**run));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "run.follow") {
@@ -1994,7 +2066,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
             console_error(console_error_code::invalid_argument, "run follow event cursor is beyond the durable run cursor"));
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(catalog.version_));
+      wr.key("catalog_version").value(catalog.version_);
       wr.key("command_key").value("run.follow");
       wr.key("status").value("ok");
       wr.key("follow").begin_object();
@@ -2027,8 +2099,14 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                             .expected_event_sequence_ = (**run).last_event_sequence_});
       if (!controlled)
         return durable_error(std::move(controlled.error()));
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"control\":{},\"status\":\"ok\"}}",
-                                          catalog.version_, json_string(command.key_), run_control_result_json(*controlled)));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(catalog.version_);
+      wr.key("command_key").value(command.key_);
+      wr.key("control").raw_fragment(run_control_result_json(*controlled));
+      wr.key("status").value("ok");
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "workflow.list") {
@@ -2050,18 +2128,23 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       const auto has_more = definitions->size() > command_page_size;
       if (has_more)
         definitions->pop_back();
-      std::string items{"["};
-      for (std::size_t index = 0; index < definitions->size(); ++index) {
-        if (index != 0U)
-          items.push_back(',');
-        items += workflow_summary_json((*definitions)[index]);
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
+      wr.key("command_key").value("workflow.list");
+      wr.key("status").value("ok");
+      wr.key("workflows").begin_array();
+      for (const auto& definition : *definitions)
+        wr.raw_fragment(workflow_summary_json(definition));
+      wr.end_array();
+      wr.key("next_page_token");
+      if (has_more) {
+        wr.value(workflow_page_token(definitions->back().id_));
+      } else {
+        wr.null();
       }
-      items.push_back(']');
-      const auto next_page_token = has_more ? json_string(workflow_page_token(definitions->back().id_)) : "null";
-      return admit_transcript(
-          std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.list\",\"status\":\"ok\",\"workflows\":{},"
-                      "\"next_page_token\":{}}}",
-                      daemon_command_catalog().version_, items, next_page_token));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "workflow.show") {
@@ -2083,15 +2166,20 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       wdef.key("source_sha256").value((**definition).source_sha256_);
       wdef.end_object();
       const auto workflow = wdef.finish().value_or(std::string{});
-      return admit_transcript(
-          std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.show\",\"status\":\"ok\",\"workflow\":{}}}",
-                      daemon_command_catalog().version_, workflow));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
+      wr.key("command_key").value("workflow.show");
+      wr.key("status").value("ok");
+      wr.key("workflow").raw_fragment(workflow);
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ != "workflow.run") {
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
       wr.key("command_key").value(command.key_);
       wr.key("status").value("unavailable");
       wr.key("summary").value("command execution is not available in this daemon build");
@@ -2121,15 +2209,40 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       if (!evidence)
         return std::unexpected(
             console_error(console_error_code::unavailable, "workflow agent executable routing evidence is unavailable"));
-      workflow_input = std::format(
-          R"json({{"budget":{{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1}},"console_session_id":{},"context":[{{"content":{{"text":{}}},"role":"user"}}],"context_kind":"workflow_run","model_profile":"interactive.chat.default","principal":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"]}})json",
-          json_string(request.console_session_id_), json_string(*prompt), json_string(principal.id_),
-          routing_snapshot_json(*evidence));
+      {
+        etc::json::writer wr;
+        wr.begin_object();
+        wr.key("budget").begin_object();
+        wr.key("max_duration_ms").value(60000);
+        wr.key("max_model_attempts").value(2);
+        wr.key("max_model_tokens").value(4096);
+        wr.key("max_tool_calls").value(1);
+        wr.end_object();
+        wr.key("console_session_id").value(request.console_session_id_);
+        wr.key("context").begin_array();
+        wr.begin_object();
+        wr.key("content").begin_object();
+        wr.key("text").value(*prompt);
+        wr.end_object();
+        wr.key("role").value("user");
+        wr.end_object();
+        wr.end_array();
+        wr.key("context_kind").value("workflow_run");
+        wr.key("model_profile").value("interactive.chat.default");
+        wr.key("principal").value(principal.id_);
+        wr.key("routing_snapshot").raw_fragment(routing_snapshot_json(*evidence));
+        wr.key("schema_version").value(1);
+        wr.key("tool_capabilities").begin_array();
+        wr.value("filesystem.workspace.read");
+        wr.end_array();
+        wr.end_object();
+        workflow_input = wr.finish().value_or(std::string{});
+      }
     }
     const auto workflow_run_result_json = [&] {
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
       wr.key("command_key").value("workflow.run");
       wr.key("status").value("ok");
       wr.key("definition_id").value(definition_id);
@@ -2241,10 +2354,30 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     wr.end_object();
     return wr.finish().value_or(std::string{});
   }();
-  const auto workflow_input = std::format(
-      R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_authority":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
-      json_string(request.console_session_id_), json_string(input_entry_id), json_string(principal.id_),
-      json_string(response_key), routing_authority, routing_snapshot_json(evidence), json_string(turn_id));
+  const auto workflow_input = [&] {
+    etc::json::writer wr;
+    wr.begin_object();
+    wr.key("budget").begin_object();
+    wr.key("max_duration_ms").value(120000);
+    wr.key("max_model_attempts").value(3);
+    wr.key("max_model_tokens").value(8192);
+    wr.key("max_tool_calls").value(8);
+    wr.end_object();
+    wr.key("console_session_id").value(request.console_session_id_);
+    wr.key("input_entry_id").value(input_entry_id);
+    wr.key("model_profile").value("interactive.chat.default");
+    wr.key("principal").value(principal.id_);
+    wr.key("response_commit_key").value(response_key);
+    wr.key("routing_authority").raw_fragment(routing_authority);
+    wr.key("routing_snapshot").raw_fragment(routing_snapshot_json(evidence));
+    wr.key("schema_version").value(1);
+    wr.key("tool_capabilities").begin_array();
+    wr.value("filesystem.workspace.read");
+    wr.end_array();
+    wr.key("turn_id").value(turn_id);
+    wr.end_object();
+    return wr.finish().value_or(std::string{});
+  }();
   store::workflow_repository workflows(*database);
   auto                       definition = workflows.definition(store::interactive_chat_workflow_definition_id);
   if (!definition)

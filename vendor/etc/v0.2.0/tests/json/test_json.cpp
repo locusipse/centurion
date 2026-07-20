@@ -899,4 +899,306 @@ TEST_CASE("subtree emission respects the writer's sticky error", "[json][reemit]
   CHECK(keyless_outcome.error().code() == json::error_code::malformed_document);
 }
 
+// ---------------------------------------------------------------------------
+// raw_fragment: splicing already-serialized JSON
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a fragment occupies one value position anywhere a value may go",
+          "[json][writer][fragment]") {
+  SECTION("as the root value") {
+    json::writer writer;
+    writer.raw_fragment(R"({"cached":true})");
+    CHECK(writer.finish().value() == R"({"cached":true})");
+  }
+  SECTION("as an object member") {
+    json::writer writer;
+    writer.begin_object().key("payload").raw_fragment(R"({"a":[1,2]})").end_object();
+    CHECK(writer.finish().value() == R"({"payload":{"a":[1,2]}})");
+  }
+  SECTION("as an array element") {
+    json::writer writer;
+    writer.begin_array().raw_fragment("[1,2]").raw_fragment("{}").end_array();
+    CHECK(writer.finish().value() == R"([[1,2],{}])");
+  }
+  SECTION("several fragments alongside ordinary values") {
+    json::writer writer;
+    writer.begin_object()
+        .key("name")
+        .value("demo")
+        .key("first")
+        .raw_fragment(R"({"x":1})")
+        .key("count")
+        .value(2)
+        .key("second")
+        .raw_fragment(R"([true,null])")
+        .end_object();
+    CHECK(writer.finish().value() ==
+          R"({"name":"demo","first":{"x":1},"count":2,"second":[true,null]})");
+  }
+  SECTION("a bare scalar fragment") {
+    json::writer writer;
+    writer.begin_array().raw_fragment("42").raw_fragment("null").raw_fragment(R"("text")").end_array();
+    CHECK(writer.finish().value() == R"([42,null,"text"])");
+  }
+}
+
+TEST_CASE("a fragment is appended verbatim, not re-escaped", "[json][writer][fragment]") {
+  // Whatever the caller asserts is what lands: the writer neither re-escapes
+  // nor reformats the bytes.
+  json::writer writer;
+  writer.begin_object().key("raw").raw_fragment(R"({"k":"a\"b","n":1e2})").end_object();
+  CHECK(writer.finish().value() == R"({"raw":{"k":"a\"b","n":1e2}})");
+}
+
+TEST_CASE("a structurally broken fragment records the sticky error",
+          "[json][writer][fragment][error]") {
+  // Each of these would emit output that cannot be parsed back, so the writer
+  // refuses at finish() rather than shipping invalid JSON.
+  for (auto const bad : {"", "   ", "{", "}", "[", "]", "{]", "[}", R"({"a":1)",
+                         R"("unterminated)", R"({"a":"x")"}) {
+    INFO("fragment: " << bad);
+    json::writer writer;
+    writer.begin_object().key("k").raw_fragment(bad).end_object();
+    auto const outcome = writer.finish();
+    REQUIRE_FALSE(outcome.has_value());
+    CHECK(outcome.error().code() == json::error_code::malformed_document);
+  }
+}
+
+TEST_CASE("bracket-like bytes inside strings do not unbalance a fragment",
+          "[json][writer][fragment]") {
+  // The scan must skip string contents, escapes included, or perfectly good
+  // fragments would be rejected.
+  for (auto const good : {R"({"a":"}"})", R"({"a":"]["})", R"({"a":"\""})",
+                          R"({"a":"\\"})", R"(["{","}","[","]"])"}) {
+    INFO("fragment: " << good);
+    json::writer writer;
+    writer.raw_fragment(good);
+    auto const outcome = writer.finish();
+    REQUIRE(outcome.has_value());
+    CHECK(*outcome == good);
+    // And the emitted document really does parse back.
+    CHECK(json::document::parse(*outcome).has_value());
+  }
+}
+
+TEST_CASE("parse -> minify -> raw_fragment round-trips byte-for-byte",
+          "[json][writer][fragment][reemit]") {
+  // The safe pairing: a fragment produced by this library needs no assertion
+  // from the caller, and splicing it changes nothing.
+  constexpr std::string_view source = R"({"b":[1,2,{"c":null}],"a":"x \" y"})";
+  auto document = json::document::parse(source);
+  REQUIRE(document.has_value());
+  auto const minified = json::minify(document->root());
+  REQUIRE(minified.has_value());
+
+  json::writer writer;
+  writer.begin_object().key("wrapped").raw_fragment(*minified).end_object();
+  auto const text = writer.finish();
+  REQUIRE(text.has_value());
+
+  auto reparsed = json::document::parse(*text);
+  REQUIRE(reparsed.has_value());
+  auto const inner = reparsed->at_key("wrapped");
+  REQUIRE(inner.has_value());
+  CHECK(json::minify(*inner).value() == *minified);
+}
+
+TEST_CASE("a fragment respects an existing sticky error", "[json][writer][fragment][error]") {
+  json::writer writer;
+  writer.value(1).value(2); // second root: sticky malformed_document
+  writer.raw_fragment(R"({"a":1})");
+  auto const outcome = writer.finish();
+  REQUIRE_FALSE(outcome.has_value());
+  CHECK(outcome.error().code() == json::error_code::malformed_document);
+}
+
+// ---------------------------------------------------------------------------
+// at_key: literal key lookup
+// ---------------------------------------------------------------------------
+
+TEST_CASE("at_key resolves keys that JSON pointer syntax would mangle",
+          "[json][at_key]") {
+  // `/` separates pointer segments and `~` introduces a pointer escape, so a
+  // naive `"/" + key` lookup silently misresolves for these keys. at_key takes
+  // the key literally.
+  auto document = json::document::parse(R"({"a/b":1,"a~b":2,"plain":3,"~1":4})");
+  REQUIRE(document.has_value());
+
+  CHECK(document->at_key("a/b")->get<std::int64_t>().value() == 1);
+  CHECK(document->at_key("a~b")->get<std::int64_t>().value() == 2);
+  CHECK(document->at_key("plain")->get<std::int64_t>().value() == 3);
+  CHECK(document->at_key("~1")->get<std::int64_t>().value() == 4);
+
+  // The naive composed pointer does not reach the same members: "/a/b" is two
+  // segments, and "/a~b" is a malformed escape.
+  CHECK_FALSE(document->at_pointer("/a/b").has_value());
+  CHECK_FALSE(document->at_pointer("/a~b").has_value());
+  // Correctly escaped pointers do agree with at_key, which pins the equivalence.
+  CHECK(document->at_pointer("/a~1b")->get<std::int64_t>().value() == 1);
+  CHECK(document->at_pointer("/a~0b")->get<std::int64_t>().value() == 2);
+}
+
+TEST_CASE("at_key classifies misses the same way at_pointer does", "[json][at_key]") {
+  auto document = json::document::parse(R"({"obj":{"inner":1},"scalar":7,"arr":[1]})");
+  REQUIRE(document.has_value());
+
+  auto const missing = document->at_key("absent");
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == json::error_code::not_found);
+  CHECK_FALSE(missing.error().message().empty());
+
+  // Not an object: a scalar and an array both fail as wrong_type.
+  auto const on_scalar = document->at_key("scalar")->at_key("nope");
+  REQUIRE_FALSE(on_scalar.has_value());
+  CHECK(on_scalar.error().code() == json::error_code::wrong_type);
+
+  auto const on_array = document->at_key("arr")->at_key("nope");
+  REQUIRE_FALSE(on_array.has_value());
+  CHECK(on_array.error().code() == json::error_code::wrong_type);
+
+  // Nested lookup composes without building any pointer string.
+  CHECK(document->at_key("obj")->at_key("inner")->get<std::int64_t>().value() == 1);
+}
+
+// ---------------------------------------------------------------------------
+// Integer overload selection
+// ---------------------------------------------------------------------------
+
+TEST_CASE("every integer width writes without a call-site cast", "[json][writer][integer]") {
+  // The regression this closes: on a platform where size_t and uint64_t are
+  // distinct types, value(size_t) used to be ambiguous and fail to compile.
+  std::size_t const size_value = 7;
+  std::uint32_t const u32 = 32;
+  std::uint16_t const u16 = 16;
+  std::int16_t const i16 = -16;
+  unsigned char const uchar = 8;
+  signed char const schar = -8;
+  long const long_value = -100;
+  unsigned long const ulong_value = 100;
+  long long const llong_value = -1000;
+  unsigned long long const ullong_value = 1000;
+
+  json::writer writer;
+  writer.begin_array()
+      .value(size_value)
+      .value(u32)
+      .value(u16)
+      .value(i16)
+      .value(uchar)
+      .value(schar)
+      .value(long_value)
+      .value(ulong_value)
+      .value(llong_value)
+      .value(ullong_value)
+      .end_array();
+  CHECK(writer.finish().value() == "[7,32,16,-16,8,-8,-100,100,-1000,1000]");
+}
+
+TEST_CASE("bool still renders as a boolean, not as a number", "[json][writer][integer]") {
+  // The template excludes bool precisely so it keeps selecting value(bool).
+  json::writer writer;
+  writer.begin_array().value(true).value(false).end_array();
+  CHECK(writer.finish().value() == "[true,false]");
+
+  bool const flag = true;
+  json::writer named;
+  named.value(flag);
+  CHECK(named.finish().value() == "true");
+}
+
+TEST_CASE("floating and fixed-width paths are unchanged", "[json][writer][integer]") {
+  json::writer writer;
+  writer.begin_array()
+      .value(0.5)
+      .value(std::int64_t{-9007199254740993})
+      .value(std::numeric_limits<std::uint64_t>::max())
+      .value(std::numeric_limits<std::int64_t>::min())
+      .end_array();
+  CHECK(writer.finish().value() ==
+        "[0.5,-9007199254740993,18446744073709551615,-9223372036854775808]");
+}
+
+// ---------------------------------------------------------------------------
+// Reusable parser
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a reusable parser parses a sequence of documents", "[json][parser]") {
+  json::parser parser;
+  constexpr std::array<std::string_view, 3> events{
+      R"({"id":1,"delta":"a"})", R"({"id":2,"delta":"b"})", R"({"id":3,"delta":"c"})"};
+
+  std::vector<std::int64_t> ids;
+  std::vector<std::string> deltas;
+  for (auto const event : events) {
+    auto document = parser.parse(event);
+    REQUIRE(document.has_value());
+    ids.push_back(document->at_key("id")->get<std::int64_t>().value());
+    // Copied out, per the lifetime contract: the next parse invalidates it.
+    deltas.push_back(document->at_key("delta")->get<std::string>().value());
+  }
+
+  CHECK(ids == std::vector<std::int64_t>{1, 2, 3});
+  CHECK(deltas == std::vector<std::string>{"a", "b", "c"});
+}
+
+TEST_CASE("a reusable parser matches document::parse on every surface", "[json][parser]") {
+  constexpr std::string_view text = R"({"daemon":{"port":48100},"tags":["a","b"],"f":0.25})";
+
+  json::parser parser;
+  auto reused = parser.parse(text);
+  auto owned = json::document::parse(text);
+  REQUIRE(reused.has_value());
+  REQUIRE(owned.has_value());
+
+  CHECK(json::minify(reused->root()).value() == json::minify(owned->root()).value());
+  CHECK(reused->at_pointer("/daemon/port")->get<std::int64_t>().value() ==
+        owned->at_pointer("/daemon/port")->get<std::int64_t>().value());
+  CHECK(reused->at_key("f")->get<double>().value() == owned->at_key("f")->get<double>().value());
+  CHECK(reused->root().get_object()->size() == owned->root().get_object()->size());
+}
+
+TEST_CASE("a reusable parser reports failures like the one-shot", "[json][parser][error]") {
+  json::parser parser;
+
+  auto const malformed = parser.parse("{not json");
+  REQUIRE_FALSE(malformed.has_value());
+  CHECK(malformed.error().code() == json::error_code::parse_failed);
+  CHECK_FALSE(malformed.error().message().empty());
+
+  // A failed parse leaves the parser usable for the next document.
+  auto const recovered = parser.parse(R"({"ok":true})");
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->at_key("ok")->get<bool>().value() == true);
+
+  CHECK_FALSE(parser.parse("").has_value()); // empty input, non-null buffer path
+}
+
+TEST_CASE("a reusable parser honors parse_options", "[json][parser][big-integer]") {
+  json::parser parser;
+  constexpr std::string_view text = R"({"huge":184467440737095516160})";
+
+  CHECK_FALSE(parser.parse(text).has_value()); // strict default still rejects
+
+  auto opted = parser.parse(text, json::parse_options{.big_integers_ = true});
+  REQUIRE(opted.has_value());
+  auto const huge = opted->at_key("huge");
+  REQUIRE(huge.has_value());
+  CHECK(huge->type() == json::value_type::big_integer);
+  CHECK(huge->get_big_integer().value() == "184467440737095516160");
+}
+
+TEST_CASE("a reusable parser is move-only and movable", "[json][parser]") {
+  static_assert(!std::copyable<json::parser>);
+  static_assert(std::movable<json::parser>);
+
+  json::parser parser;
+  REQUIRE(parser.parse(R"({"a":1})").has_value());
+
+  json::parser moved{std::move(parser)};
+  auto document = moved.parse(R"({"b":2})");
+  REQUIRE(document.has_value());
+  CHECK(document->at_key("b")->get<std::int64_t>().value() == 2);
+}
+
 } // namespace

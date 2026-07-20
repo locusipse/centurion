@@ -16,10 +16,7 @@ struct tool_builder {
 };
 
 auto optional_string(etc::json::value parent, std::string_view key, bool& invalid) -> std::optional<std::string_view> {
-  std::string ptr;
-  ptr += '/';
-  ptr += key;
-  auto elem_result = parent.at_pointer(ptr);
+  auto elem_result = parent.at_key(key);
   if (!elem_result) {
     if (elem_result.error().code() == etc::json::error_code::not_found) {
       return std::nullopt;
@@ -39,10 +36,7 @@ auto optional_string(etc::json::value parent, std::string_view key, bool& invali
 }
 
 auto optional_uint(etc::json::value parent, std::string_view key, bool& invalid) -> std::optional<std::uint64_t> {
-  std::string ptr;
-  ptr += '/';
-  ptr += key;
-  auto elem_result = parent.at_pointer(ptr);
+  auto elem_result = parent.at_key(key);
   if (!elem_result) {
     if (elem_result.error().code() == etc::json::error_code::not_found) {
       return std::nullopt;
