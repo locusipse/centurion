@@ -1,6 +1,6 @@
 export module centurion.store;
 
-import centurion.error;
+import etc.error;
 import centurion.identity;
 import std;
 
@@ -31,7 +31,7 @@ export enum class error_code {
 };
 
 /** @brief Classified error returned by the durable store API. */
-export using error = centurion::basic_error<error_code>;
+export using error = etc::basic_error<error_code>;
 
 /** @brief Configuration applied whenever a durable SQLite database is opened. */
 export struct options {

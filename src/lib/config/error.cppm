@@ -1,6 +1,6 @@
 export module centurion.config:error;
 
-import centurion.error;
+import etc.error;
 import std;
 
 namespace centurion::config {
@@ -13,6 +13,6 @@ export enum class error_code {
 };
 
 /** @brief Classified error returned by the configuration/layout API. */
-export using error = centurion::basic_error<error_code>;
+export using error = etc::basic_error<error_code>;
 
 } // namespace centurion::config

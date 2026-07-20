@@ -1,7 +1,7 @@
 export module centurion.workflow;
 
 import centurion.async;
-import centurion.error;
+import etc.error;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -18,7 +18,7 @@ export enum class error_code {
 };
 
 /** @brief Classified workflow runtime error. */
-export using error = centurion::basic_error<error_code>;
+export using error = etc::basic_error<error_code>;
 
 /** @brief Terminal disposition returned by one workflow evaluation. */
 export enum class evaluation_status {
