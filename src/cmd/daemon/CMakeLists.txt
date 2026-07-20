@@ -31,6 +31,7 @@ target_link_libraries(
   PRIVATE centurion::daemon_app
           centurion::argparse
           centurion::config
+          etc::config
           etc::log
           centurion::protocol
           centurion::options

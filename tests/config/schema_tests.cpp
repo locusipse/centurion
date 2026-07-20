@@ -1,9 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
-import centurion.config;
+import etc.config;
 import std;
 
-namespace cfg = centurion::config;
+namespace cfg = etc::config;
 
 namespace {
 

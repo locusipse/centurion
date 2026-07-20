@@ -3,6 +3,7 @@ export module centurion.daemon.config;
 import centurion.argparse;
 import centurion.config;
 import centurion.daemon;
+import etc.config;
 import std;
 
 // The daemon's configuration policy: the built-in schema and the assembly of
@@ -16,14 +17,15 @@ import std;
 
 namespace centurion::daemon::config_policy {
 
-namespace cfg = centurion::config;
+namespace cfg  = centurion::config; // ~/.centurion layout half
+namespace ecfg = etc::config;       // schema/loader half (ADR-0028)
 
 using centurion::daemon::configuration;
 using centurion::daemon::run_mode;
 
 // Validators shared by the schema entries below.
-constexpr auto positive = [](const cfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
-constexpr auto tcp_port = [](const cfg::value& candidate) -> bool {
+constexpr auto positive = [](const ecfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
+constexpr auto tcp_port = [](const ecfg::value& candidate) -> bool {
   const auto port = std::get<std::int64_t>(candidate);
   return port >= 1 && port <= 65535;
 };
@@ -33,23 +35,23 @@ constexpr auto tcp_port = [](const cfg::value& candidate) -> bool {
 // `~/.centurion/config` shape (`{"port": ...}`) and the `CENTURION_PORT`
 // variable name stay exactly as README.md specifies; the other keys extend
 // that same surface additively.
-constexpr auto daemon_schema = cfg::schema{
-    cfg::entry{.key_         = "port",
-               .default_     = cfg::value{std::int64_t{cfg::default_endpoint_port}},
+constexpr auto daemon_schema = ecfg::schema{
+    ecfg::entry{.key_         = "port",
+               .default_     = ecfg::value{std::int64_t{cfg::default_endpoint_port}},
                .description_ = "loopback TCP listener port",
                .validator_   = tcp_port},
-    cfg::entry{
-        .key_ = "database", .default_ = cfg::value{std::string_view{"centurion.db"}}, .description_ = "SQLite database path"},
-    cfg::entry{.key_         = "migrations",
-               .default_     = cfg::value{std::string_view{""}},
+    ecfg::entry{
+        .key_ = "database", .default_ = ecfg::value{std::string_view{"centurion.db"}}, .description_ = "SQLite database path"},
+    ecfg::entry{.key_         = "migrations",
+               .default_     = ecfg::value{std::string_view{""}},
                .description_ = "SQL migration directory (empty selects the build default)"},
-    cfg::entry{.key_ = "listen", .default_ = cfg::value{true}, .description_ = "start the loopback TCP listener"},
-    cfg::entry{.key_         = "max_activities",
-               .default_     = cfg::value{std::int64_t{4}},
+    ecfg::entry{.key_ = "listen", .default_ = ecfg::value{true}, .description_ = "start the loopback TCP listener"},
+    ecfg::entry{.key_         = "max_activities",
+               .default_     = ecfg::value{std::int64_t{4}},
                .description_ = "logical activity admission bound",
                .validator_   = positive},
-    cfg::entry{.key_         = "max_workflows",
-               .default_     = cfg::value{std::int64_t{1}},
+    ecfg::entry{.key_         = "max_workflows",
+               .default_     = ecfg::value{std::int64_t{1}},
                .description_ = "workflow evaluation admission bound",
                .validator_   = positive},
 };
@@ -140,8 +142,8 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
         .help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
   }
 
-  cfg::builder<daemon_schema> assembling;
-  const auto apply = [](std::expected<void, cfg::error> applied) -> std::optional<centurion::argparse::parse_exit> {
+  ecfg::builder<daemon_schema> assembling;
+  const auto apply = [](std::expected<void, ecfg::error> applied) -> std::optional<centurion::argparse::parse_exit> {
     if (applied) {
       return std::nullopt;
     }
