@@ -9,49 +9,6 @@ import std;
 namespace centurion::daemon {
 namespace {
 
-auto json_string(std::string_view value) -> std::string {
-  constexpr std::array digits{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
-  std::string          result;
-  result.reserve(value.size() + 2U);
-  result.push_back('"');
-  for (const auto character : value) {
-    const auto byte = static_cast<unsigned char>(character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (byte < 0x20U) {
-        result += "\\u00";
-        result.push_back(digits[byte >> 4U]);
-        result.push_back(digits[byte & 0x0fU]);
-      } else {
-        result.push_back(character);
-      }
-    }
-  }
-  result.push_back('"');
-  return result;
-}
-
 auto valid_limits(const store::workspace_read_tool_limits& limits, const store::workspace_read_tool_limits& ceiling) -> bool {
   return limits.maximum_path_bytes_ > 0U && limits.maximum_path_bytes_ <= ceiling.maximum_path_bytes_ &&
          limits.maximum_read_bytes_ > 0U && limits.maximum_read_bytes_ <= ceiling.maximum_read_bytes_ &&
@@ -248,12 +205,29 @@ auto render_request(std::string_view model_name, std::string_view context_json, 
   messages.push_back(']');
   std::string tools{"[]"};
   if (snapshot && !snapshot->entries_.empty()) {
-    tools = std::format("[{{\"function\":{{\"name\":{},\"parameters\":{}}},\"type\":\"function\"}}]",
-                        json_string(definition->name_), definition->arguments_schema_json_);
+    // The tool's parameters are a stored JSON Schema document; splice it in as
+    // a fragment rather than re-serializing it.
+    etc::json::writer tools_out;
+    tools_out.begin_array().begin_object();
+    tools_out.key("function").begin_object();
+    tools_out.key("name").value(definition->name_);
+    tools_out.key("parameters").raw_fragment(definition->arguments_schema_json_);
+    tools_out.end_object();
+    tools_out.key("type").value("function");
+    tools_out.end_object().end_array();
+    tools = tools_out.finish().value_or(std::string{});
   }
-  return std::format(
-      "{{\"messages\":{},\"model\":{},\"stream\":true,\"stream_options\":{{\"include_usage\":true}},\"tools\":{}}}", messages,
-      json_string(model_name), tools);
+  // `messages` and `tools` are already-serialized arrays; the writer splices
+  // them verbatim, so this whole request is one owned document.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("messages").raw_fragment(messages);
+  out.key("model").value(model_name);
+  out.key("stream").value(true);
+  out.key("stream_options").begin_object().key("include_usage").value(true).end_object();
+  out.key("tools").raw_fragment(tools);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 } // namespace
