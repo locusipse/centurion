@@ -5,7 +5,6 @@ extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
 }
-#include <simdjson.h>
 
 module centurion.lua;
 
@@ -13,6 +12,7 @@ import centurion.async;
 import centurion.crypto;
 import centurion.store;
 import centurion.workflow;
+import etc.json;
 import std;
 
 namespace centurion::lua {
@@ -133,27 +133,35 @@ auto parse_interaction_command(std::string_view command_key, std::string_view in
     return std::unexpected("interaction command key is invalid or exceeds its bound");
   if (input.empty() || input.size() > 64U * 1024U || !valid_utf8(input))
     return std::unexpected("interaction specification is invalid or exceeds its bound");
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(input).get(document) || document.type() != simdjson::dom::element_type::OBJECT)
+  auto doc_exp = etc::json::document::parse(input);
+  if (!doc_exp)
     return std::unexpected("interaction specification must be a JSON object");
-  simdjson::dom::object object;
-  if (document.get(object))
+  auto doc = std::move(*doc_exp);
+  if (doc.root().type() != etc::json::value_type::object)
     return std::unexpected("interaction specification must be a JSON object");
+  auto obj_result = doc.root().get_object();
+  if (!obj_result)
+    return std::unexpected("interaction specification must be a JSON object");
+  auto& object = *obj_result;
   std::set<std::string_view> keys;
-  for (const auto field : object) {
-    if (!keys.insert(field.key).second ||
-        !std::ranges::contains(std::array<std::string_view, 5>{"version", "type", "prompt", "options", "expires_at"}, field.key))
+  for (const auto mem : object) {
+    if (!keys.insert(mem.key_).second ||
+        !std::ranges::contains(std::array<std::string_view, 5>{"version", "type", "prompt", "options", "expires_at"}, mem.key_))
       return std::unexpected("interaction specification contains duplicate or unknown fields");
   }
   if (!keys.contains("version") || !keys.contains("type") || !keys.contains("prompt"))
     return std::unexpected("interaction specification is incomplete");
-  std::uint64_t    version{};
   std::string_view type_text;
   std::string_view prompt;
-  if (object["version"].get(version) || version != 1U || object["type"].get(type_text) || object["prompt"].get(prompt) ||
-      prompt.empty() || prompt.size() > 16U * 1024U || !valid_utf8(prompt))
-    return std::unexpected("interaction specification fields are invalid or exceed their bounds");
+  {
+    auto vv = doc.at_pointer("/version").and_then([](etc::json::value v) { return v.get<std::uint64_t>(); });
+    auto tv = doc.at_pointer("/type").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+    auto pv = doc.at_pointer("/prompt").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+    if (!vv || *vv != 1U || !tv || !pv || pv->empty() || pv->size() > 16U * 1024U || !valid_utf8(*pv))
+      return std::unexpected("interaction specification fields are invalid or exceed their bounds");
+    type_text = *tv;
+    prompt    = *pv;
+  }
   const auto type = type_text == "question"   ? std::optional{store::interaction_type::question}
                     : type_text == "approval" ? std::optional{store::interaction_type::approval}
                     : type_text == "choice"   ? std::optional{store::interaction_type::choice}
@@ -165,17 +173,17 @@ auto parse_interaction_command(std::string_view command_key, std::string_view in
   if (keys.contains("options")) {
     if (*type != store::interaction_type::choice)
       return std::unexpected("interaction options are forbidden for this type");
-    simdjson::dom::array options;
-    if (object["options"].get(options))
+    auto opt_res = doc.at_pointer("/options").and_then([](etc::json::value v) { return v.get_array(); });
+    if (!opt_res)
       return std::unexpected("interaction choices must be an array");
     std::vector<std::string> encoded;
     std::set<std::string>    unique;
-    for (const auto option : options) {
-      std::string_view decoded;
-      if (option.get(decoded) || decoded.empty() || decoded.size() > 1024U || !valid_utf8(decoded) ||
-          !unique.insert(std::string(decoded)).second)
+    for (const auto opt_elem : *opt_res) {
+      auto decoded_res = opt_elem.get<std::string_view>();
+      if (!decoded_res || decoded_res->empty() || decoded_res->size() > 1024U || !valid_utf8(*decoded_res) ||
+          !unique.insert(std::string(*decoded_res)).second)
         return std::unexpected("interaction choices are invalid or exceed their bounds");
-      encoded.push_back(canonical_json_string(decoded));
+      encoded.push_back(canonical_json_string(*decoded_res));
     }
     if (encoded.empty() || encoded.size() > 64U)
       return std::unexpected("interaction choice count is invalid or exceeds its bound");
@@ -186,10 +194,10 @@ auto parse_interaction_command(std::string_view command_key, std::string_view in
 
   std::optional<store::timestamp> expires_at;
   if (keys.contains("expires_at")) {
-    std::int64_t expiry{};
-    if (object["expires_at"].get(expiry))
+    auto expiry_res = doc.at_pointer("/expires_at").and_then([](etc::json::value v) { return v.get<std::int64_t>(); });
+    if (!expiry_res)
       return std::unexpected("interaction expiry must be a signed epoch-millisecond integer");
-    expires_at = store::timestamp(std::chrono::milliseconds(expiry));
+    expires_at = store::timestamp(std::chrono::milliseconds(*expiry_res));
   }
   auto        prompt_json = canonical_json_string(prompt);
   std::string spec{"{"};
@@ -282,10 +290,7 @@ auto run_activity(lua_State* state) -> int {
     return luaL_error(state, "workflow.activity requires non-empty command key and activity type");
   }
   std::string input_json(input, input_length);
-  const auto  valid_input = [&] {
-    simdjson::dom::parser parser;
-    return !parser.parse(input_json).error();
-  }();
+  const auto  valid_input = etc::json::document::parse(input_json).has_value();
   if (!valid_input) {
     return luaL_error(state, "workflow.activity input must be valid JSON");
   }
@@ -494,8 +499,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     return failure_result("workflow_incomplete", std::move(execution.replayed_commands_), std::nullopt,
                           std::move(execution.replayed_interactions_), std::move(execution.command_order_));
   }
-  simdjson::dom::parser parser;
-  if (parser.parse(*execution.result_json_).error()) {
+  if (!etc::json::document::parse(*execution.result_json_)) {
     return failure_result("invalid_workflow_result", std::move(execution.replayed_commands_), std::nullopt,
                           std::move(execution.replayed_interactions_), std::move(execution.command_order_));
   }

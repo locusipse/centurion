@@ -8,13 +8,13 @@
 #include <format>
 #include <limits>
 #include <optional>
-#include <simdjson.h>
 #include <string>
 #include <utility>
 #include <vector>
 
 import centurion.crypto;
 import centurion.store;
+import etc.json;
 
 namespace centurion::service {
 namespace {
@@ -264,23 +264,27 @@ auto protobuf_interaction(const store::interaction& value) -> std::expected<::ce
   }
   result.set_prompt(value.prompt_);
   if (value.options_json_) {
-    simdjson::dom::parser parser;
-    simdjson::dom::array  options;
-    if (parser.parse(*value.options_json_).get(options))
+    auto doc = etc::json::document::parse(*value.options_json_);
+    if (!doc)
       return std::unexpected(error(error_code::internal, "stored interaction options are invalid"));
-    for (const auto option : options) {
-      std::string_view text;
-      if (option.get(text))
+    auto arr = doc->root().get_array();
+    if (!arr)
+      return std::unexpected(error(error_code::internal, "stored interaction options are invalid"));
+    for (const auto element : *arr) {
+      auto text = element.get<std::string_view>();
+      if (!text)
         return std::unexpected(error(error_code::internal, "stored interaction option is invalid"));
-      result.add_options(text);
+      result.add_options(*text);
     }
   }
   if (value.response_json_) {
-    simdjson::dom::parser parser;
-    std::string_view      response;
-    if (parser.parse(*value.response_json_).get(response))
+    auto doc = etc::json::document::parse(*value.response_json_);
+    if (!doc)
       return std::unexpected(error(error_code::internal, "stored interaction response is invalid"));
-    result.set_response(response);
+    auto response = doc->root().get<std::string_view>();
+    if (!response)
+      return std::unexpected(error(error_code::internal, "stored interaction response is invalid"));
+    result.set_response(*response);
   }
   result.set_requested_event_sequence(value.requested_event_sequence_);
   if (value.terminal_event_sequence_)

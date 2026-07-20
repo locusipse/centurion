@@ -8,13 +8,14 @@
 #include <charconv>
 #include <format>
 #include <limits>
-#include <simdjson.h>
+#include <thread>
 #include <utility>
 
 import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 import centurion.daemon.replay_follow;
+import etc.json;
 
 namespace centurion::service {
 
@@ -385,24 +386,91 @@ auto exact_model_identity(std::string_view value) -> std::optional<std::pair<std
   return std::pair{std::string(value.substr(0U, separator)), std::string(value.substr(separator + 1U))};
 }
 
+auto emit_json_value(etc::json::value val, etc::json::writer& out) -> void {
+  switch (val.type()) {
+  case etc::json::value_type::object:
+    out.begin_object();
+    if (auto obj = val.get_object()) {
+      for (auto member : *obj) {
+        out.key(member.key_);
+        emit_json_value(member.value_, out);
+      }
+    }
+    out.end_object();
+    break;
+  case etc::json::value_type::array:
+    out.begin_array();
+    if (auto arr = val.get_array()) {
+      for (auto element : *arr) {
+        emit_json_value(element, out);
+      }
+    }
+    out.end_array();
+    break;
+  case etc::json::value_type::string:
+    if (auto sv = val.get<std::string_view>()) {
+      out.value(*sv);
+    }
+    break;
+  case etc::json::value_type::signed_integer:
+    if (auto n = val.get<std::int64_t>()) {
+      out.value(*n);
+    }
+    break;
+  case etc::json::value_type::unsigned_integer:
+    if (auto n = val.get<std::uint64_t>()) {
+      out.value(*n);
+    }
+    break;
+  case etc::json::value_type::floating:
+    if (auto d = val.get<double>()) {
+      out.value(*d);
+    }
+    break;
+  case etc::json::value_type::boolean:
+    if (auto b = val.get<bool>()) {
+      out.value(*b);
+    }
+    break;
+  case etc::json::value_type::null:
+    out.null();
+    break;
+  case etc::json::value_type::big_integer:
+    if (auto digits = val.get_big_integer()) {
+      out.number(*digits);
+    }
+    break;
+  }
+}
+
+auto minify_json_value(etc::json::value val) -> std::expected<std::string, etc::json::error> {
+  etc::json::writer out;
+  emit_json_value(val, out);
+  return out.finish();
+}
+
 auto workflow_agent_prompt(std::string_view input) -> std::expected<std::string, console_error> {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(input).get(document) || !document.is_object())
+  auto doc = etc::json::document::parse(input);
+  if (!doc || doc->root().type() != etc::json::value_type::object)
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "builtin workflow agent input must be a JSON object"));
-  std::string_view prompt;
-  if (document["prompt"].get(prompt) || prompt.empty() ||
-      std::ranges::all_of(prompt, [](char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; }))
+  auto obj = doc->root().get_object();
+  if (!obj)
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input must be a JSON object"));
+  auto prompt_val = doc->at_pointer("/prompt");
+  if (!prompt_val)
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "builtin workflow agent input requires a non-empty prompt"));
-  std::size_t fields{};
-  for ([[maybe_unused]] const auto field : simdjson::dom::object(document))
-    ++fields;
-  if (fields != 1U)
+  auto prompt = prompt_val->get<std::string_view>();
+  if (!prompt || prompt->empty() ||
+      std::ranges::all_of(*prompt, [](char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; }))
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input requires a non-empty prompt"));
+  if (obj->size() != 1U)
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "builtin workflow agent input accepts only the prompt field"));
-  return std::string(prompt);
+  return std::string(*prompt);
 }
 
 auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string {
@@ -2081,41 +2149,65 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "response activity input is empty or exceeds the maximum size"));
   }
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(request.agent_result_json_).get(document) || !document.is_object()) {
+  auto doc = etc::json::document::parse(request.agent_result_json_);
+  if (!doc || doc->root().type() != etc::json::value_type::object) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "response activity input must be a JSON object"));
   }
-  std::uint64_t          schema_version{};
-  std::string_view       turn_id;
-  std::string_view       console_session_id;
-  std::string_view       input_run_id;
-  std::string_view       agent_activity_id;
-  std::string_view       response_commit_key;
-  simdjson::dom::element model_effect;
-  if (document["schema_version"].get(schema_version) || schema_version != 1U || document["turn_id"].get(turn_id) ||
-      document["console_session_id"].get(console_session_id) || document["run_id"].get(input_run_id) ||
-      document["agent_activity_id"].get(agent_activity_id) || document["response_commit_key"].get(response_commit_key) ||
-      document["model_effect"].get(model_effect) || !model_effect.is_object()) {
-    return std::unexpected(console_error(console_error_code::invalid_argument,
-                                         "response activity input lacks its versioned turn/run/agent/effect contract"));
-  }
-  std::string_view       effect_record_id;
-  std::string_view       effect_status;
-  bool                   final{};
-  simdjson::dom::element content;
-  if (model_effect["record_id"].get(effect_record_id) || model_effect["status"].get(effect_status) ||
-      model_effect["final"].get(final) || model_effect["content"].get(content) || !content.is_object() || !final ||
-      effect_status != "response_complete") {
+  const auto contract_fail = console_error(console_error_code::invalid_argument,
+                                           "response activity input lacks its versioned turn/run/agent/effect contract");
+  auto schema_version_r =
+      doc->at_pointer("/schema_version").and_then([](etc::json::value v) { return v.get<std::int64_t>(); });
+  if (!schema_version_r || *schema_version_r != 1)
+    return std::unexpected(contract_fail);
+  auto turn_id_r = doc->at_pointer("/turn_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!turn_id_r)
+    return std::unexpected(contract_fail);
+  auto console_session_id_r =
+      doc->at_pointer("/console_session_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!console_session_id_r)
+    return std::unexpected(contract_fail);
+  auto input_run_id_r = doc->at_pointer("/run_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!input_run_id_r)
+    return std::unexpected(contract_fail);
+  auto agent_activity_id_r =
+      doc->at_pointer("/agent_activity_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!agent_activity_id_r)
+    return std::unexpected(contract_fail);
+  auto response_commit_key_r =
+      doc->at_pointer("/response_commit_key").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!response_commit_key_r)
+    return std::unexpected(contract_fail);
+  auto model_effect_val_r = doc->at_pointer("/model_effect");
+  if (!model_effect_val_r || model_effect_val_r->type() != etc::json::value_type::object)
+    return std::unexpected(contract_fail);
+  const auto& model_effect_val = *model_effect_val_r;
+  auto        effect_record_id_r =
+      model_effect_val.at_pointer("/record_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  auto effect_status_r =
+      model_effect_val.at_pointer("/status").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  auto final_r = model_effect_val.at_pointer("/final").and_then([](etc::json::value v) { return v.get<bool>(); });
+  auto content_val_r = model_effect_val.at_pointer("/content");
+  if (!effect_record_id_r || !effect_status_r || !final_r || !content_val_r ||
+      content_val_r->type() != etc::json::value_type::object || !*final_r || *effect_status_r != "response_complete") {
     return std::unexpected(console_error(
         console_error_code::failed_precondition,
         "response activity requires a completed final model effect; partial, streamed, and intermediate output is forbidden"));
   }
+  const auto turn_id          = *turn_id_r;
+  const auto console_session_id = *console_session_id_r;
+  const auto input_run_id     = *input_run_id_r;
+  const auto agent_activity_id = *agent_activity_id_r;
+  const auto response_commit_key = *response_commit_key_r;
+  const auto effect_record_id = *effect_record_id_r;
   if (!is_uuid_v7(turn_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(input_run_id) || !is_uuid_v7(agent_activity_id) ||
       !is_uuid_v7(effect_record_id) || response_commit_key.empty() || input_run_id != request.run_id_) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "response activity durable lineage is invalid"));
   }
-  const auto content_json = simdjson::minify(content);
+  auto content_json_r = minify_json_value(*content_val_r);
+  if (!content_json_r) {
+    return std::unexpected(console_error(console_error_code::internal, "failed to serialize model effect content"));
+  }
+  const auto& content_json = *content_json_r;
   auto       database     = open_database(_database_path);
   if (!database) {
     return std::unexpected(std::move(database.error()));

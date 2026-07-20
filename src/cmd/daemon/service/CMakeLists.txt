@@ -49,4 +49,4 @@ target_link_libraries(
   centurion_daemon_service
   PUBLIC centurion_protocol_generated
   PRIVATE centurion::crypto centurion::identity centurion::model centurion::options centurion::warnings
-          centurion::store centurion::notify centurion::async simdjson uv_a)
+          centurion::store centurion::notify centurion::async etc::json uv_a)

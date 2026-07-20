@@ -1,9 +1,6 @@
-module;
-
-#include <simdjson.h>
-
 module centurion.model;
 
+import etc.json;
 import centurion.http;
 import std;
 
@@ -22,12 +19,16 @@ auto bounded(std::string_view value) -> std::string {
   return std::string(value.substr(0U, max_diagnostic_bytes));
 }
 
-auto string_at(simdjson::dom::element document, std::string_view pointer) -> std::string {
-  std::string_view value;
-  if (document.at_pointer(pointer).get(value)) {
+auto string_at(etc::json::value doc, std::string_view pointer) -> std::string {
+  auto result = doc.at_pointer(pointer);
+  if (!result) {
     return {};
   }
-  return bounded(value);
+  auto sv = result->get<std::string_view>();
+  if (!sv) {
+    return {};
+  }
+  return bounded(*sv);
 }
 
 auto retry_after(std::span<const http::header> headers) -> std::optional<std::chrono::seconds> {
@@ -119,32 +120,31 @@ auto recovery_for(failure_class classification) noexcept -> recovery_hint {
 }
 
 auto classify_provider_error(long status, std::span<const http::header> headers, std::string_view json) -> failure {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  const auto             parsed  = parser.parse(json).get(document);
-  auto                   type    = std::string{};
-  auto                   code    = std::string{};
-  auto                   message = std::string{};
-  if (!parsed) {
-    type    = string_at(document, "/error/type");
-    code    = string_at(document, "/error/code");
-    message = string_at(document, "/error/message");
+  auto doc_result = etc::json::document::parse(json);
+  auto type       = std::string{};
+  auto code       = std::string{};
+  auto message    = std::string{};
+  if (doc_result) {
+    auto root = doc_result->root();
+    type    = string_at(root, "/error/type");
+    code    = string_at(root, "/error/code");
+    message = string_at(root, "/error/message");
     if (type.empty()) {
-      type = string_at(document, "/type");
+      type = string_at(root, "/type");
     }
     if (code.empty()) {
-      code = string_at(document, "/code");
+      code = string_at(root, "/code");
     }
     if (message.empty()) {
-      message = string_at(document, "/message");
+      message = string_at(root, "/message");
     }
   }
   type = lower(std::move(type));
   code = lower(std::move(code));
 
-  const auto classification = parsed && status < 400L ? failure_class::invalid_response : classify(status, type, code);
+  const auto classification = !doc_result && status < 400L ? failure_class::invalid_response : classify(status, type, code);
   if (message.empty()) {
-    message = parsed ? "Provider returned malformed error JSON" : "Provider request failed";
+    message = !doc_result ? "Provider returned malformed error JSON" : "Provider request failed";
   }
   return failure{
       .class_         = classification,
