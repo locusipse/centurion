@@ -14,4 +14,4 @@ set_target_properties(centurion_lua PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_lua
   PUBLIC centurion::async centurion::workflow
-  PRIVATE centurion::crypto centurion::options centurion::warnings Lua::Lua simdjson::simdjson)
+  PRIVATE centurion::crypto centurion::options centurion::warnings Lua::Lua etc::json)

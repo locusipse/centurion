@@ -10,7 +10,7 @@ module;
 
 module centurion.cli;
 
-import centurion.argparse;
+import etc.argpcli;
 import centurion.cli.repl;
 import centurion.cli.tui_runtime;
 import centurion.crypto;
@@ -45,6 +45,165 @@ extern "C" auto handle_watch_interrupt(int) -> void {
   watch_interrupt_requested = 1;
 }
 
+namespace acli = etc::argpcli;
+
+// The whole CLI grammar as one consteval argpcli declaration (ADR-0028).
+// `--config-dir` is declared once on the root and inherited by every leaf;
+// its occurrences are recorded under the root regardless of position.
+constexpr acli::capacities cli_capacities{.max_text_ = 96, .max_nodes_ = 16};
+using ccli = acli::declaration_profile<cli_capacities>;
+
+constexpr auto cli_tree = ccli::cmd({
+    .name_    = "centurion",
+    .summary_ = "centurion workflow agent runner CLI",
+    .options_ = ccli::options(ccli::opt({.long_name_   = "--config-dir",
+                                         .description_ = "override ~/.centurion for endpoint/token discovery",
+                                         .value_       = acli::value_kind::text})),
+    .cmds_    = ccli::cmds(
+        ccli::cmd({.name_    = "repl",
+                   .summary_ = "interactive line-oriented console",
+                   .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
+                                                       .description_ = "resume an explicit console session",
+                                                       .value_       = acli::value_kind::text}))}),
+        ccli::cmd({.name_    = "tui",
+                   .summary_ = "interactive terminal UI",
+                   .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
+                                                       .description_ = "resume an explicit console session",
+                                                       .value_       = acli::value_kind::text}))}),
+        ccli::cmd(
+            {.name_    = "workspace",
+             .summary_ = "manage registered workspaces",
+             .cmds_    = ccli::cmds(
+                 ccli::cmd({.name_ = "list", .summary_ = "list registered workspaces"}),
+                 ccli::cmd({.name_    = "select",
+                            .summary_ = "bind a console session to a workspace revision",
+                            .options_ = ccli::options(ccli::opt({.long_name_   = "--session",
+                                                                .description_ = "console session identity",
+                                                                .value_       = acli::value_kind::text,
+                                                                .required_    = true}),
+                                                      ccli::opt({.long_name_   = "--id",
+                                                                .description_ = "workspace identity",
+                                                                .value_       = acli::value_kind::text,
+                                                                .required_    = true}),
+                                                      ccli::opt({.long_name_   = "--revision",
+                                                                .description_ = "expected workspace revision",
+                                                                .value_       = acli::value_kind::unsigned_integer,
+                                                                .required_    = true,
+                                                                .minimum_     = 1}))}),
+                 ccli::cmd({.name_    = "register",
+                            .summary_ = "register a workspace root",
+                            .options_ = ccli::options(
+                                ccli::opt({.long_name_   = "--mode",
+                                           .description_ = "registration authority mode (host-native|installed-stack)",
+                                           .value_       = acli::value_kind::text,
+                                           .required_    = true}),
+                                ccli::opt({.long_name_   = "--path",
+                                           .description_ = "host-native workspace root",
+                                           .value_       = acli::value_kind::text,
+                                           .required_    = true}),
+                                ccli::opt({.long_name_   = "--name",
+                                           .description_ = "optional safe display name",
+                                           .value_       = acli::value_kind::text}),
+                                ccli::opt({.long_name_   = "--daemon-path",
+                                           .description_ = "stack-authority daemon mount target",
+                                           .value_       = acli::value_kind::text}),
+                                ccli::opt({.long_name_   = "--id",
+                                           .description_ = "stack-authority workspace identity",
+                                           .value_       = acli::value_kind::text}),
+                                ccli::opt({.long_name_   = "--request-id",
+                                           .description_ = "durable request identity",
+                                           .value_       = acli::value_kind::text}))}),
+                 ccli::cmd({.name_    = "unregister",
+                            .summary_ = "unregister a workspace",
+                            .options_ = ccli::options(
+                                ccli::opt({.long_name_   = "--mode",
+                                           .description_ = "registration authority mode (host-native|installed-stack)",
+                                           .value_       = acli::value_kind::text,
+                                           .required_    = true}),
+                                ccli::opt({.long_name_   = "--id",
+                                           .description_ = "workspace identity",
+                                           .value_       = acli::value_kind::text,
+                                           .required_    = true}),
+                                ccli::opt({.long_name_   = "--revision",
+                                           .description_ = "expected workspace revision",
+                                           .value_       = acli::value_kind::unsigned_integer,
+                                           .required_    = true,
+                                           .minimum_     = 1}),
+                                ccli::opt({.long_name_   = "--request-id",
+                                           .description_ = "durable request identity",
+                                           .value_       = acli::value_kind::text}))}))}),
+        ccli::cmd(
+            {.name_    = "run",
+             .summary_ = "start and observe workflow runs",
+             .cmds_    = ccli::cmds(
+                 ccli::cmd({.name_    = "start",
+                            .summary_ = "start a workflow run",
+                            .options_ = ccli::options(
+                                ccli::opt({.long_name_   = "--definition",
+                                           .description_ = "workflow definition id (empty selects the builtin)",
+                                           .value_       = acli::value_kind::text}),
+                                ccli::opt({.long_name_   = "--input",
+                                           .description_ = "canonical JSON object input",
+                                           .value_       = acli::value_kind::text}),
+                                ccli::opt({.long_name_   = "--request-id",
+                                           .description_ = "UUIDv7 idempotency key",
+                                           .value_       = acli::value_kind::text}))}),
+                 ccli::cmd({.name_        = "show",
+                            .summary_     = "show one run",
+                            .positionals_ = ccli::positionals(ccli::pos({.name_        = "run-id",
+                                                                        .description_ = "run to inspect",
+                                                                        .value_       = acli::value_kind::text}))}),
+                 ccli::cmd({.name_    = "watch",
+                            .summary_ = "follow one run's events",
+                            .options_ = ccli::options(ccli::opt({.long_name_   = "--after",
+                                                                .description_ = "exclusive replay cursor sequence",
+                                                                .value_       = acli::value_kind::unsigned_integer})),
+                            .positionals_ = ccli::positionals(ccli::pos({.name_        = "run-id",
+                                                                        .description_ = "run to follow",
+                                                                        .value_       = acli::value_kind::text}))}))})),
+});
+static_assert(!acli::overflowed(cli_tree));
+
+constexpr auto repl_index          = acli::find_command<cli_tree>("repl");
+constexpr auto tui_index           = acli::find_command<cli_tree>("tui");
+constexpr auto workspace_index     = acli::find_command<cli_tree>("workspace");
+constexpr auto ws_list_index       = acli::find_command<cli_tree>("workspace", "list");
+constexpr auto ws_select_index     = acli::find_command<cli_tree>("workspace", "select");
+constexpr auto ws_register_index   = acli::find_command<cli_tree>("workspace", "register");
+constexpr auto ws_unregister_index = acli::find_command<cli_tree>("workspace", "unregister");
+constexpr auto run_index           = acli::find_command<cli_tree>("run");
+constexpr auto run_start_index     = acli::find_command<cli_tree>("run", "start");
+constexpr auto run_show_index      = acli::find_command<cli_tree>("run", "show");
+constexpr auto run_watch_index     = acli::find_command<cli_tree>("run", "watch");
+
+// Whether the tokens select a verb rather than the bare root.
+//
+// A leading `--` flag no longer implies a bare invocation: a global option
+// declared on the root may be written on either side of the verb, so
+// `centurion --config-dir X run show ID` is a `run show` invocation. The
+// grammar is asked directly rather than scanning for a verb-shaped token,
+// because only the grammar knows which options consume the next token —
+// `--config-dir run` names a directory, and must not read as the `run` verb.
+//
+// A parse failure counts as "no verb", which preserves the historical reading
+// of root-level flags the TUI declares but the root does not (`--session`);
+// those still open the TUI, and a genuinely malformed invocation reports its
+// diagnostic from the TUI path exactly as before.
+auto selects_a_verb(std::span<const std::string_view> arguments) -> bool {
+  const auto state = acli::parse<cli_tree>(acli::borrowed_arguments::from_arguments(arguments));
+  return !state.failed() && state.command_index() != 0;
+}
+
+// Render one typed-conversion failure with the declaring option's name; the
+// parser's own walk failures are rendered by `describe` instead.
+auto describe_action_failure(const acli::option_action_error& failure) -> std::string {
+  const auto name = cli_tree.nodes_[failure.command_index_].options_[failure.option_index_].long_name_.view();
+  if (failure.category_ == acli::option_action_error_category::out_of_range && !failure.maximum_.present()) {
+    return std::format("option '{}' value must be at least {}", name, failure.minimum_.unsigned_);
+  }
+  return std::format("option '{}' has an invalid value", name);
+}
+
 } // namespace
 
 auto request_watch_stop() -> void {
@@ -63,7 +222,7 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
 
   // Preserved byte contract (see usage_line above): no arguments, an unknown
   // verb, and a bare `run` answer with the exact pre-REPL usage diagnostic.
-  // Everything else is the argparse grammar's own diagnostics and help.
+  // Everything else is the argpcli grammar's own diagnostics and help.
   constexpr std::array known_verbs{std::string_view("repl"), std::string_view("tui"), std::string_view("workspace"),
                                    std::string_view("run")};
   if (arguments.empty() || (!arguments.front().starts_with('-') && !std::ranges::contains(known_verbs, arguments.front())) ||
@@ -73,94 +232,143 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
 
   parsed_command result{};
 
-  argparse::command root("centurion", "centurion workflow agent runner CLI");
-  root.require_subcommand();
-
-  const std::string config_dir_help = "override ~/.centurion for endpoint/token discovery";
-
-  auto& repl = root.add_subcommand("repl", "interactive line-oriented console");
-  repl.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  repl.add_option("--session", result.repl_session_id_, "resume an explicit console session");
-
-  auto& tui = root.add_subcommand("tui", "interactive terminal UI");
-  tui.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  tui.add_option("--session", result.tui_session_id_, "resume an explicit console session");
-
-  auto& workspace = root.add_subcommand("workspace", "manage registered workspaces");
-  workspace.require_subcommand();
-
-  auto& workspace_list = workspace.add_subcommand("list", "list registered workspaces");
-  workspace_list.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-
-  auto& workspace_select = workspace.add_subcommand("select", "bind a console session to a workspace revision");
-  workspace_select.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  workspace_select.add_option("--session", result.workspace_session_id_, "console session identity").required();
-  workspace_select.add_option("--id", result.workspace_id_, "workspace identity").required();
-  workspace_select.add_option("--revision", result.workspace_revision_, "expected workspace revision").required().positive();
-
-  auto& workspace_register = workspace.add_subcommand("register", "register a workspace root");
-  workspace_register.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  workspace_register.add_option("--mode", result.workspace_mode_, "registration authority mode (host-native|installed-stack)")
-      .required();
-  workspace_register.add_option("--path", result.workspace_path_, "host-native workspace root").required();
-  workspace_register.add_option("--name", result.workspace_name_, "optional safe display name");
-  workspace_register.add_option("--daemon-path", result.workspace_daemon_path_, "stack-authority daemon mount target");
-  workspace_register.add_option("--id", result.workspace_id_, "stack-authority workspace identity");
-  workspace_register.add_option("--request-id", result.workspace_request_id_, "durable request identity");
-
-  auto& workspace_unregister = workspace.add_subcommand("unregister", "unregister a workspace");
-  workspace_unregister.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  workspace_unregister.add_option("--mode", result.workspace_mode_, "registration authority mode (host-native|installed-stack)")
-      .required();
-  workspace_unregister.add_option("--id", result.workspace_id_, "workspace identity").required();
-  workspace_unregister.add_option("--revision", result.workspace_revision_, "expected workspace revision").required().positive();
-  workspace_unregister.add_option("--request-id", result.workspace_request_id_, "durable request identity");
-
-  auto& run_group = root.add_subcommand("run", "start and observe workflow runs");
-  run_group.require_subcommand();
-
-  auto& run_start = run_group.add_subcommand("start", "start a workflow run");
-  run_start.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  run_start.add_option("--definition", result.start_.definition_id_, "workflow definition id (empty selects the builtin)");
-  run_start.add_option("--input", result.start_.input_json_, "canonical JSON object input");
-  run_start.add_option("--request-id", result.start_.request_id_, "UUIDv7 idempotency key");
-
-  auto& run_show = run_group.add_subcommand("show", "show one run");
-  run_show.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  run_show.add_option("run-id", result.show_.run_id_, "run to inspect").required();
-
-  auto& run_watch = run_group.add_subcommand("watch", "follow one run's events");
-  run_watch.add_option("--config-dir", result.config_directory_override_, config_dir_help);
-  run_watch.add_option("run-id", result.watch_.run_id_, "run to follow").required();
-  run_watch.add_option("--after", result.watch_.after_, "exclusive replay cursor sequence");
-
-  if (auto outcome = root.parse(arguments); !outcome) {
-    if (outcome.error().help_) {
-      parsed_command help{};
-      help.help_text_ = std::move(outcome.error().message_);
-      return help;
-    }
-    return std::unexpected(std::move(outcome.error().message_));
+  const auto state = acli::parse<cli_tree>(acli::borrowed_arguments::from_arguments(arguments));
+  if (state.help_requested()) {
+    parsed_command help{};
+    help.help_text_ = std::string(acli::help_for<cli_tree>(state.command_index()));
+    return help;
+  }
+  if (state.failed()) {
+    return std::unexpected(acli::describe<cli_tree>(state.error()));
   }
 
-  if (repl.parsed()) {
+  // A bare group command has no runnable meaning; answer with its help page,
+  // matching the old require_subcommand() rejection (exit code 2).
+  const auto command = state.command_index();
+  if (command == 0 || command == workspace_index || command == run_index) {
+    return std::unexpected(std::string(acli::help_for<cli_tree>(command)));
+  }
+
+  const auto occurrences = state.options().occurrences();
+
+  // One option's staged value under its declaring command, or the rendered
+  // conversion failure. Text values borrow the caller's argument storage and
+  // are copied into `result`'s owned fields below.
+  std::optional<std::string> action_failure;
+  const auto staged = [&occurrences, &action_failure]<std::size_t Command, std::size_t Option>() {
+    auto applied = acli::apply_option_action<cli_tree, Command, Option>(occurrences);
+    if (!applied && !action_failure) {
+      action_failure = describe_action_failure(applied.error());
+    }
+    return applied;
+  };
+
+  // `--config-dir` is inherited: occurrences live on the root (command 0).
+  if (const auto config_dir = staged.template operator()<0, 0>(); config_dir && config_dir->present()) {
+    result.config_directory_override_ = std::filesystem::path(std::string(config_dir->value()));
+  }
+
+  switch (command) {
+  case repl_index: {
     result.command_ = subcommand::repl;
-  } else if (tui.parsed()) {
+    if (const auto session = staged.template operator()<repl_index, 0>(); session && session->present()) {
+      result.repl_session_id_ = std::string(session->value());
+    }
+    break;
+  }
+  case tui_index: {
     result.command_ = subcommand::tui;
-  } else if (workspace_list.parsed()) {
+    if (const auto session = staged.template operator()<tui_index, 0>(); session && session->present()) {
+      result.tui_session_id_ = std::string(session->value());
+    }
+    break;
+  }
+  case ws_list_index:
     result.command_ = subcommand::workspace_list;
-  } else if (workspace_select.parsed()) {
+    break;
+  case ws_select_index: {
     result.command_ = subcommand::workspace_select;
-  } else if (workspace_register.parsed()) {
+    if (const auto session = staged.template operator()<ws_select_index, 0>(); session && session->present()) {
+      result.workspace_session_id_ = std::string(session->value());
+    }
+    if (const auto id = staged.template operator()<ws_select_index, 1>(); id && id->present()) {
+      result.workspace_id_ = std::string(id->value());
+    }
+    if (const auto revision = staged.template operator()<ws_select_index, 2>(); revision && revision->present()) {
+      result.workspace_revision_ = revision->value();
+    }
+    break;
+  }
+  case ws_register_index: {
     result.command_ = subcommand::workspace_register;
-  } else if (workspace_unregister.parsed()) {
+    if (const auto mode = staged.template operator()<ws_register_index, 0>(); mode && mode->present()) {
+      result.workspace_mode_ = std::string(mode->value());
+    }
+    if (const auto path = staged.template operator()<ws_register_index, 1>(); path && path->present()) {
+      result.workspace_path_ = std::string(path->value());
+    }
+    if (const auto name = staged.template operator()<ws_register_index, 2>(); name && name->present()) {
+      result.workspace_name_ = std::string(name->value());
+    }
+    if (const auto daemon_path = staged.template operator()<ws_register_index, 3>(); daemon_path && daemon_path->present()) {
+      result.workspace_daemon_path_ = std::string(daemon_path->value());
+    }
+    if (const auto id = staged.template operator()<ws_register_index, 4>(); id && id->present()) {
+      result.workspace_id_ = std::string(id->value());
+    }
+    if (const auto request_id = staged.template operator()<ws_register_index, 5>(); request_id && request_id->present()) {
+      result.workspace_request_id_ = std::string(request_id->value());
+    }
+    break;
+  }
+  case ws_unregister_index: {
     result.command_ = subcommand::workspace_unregister;
-  } else if (run_start.parsed()) {
+    if (const auto mode = staged.template operator()<ws_unregister_index, 0>(); mode && mode->present()) {
+      result.workspace_mode_ = std::string(mode->value());
+    }
+    if (const auto id = staged.template operator()<ws_unregister_index, 1>(); id && id->present()) {
+      result.workspace_id_ = std::string(id->value());
+    }
+    if (const auto revision = staged.template operator()<ws_unregister_index, 2>(); revision && revision->present()) {
+      result.workspace_revision_ = revision->value();
+    }
+    if (const auto request_id = staged.template operator()<ws_unregister_index, 3>(); request_id && request_id->present()) {
+      result.workspace_request_id_ = std::string(request_id->value());
+    }
+    break;
+  }
+  case run_start_index: {
     result.command_ = subcommand::run_start;
-  } else if (run_show.parsed()) {
-    result.command_ = subcommand::run_show;
-  } else if (run_watch.parsed()) {
-    result.command_ = subcommand::run_watch;
+    if (const auto definition = staged.template operator()<run_start_index, 0>(); definition && definition->present()) {
+      result.start_.definition_id_ = std::string(definition->value());
+    }
+    if (const auto input = staged.template operator()<run_start_index, 1>(); input && input->present()) {
+      result.start_.input_json_ = std::string(input->value());
+    }
+    if (const auto request_id = staged.template operator()<run_start_index, 2>(); request_id && request_id->present()) {
+      result.start_.request_id_ = std::string(request_id->value());
+    }
+    break;
+  }
+  case run_show_index: {
+    result.command_       = subcommand::run_show;
+    result.show_.run_id_ = std::string(state.positional_value(0));
+    break;
+  }
+  case run_watch_index: {
+    result.command_       = subcommand::run_watch;
+    result.watch_.run_id_ = std::string(state.positional_value(0));
+    if (const auto after = staged.template operator()<run_watch_index, 0>(); after && after->present()) {
+      result.watch_.after_ = after->value();
+    }
+    break;
+  }
+  default:
+    return std::unexpected(std::string(usage_line));
+  }
+
+  if (action_failure) {
+    return std::unexpected(std::move(*action_failure));
   }
   return result;
 }
@@ -398,7 +606,7 @@ auto run(int argc, char** argv) -> int {
     arguments.emplace_back(argv_span[index]);
   }
   const auto interactive_terminal = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0;
-  if (interactive_terminal && (arguments.empty() || arguments.front().starts_with("--"))) {
+  if (interactive_terminal && (arguments.empty() || (arguments.front().starts_with("--") && !selects_a_verb(arguments)))) {
     std::vector<std::string_view> tui_arguments{"tui"};
     tui_arguments.insert(tui_arguments.end(), arguments.begin(), arguments.end());
     auto parsed = parse_arguments(tui_arguments);

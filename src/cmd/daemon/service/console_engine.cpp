@@ -8,13 +8,14 @@
 #include <charconv>
 #include <format>
 #include <limits>
-#include <simdjson.h>
+#include <thread>
 #include <utility>
 
 import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 import centurion.daemon.replay_follow;
+import etc.json;
 
 namespace centurion::service {
 
@@ -260,30 +261,72 @@ auto selection_value_from(const store::console_model_selection& source) -> conso
 
 auto json_string(std::string_view value) -> std::string;
 
+// `etc::json::writer` overloads on the fixed-width integer types, and here
+// neither `std::size_t` nor `std::uint32_t` is one of them, so an unqualified
+// count would convert equally well to several overloads. Widening explicitly
+// picks the unsigned one and renders the same digits the retired `std::format`
+// bodies did. Constrained to unsigned so a signed field fails to compile
+// rather than silently wrapping through a huge positive value.
+constexpr auto number(std::unsigned_integral auto value) -> std::uint64_t {
+  return static_cast<std::uint64_t>(value);
+}
+
 auto refresh_result_json(const model_refresh_value& result) -> std::string {
+  // The writer's sticky error is unreachable for fixed-shape bodies — all
+  // structural calls are balanced and every value is typed.
   const auto completed = std::chrono::duration_cast<std::chrono::milliseconds>(result.completed_at_.time_since_epoch()).count();
-  return std::format("{{\"admission_ready\":{},\"completed_at_unix_ms\":{},\"discovered_count\":{},\"error_category\":{},"
-                     "\"error_detail\":{},\"generation_id\":{},\"qualified_count\":{},\"readiness_detail\":{},\"replayed\":{},"
-                     "\"snapshot_id\":{},\"catalog_revision\":{},\"catalog_revision_source\":{},"
-                     "\"availability_evidence\":{},\"readiness_state\":{},\"readiness_reason\":{},"
-                     "\"status\":{},\"unqualified_count\":{}}}",
-                     result.admission_ready_, completed, result.discovered_count_,
-                     result.error_category_ ? json_string(*result.error_category_) : "null",
-                     result.error_detail_ ? json_string(*result.error_detail_) : "null",
-                     result.generation_id_ ? json_string(*result.generation_id_) : "null", result.qualified_count_,
-                     json_string(result.readiness_detail_), result.replayed_, json_string(result.snapshot_id_),
-                     result.catalog_revision_, json_string(result.catalog_revision_source_),
-                     json_string(result.availability_stale_ ? "stale" : "current"), json_string(result.readiness_state_),
-                     json_string(result.readiness_reason_), json_string(result.succeeded_ ? "succeeded" : "failed"),
-                     result.unqualified_count_);
+  etc::json::writer out;
+  out.begin_object();
+  out.key("admission_ready").value(result.admission_ready_);
+  out.key("completed_at_unix_ms").value(static_cast<std::int64_t>(completed));
+  out.key("discovered_count").value(number(result.discovered_count_));
+  out.key("error_category");
+  if (result.error_category_) {
+    out.value(*result.error_category_);
+  } else {
+    out.null();
+  }
+  out.key("error_detail");
+  if (result.error_detail_) {
+    out.value(*result.error_detail_);
+  } else {
+    out.null();
+  }
+  out.key("generation_id");
+  if (result.generation_id_) {
+    out.value(*result.generation_id_);
+  } else {
+    out.null();
+  }
+  out.key("qualified_count").value(number(result.qualified_count_));
+  out.key("readiness_detail").value(result.readiness_detail_);
+  out.key("replayed").value(result.replayed_);
+  out.key("snapshot_id").value(result.snapshot_id_);
+  out.key("catalog_revision").value(result.catalog_revision_);
+  out.key("catalog_revision_source").value(result.catalog_revision_source_);
+  out.key("availability_evidence").value(result.availability_stale_ ? "stale" : "current");
+  out.key("readiness_state").value(result.readiness_state_);
+  out.key("readiness_reason").value(result.readiness_reason_);
+  out.key("status").value(result.succeeded_ ? "succeeded" : "failed");
+  out.key("unqualified_count").value(number(result.unqualified_count_));
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto run_control_result_json(const console_run_control_value& result) -> std::string {
-  return std::format("{{\"achieved_state\":{},\"cancellation_generation\":{},\"control_generation\":{},\"event_sequence\":{},"
-                     "\"intent\":{},\"quiesced\":{},\"replayed\":{},\"run_id\":{},\"run_status\":{}}}",
-                     result.achieved_state_, result.cancellation_generation_, result.control_generation_, result.event_sequence_,
-                     json_string(result.intent_), result.quiesced_, result.replayed_, json_string(result.run_id_),
-                     json_string(result.run_status_));
+  etc::json::writer out;
+  out.begin_object();
+  out.key("achieved_state").value(result.achieved_state_);
+  out.key("cancellation_generation").value(result.cancellation_generation_);
+  out.key("control_generation").value(result.control_generation_);
+  out.key("event_sequence").value(result.event_sequence_);
+  out.key("intent").value(result.intent_);
+  out.key("quiesced").value(result.quiesced_);
+  out.key("replayed").value(result.replayed_);
+  out.key("run_id").value(result.run_id_);
+  out.key("run_status").value(result.run_status_);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto json_string(std::string_view value) -> std::string {
@@ -329,52 +372,208 @@ auto json_string(std::string_view value) -> std::string {
   return result;
 }
 
-auto optional_json(const std::optional<std::string>& value) -> std::string {
-  return value ? json_string(*value) : "null";
-}
-
 auto catalog_entry_json(const model_catalog_value& value) -> std::string {
-  return std::format(
-      "{{\"provider\":{},\"model\":{},\"state\":{},\"reason\":{},\"availability_stale\":{},"
-      "\"registry_entry_id\":{},\"discovery_snapshot_id\":{},\"model_family\":{},\"chat_support_status\":{},"
-      "\"interaction_mode\":{},\"streaming_review\":{},\"tool_calls_review\":{},\"structured_output_review\":{},"
-      "\"context_limit\":{},\"output_limit\":{},\"priority\":{},\"selection_eligible\":{},\"selection_reason\":{},"
-      "\"registry_generation\":{},\"registry_entry_version\":{},\"discovery_provider\":{},\"discovery_model\":{},"
-      "\"discovery_qualification_status\":{},\"discovery_qualification_reason\":{},\"route_generation_id\":{},"
-      "\"qualification_hash\":{},\"selected_in_console\":{},\"console_selection_mode\":{},\"console_selection_revision\":{}}}",
-      json_string(value.provider_), json_string(value.model_), json_string(value.state_), json_string(value.reason_),
-      value.availability_stale_, optional_json(value.registry_entry_id_), optional_json(value.discovery_snapshot_id_),
-      optional_json(value.model_family_), optional_json(value.chat_support_status_), optional_json(value.interaction_mode_),
-      optional_json(value.streaming_review_), optional_json(value.tool_calls_review_),
-      optional_json(value.structured_output_review_), value.context_limit_ ? std::to_string(*value.context_limit_) : "null",
-      value.output_limit_ ? std::to_string(*value.output_limit_) : "null",
-      value.priority_ ? std::to_string(*value.priority_) : "null", value.selection_eligible_,
-      json_string(value.selection_reason_), optional_json(value.registry_generation_),
-      optional_json(value.registry_entry_version_), optional_json(value.discovery_provider_),
-      optional_json(value.discovery_model_), optional_json(value.discovery_qualification_status_),
-      optional_json(value.discovery_qualification_reason_), optional_json(value.route_generation_id_),
-      optional_json(value.qualification_hash_), value.selected_in_console_, optional_json(value.console_selection_mode_),
-      value.console_selection_revision_ ? std::to_string(*value.console_selection_revision_) : "null");
+  etc::json::writer out;
+  out.begin_object();
+  out.key("provider").value(value.provider_);
+  out.key("model").value(value.model_);
+  out.key("state").value(value.state_);
+  out.key("reason").value(value.reason_);
+  out.key("availability_stale").value(value.availability_stale_);
+  out.key("registry_entry_id");
+  if (value.registry_entry_id_) {
+    out.value(*value.registry_entry_id_);
+  } else {
+    out.null();
+  }
+  out.key("discovery_snapshot_id");
+  if (value.discovery_snapshot_id_) {
+    out.value(*value.discovery_snapshot_id_);
+  } else {
+    out.null();
+  }
+  out.key("model_family");
+  if (value.model_family_) {
+    out.value(*value.model_family_);
+  } else {
+    out.null();
+  }
+  out.key("chat_support_status");
+  if (value.chat_support_status_) {
+    out.value(*value.chat_support_status_);
+  } else {
+    out.null();
+  }
+  out.key("interaction_mode");
+  if (value.interaction_mode_) {
+    out.value(*value.interaction_mode_);
+  } else {
+    out.null();
+  }
+  out.key("streaming_review");
+  if (value.streaming_review_) {
+    out.value(*value.streaming_review_);
+  } else {
+    out.null();
+  }
+  out.key("tool_calls_review");
+  if (value.tool_calls_review_) {
+    out.value(*value.tool_calls_review_);
+  } else {
+    out.null();
+  }
+  out.key("structured_output_review");
+  if (value.structured_output_review_) {
+    out.value(*value.structured_output_review_);
+  } else {
+    out.null();
+  }
+  out.key("context_limit");
+  if (value.context_limit_) {
+    out.value(number(*value.context_limit_));
+  } else {
+    out.null();
+  }
+  out.key("output_limit");
+  if (value.output_limit_) {
+    out.value(number(*value.output_limit_));
+  } else {
+    out.null();
+  }
+  out.key("priority");
+  if (value.priority_) {
+    out.value(number(*value.priority_));
+  } else {
+    out.null();
+  }
+  out.key("selection_eligible").value(value.selection_eligible_);
+  out.key("selection_reason").value(value.selection_reason_);
+  out.key("registry_generation");
+  if (value.registry_generation_) {
+    out.value(*value.registry_generation_);
+  } else {
+    out.null();
+  }
+  out.key("registry_entry_version");
+  if (value.registry_entry_version_) {
+    out.value(*value.registry_entry_version_);
+  } else {
+    out.null();
+  }
+  out.key("discovery_provider");
+  if (value.discovery_provider_) {
+    out.value(*value.discovery_provider_);
+  } else {
+    out.null();
+  }
+  out.key("discovery_model");
+  if (value.discovery_model_) {
+    out.value(*value.discovery_model_);
+  } else {
+    out.null();
+  }
+  out.key("discovery_qualification_status");
+  if (value.discovery_qualification_status_) {
+    out.value(*value.discovery_qualification_status_);
+  } else {
+    out.null();
+  }
+  out.key("discovery_qualification_reason");
+  if (value.discovery_qualification_reason_) {
+    out.value(*value.discovery_qualification_reason_);
+  } else {
+    out.null();
+  }
+  out.key("route_generation_id");
+  if (value.route_generation_id_) {
+    out.value(*value.route_generation_id_);
+  } else {
+    out.null();
+  }
+  out.key("qualification_hash");
+  if (value.qualification_hash_) {
+    out.value(*value.qualification_hash_);
+  } else {
+    out.null();
+  }
+  out.key("selected_in_console").value(value.selected_in_console_);
+  out.key("console_selection_mode");
+  if (value.console_selection_mode_) {
+    out.value(*value.console_selection_mode_);
+  } else {
+    out.null();
+  }
+  out.key("console_selection_revision");
+  if (value.console_selection_revision_) {
+    out.value(number(*value.console_selection_revision_));
+  } else {
+    out.null();
+  }
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto catalog_snapshot_json(const model_catalog_snapshot_value& value) -> std::string {
-  return std::format("{{\"catalog_revision\":{},\"catalog_source\":{},\"registry_generation\":{},"
-                     "\"catalog_discovery_snapshot_id\":{},\"refresh_revision\":{},\"refresh_outcome\":{},"
-                     "\"refresh_discovery_snapshot_id\":{},\"last_successful_discovery_snapshot_id\":{},"
-                     "\"readiness_state\":{},\"readiness_reason\":{},\"availability_stale\":{}}}",
-                     value.catalog_revision_, json_string(value.catalog_source_), json_string(value.registry_generation_),
-                     optional_json(value.catalog_discovery_snapshot_id_), value.refresh_revision_,
-                     json_string(value.refresh_outcome_), optional_json(value.refresh_discovery_snapshot_id_),
-                     optional_json(value.last_successful_discovery_snapshot_id_), json_string(value.readiness_state_),
-                     json_string(value.readiness_reason_), value.availability_stale_);
+  etc::json::writer out;
+  out.begin_object();
+  out.key("catalog_revision").value(value.catalog_revision_);
+  out.key("catalog_source").value(value.catalog_source_);
+  out.key("registry_generation").value(value.registry_generation_);
+  out.key("catalog_discovery_snapshot_id");
+  if (value.catalog_discovery_snapshot_id_) {
+    out.value(*value.catalog_discovery_snapshot_id_);
+  } else {
+    out.null();
+  }
+  out.key("refresh_revision").value(value.refresh_revision_);
+  out.key("refresh_outcome").value(value.refresh_outcome_);
+  out.key("refresh_discovery_snapshot_id");
+  if (value.refresh_discovery_snapshot_id_) {
+    out.value(*value.refresh_discovery_snapshot_id_);
+  } else {
+    out.null();
+  }
+  out.key("last_successful_discovery_snapshot_id");
+  if (value.last_successful_discovery_snapshot_id_) {
+    out.value(*value.last_successful_discovery_snapshot_id_);
+  } else {
+    out.null();
+  }
+  out.key("readiness_state").value(value.readiness_state_);
+  out.key("readiness_reason").value(value.readiness_reason_);
+  out.key("availability_stale").value(value.availability_stale_);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto model_selection_json(const console_model_selection_value& value) -> std::string {
-  return std::format("{{\"id\":{},\"console_session_id\":{},\"revision\":{},\"mode\":{},\"provider\":{},\"model\":{},"
-                     "\"selected_registry_entry_id\":{},\"replayed\":{}}}",
-                     json_string(value.id_), json_string(value.console_session_id_), value.revision_, json_string(value.mode_),
-                     optional_json(value.provider_), optional_json(value.model_),
-                     optional_json(value.selected_registry_entry_id_), value.replayed_);
+  etc::json::writer out;
+  out.begin_object();
+  out.key("id").value(value.id_);
+  out.key("console_session_id").value(value.console_session_id_);
+  out.key("revision").value(number(value.revision_));
+  out.key("mode").value(value.mode_);
+  out.key("provider");
+  if (value.provider_) {
+    out.value(*value.provider_);
+  } else {
+    out.null();
+  }
+  out.key("model");
+  if (value.model_) {
+    out.value(*value.model_);
+  } else {
+    out.null();
+  }
+  out.key("selected_registry_entry_id");
+  if (value.selected_registry_entry_id_) {
+    out.value(*value.selected_registry_entry_id_);
+  } else {
+    out.null();
+  }
+  out.key("replayed").value(value.replayed_);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto exact_model_identity(std::string_view value) -> std::optional<std::pair<std::string, std::string>> {
@@ -386,41 +585,50 @@ auto exact_model_identity(std::string_view value) -> std::optional<std::pair<std
 }
 
 auto workflow_agent_prompt(std::string_view input) -> std::expected<std::string, console_error> {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(input).get(document) || !document.is_object())
+  auto doc = etc::json::document::parse(input);
+  if (!doc || doc->root().type() != etc::json::value_type::object)
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "builtin workflow agent input must be a JSON object"));
-  std::string_view prompt;
-  if (document["prompt"].get(prompt) || prompt.empty() ||
-      std::ranges::all_of(prompt, [](char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; }))
+  auto obj = doc->root().get_object();
+  if (!obj)
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input must be a JSON object"));
+  auto prompt_val = doc->at_pointer("/prompt");
+  if (!prompt_val)
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "builtin workflow agent input requires a non-empty prompt"));
-  std::size_t fields{};
-  for ([[maybe_unused]] const auto field : simdjson::dom::object(document))
-    ++fields;
-  if (fields != 1U)
+  auto prompt = prompt_val->get<std::string_view>();
+  if (!prompt || prompt->empty() ||
+      std::ranges::all_of(*prompt, [](char character) { return std::isspace(static_cast<unsigned char>(character)) != 0; }))
+    return std::unexpected(
+        console_error(console_error_code::invalid_argument, "builtin workflow agent input requires a non-empty prompt"));
+  if (obj->size() != 1U)
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "builtin workflow agent input accepts only the prompt field"));
-  return std::string(prompt);
+  return std::string(*prompt);
 }
 
 auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string {
-  std::string routes{"["};
-  for (std::size_t index = 0; index < evidence.routes_.size(); ++index) {
-    if (index != 0U)
-      routes.push_back(',');
-    const auto& route = evidence.routes_[index];
-    routes += std::format(
-        R"json({{"discovery_snapshot_id":{},"endpoint_adapter":{},"model":{},"provider":{},"qualification_hash":{},"qualification_set_digest":{},"qualification_version":{},"qualified_generation_id":{},"qualified_route_ordinal":{},"registry_entry_id":{},"registry_entry_version":{},"registry_generation":{}}})json",
-        json_string(route.discovery_snapshot_id_), json_string(route.endpoint_adapter_), json_string(route.model_),
-        json_string(route.provider_), json_string(route.qualification_hash_), json_string(route.qualification_set_digest_),
-        json_string(route.qualification_version_), json_string(route.qualified_generation_id_), route.qualified_route_ordinal_,
-        json_string(route.registry_entry_id_), json_string(route.registry_entry_version_),
-        json_string(route.registry_generation_));
+  etc::json::writer out;
+  out.begin_array();
+  for (const auto& route : evidence.routes_) {
+    out.begin_object();
+    out.key("discovery_snapshot_id").value(route.discovery_snapshot_id_);
+    out.key("endpoint_adapter").value(route.endpoint_adapter_);
+    out.key("model").value(route.model_);
+    out.key("provider").value(route.provider_);
+    out.key("qualification_hash").value(route.qualification_hash_);
+    out.key("qualification_set_digest").value(route.qualification_set_digest_);
+    out.key("qualification_version").value(route.qualification_version_);
+    out.key("qualified_generation_id").value(route.qualified_generation_id_);
+    out.key("qualified_route_ordinal").value(number(route.qualified_route_ordinal_));
+    out.key("registry_entry_id").value(route.registry_entry_id_);
+    out.key("registry_entry_version").value(route.registry_entry_version_);
+    out.key("registry_generation").value(route.registry_generation_);
+    out.end_object();
   }
-  routes.push_back(']');
-  return routes;
+  out.end_array();
+  return out.finish().value_or(std::string{});
 }
 
 auto routing_snapshot_evidence(const store::model_route_generation&                 generation,
@@ -791,19 +999,37 @@ auto timestamp_milliseconds(store::timestamp value) -> std::int64_t {
   return std::chrono::duration_cast<std::chrono::milliseconds>(value.time_since_epoch()).count();
 }
 
-auto optional_timestamp_json(const std::optional<store::timestamp>& value) -> std::string {
-  return value ? std::to_string(timestamp_milliseconds(*value)) : "null";
-}
-
 auto linked_run_json(const store::console_linked_run& run) -> std::string {
-  return std::format("{{\"id\":{},\"definition_id\":{},\"parent_run_id\":{},\"root_run_id\":{},\"run_status\":{},"
-                     "\"auto_resume\":{},\"last_event_sequence\":{},\"started_at_ms\":{},\"completed_at_ms\":{},"
-                     "\"created_at_ms\":{},\"updated_at_ms\":{}}}",
-                     json_string(run.id_), json_string(run.definition_id_),
-                     run.parent_run_id_ ? json_string(*run.parent_run_id_) : "null", json_string(run.root_run_id_),
-                     json_string(run_status_name(run.status_)), run.auto_resume_ ? "true" : "false", run.last_event_sequence_,
-                     optional_timestamp_json(run.started_at_), optional_timestamp_json(run.completed_at_),
-                     timestamp_milliseconds(run.created_at_), timestamp_milliseconds(run.updated_at_));
+  etc::json::writer out;
+  out.begin_object();
+  out.key("id").value(run.id_);
+  out.key("definition_id").value(run.definition_id_);
+  out.key("parent_run_id");
+  if (run.parent_run_id_) {
+    out.value(*run.parent_run_id_);
+  } else {
+    out.null();
+  }
+  out.key("root_run_id").value(run.root_run_id_);
+  out.key("run_status").value(run_status_name(run.status_));
+  out.key("auto_resume").value(run.auto_resume_);
+  out.key("last_event_sequence").value(run.last_event_sequence_);
+  out.key("started_at_ms");
+  if (run.started_at_) {
+    out.value(timestamp_milliseconds(*run.started_at_));
+  } else {
+    out.null();
+  }
+  out.key("completed_at_ms");
+  if (run.completed_at_) {
+    out.value(timestamp_milliseconds(*run.completed_at_));
+  } else {
+    out.null();
+  }
+  out.key("created_at_ms").value(timestamp_milliseconds(run.created_at_));
+  out.key("updated_at_ms").value(timestamp_milliseconds(run.updated_at_));
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto workflow_origin_name(store::workflow_origin origin) -> std::string_view {
@@ -821,11 +1047,17 @@ auto workflow_origin_name(store::workflow_origin origin) -> std::string_view {
 }
 
 auto workflow_summary_json(const store::workflow_definition_summary& definition) -> std::string {
-  return std::format("{{\"id\":{},\"name\":{},\"version\":{},\"source_sha256\":{},\"origin\":{},"
-                     "\"lua_version\":{},\"engine_version\":{}}}",
-                     json_string(definition.id_), json_string(definition.name_), definition.version_,
-                     json_string(definition.source_sha256_), json_string(workflow_origin_name(definition.origin_)),
-                     json_string(definition.lua_version_), json_string(definition.engine_version_));
+  etc::json::writer out;
+  out.begin_object();
+  out.key("id").value(definition.id_);
+  out.key("name").value(definition.name_);
+  out.key("version").value(definition.version_);
+  out.key("source_sha256").value(definition.source_sha256_);
+  out.key("origin").value(workflow_origin_name(definition.origin_));
+  out.key("lua_version").value(definition.lua_version_);
+  out.key("engine_version").value(definition.engine_version_);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto console_notification_key(std::string_view session_id) -> std::string {
@@ -1454,11 +1686,20 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     };
 
     if (!command.available_) {
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"status\":\"unavailable\",\"summary\":{},"
-                                          "\"required_capability\":{}}}",
-                                          catalog.version_, json_string(command.key_),
-                                          json_string("command capability is unavailable"),
-                                          command.required_capability_ ? json_string(*command.required_capability_) : "null"));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(number(catalog.version_));
+      wr.key("command_key").value(command.key_);
+      wr.key("status").value("unavailable");
+      wr.key("summary").value("command capability is unavailable");
+      wr.key("required_capability");
+      if (command.required_capability_) {
+        wr.value(*command.required_capability_);
+      } else {
+        wr.null();
+      }
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "help") {
@@ -1485,13 +1726,24 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         return std::unexpected(domain_error(std::move(session.error())));
       if (!*session)
         return std::unexpected(console_error(console_error_code::not_found, "console session does not exist"));
-      return admit_transcript(
-          std::format("{{\"catalog_version\":{},\"command_key\":\"session.show\",\"status\":\"ok\",\"session\":{{"
-                      "\"id\":{},\"title\":{},\"session_status\":{},\"last_entry_sequence\":{}}}}}",
-                      daemon_command_catalog().version_, json_string((**session).id_),
-                      (**session).title_ ? json_string(*(**session).title_) : "null",
-                      json_string((**session).status_ == store::console_session_status::open ? "open" : "closed"),
-                      (**session).last_entry_sequence_));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("command_key").value("session.show");
+      wr.key("status").value("ok");
+      wr.key("session").begin_object();
+      wr.key("id").value((**session).id_);
+      wr.key("title");
+      if ((**session).title_) {
+        wr.value(*(**session).title_);
+      } else {
+        wr.null();
+      }
+      wr.key("session_status").value((**session).status_ == store::console_session_status::open ? "open" : "closed");
+      wr.key("last_entry_sequence").value((**session).last_entry_sequence_);
+      wr.end_object();
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "session.list") {
@@ -1740,11 +1992,19 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       if (*cursor > (**run).last_event_sequence_)
         return durable_error(
             console_error(console_error_code::invalid_argument, "run follow event cursor is beyond the durable run cursor"));
-      return admit_transcript(
-          std::format("{{\"catalog_version\":{},\"command_key\":\"run.follow\",\"status\":\"ok\",\"follow\":{{"
-                      "\"console_session_id\":{},\"run_id\":{},\"after_sequence\":{},\"current_sequence\":{}}}}}",
-                      catalog.version_, json_string(request.console_session_id_), json_string((**run).id_),
-                      json_string(std::to_string(*cursor)), json_string(std::to_string((**run).last_event_sequence_))));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(number(catalog.version_));
+      wr.key("command_key").value("run.follow");
+      wr.key("status").value("ok");
+      wr.key("follow").begin_object();
+      wr.key("console_session_id").value(request.console_session_id_);
+      wr.key("run_id").value((**run).id_);
+      wr.key("after_sequence").value(std::to_string(*cursor));
+      wr.key("current_sequence").value(std::to_string((**run).last_event_sequence_));
+      wr.end_object();
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
 
     if (command.key_ == "run.pause" || command.key_ == "run.resume" || command.key_ == "run.cancel") {
@@ -1815,19 +2075,29 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         return std::unexpected(domain_error(std::move(definition.error())));
       if (!*definition)
         return durable_error(console_error(console_error_code::not_found, "workflow definition does not exist"));
-      const auto workflow =
-          std::format("{{\"id\":{},\"name\":{},\"version\":{},\"source_sha256\":{}}}", json_string((**definition).id_),
-                      json_string((**definition).name_), (**definition).version_, json_string((**definition).source_sha256_));
+      etc::json::writer wdef;
+      wdef.begin_object();
+      wdef.key("id").value((**definition).id_);
+      wdef.key("name").value((**definition).name_);
+      wdef.key("version").value((**definition).version_);
+      wdef.key("source_sha256").value((**definition).source_sha256_);
+      wdef.end_object();
+      const auto workflow = wdef.finish().value_or(std::string{});
       return admit_transcript(
           std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.show\",\"status\":\"ok\",\"workflow\":{}}}",
                       daemon_command_catalog().version_, workflow));
     }
 
     if (command.key_ != "workflow.run") {
-      return admit_transcript(std::format("{{\"catalog_version\":{},\"command_key\":{},\"status\":\"unavailable\",\"summary\":{},"
-                                          "\"required_capability\":\"centurion.console.command.{}\"}}",
-                                          daemon_command_catalog().version_, json_string(command.key_),
-                                          json_string("command execution is not available in this daemon build"), command.key_));
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("command_key").value(command.key_);
+      wr.key("status").value("unavailable");
+      wr.key("summary").value("command execution is not available in this daemon build");
+      wr.key("required_capability").value("centurion.console.command." + std::string(command.key_));
+      wr.end_object();
+      return admit_transcript(wr.finish().value_or(std::string{}));
     }
     if (parsed->arguments_.empty() || !is_uuid_v7(parsed->arguments_.front())) {
       return durable_error(
@@ -1856,39 +2126,47 @@ auto console_engine::submit(const console_principal& principal, const submit_con
           json_string(request.console_session_id_), json_string(*prompt), json_string(principal.id_),
           routing_snapshot_json(*evidence));
     }
-    auto admitted = consoles.admit_workflow(
-        {.principal_     = principal.id_,
-         .request_entry_ = {.id_                 = request_entry_id,
-                            .console_session_id_ = request.console_session_id_,
-                            .kind_               = store::console_entry_kind::command_request,
-                            .commit_key_         = std::nullopt,
-                            .content_json_       = request_content,
-                            .created_at_         = now},
-         .result_entry_  = {.id_                 = result_entry_id,
-                            .console_session_id_ = request.console_session_id_,
-                            .kind_               = store::console_entry_kind::command_result,
-                            .commit_key_         = std::nullopt,
-                            .content_json_ =
-                                std::format("{{\"catalog_version\":{},\"command_key\":\"workflow.run\",\"status\":\"ok\","
-                                            "\"definition_id\":{},\"run_id\":{},\"run_status\":\"pending\"}}",
-                                            daemon_command_catalog().version_, json_string(definition_id), json_string(run_id)),
-                            .created_at_ = now},
-         .run_           = {.id_                    = run_id,
-                            .definition_id_         = definition_id,
-                            .parent_run_id_         = std::nullopt,
-                            .root_run_id_           = std::nullopt,
-                            .continued_from_run_id_ = std::nullopt,
-                            .history_generation_    = 0,
-                            .parent_command_key_    = std::nullopt,
-                            .input_json_            = workflow_input,
-                            .policy_snapshot_json_  = "{}",
-                            .budget_snapshot_json_  = "{}",
-                            .auto_resume_           = true,
-                            .event_id_              = event_id,
-                            .correlation_id_        = run_id,
-                            .started_payload_json_  = started_payload(**definition, workflow_input),
-                            .created_at_            = now}},
-        ledger);
+    const auto workflow_run_result_json = [&] {
+      etc::json::writer wr;
+      wr.begin_object();
+      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("command_key").value("workflow.run");
+      wr.key("status").value("ok");
+      wr.key("definition_id").value(definition_id);
+      wr.key("run_id").value(run_id);
+      wr.key("run_status").value("pending");
+      wr.end_object();
+      return wr.finish().value_or(std::string{});
+    }();
+    auto admitted = consoles.admit_workflow({.principal_     = principal.id_,
+                                             .request_entry_ = {.id_                 = request_entry_id,
+                                                                .console_session_id_ = request.console_session_id_,
+                                                                .kind_               = store::console_entry_kind::command_request,
+                                                                .commit_key_         = std::nullopt,
+                                                                .content_json_       = request_content,
+                                                                .created_at_         = now},
+                                             .result_entry_  = {.id_                 = result_entry_id,
+                                                                .console_session_id_ = request.console_session_id_,
+                                                                .kind_               = store::console_entry_kind::command_result,
+                                                                .commit_key_         = std::nullopt,
+                                                                .content_json_       = workflow_run_result_json,
+                                                                .created_at_         = now},
+                                             .run_ = {.id_                    = run_id,
+                                                      .definition_id_         = definition_id,
+                                                      .parent_run_id_         = std::nullopt,
+                                                      .root_run_id_           = std::nullopt,
+                                                      .continued_from_run_id_ = std::nullopt,
+                                                      .history_generation_    = 0,
+                                                      .parent_command_key_    = std::nullopt,
+                                                      .input_json_            = workflow_input,
+                                                      .policy_snapshot_json_  = "{}",
+                                                      .budget_snapshot_json_  = "{}",
+                                                      .auto_resume_           = true,
+                                                      .event_id_              = event_id,
+                                                      .correlation_id_        = run_id,
+                                                      .started_payload_json_  = started_payload(**definition, workflow_input),
+                                                      .created_at_            = now}},
+                                            ledger);
     if (!admitted)
       return durable_error(domain_error(std::move(admitted.error())));
     _notifications->notifier_.publish_key(console_notification_key(request.console_session_id_),
@@ -1949,12 +2227,20 @@ auto console_engine::submit(const console_principal& principal, const submit_con
                                                                         .candidate_set_digest_   = candidate_digest,
                                                                         .created_at_             = now,
                                                                         .candidates_             = *candidates};
-  const auto routing_authority   = std::format(
-      R"json({{"candidate_set_digest":{},"qualification_set_digest":{},"qualification_version":{},"registry_generation":{},"route_generation_id":{},"routing_policy_version":{},"snapshot_id":{},"turn_id":{}}})json",
-      json_string(candidate_digest), json_string((**generation).qualification_set_digest_),
-      json_string((**generation).qualification_version_), json_string((**generation).registry_generation_),
-      json_string((**generation).id_), json_string(routing_snapshot.routing_policy_version_), json_string(routing_snapshot_id),
-      json_string(turn_id));
+  const auto routing_authority   = [&] {
+    etc::json::writer wr;
+    wr.begin_object();
+    wr.key("candidate_set_digest").value(candidate_digest);
+    wr.key("qualification_set_digest").value((**generation).qualification_set_digest_);
+    wr.key("qualification_version").value((**generation).qualification_version_);
+    wr.key("registry_generation").value((**generation).registry_generation_);
+    wr.key("route_generation_id").value((**generation).id_);
+    wr.key("routing_policy_version").value(routing_snapshot.routing_policy_version_);
+    wr.key("snapshot_id").value(routing_snapshot_id);
+    wr.key("turn_id").value(turn_id);
+    wr.end_object();
+    return wr.finish().value_or(std::string{});
+  }();
   const auto workflow_input = std::format(
       R"json({{"budget":{{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8}},"console_session_id":{},"input_entry_id":{},"model_profile":"interactive.chat.default","principal":{},"response_commit_key":{},"routing_authority":{},"routing_snapshot":{},"schema_version":1,"tool_capabilities":["filesystem.workspace.read"],"turn_id":{}}})json",
       json_string(request.console_session_id_), json_string(input_entry_id), json_string(principal.id_),
@@ -1966,13 +2252,20 @@ auto console_engine::submit(const console_principal& principal, const submit_con
   if (!*definition)
     return std::unexpected(
         console_error(console_error_code::failed_precondition, "interactive.chat.turn frozen definition is missing"));
+  const auto input_entry_content_json = [&] {
+    etc::json::writer wr;
+    wr.begin_object();
+    wr.key("text").value(request.input_);
+    wr.end_object();
+    return wr.finish().value_or(std::string{});
+  }();
   auto admitted = consoles.admit_turn(
       {.principal_                  = principal.id_,
        .input_entry_                = {.id_                 = input_entry_id,
                                        .console_session_id_ = request.console_session_id_,
                                        .kind_               = store::console_entry_kind::user_input,
                                        .commit_key_         = std::nullopt,
-                                       .content_json_       = std::format(R"json({{"text":{}}})json", json_string(request.input_)),
+                                       .content_json_       = input_entry_content_json,
                                        .created_at_         = now},
        .turn_id_                    = turn_id,
        .response_commit_key_        = response_key,
@@ -2081,41 +2374,65 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
     return std::unexpected(
         console_error(console_error_code::invalid_argument, "response activity input is empty or exceeds the maximum size"));
   }
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(request.agent_result_json_).get(document) || !document.is_object()) {
+  auto doc = etc::json::document::parse(request.agent_result_json_);
+  if (!doc || doc->root().type() != etc::json::value_type::object) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "response activity input must be a JSON object"));
   }
-  std::uint64_t          schema_version{};
-  std::string_view       turn_id;
-  std::string_view       console_session_id;
-  std::string_view       input_run_id;
-  std::string_view       agent_activity_id;
-  std::string_view       response_commit_key;
-  simdjson::dom::element model_effect;
-  if (document["schema_version"].get(schema_version) || schema_version != 1U || document["turn_id"].get(turn_id) ||
-      document["console_session_id"].get(console_session_id) || document["run_id"].get(input_run_id) ||
-      document["agent_activity_id"].get(agent_activity_id) || document["response_commit_key"].get(response_commit_key) ||
-      document["model_effect"].get(model_effect) || !model_effect.is_object()) {
-    return std::unexpected(console_error(console_error_code::invalid_argument,
-                                         "response activity input lacks its versioned turn/run/agent/effect contract"));
-  }
-  std::string_view       effect_record_id;
-  std::string_view       effect_status;
-  bool                   final{};
-  simdjson::dom::element content;
-  if (model_effect["record_id"].get(effect_record_id) || model_effect["status"].get(effect_status) ||
-      model_effect["final"].get(final) || model_effect["content"].get(content) || !content.is_object() || !final ||
-      effect_status != "response_complete") {
+  const auto contract_fail = console_error(console_error_code::invalid_argument,
+                                           "response activity input lacks its versioned turn/run/agent/effect contract");
+  auto schema_version_r =
+      doc->at_pointer("/schema_version").and_then([](etc::json::value v) { return v.get<std::int64_t>(); });
+  if (!schema_version_r || *schema_version_r != 1)
+    return std::unexpected(contract_fail);
+  auto turn_id_r = doc->at_pointer("/turn_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!turn_id_r)
+    return std::unexpected(contract_fail);
+  auto console_session_id_r =
+      doc->at_pointer("/console_session_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!console_session_id_r)
+    return std::unexpected(contract_fail);
+  auto input_run_id_r = doc->at_pointer("/run_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!input_run_id_r)
+    return std::unexpected(contract_fail);
+  auto agent_activity_id_r =
+      doc->at_pointer("/agent_activity_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!agent_activity_id_r)
+    return std::unexpected(contract_fail);
+  auto response_commit_key_r =
+      doc->at_pointer("/response_commit_key").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  if (!response_commit_key_r)
+    return std::unexpected(contract_fail);
+  auto model_effect_val_r = doc->at_pointer("/model_effect");
+  if (!model_effect_val_r || model_effect_val_r->type() != etc::json::value_type::object)
+    return std::unexpected(contract_fail);
+  const auto& model_effect_val = *model_effect_val_r;
+  auto        effect_record_id_r =
+      model_effect_val.at_pointer("/record_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  auto effect_status_r =
+      model_effect_val.at_pointer("/status").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+  auto final_r = model_effect_val.at_pointer("/final").and_then([](etc::json::value v) { return v.get<bool>(); });
+  auto content_val_r = model_effect_val.at_pointer("/content");
+  if (!effect_record_id_r || !effect_status_r || !final_r || !content_val_r ||
+      content_val_r->type() != etc::json::value_type::object || !*final_r || *effect_status_r != "response_complete") {
     return std::unexpected(console_error(
         console_error_code::failed_precondition,
         "response activity requires a completed final model effect; partial, streamed, and intermediate output is forbidden"));
   }
+  const auto turn_id          = *turn_id_r;
+  const auto console_session_id = *console_session_id_r;
+  const auto input_run_id     = *input_run_id_r;
+  const auto agent_activity_id = *agent_activity_id_r;
+  const auto response_commit_key = *response_commit_key_r;
+  const auto effect_record_id = *effect_record_id_r;
   if (!is_uuid_v7(turn_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(input_run_id) || !is_uuid_v7(agent_activity_id) ||
       !is_uuid_v7(effect_record_id) || response_commit_key.empty() || input_run_id != request.run_id_) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "response activity durable lineage is invalid"));
   }
-  const auto content_json = simdjson::minify(content);
+  auto content_json_r = etc::json::minify(*content_val_r);
+  if (!content_json_r) {
+    return std::unexpected(console_error(console_error_code::internal, "failed to serialize model effect content"));
+  }
+  const auto& content_json = *content_json_r;
   auto       database     = open_database(_database_path);
   if (!database) {
     return std::unexpected(std::move(database.error()));
@@ -2139,10 +2456,16 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
   if (!committed) {
     return std::unexpected(domain_error(std::move(committed.error())));
   }
-  const auto result_json = std::format(
-      R"json({{"console_session_id":{},"response_entry_id":{},"response_sequence":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
-      json_string(committed->turn_.console_session_id_), json_string(committed->entry_.id_), committed->entry_.sequence_,
-      json_string(committed->turn_.run_id_), json_string(committed->turn_.id_));
+  etc::json::writer result_wr;
+  result_wr.begin_object();
+  result_wr.key("console_session_id").value(committed->turn_.console_session_id_);
+  result_wr.key("response_entry_id").value(committed->entry_.id_);
+  result_wr.key("response_sequence").value(committed->entry_.sequence_);
+  result_wr.key("run_id").value(committed->turn_.run_id_);
+  result_wr.key("schema_version").value(std::int64_t{1});
+  result_wr.key("turn_id").value(committed->turn_.id_);
+  result_wr.end_object();
+  const auto result_json = result_wr.finish().value_or(std::string{});
   _notifications->notifier_.publish_key(console_notification_key(committed->entry_.console_session_id_),
                                         committed->entry_.sequence_);
   return committed_console_response_activity{
@@ -2176,16 +2499,19 @@ auto console_engine::reconcile() -> std::expected<void, console_error> {
   store::console_repository     repository(*database);
   auto                          reconciled = repository.reconcile(
       reconciled_at, [&](const store::console_turn& turn, store::console_turn_status status, store::timestamp committed_at) {
+        etc::json::writer wr;
+        wr.begin_object();
+        wr.key("code").value(status == store::console_turn_status::cancelled ? "console_turn_cancelled" : "console_turn_failed");
+        wr.key("run_id").value(turn.run_id_);
+        wr.key("turn_id").value(turn.id_);
+        wr.end_object();
         return store::new_console_entry{
             .id_                 = identifiers(),
             .console_session_id_ = turn.console_session_id_,
             .kind_               = store::console_entry_kind::daemon_notice,
             .commit_key_         = turn.terminal_notice_commit_key_,
-            .content_json_       = std::format(
-                "{{\"code\":{},\"run_id\":{},\"turn_id\":{}}}",
-                json_string(status == store::console_turn_status::cancelled ? "console_turn_cancelled" : "console_turn_failed"),
-                json_string(turn.run_id_), json_string(turn.id_)),
-            .created_at_ = committed_at,
+            .content_json_       = wr.finish().value_or(std::string{}),
+            .created_at_         = committed_at,
         };
       });
   if (!reconciled)

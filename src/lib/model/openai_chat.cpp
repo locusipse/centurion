@@ -1,9 +1,6 @@
-module;
-
-#include <simdjson.h>
-
 module centurion.model.openai_chat;
 
+import etc.json;
 import centurion.http.sse;
 import centurion.model;
 import std;
@@ -18,40 +15,50 @@ struct tool_builder {
   std::string arguments_;
 };
 
-auto optional_string(simdjson::dom::element parent, std::string_view key, bool& invalid) -> std::optional<std::string_view> {
-  simdjson::dom::element element;
-  const auto             status = parent[key].get(element);
-  if (status == simdjson::NO_SUCH_FIELD) {
-    return std::nullopt;
-  }
-  if (status || element.is_null()) {
-    invalid = status != simdjson::SUCCESS;
-    return std::nullopt;
-  }
-  std::string_view value;
-  if (element.get(value)) {
+auto optional_string(etc::json::value parent, std::string_view key, bool& invalid) -> std::optional<std::string_view> {
+  std::string ptr;
+  ptr += '/';
+  ptr += key;
+  auto elem_result = parent.at_pointer(ptr);
+  if (!elem_result) {
+    if (elem_result.error().code() == etc::json::error_code::not_found) {
+      return std::nullopt;
+    }
     invalid = true;
     return std::nullopt;
   }
-  return value;
+  if (elem_result->type() == etc::json::value_type::null) {
+    return std::nullopt;
+  }
+  auto value_result = elem_result->get<std::string_view>();
+  if (!value_result) {
+    invalid = true;
+    return std::nullopt;
+  }
+  return *value_result;
 }
 
-auto optional_uint(simdjson::dom::element parent, std::string_view key, bool& invalid) -> std::optional<std::uint64_t> {
-  simdjson::dom::element element;
-  const auto             status = parent[key].get(element);
-  if (status == simdjson::NO_SUCH_FIELD) {
-    return std::nullopt;
-  }
-  if (status || element.is_null()) {
-    invalid = status != simdjson::SUCCESS;
-    return std::nullopt;
-  }
-  std::uint64_t value{};
-  if (element.get(value)) {
+auto optional_uint(etc::json::value parent, std::string_view key, bool& invalid) -> std::optional<std::uint64_t> {
+  std::string ptr;
+  ptr += '/';
+  ptr += key;
+  auto elem_result = parent.at_pointer(ptr);
+  if (!elem_result) {
+    if (elem_result.error().code() == etc::json::error_code::not_found) {
+      return std::nullopt;
+    }
     invalid = true;
     return std::nullopt;
   }
-  return value;
+  if (elem_result->type() == etc::json::value_type::null) {
+    return std::nullopt;
+  }
+  auto value_result = elem_result->get<std::uint64_t>();
+  if (!value_result) {
+    invalid = true;
+    return std::nullopt;
+  }
+  return *value_result;
 }
 
 auto append_bounded(std::string& destination, std::string_view fragment, std::size_t limit) -> bool {
@@ -94,15 +101,21 @@ struct decoder::state {
     return destination == *value;
   }
 
-  auto process_usage(simdjson::dom::element document) -> bool {
-    simdjson::dom::element value;
-    const auto             status = document["usage"].get(value);
-    if (status == simdjson::NO_SUCH_FIELD || (!status && value.is_null())) {
-      return true;
-    }
-    if (status || !value.is_object()) {
+  auto process_usage(etc::json::value doc) -> bool {
+    auto usage_result = doc.at_pointer("/usage");
+    if (!usage_result) {
+      if (usage_result.error().code() == etc::json::error_code::not_found) {
+        return true;
+      }
       return false;
     }
+    if (usage_result->type() == etc::json::value_type::null) {
+      return true;
+    }
+    if (!usage_result->get_object()) {
+      return false;
+    }
+    auto value = *usage_result;
     bool invalid{};
     if (auto prompt_tokens = optional_uint(value, "prompt_tokens", invalid)) {
       usage_.input_tokens_ = prompt_tokens;
@@ -117,25 +130,32 @@ struct decoder::state {
     if (auto parsed = optional_uint(value, "total_tokens", invalid)) {
       usage_.total_tokens_ = parsed;
     }
-    simdjson::dom::element details;
-    if (!value["prompt_tokens_details"].get(details) && details.is_object()) {
-      if (auto parsed = optional_uint(details, "cached_tokens", invalid)) {
+    auto det1 = value.at_pointer("/prompt_tokens_details");
+    if (det1 && det1->get_object()) {
+      if (auto parsed = optional_uint(*det1, "cached_tokens", invalid)) {
         usage_.cached_tokens_ = parsed;
       }
-    } else if (!value["input_tokens_details"].get(details) && details.is_object()) {
-      if (auto parsed = optional_uint(details, "cached_tokens", invalid)) {
-        usage_.cached_tokens_ = parsed;
+    } else {
+      auto det2 = value.at_pointer("/input_tokens_details");
+      if (det2 && det2->get_object()) {
+        if (auto parsed = optional_uint(*det2, "cached_tokens", invalid)) {
+          usage_.cached_tokens_ = parsed;
+        }
       }
     }
     return !invalid;
   }
 
-  auto process_tool_call(simdjson::dom::element value) -> bool {
-    std::uint64_t raw_index{};
-    if (value["index"].get(raw_index) || raw_index > std::numeric_limits<std::size_t>::max()) {
+  auto process_tool_call(etc::json::value value) -> bool {
+    auto idx_ptr = value.at_pointer("/index");
+    if (!idx_ptr) {
       return false;
     }
-    const auto index = static_cast<std::size_t>(raw_index);
+    auto idx_val = idx_ptr->get<std::uint64_t>();
+    if (!idx_val || *idx_val > std::numeric_limits<std::size_t>::max()) {
+      return false;
+    }
+    const auto index = static_cast<std::size_t>(*idx_val);
     if (!tools_.contains(index) && tools_.size() >= limits_.max_tool_calls_) {
       failure_ = decode_error{.code_             = decode_error_code::response_too_large,
                               .message_          = "Chat response contained too many tool calls",
@@ -154,12 +174,13 @@ struct decoder::state {
       }
       tool.id_ = *id;
     }
-    simdjson::dom::element function;
-    const auto             function_status = value["function"].get(function);
-    if (function_status != simdjson::NO_SUCH_FIELD) {
-      if (function_status || !function.is_object()) {
+    auto fn_result    = value.at_pointer("/function");
+    bool fn_not_found = !fn_result && fn_result.error().code() == etc::json::error_code::not_found;
+    if (!fn_not_found) {
+      if (!fn_result || !fn_result->get_object()) {
         return false;
       }
+      auto function = *fn_result;
       if (auto name = optional_string(function, "name", invalid); name && !name->empty()) {
         if (!tool.name_.empty() && tool.name_ != *name) {
           return false;
@@ -178,20 +199,25 @@ struct decoder::state {
     return !invalid;
   }
 
-  auto process_choice(simdjson::dom::element choice) -> bool {
+  auto process_choice(etc::json::value choice) -> bool {
     if (finish_reason_) {
       return false;
     }
-    std::uint64_t index{};
-    if (choice["index"].get(index) || index != 0U) {
+    auto idx_ptr = choice.at_pointer("/index");
+    if (!idx_ptr) {
       return false;
     }
-    simdjson::dom::element delta;
-    const auto             delta_status = choice["delta"].get(delta);
-    if (delta_status != simdjson::NO_SUCH_FIELD) {
-      if (delta_status || !delta.is_object()) {
+    auto idx_val = idx_ptr->get<std::uint64_t>();
+    if (!idx_val || *idx_val != 0U) {
+      return false;
+    }
+    auto delta_result    = choice.at_pointer("/delta");
+    bool delta_not_found = !delta_result && delta_result.error().code() == etc::json::error_code::not_found;
+    if (!delta_not_found) {
+      if (!delta_result || !delta_result->get_object()) {
         return false;
       }
+      auto delta = *delta_result;
       bool invalid{};
       if (auto content = optional_string(delta, "content", invalid);
           content && !append_bounded(content_, *content, limits_.max_content_bytes_)) {
@@ -207,15 +233,23 @@ struct decoder::state {
                                 .provider_failure_ = std::nullopt};
         return false;
       }
-      simdjson::dom::element calls;
-      const auto             calls_status = delta["tool_calls"].get(calls);
-      if (calls_status != simdjson::NO_SUCH_FIELD) {
-        if (calls_status || (!calls.is_null() && !calls.is_array())) {
+      auto calls_result    = delta.at_pointer("/tool_calls");
+      bool calls_not_found = !calls_result && calls_result.error().code() == etc::json::error_code::not_found;
+      if (!calls_not_found) {
+        if (!calls_result) {
           return false;
         }
-        if (calls.is_array()) {
-          for (const auto call : simdjson::dom::array(calls)) {
-            if (!call.is_object() || !process_tool_call(call)) {
+        auto calls_type = calls_result->type();
+        if (calls_type != etc::json::value_type::null && calls_type != etc::json::value_type::array) {
+          return false;
+        }
+        if (calls_type == etc::json::value_type::array) {
+          auto calls_arr = calls_result->get_array();
+          if (!calls_arr) {
+            return false;
+          }
+          for (auto call : *calls_arr) {
+            if (!call.get_object() || !process_tool_call(call)) {
               return false;
             }
           }
@@ -274,19 +308,19 @@ auto decoder::push(const http::sse::event& value) -> std::expected<void, decode_
     return {};
   }
 
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(value.data_).get(document)) {
+  auto doc_result = etc::json::document::parse(value.data_);
+  if (!doc_result) {
     return _state->fail(decode_error_code::malformed_json, "Chat stream event was not valid JSON");
   }
-  if (!document.is_object()) {
+  auto doc_root = doc_result->root();
+  if (!doc_root.get_object()) {
     return _state->fail(decode_error_code::invalid_shape, "Chat stream event must be a JSON object");
   }
 
-  simdjson::dom::element provider_error;
-  bool                   invalid{};
-  const auto             type = optional_string(document, "type", invalid);
-  if (!document["error"].get(provider_error) || (type && *type == "error")) {
+  bool       invalid{};
+  const auto type         = optional_string(doc_root, "type", invalid);
+  auto       error_field  = doc_root.at_pointer("/error");
+  if (error_field.has_value() || (type && *type == "error")) {
     auto failure = classify_provider_error(200L, {}, value.data_);
     return _state->fail(decode_error_code::provider_failure, "Provider reported an in-stream failure", std::move(failure));
   }
@@ -294,22 +328,26 @@ auto decoder::push(const http::sse::event& value) -> std::expected<void, decode_
     return _state->fail(decode_error_code::invalid_shape, "Chat stream event type must be a string");
   }
 
-  if (!_state->set_identity(_state->request_id_, optional_string(document, "id", invalid)) ||
-      !_state->set_identity(_state->model_, optional_string(document, "model", invalid)) || invalid) {
+  if (!_state->set_identity(_state->request_id_, optional_string(doc_root, "id", invalid)) ||
+      !_state->set_identity(_state->model_, optional_string(doc_root, "model", invalid)) || invalid) {
     return _state->fail(decode_error_code::invalid_shape, "Chat stream identity changed or had an invalid type");
   }
-  if (!_state->process_usage(document)) {
+  if (!_state->process_usage(doc_root)) {
     return _state->fail(decode_error_code::invalid_shape, "Chat stream usage had an invalid shape");
   }
 
-  simdjson::dom::element choices_value;
-  if (document["choices"].get(choices_value) || !choices_value.is_array()) {
+  auto choices_result = doc_root.at_pointer("/choices");
+  if (!choices_result) {
+    return _state->fail(decode_error_code::invalid_shape, "Chat stream event requires a choices array");
+  }
+  auto choices_arr = choices_result->get_array();
+  if (!choices_arr) {
     return _state->fail(decode_error_code::invalid_shape, "Chat stream event requires a choices array");
   }
   std::size_t choice_count{};
-  for (const auto choice : simdjson::dom::array(choices_value)) {
+  for (auto choice : *choices_arr) {
     ++choice_count;
-    if (choice_count > 1U || !choice.is_object() || !_state->process_choice(choice)) {
+    if (choice_count > 1U || !choice.get_object() || !_state->process_choice(choice)) {
       if (_state->failure_) {
         return std::unexpected(*_state->failure_);
       }
@@ -343,9 +381,8 @@ auto decoder::finish() -> std::expected<response, decode_error> {
     if (tool.id_.empty() || tool.name_.empty() || tool.arguments_.empty()) {
       return _state->fail(decode_error_code::invalid_shape, "Chat stream contained an incomplete tool call");
     }
-    simdjson::dom::parser  parser;
-    simdjson::dom::element arguments;
-    if (parser.parse(tool.arguments_).get(arguments) || !arguments.is_object()) {
+    auto args_doc = etc::json::document::parse(tool.arguments_);
+    if (!args_doc || !args_doc->root().get_object()) {
       return _state->fail(decode_error_code::invalid_shape, "Tool-call arguments must be a complete JSON object");
     }
     tools.push_back(tool_call{

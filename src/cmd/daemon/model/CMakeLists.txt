@@ -35,4 +35,4 @@ set_target_properties(centurion_daemon_model PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_daemon_model
   PUBLIC centurion::async centurion::daemon_service centurion::http centurion::model centurion::store
-  PRIVATE centurion::identity centurion::log centurion::options centurion::warnings simdjson)
+  PRIVATE centurion::identity centurion::options centurion::warnings etc::json)

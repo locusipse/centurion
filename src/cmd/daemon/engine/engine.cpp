@@ -7,7 +7,6 @@ module;
 #include <chat_prerequisites.hpp>
 #include <csignal>
 #include <ingress.hpp>
-#include <simdjson.h>
 #include <tcp_listener.hpp>
 
 module centurion.daemon;
@@ -26,7 +25,8 @@ import centurion.daemon.workspace_read;
 import centurion.http;
 import centurion.http.sse;
 import centurion.crypto;
-import centurion.log;
+import etc.json;
+import etc.log;
 import centurion.lua;
 import centurion.model;
 import centurion.model.openai_chat;
@@ -103,44 +103,6 @@ auto owning_agent_contract(const store::agent_execution_state& execution)
   return std::unexpected("agent.run owning definition policy is not executable");
 }
 
-auto json_string(std::string_view value) -> std::string {
-  std::string result{"\""};
-  for (const char raw_character : value) {
-    const auto character = static_cast<unsigned char>(raw_character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (character < 0x20U)
-        result += std::format("\\u{:04x}", character);
-      else
-        result.push_back(static_cast<char>(character));
-    }
-  }
-  result.push_back('"');
-  return result;
-}
-
-
 auto fake_echo(activity::activity_context context) -> async::task<activity::execution_result> {
   co_await async::reschedule();
   co_return activity::execution_result{
@@ -177,23 +139,35 @@ auto console_error_class(service::console_error_code code) -> std::string_view {
 
 auto response_failure(const service::console_error& failure) -> activity::execution_result {
   const auto error_class = console_error_class(failure.code());
+  // Fixed-shape body; the writer's sticky error is unreachable.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("code").value(error_class);
+  out.key("retryable").value(false);
+  out.end_object();
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
       .result_json_   = std::nullopt,
       .error_class_   = std::string(error_class),
       .error_message_ = std::string(failure.message()),
-      .error_json_    = std::format(R"json({{"code":"{}","retryable":false}})json", error_class),
+      .error_json_    = out.finish().value_or(std::string{}),
       .retry_after_   = std::nullopt,
   };
 }
 
 auto agent_failure(std::string code, std::string message = "agent.run failed") -> activity::execution_result {
+  // Fixed-shape body; the writer's sticky error is unreachable.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("code").value(std::string_view{code});
+  out.key("retryable").value(false);
+  out.end_object();
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
       .result_json_   = std::nullopt,
       .error_class_   = code,
       .error_message_ = std::move(message),
-      .error_json_    = std::format(R"json({{"code":{},"retryable":false}})json", json_string(code)),
+      .error_json_    = out.finish().value_or(std::string{}),
       .retry_after_   = std::nullopt,
   };
 }
@@ -231,107 +205,145 @@ auto failure_name(model::failure_class value) -> std::string_view {
   std::unreachable();
 }
 
+// Resolve a JSON pointer from any container that exposes at_pointer (document or value),
+// then extract the value as T.  Returns not_found when the key is absent and wrong_type
+// when the key exists but holds an incompatible type — exactly the two distinctions the
+// callers need for optional-field handling.
+template <typename T, typename JsonNode>
+auto json_get(const JsonNode& node, std::string_view ptr) -> std::expected<T, etc::json::error> {
+  auto v = node.at_pointer(ptr);
+  if (!v)
+    return std::unexpected(v.error());
+  return v->template get<T>();
+}
+
 auto parse_chat_activity_input(std::string_view json, agent_definition_contract contract)
     -> std::expected<chat_activity_input, std::string> {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(json).get(document) || !document.is_object())
+  auto doc_result = etc::json::document::parse(json);
+  if (!doc_result || !doc_result->root().get_object())
     return std::unexpected("agent.run input must be a JSON object");
-  std::uint64_t          version{};
-  std::string_view       principal;
-  std::string_view       session;
-  std::string_view       turn;
-  std::string_view       context_kind;
-  std::string_view       profile;
-  std::string_view       response_key;
-  simdjson::dom::element budget;
-  simdjson::dom::element routing_snapshot;
-  simdjson::dom::element routing_authority;
-  simdjson::dom::element tool_capabilities;
-  std::uint64_t          attempts{};
-  std::uint64_t          tokens{};
-  std::uint64_t          tools{};
-  std::uint64_t          duration{};
-  if (document["budget"].get(budget) || !budget.is_object())
+  const auto& doc      = *doc_result;
+  auto        budget_v = doc.at_pointer("/budget");
+  if (!budget_v || !budget_v->get_object())
     return std::unexpected("agent.run input violates the frozen daemon-owned contract");
+  std::uint64_t    version{};
+  std::string_view principal;
+  std::string_view session;
+  std::string_view turn;
+  std::string_view context_kind;
+  std::string_view profile;
+  std::string_view response_key;
+  std::uint64_t    attempts{};
+  std::uint64_t    tokens{};
+  std::uint64_t    tools{};
+  std::uint64_t    duration{};
   const auto expected_workflow_context = contract == agent_definition_contract::workflow_agent_v1;
   const auto expected_attempts         = expected_workflow_context ? 2U : 3U;
   const auto expected_tokens           = expected_workflow_context ? 4096U : 8192U;
   const auto expected_tools            = contract == agent_definition_contract::interactive_chat_v1 ? 0U
                                          : expected_workflow_context                                ? 1U
                                                                                                     : 8U;
-  const auto expected_duration         = expected_workflow_context ? 60000U : 120000U;
-  const auto kind_error                = document["context_kind"].get(context_kind);
-  const auto turn_error                = document["turn_id"].get(turn);
-  const auto response_error            = document["response_commit_key"].get(response_key);
-  const auto workflow_context          = !kind_error && context_kind == "workflow_run";
-  const auto authority_error           = document["routing_authority"].get(routing_authority);
-  const auto duration_error            = budget["max_duration_ms"].get(duration);
+  const auto expected_duration = expected_workflow_context ? 60000U : 120000U;
+  // Absent-vs-invalid tri-state helpers: a missing field (not_found) is tolerated
+  // where the contract makes it optional; any other failure is a real error.
+  const auto is_absent    = [](const auto& r) { return !r && r.error().code() == etc::json::error_code::not_found; };
+  const auto is_real_error = [](const auto& r) { return !r && r.error().code() != etc::json::error_code::not_found; };
+  // Optional fields whose absent/present distinction drives contract checks.
+  auto kind_r      = json_get<std::string_view>(doc, "/context_kind");
+  auto turn_r      = json_get<std::string_view>(doc, "/turn_id");
+  auto response_r  = json_get<std::string_view>(doc, "/response_commit_key");
+  auto authority_r = doc.at_pointer("/routing_authority");
+  auto duration_r  = json_get<std::uint64_t>(*budget_v, "/max_duration_ms");
+  if (kind_r)     context_kind = *kind_r;
+  if (turn_r)     turn         = *turn_r;
+  if (response_r) response_key = *response_r;
+  if (duration_r) duration     = *duration_r;
+  const auto workflow_context     = kind_r.has_value() && context_kind == "workflow_run";
   const auto retained_v1_duration =
-      contract == agent_definition_contract::interactive_chat_v1 && duration_error == simdjson::NO_SUCH_FIELD;
-  if ((kind_error && kind_error != simdjson::NO_SUCH_FIELD) || workflow_context != expected_workflow_context ||
-      document["schema_version"].get(version) || version != 1U || document["principal"].get(principal) ||
-      document["console_session_id"].get(session) || document["model_profile"].get(profile) ||
-      document["routing_snapshot"].get(routing_snapshot) || !routing_snapshot.is_array() ||
-      document["tool_capabilities"].get(tool_capabilities) || !tool_capabilities.is_array() ||
-      budget["max_model_attempts"].get(attempts) || budget["max_model_tokens"].get(tokens) ||
-      budget["max_tool_calls"].get(tools) || (!retained_v1_duration && duration_error) || principal.empty() || session.empty() ||
+      contract == agent_definition_contract::interactive_chat_v1 && is_absent(duration_r);
+  // Required fields.
+  auto version_r   = json_get<std::uint64_t>(doc, "/schema_version");
+  auto principal_r = json_get<std::string_view>(doc, "/principal");
+  auto session_r   = json_get<std::string_view>(doc, "/console_session_id");
+  auto profile_r   = json_get<std::string_view>(doc, "/model_profile");
+  auto snapshot_r  = doc.at_pointer("/routing_snapshot");
+  auto tool_cap_r  = doc.at_pointer("/tool_capabilities");
+  auto attempts_r  = json_get<std::uint64_t>(*budget_v, "/max_model_attempts");
+  auto tokens_r    = json_get<std::uint64_t>(*budget_v, "/max_model_tokens");
+  auto tools_r     = json_get<std::uint64_t>(*budget_v, "/max_tool_calls");
+  if (version_r)   version   = *version_r;
+  if (principal_r) principal = *principal_r;
+  if (session_r)   session   = *session_r;
+  if (profile_r)   profile   = *profile_r;
+  if (attempts_r)  attempts  = *attempts_r;
+  if (tokens_r)    tokens    = *tokens_r;
+  if (tools_r)     tools     = *tools_r;
+  if (is_real_error(kind_r) || workflow_context != expected_workflow_context ||
+      !version_r || version != 1U || !principal_r ||
+      !session_r || !profile_r ||
+      !snapshot_r || !snapshot_r->get_array() ||
+      !tool_cap_r || !tool_cap_r->get_array() ||
+      !attempts_r || !tokens_r || !tools_r ||
+      (!retained_v1_duration && !duration_r) || principal.empty() || session.empty() ||
       profile != "interactive.chat.default" || attempts != expected_attempts || tokens != expected_tokens ||
       tools != expected_tools || (!retained_v1_duration && duration != expected_duration) ||
-      (!workflow_context && (turn_error || response_error || turn.empty() || response_key.empty())) ||
-      (workflow_context &&
-       (!turn_error || turn_error != simdjson::NO_SUCH_FIELD || !response_error || response_error != simdjson::NO_SUCH_FIELD)))
+      (!workflow_context && (!turn_r || !response_r || turn.empty() || response_key.empty())) ||
+      (workflow_context && (!is_absent(turn_r) || !is_absent(response_r))))
     return std::unexpected("agent.run input violates the frozen daemon-owned contract");
   if (retained_v1_duration)
     duration = expected_duration;
   std::optional<chat_activity_input::routing_authority> parsed_authority;
   if (contract == agent_definition_contract::interactive_chat_v2) {
-    std::string_view snapshot_id;
-    std::string_view authority_turn;
-    std::string_view route_generation_id;
-    std::string_view routing_policy_version;
-    std::string_view candidate_set_digest;
-    std::string_view registry_generation;
-    std::string_view qualification_version;
-    std::string_view qualification_set_digest;
-    if (authority_error || !routing_authority.is_object() || routing_authority["snapshot_id"].get(snapshot_id) ||
-        routing_authority["turn_id"].get(authority_turn) || routing_authority["route_generation_id"].get(route_generation_id) ||
-        routing_authority["routing_policy_version"].get(routing_policy_version) ||
-        routing_authority["candidate_set_digest"].get(candidate_set_digest) ||
-        routing_authority["registry_generation"].get(registry_generation) ||
-        routing_authority["qualification_version"].get(qualification_version) ||
-        routing_authority["qualification_set_digest"].get(qualification_set_digest) || snapshot_id.empty() ||
-        authority_turn != turn || route_generation_id.empty() || routing_policy_version.empty() ||
-        candidate_set_digest.size() != 64U || registry_generation.empty() || qualification_version.empty() ||
-        qualification_set_digest.size() != 64U) {
+    if (!authority_r || !authority_r->get_object())
       return std::unexpected("agent.run interactive routing authority is invalid");
-    }
+    auto snapshot_id_r              = json_get<std::string_view>(*authority_r, "/snapshot_id");
+    auto authority_turn_r           = json_get<std::string_view>(*authority_r, "/turn_id");
+    auto route_generation_id_r      = json_get<std::string_view>(*authority_r, "/route_generation_id");
+    auto routing_policy_version_r   = json_get<std::string_view>(*authority_r, "/routing_policy_version");
+    auto candidate_set_digest_r     = json_get<std::string_view>(*authority_r, "/candidate_set_digest");
+    auto registry_generation_r      = json_get<std::string_view>(*authority_r, "/registry_generation");
+    auto qualification_version_r    = json_get<std::string_view>(*authority_r, "/qualification_version");
+    auto qualification_set_digest_r = json_get<std::string_view>(*authority_r, "/qualification_set_digest");
+    if (!snapshot_id_r || !authority_turn_r || !route_generation_id_r || !routing_policy_version_r ||
+        !candidate_set_digest_r || !registry_generation_r || !qualification_version_r ||
+        !qualification_set_digest_r || snapshot_id_r->empty() || *authority_turn_r != turn ||
+        route_generation_id_r->empty() || routing_policy_version_r->empty() ||
+        candidate_set_digest_r->size() != 64U || registry_generation_r->empty() ||
+        qualification_version_r->empty() || qualification_set_digest_r->size() != 64U)
+      return std::unexpected("agent.run interactive routing authority is invalid");
     parsed_authority = chat_activity_input::routing_authority{
-        .snapshot_id_              = std::string(snapshot_id),
-        .turn_id_                  = std::string(authority_turn),
-        .route_generation_id_      = std::string(route_generation_id),
-        .routing_policy_version_   = std::string(routing_policy_version),
-        .candidate_set_digest_     = std::string(candidate_set_digest),
-        .registry_generation_      = std::string(registry_generation),
-        .qualification_version_    = std::string(qualification_version),
-        .qualification_set_digest_ = std::string(qualification_set_digest),
+        .snapshot_id_              = std::string(*snapshot_id_r),
+        .turn_id_                  = std::string(*authority_turn_r),
+        .route_generation_id_      = std::string(*route_generation_id_r),
+        .routing_policy_version_   = std::string(*routing_policy_version_r),
+        .candidate_set_digest_     = std::string(*candidate_set_digest_r),
+        .registry_generation_      = std::string(*registry_generation_r),
+        .qualification_version_    = std::string(*qualification_version_r),
+        .qualification_set_digest_ = std::string(*qualification_set_digest_r),
     };
-  } else if (!authority_error || authority_error != simdjson::NO_SUCH_FIELD) {
+  } else if (!is_absent(authority_r)) {
     return std::unexpected("agent.run routing authority is reserved for admitted interactive v2 turns");
   }
-  const auto capabilities = simdjson::dom::array(tool_capabilities);
+  auto capabilities = *tool_cap_r->get_array();
   if (tools == 0U) {
     if (capabilities.begin() != capabilities.end())
       return std::unexpected("zero-tool agent.run input cannot grant a tool capability");
   } else {
-    auto             iterator = capabilities.begin();
-    std::string_view capability;
-    if (iterator == capabilities.end() || (*iterator).get(capability) || capability != store::workspace_read_file_capability ||
+    auto iterator = capabilities.begin();
+    if (iterator == capabilities.end())
+      return std::unexpected("tool-enabled agent.run input must grant only filesystem.workspace.read");
+    auto capability_r = (*iterator).get<std::string_view>();
+    if (!capability_r || *capability_r != store::workspace_read_file_capability ||
         ++iterator != capabilities.end())
       return std::unexpected("tool-enabled agent.run input must grant only filesystem.workspace.read");
   }
   std::vector<service::chat_model_route> routes;
-  for (const auto route : simdjson::dom::array(routing_snapshot)) {
+  for (const auto route_v : *snapshot_r->get_array()) {
+    if (!route_v.get_object())
+      return std::unexpected("agent.run routing snapshot is invalid");
+    std::string_view qualified_generation_id;
+    std::uint64_t    qualified_route_ordinal{};
+    std::string_view registry_entry_id;
     std::string_view provider;
     std::string_view model;
     std::string_view endpoint_adapter;
@@ -341,29 +353,43 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
     std::string_view qualification_version;
     std::string_view qualification_hash;
     std::string_view qualification_set_digest;
-    std::string_view qualified_generation_id;
-    std::uint64_t    qualified_route_ordinal{};
-    std::string_view registry_entry_id;
-    const auto       qualified_generation_error = route["qualified_generation_id"].get(qualified_generation_id);
-    const auto       qualified_ordinal_error    = route["qualified_route_ordinal"].get(qualified_route_ordinal);
-    const auto       registry_entry_error       = route["registry_entry_id"].get(registry_entry_id);
-    const auto       requires_frozen_candidate  = contract == agent_definition_contract::interactive_chat_v2;
-    if (!route.is_object() || route["provider"].get(provider) || route["model"].get(model) ||
-        route["endpoint_adapter"].get(endpoint_adapter) || route["registry_entry_version"].get(registry_entry_version) ||
-        route["registry_generation"].get(registry_generation) || route["discovery_snapshot_id"].get(discovery_snapshot_id) ||
-        route["qualification_version"].get(qualification_version) || route["qualification_hash"].get(qualification_hash) ||
-        route["qualification_set_digest"].get(qualification_set_digest) || provider.empty() || model.empty() ||
+    auto qual_gen_r  = json_get<std::string_view>(route_v, "/qualified_generation_id");
+    auto qual_ord_r  = json_get<std::uint64_t>(route_v, "/qualified_route_ordinal");
+    auto reg_entry_r = json_get<std::string_view>(route_v, "/registry_entry_id");
+    auto provider_r  = json_get<std::string_view>(route_v, "/provider");
+    auto model_r     = json_get<std::string_view>(route_v, "/model");
+    auto endpoint_r  = json_get<std::string_view>(route_v, "/endpoint_adapter");
+    auto rev_r       = json_get<std::string_view>(route_v, "/registry_entry_version");
+    auto rg_r        = json_get<std::string_view>(route_v, "/registry_generation");
+    auto snap_r      = json_get<std::string_view>(route_v, "/discovery_snapshot_id");
+    auto qv_r        = json_get<std::string_view>(route_v, "/qualification_version");
+    auto qh_r        = json_get<std::string_view>(route_v, "/qualification_hash");
+    auto qsd_r       = json_get<std::string_view>(route_v, "/qualification_set_digest");
+    const auto requires_frozen_candidate = contract == agent_definition_contract::interactive_chat_v2;
+    if (qual_gen_r)  qualified_generation_id  = *qual_gen_r;
+    if (qual_ord_r)  qualified_route_ordinal   = *qual_ord_r;
+    if (reg_entry_r) registry_entry_id         = *reg_entry_r;
+    if (provider_r)  provider                  = *provider_r;
+    if (model_r)     model                     = *model_r;
+    if (endpoint_r)  endpoint_adapter          = *endpoint_r;
+    if (rev_r)       registry_entry_version    = *rev_r;
+    if (rg_r)        registry_generation       = *rg_r;
+    if (snap_r)      discovery_snapshot_id     = *snap_r;
+    if (qv_r)        qualification_version     = *qv_r;
+    if (qh_r)        qualification_hash        = *qh_r;
+    if (qsd_r)       qualification_set_digest  = *qsd_r;
+    if (!provider_r || !model_r ||
+        !endpoint_r || !rev_r || !rg_r || !snap_r || !qv_r || !qh_r || !qsd_r ||
+        provider.empty() || model.empty() ||
         !compiled_model_adapter(endpoint_adapter) || registry_entry_version.empty() || registry_generation.empty() ||
         discovery_snapshot_id.empty() || qualification_version.empty() || qualification_hash.size() != 64U ||
         qualification_set_digest.size() != 64U ||
         (requires_frozen_candidate &&
-         (qualified_generation_error || qualified_ordinal_error || registry_entry_error || qualified_generation_id.empty() ||
+         (!qual_gen_r || !qual_ord_r || !reg_entry_r || qualified_generation_id.empty() ||
           qualified_route_ordinal == 0U || registry_entry_id.empty())) ||
-        (!requires_frozen_candidate && ((qualified_generation_error && qualified_generation_error != simdjson::NO_SUCH_FIELD) ||
-                                        (qualified_ordinal_error && qualified_ordinal_error != simdjson::NO_SUCH_FIELD) ||
-                                        (registry_entry_error && registry_entry_error != simdjson::NO_SUCH_FIELD)))) {
+        (!requires_frozen_candidate &&
+         (is_real_error(qual_gen_r) || is_real_error(qual_ord_r) || is_real_error(reg_entry_r))))
       return std::unexpected("agent.run routing snapshot is invalid");
-    }
     routes.push_back({.qualified_generation_id_      = std::string(qualified_generation_id),
                       .qualified_route_ordinal_      = static_cast<std::size_t>(qualified_route_ordinal),
                       .registry_entry_id_            = std::string(registry_entry_id),
@@ -402,20 +428,21 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
 }
 
 auto parse_durable_workspace_read(std::string_view json) -> std::expected<workspace_read_request, std::string> {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  std::string_view       path;
-  std::uint64_t          offset{};
-  if (parser.parse(json).get(document) || !document.is_object() || document["path"].get(path) || document["offset"].get(offset))
+  auto doc_result = etc::json::document::parse(json);
+  if (!doc_result || !doc_result->root().get_object())
+    return std::unexpected("durable_tool_arguments_invalid");
+  const auto& doc      = *doc_result;
+  auto        path_r   = json_get<std::string_view>(doc, "/path");
+  auto        offset_r = json_get<std::uint64_t>(doc, "/offset");
+  if (!path_r || !offset_r)
     return std::unexpected("durable_tool_arguments_invalid");
   std::optional<std::uint64_t> length;
-  std::uint64_t                parsed_length{};
-  const auto                   length_status = document["length"].get(parsed_length);
-  if (!length_status)
-    length = parsed_length;
-  else if (length_status != simdjson::NO_SUCH_FIELD)
+  auto                         length_r = json_get<std::uint64_t>(doc, "/length");
+  if (length_r)
+    length = *length_r;
+  else if (length_r.error().code() != etc::json::error_code::not_found)
     return std::unexpected("durable_tool_arguments_invalid");
-  return workspace_read_request{.path_ = std::string(path), .offset_ = offset, .length_ = length};
+  return workspace_read_request{.path_ = std::string(*path_r), .offset_ = *offset_r, .length_ = length};
 }
 
 auto fetch_model(http::client& client, const model_http_fetch& scripted_fetch, std::string url,
@@ -723,8 +750,16 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (!loaded_calls)
     co_return agent_failure("tool_history_unavailable", std::string(loaded_calls.error().message()));
   auto       durable_calls   = std::move(*loaded_calls);
+  // Fixed-shape body; the writer's sticky error is unreachable.
   const auto tool_error_json = [](std::string_view classification) {
-    return std::format("{{\"error\":{{\"class\":{}}}}}", json_string(classification));
+    etc::json::writer out;
+    out.begin_object();
+    out.key("error");
+    out.begin_object();
+    out.key("class").value(classification);
+    out.end_object();
+    out.end_object();
+    return out.finish().value_or(std::string{});
   };
   auto dispatch_tool = [&](store::tool_call call) -> async::task<std::expected<store::tool_call, std::string>> {
     if (call.status_ == store::tool_call_status::succeeded || call.status_ == store::tool_call_status::failed)
@@ -1231,14 +1266,22 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return agent_failure("agent_duration_budget_exceeded");
       }
       auto admitted = tool_calls.admit(
-          {.id_                 = identifiers(),
-           .session_id_         = session.id_,
-           .model_attempt_id_   = attempt_id,
-           .call_key_           = normalized->tool_call_->provider_call_id_,
-           .tool_snapshot_id_   = snapshot.id_,
-           .arguments_          = normalized->tool_call_->arguments_,
-           .provider_call_id_   = normalized->tool_call_->provider_call_id_,
-           .authorization_json_ = std::format("{{\"capability\":{}}}", json_string(store::workspace_read_file_capability)),
+          {.id_               = identifiers(),
+           .session_id_       = session.id_,
+           .model_attempt_id_ = attempt_id,
+           .call_key_         = normalized->tool_call_->provider_call_id_,
+           .tool_snapshot_id_ = snapshot.id_,
+           .arguments_        = normalized->tool_call_->arguments_,
+           .provider_call_id_ = normalized->tool_call_->provider_call_id_,
+           .authorization_json_ =
+               []() {
+                 // Fixed-shape body; the writer's sticky error is unreachable.
+                 etc::json::writer out;
+                 out.begin_object();
+                 out.key("capability").value(store::workspace_read_file_capability);
+                 out.end_object();
+                 return out.finish().value_or(std::string{});
+               }(),
            .reconciliation_policy_json_ = "{\"ambiguous_dispatch\":\"fail_closed\",\"effect\":\"idempotent_read\"}",
            .started_at_                 = utc_now()});
       if (!admitted)
@@ -1272,21 +1315,41 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
       static_cast<void>(repository.finish_agent_session(session.id_, store::agent_session_status::failed, code, utc_now()));
       co_return agent_failure(code);
     }
-    const auto assistant_content = std::format(R"json({{"text":{}}})json", json_string(normalized->content_));
+    // Fixed-shape bodies; the writer's sticky error is unreachable.
+    etc::json::writer content_out;
+    content_out.begin_object();
+    content_out.key("text").value(normalized->content_);
+    content_out.end_object();
+    const auto        assistant_content = content_out.finish().value_or(std::string{});
     const auto assistant_digest  = crypto::sha256_hex(assistant_content);
-    const auto result_json =
-        input->context_kind_ == store::agent_context_kind::workflow_run
-            ? std::format(
-                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"context_kind":"workflow_run","model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"run_id":{},"schema_version":1}})json",
-                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
-                  json_string(terminal_effect_id), json_string(context.claim_.activity_.run_id_))
-            : std::format(
-                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"response_commit_key":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
-                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
-                  json_string(terminal_effect_id), json_string(*input->response_commit_key_),
-                  json_string(context.claim_.activity_.run_id_), json_string(*input->turn_id_));
+    const bool        workflow_run      = input->context_kind_ == store::agent_context_kind::workflow_run;
+    etc::json::writer result_out;
+    result_out.begin_object();
+    result_out.key("agent_activity_id").value(context.claim_.activity_.id_);
+    result_out.key("agent_session_id").value(session.id_);
+    result_out.key("console_session_id").value(input->console_session_id_);
+    if (workflow_run)
+      result_out.key("context_kind").value("workflow_run");
+    result_out.key("model_effect");
+    result_out.begin_object();
+    result_out.key("attempt_id").value(attempt_id);
+    result_out.key("content");
+    result_out.begin_object();
+    result_out.key("text").value(normalized->content_);
+    result_out.end_object();
+    result_out.key("content_sha256").value(assistant_digest);
+    result_out.key("final").value(true);
+    result_out.key("record_id").value(terminal_effect_id);
+    result_out.key("status").value("response_complete");
+    result_out.end_object();
+    if (!workflow_run)
+      result_out.key("response_commit_key").value(*input->response_commit_key_);
+    result_out.key("run_id").value(context.claim_.activity_.run_id_);
+    result_out.key("schema_version").value(std::int64_t{1});
+    if (!workflow_run)
+      result_out.key("turn_id").value(*input->turn_id_);
+    result_out.end_object();
+    const auto result_json = result_out.finish().value_or(std::string{});
     if (cancellation.stop_requested()) {
       if (auto reconciled = finish_failure("cancelled", store::model_effect_kind::request_failed, latency); !reconciled)
         co_return agent_failure("model_effect_finish_failed", reconciled.error());
@@ -1419,7 +1482,7 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!migrated) {
       return std::unexpected(error(error_code::store, std::string(migrated.error().message())));
     }
-    log::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
+    etc::log::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
     runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
     runtime._model_registry             = std::make_unique<store::model_registry_repository>(
         *runtime._database, [&runtime](std::uint64_t sequence) { runtime._model_catalog_subscription->publish_hint(sequence); });
@@ -1531,7 +1594,7 @@ auto engine::initialize() -> std::expected<void, error> {
                                                                                               std::uint64_t    sequence) {
       notifier->publish(run_id, sequence);
       if (auto reconciled = consoles->reconcile(); !reconciled) {
-        log::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
+        etc::log::error("continuous console terminal projection failed after run {} event {}: {}", run_id, sequence,
                    reconciled.error().message());
       }
     };
@@ -1566,7 +1629,7 @@ auto engine::initialize() -> std::expected<void, error> {
       if (!started) {
         return std::unexpected(error(error_code::execution, std::format("embedded start request failed: {}", started.error())));
       }
-      log::info("Embedded service started run {} ({}) at event sequence {}", started->run_id, started->status,
+      etc::log::info("Embedded service started run {} ({}) at event sequence {}", started->run_id, started->status,
                 started->last_event_sequence);
     }
 
@@ -1574,14 +1637,14 @@ auto engine::initialize() -> std::expected<void, error> {
     if (!recovery) {
       return std::unexpected(error(error_code::recovery, std::string(recovery.error().message())));
     }
-    log::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
+    etc::log::info("Workflow recovery scanned {} run(s): {} interrupted, {} resumed, {} admitted, {} runnable, {} deferred",
               recovery->scanned_, recovery->interrupted_, recovery->resumed_, recovery->admitted_, recovery->runnable_,
               recovery->deferred_);
     if (auto reconciled = runtime._consoles->reconcile(); !reconciled) {
       return std::unexpected(
           error(error_code::recovery, std::format("reconcile console projections: {}", reconciled.error().message())));
     }
-    log::info("Console projections reconciled before service readiness");
+    etc::log::info("Console projections reconciled before service readiness");
 
     runtime._activities = std::make_unique<store::activity_repository>(*runtime._database, make_hook);
     runtime._evaluators = std::make_unique<workflow::evaluator_registry>();
@@ -1748,11 +1811,11 @@ auto engine::initialize() -> std::expected<void, error> {
           return std::move((*discovery)->body_);
         });
     if (!refreshed)
-      log::warn("{}; daemon continuing without conversational chat", refreshed.error());
+      etc::log::warn("{}; daemon continuing without conversational chat", refreshed.error());
     else if (refreshed->qualified_count_ == 0U)
-      log::warn("{}; daemon continuing without conversational chat", runtime._model_refresh->health().detail_);
+      etc::log::warn("{}; daemon continuing without conversational chat", runtime._model_refresh->health().detail_);
     else
-      log::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", refreshed->qualified_count_);
+      etc::log::info("CLIProxyAPI qualified {} zero-tool conversational route(s)", refreshed->qualified_count_);
     activity_registered = runtime._registry->register_activity(activity::activity_registration{
         .activity_type_ = std::string(store::interactive_chat_agent_activity_type),
         .effect_        = store::activity_effect::pure,
@@ -1812,7 +1875,7 @@ auto engine::initialize() -> std::expected<void, error> {
     });
     runtime._workspace_reads =
         std::make_unique<workspace_read_runtime>(*runtime._blocking_executor, [](const workspace_read_telemetry& event) {
-          log::info("workspace_read {}", workspace_read_telemetry_json(event));
+          etc::log::info("workspace_read {}", workspace_read_telemetry_json(event));
         });
     auto activity_worker = activity::activity_worker::create(*runtime._activities, *runtime._registry,
                                                              activity::worker_config{
@@ -1955,7 +2018,7 @@ auto engine::initialize() -> std::expected<void, error> {
         return std::unexpected(error(error_code::listener, std::format("start loopback TCP listener: {}", listener.error())));
       }
       runtime._listener = std::move(*listener);
-      log::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
+      etc::log::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
                 runtime._listener->loopback_only() ? "127.0.0.1" : "0.0.0.0", runtime._listener->port(),
                 runtime._listener->loopback_only());
     }

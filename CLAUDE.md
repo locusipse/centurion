@@ -93,16 +93,17 @@ dependencies.
    `CPMAddPackage` call, the comment in the top-level `CMakeLists.txt`, and the
    table in `README.md`.
 
-Current set: **spdlog 1.17.0** (logging, consumed only via `centurion::log`),
-**simdjson 4.6.4** (JSON),
+Current set: **spdlog 1.17.0** (logging, consumed only via `etc::log`),
+**simdjson 4.6.4** (JSON, consumed only via `etc::json`),
 **SQLite 3.53.3** (durable store), **Catch2 3.15.0** (testing), **Abseil
 20250512.1** (Protocol Buffers support), **Protocol Buffers 35.1** (service
 contracts and C++ generation), **Botan 3.12.0** (cryptographic primitives,
 consumed only via `centurion::crypto`; minimized amalgamation generated at
 configure time by upstream `configure.py` — see ADR-0024), **uuidv7-h
 0.1.6** (UUIDv7 generation, also wrapped by `centurion::crypto`), and
-**CLI11 2.6.2** (command-line parsing, consumed only via
-`centurion::argparse`).
+**etc 0.1.4** (foundation modules `etc.error`, `etc.log`, `etc.config`,
+`etc.json`, `etc.argpcli` — private repo, vendored per ADR-0028; upgrades
+need `GITHUB_TOKEN=$(gh auth token)`).
 
 ## Build
 

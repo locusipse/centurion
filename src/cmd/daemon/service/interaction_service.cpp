@@ -8,13 +8,13 @@
 #include <format>
 #include <limits>
 #include <optional>
-#include <simdjson.h>
 #include <string>
 #include <utility>
 #include <vector>
 
 import centurion.crypto;
 import centurion.store;
+import etc.json;
 
 namespace centurion::service {
 namespace {
@@ -72,49 +72,6 @@ auto valid_utf8(std::string_view value) noexcept -> bool {
     index += width;
   }
   return true;
-}
-
-auto json_string(std::string_view value) -> std::string {
-  std::string result;
-  result.reserve(value.size() + 2U);
-  result.push_back('"');
-  constexpr char hex[] = "0123456789abcdef";
-  for (const auto character : value) {
-    const auto byte = static_cast<unsigned char>(character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (byte < 0x20U) {
-        result += "\\u00";
-        result.push_back(hex[byte >> 4U]);
-        result.push_back(hex[byte & 0x0fU]);
-      } else {
-        result.push_back(character);
-      }
-    }
-  }
-  result.push_back('"');
-  return result;
 }
 
 auto service_error(store::error failure) -> error {
@@ -264,23 +221,27 @@ auto protobuf_interaction(const store::interaction& value) -> std::expected<::ce
   }
   result.set_prompt(value.prompt_);
   if (value.options_json_) {
-    simdjson::dom::parser parser;
-    simdjson::dom::array  options;
-    if (parser.parse(*value.options_json_).get(options))
+    auto doc = etc::json::document::parse(*value.options_json_);
+    if (!doc)
       return std::unexpected(error(error_code::internal, "stored interaction options are invalid"));
-    for (const auto option : options) {
-      std::string_view text;
-      if (option.get(text))
+    auto arr = doc->root().get_array();
+    if (!arr)
+      return std::unexpected(error(error_code::internal, "stored interaction options are invalid"));
+    for (const auto element : *arr) {
+      auto text = element.get<std::string_view>();
+      if (!text)
         return std::unexpected(error(error_code::internal, "stored interaction option is invalid"));
-      result.add_options(text);
+      result.add_options(*text);
     }
   }
   if (value.response_json_) {
-    simdjson::dom::parser parser;
-    std::string_view      response;
-    if (parser.parse(*value.response_json_).get(response))
+    auto doc = etc::json::document::parse(*value.response_json_);
+    if (!doc)
       return std::unexpected(error(error_code::internal, "stored interaction response is invalid"));
-    result.set_response(response);
+    auto response = doc->root().get<std::string_view>();
+    if (!response)
+      return std::unexpected(error(error_code::internal, "stored interaction response is invalid"));
+    result.set_response(*response);
   }
   result.set_requested_event_sequence(value.requested_event_sequence_);
   if (value.terminal_event_sequence_)
@@ -382,7 +343,11 @@ auto interaction_service::answer(const answer_interaction_request& request, std:
     return std::unexpected(error(error_code::resource_exhausted, "answer exceeds the maximum size"));
   if (request.answer().empty() || !valid_utf8(request.answer()))
     return std::unexpected(error(error_code::invalid_argument, "answer must be non-empty valid UTF-8"));
-  const auto response_json = json_string(request.answer());
+  // The writer's sticky error reports structural misuse; a bare value(sv) on a
+  // fresh writer cannot produce it, so finish() unwraps safely.
+  etc::json::writer response_json_out;
+  response_json_out.value(std::string_view{request.answer()});
+  const auto response_json = response_json_out.finish().value_or(std::string{});
   if (response_json.size() > maximum_answer_bytes)
     return std::unexpected(error(error_code::resource_exhausted, "encoded answer exceeds the maximum size"));
   auto semantic = canonical_component(request.console_session_id()) + canonical_component(request.interaction_id()) +

@@ -1,6 +1,6 @@
 export module centurion.daemon:error;
 
-import centurion.error;
+import etc.error;
 import std;
 
 namespace centurion::daemon {
@@ -20,6 +20,6 @@ export enum class error_code {
 };
 
 /** @brief Classified daemon engine lifecycle error. */
-export using error = centurion::basic_error<error_code>;
+export using error = etc::basic_error<error_code>;
 
 } // namespace centurion::daemon

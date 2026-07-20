@@ -5,7 +5,6 @@ extern "C" {
 #include <lauxlib.h>
 #include <lua.h>
 }
-#include <simdjson.h>
 
 module centurion.lua;
 
@@ -13,6 +12,7 @@ import centurion.async;
 import centurion.crypto;
 import centurion.store;
 import centurion.workflow;
+import etc.json;
 import std;
 
 namespace centurion::lua {
@@ -89,71 +89,41 @@ auto valid_utf8(std::string_view value) noexcept -> bool {
   return true;
 }
 
-auto canonical_json_string(std::string_view value) -> std::string {
-  std::string result{"\""};
-  for (const auto byte : value) {
-    const auto character = static_cast<unsigned char>(byte);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    default:
-      if (character <= 0x1fU)
-        result += std::format("\\u{:04x}", character);
-      else
-        result.push_back(byte);
-      break;
-    }
-  }
-  result.push_back('"');
-  return result;
-}
-
 auto parse_interaction_command(std::string_view command_key, std::string_view input)
     -> std::expected<workflow::interaction_command, std::string> {
   if (command_key.empty() || command_key.size() > 256U || !valid_utf8(command_key))
     return std::unexpected("interaction command key is invalid or exceeds its bound");
   if (input.empty() || input.size() > 64U * 1024U || !valid_utf8(input))
     return std::unexpected("interaction specification is invalid or exceeds its bound");
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(input).get(document) || document.type() != simdjson::dom::element_type::OBJECT)
+  auto doc_exp = etc::json::document::parse(input);
+  if (!doc_exp)
     return std::unexpected("interaction specification must be a JSON object");
-  simdjson::dom::object object;
-  if (document.get(object))
+  auto doc = std::move(*doc_exp);
+  if (doc.root().type() != etc::json::value_type::object)
     return std::unexpected("interaction specification must be a JSON object");
+  auto obj_result = doc.root().get_object();
+  if (!obj_result)
+    return std::unexpected("interaction specification must be a JSON object");
+  auto& object = *obj_result;
   std::set<std::string_view> keys;
-  for (const auto field : object) {
-    if (!keys.insert(field.key).second ||
-        !std::ranges::contains(std::array<std::string_view, 5>{"version", "type", "prompt", "options", "expires_at"}, field.key))
+  for (const auto mem : object) {
+    if (!keys.insert(mem.key_).second ||
+        !std::ranges::contains(std::array<std::string_view, 5>{"version", "type", "prompt", "options", "expires_at"}, mem.key_))
       return std::unexpected("interaction specification contains duplicate or unknown fields");
   }
   if (!keys.contains("version") || !keys.contains("type") || !keys.contains("prompt"))
     return std::unexpected("interaction specification is incomplete");
-  std::uint64_t    version{};
   std::string_view type_text;
   std::string_view prompt;
-  if (object["version"].get(version) || version != 1U || object["type"].get(type_text) || object["prompt"].get(prompt) ||
-      prompt.empty() || prompt.size() > 16U * 1024U || !valid_utf8(prompt))
-    return std::unexpected("interaction specification fields are invalid or exceed their bounds");
+  {
+    auto vv = doc.at_pointer("/version").and_then([](etc::json::value v) { return v.get<std::uint64_t>(); });
+    auto tv = doc.at_pointer("/type").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+    auto pv = doc.at_pointer("/prompt").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
+    if (!vv || *vv != 1U || !tv || !pv || pv->empty() || pv->size() > 16U * 1024U || !valid_utf8(*pv))
+      return std::unexpected("interaction specification fields are invalid or exceed their bounds");
+    type_text = *tv;
+    prompt    = *pv;
+  }
   const auto type = type_text == "question"   ? std::optional{store::interaction_type::question}
                     : type_text == "approval" ? std::optional{store::interaction_type::approval}
                     : type_text == "choice"   ? std::optional{store::interaction_type::choice}
@@ -162,42 +132,60 @@ auto parse_interaction_command(std::string_view command_key, std::string_view in
     return std::unexpected("interaction type is unsupported");
 
   std::optional<std::string> options_json;
+  std::vector<std::string>   decoded_options;
   if (keys.contains("options")) {
     if (*type != store::interaction_type::choice)
       return std::unexpected("interaction options are forbidden for this type");
-    simdjson::dom::array options;
-    if (object["options"].get(options))
+    auto opt_res = doc.at_pointer("/options").and_then([](etc::json::value v) { return v.get_array(); });
+    if (!opt_res)
       return std::unexpected("interaction choices must be an array");
-    std::vector<std::string> encoded;
-    std::set<std::string>    unique;
-    for (const auto option : options) {
-      std::string_view decoded;
-      if (option.get(decoded) || decoded.empty() || decoded.size() > 1024U || !valid_utf8(decoded) ||
-          !unique.insert(std::string(decoded)).second)
+    std::set<std::string> unique;
+    for (const auto opt_elem : *opt_res) {
+      auto decoded_res = opt_elem.get<std::string_view>();
+      if (!decoded_res || decoded_res->empty() || decoded_res->size() > 1024U || !valid_utf8(*decoded_res) ||
+          !unique.insert(std::string(*decoded_res)).second)
         return std::unexpected("interaction choices are invalid or exceed their bounds");
-      encoded.push_back(canonical_json_string(decoded));
+      decoded_options.emplace_back(*decoded_res);
     }
-    if (encoded.empty() || encoded.size() > 64U)
+    if (decoded_options.empty() || decoded_options.size() > 64U)
       return std::unexpected("interaction choice count is invalid or exceeds its bound");
-    options_json = std::format("[{}]", std::views::join_with(encoded, ',') | std::ranges::to<std::string>());
+    // The writer's sticky error is unreachable: fixed structure with no non-finite
+    // doubles, so finish() unwraps with a fallback no input reaches. Same below.
+    etc::json::writer opts_out;
+    opts_out.begin_array();
+    for (const auto& opt : decoded_options) {
+      opts_out.value(opt);
+    }
+    opts_out.end_array();
+    options_json = opts_out.finish().value_or(std::string{});
   } else if (*type == store::interaction_type::choice) {
     return std::unexpected("choice interaction requires options");
   }
 
   std::optional<store::timestamp> expires_at;
   if (keys.contains("expires_at")) {
-    std::int64_t expiry{};
-    if (object["expires_at"].get(expiry))
+    auto expiry_res = doc.at_pointer("/expires_at").and_then([](etc::json::value v) { return v.get<std::int64_t>(); });
+    if (!expiry_res)
       return std::unexpected("interaction expiry must be a signed epoch-millisecond integer");
-    expires_at = store::timestamp(std::chrono::milliseconds(expiry));
+    expires_at = store::timestamp(std::chrono::milliseconds(*expiry_res));
   }
-  auto        prompt_json = canonical_json_string(prompt);
-  std::string spec{"{"};
+  etc::json::writer spec_out;
+  spec_out.begin_object();
   if (expires_at)
-    spec += std::format("\"expires_at\":{},", expires_at->time_since_epoch().count());
-  if (options_json)
-    spec += std::format("\"options\":{},", *options_json);
-  spec += std::format("\"prompt\":{},\"type\":\"{}\",\"version\":1}}", prompt_json, type_text);
+    spec_out.key("expires_at").value(static_cast<std::int64_t>(expires_at->time_since_epoch().count()));
+  if (!decoded_options.empty()) {
+    spec_out.key("options");
+    spec_out.begin_array();
+    for (const auto& opt : decoded_options) {
+      spec_out.value(opt);
+    }
+    spec_out.end_array();
+  }
+  spec_out.key("prompt").value(prompt);
+  spec_out.key("type").value(type_text);
+  spec_out.key("version").value(std::int64_t{1});
+  spec_out.end_object();
+  auto spec = spec_out.finish().value_or(std::string{});
   if (spec.size() > 64U * 1024U)
     return std::unexpected("canonical interaction specification exceeds its bound");
   return workflow::interaction_command{.command_key_         = std::string(command_key),
@@ -282,10 +270,7 @@ auto run_activity(lua_State* state) -> int {
     return luaL_error(state, "workflow.activity requires non-empty command key and activity type");
   }
   std::string input_json(input, input_length);
-  const auto  valid_input = [&] {
-    simdjson::dom::parser parser;
-    return !parser.parse(input_json).error();
-  }();
+  const auto  valid_input = etc::json::document::parse(input_json).has_value();
   if (!valid_input) {
     return luaL_error(state, "workflow.activity input must be valid JSON");
   }
@@ -364,8 +349,13 @@ auto run_interaction(lua_State* state) -> int {
     return 1;
   }
   const auto code = recorded.status_ == store::interaction_status::expired ? "interaction_expired" : "interaction_cancelled";
-  evaluation.error_json_ =
-      std::format(R"json({{"code":"{}","message":"Durable interaction is terminal","retryable":false}})json", code);
+  etc::json::writer err_out;
+  err_out.begin_object();
+  err_out.key("code").value(code);
+  err_out.key("message").value("Durable interaction is terminal");
+  err_out.key("retryable").value(false);
+  err_out.end_object();
+  evaluation.error_json_ = err_out.finish().value_or(std::string{});
   return stop_evaluation(state, interaction_failure_sentinel);
 }
 
@@ -373,11 +363,19 @@ auto failure_result(std::string_view code, std::vector<workflow::activity_comman
                     std::optional<std::string>                 error_json            = std::nullopt,
                     std::vector<workflow::interaction_command> replayed_interactions = {},
                     std::vector<workflow::replayed_command>    command_order         = {}) -> workflow::evaluation_result {
+  if (!error_json) {
+    etc::json::writer err_out;
+    err_out.begin_object();
+    err_out.key("code").value(code);
+    err_out.key("message").value("Lua workflow evaluation failed");
+    err_out.key("retryable").value(false);
+    err_out.end_object();
+    error_json = err_out.finish().value_or(std::string{});
+  }
   return workflow::evaluation_result{
-      .status_      = workflow::evaluation_status::failed,
-      .result_json_ = std::nullopt,
-      .error_json_  = error_json.value_or(
-          std::format(R"json({{"code":"{}","message":"Lua workflow evaluation failed","retryable":false}})json", code)),
+      .status_                = workflow::evaluation_status::failed,
+      .result_json_           = std::nullopt,
+      .error_json_            = std::move(error_json),
       .replayed_commands_     = std::move(replayed_commands),
       .activity_              = std::nullopt,
       .replayed_interactions_ = std::move(replayed_interactions),
@@ -494,8 +492,7 @@ auto evaluate(workflow::evaluation_context context, host_api api, sandbox_limits
     return failure_result("workflow_incomplete", std::move(execution.replayed_commands_), std::nullopt,
                           std::move(execution.replayed_interactions_), std::move(execution.command_order_));
   }
-  simdjson::dom::parser parser;
-  if (parser.parse(*execution.result_json_).error()) {
+  if (!etc::json::document::parse(*execution.result_json_)) {
     return failure_result("invalid_workflow_result", std::move(execution.replayed_commands_), std::nullopt,
                           std::move(execution.replayed_interactions_), std::move(execution.command_order_));
   }

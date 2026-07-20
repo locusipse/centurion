@@ -1,7 +1,7 @@
 export module centurion.activity;
 
 import centurion.async;
-import centurion.error;
+import etc.error;
 import centurion.store;
 import std;
 
@@ -17,7 +17,7 @@ export enum class error_code {
 };
 
 /** @brief Classified activity runtime error. */
-export using error = centurion::basic_error<error_code>;
+export using error = etc::basic_error<error_code>;
 
 /** @brief Terminal disposition returned by one activity handler attempt. */
 export enum class execution_status {

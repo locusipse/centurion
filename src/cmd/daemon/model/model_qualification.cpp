@@ -1,10 +1,7 @@
-module;
-
-#include <simdjson.h>
-
 module centurion.daemon.model;
 
 import centurion.crypto;
+import etc.json;
 import :adapter_profiles;
 import :compatibility_contract;
 import :reviewed_manifest;
@@ -158,22 +155,37 @@ auto compile_seed(const reviewed_model_manifest_entry& reviewed, std::string_vie
 }
 
 auto parse_inventory(std::string_view json) -> std::expected<std::vector<inventory_identity>, std::string> {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  simdjson::dom::element data;
-  if (parser.parse(json).get(document) || !document.is_object() || document["data"].get(data) || !data.is_array())
+  auto doc_result = etc::json::document::parse(json);
+  if (!doc_result)
+    return std::unexpected("CLIProxyAPI model discovery returned an invalid catalog");
+  auto data_result = doc_result->at_pointer("/data");
+  if (!data_result)
+    return std::unexpected("CLIProxyAPI model discovery returned an invalid catalog");
+  auto arr_result = data_result->get_array();
+  if (!arr_result)
     return std::unexpected("CLIProxyAPI model discovery returned an invalid catalog");
   std::vector<inventory_identity> inventory;
-  for (const auto item : simdjson::dom::array(data)) {
+  for (const auto item : *arr_result) {
     if (inventory.size() == maximum_catalog_entries)
       return std::unexpected("CLIProxyAPI model discovery exceeded the bounded catalog limit");
-    std::string_view model;
-    if (!item.is_object() || item["id"].get(model) || model.empty() || model.size() > 256U)
+    auto id_val = item.at_pointer("/id");
+    if (!id_val)
       return std::unexpected("CLIProxyAPI model discovery contained an invalid model identity");
-    std::string_view provider{"cliproxyapi"};
-    const auto       provider_status = item["owned_by"].get(provider);
-    if (provider_status != simdjson::SUCCESS && provider_status != simdjson::NO_SUCH_FIELD)
-      return std::unexpected("CLIProxyAPI model discovery contained an invalid provider identity");
+    auto model_sv = id_val->get<std::string_view>();
+    if (!model_sv || model_sv->empty() || model_sv->size() > 256U)
+      return std::unexpected("CLIProxyAPI model discovery contained an invalid model identity");
+    std::string_view       model{*model_sv};
+    std::string_view       provider{"cliproxyapi"};
+    auto                   owned_by_val = item.at_pointer("/owned_by");
+    if (!owned_by_val) {
+      if (owned_by_val.error().code() != etc::json::error_code::not_found)
+        return std::unexpected("CLIProxyAPI model discovery contained an invalid provider identity");
+    } else {
+      auto provider_sv = owned_by_val->get<std::string_view>();
+      if (!provider_sv)
+        return std::unexpected("CLIProxyAPI model discovery contained an invalid provider identity");
+      provider = *provider_sv;
+    }
     if (provider.empty() || provider.size() > 128U)
       return std::unexpected("CLIProxyAPI model discovery contained an invalid provider identity");
     inventory.push_back({.provider_ = std::string(provider), .model_ = std::string(model)});

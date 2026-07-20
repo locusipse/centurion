@@ -1,8 +1,9 @@
 export module centurion.daemon.config;
 
-import centurion.argparse;
 import centurion.config;
 import centurion.daemon;
+import etc.argpcli;
+import etc.config;
 import std;
 
 // The daemon's configuration policy: the built-in schema and the assembly of
@@ -16,14 +17,16 @@ import std;
 
 namespace centurion::daemon::config_policy {
 
-namespace cfg = centurion::config;
+namespace cfg  = centurion::config; // ~/.centurion layout half
+namespace ecfg = etc::config;       // schema/loader half (ADR-0028)
+namespace acli = etc::argpcli;
 
 using centurion::daemon::configuration;
 using centurion::daemon::run_mode;
 
 // Validators shared by the schema entries below.
-constexpr auto positive = [](const cfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
-constexpr auto tcp_port = [](const cfg::value& candidate) -> bool {
+constexpr auto positive = [](const ecfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
+constexpr auto tcp_port = [](const ecfg::value& candidate) -> bool {
   const auto port = std::get<std::int64_t>(candidate);
   return port >= 1 && port <= 65535;
 };
@@ -33,27 +36,138 @@ constexpr auto tcp_port = [](const cfg::value& candidate) -> bool {
 // `~/.centurion/config` shape (`{"port": ...}`) and the `CENTURION_PORT`
 // variable name stay exactly as README.md specifies; the other keys extend
 // that same surface additively.
-constexpr auto daemon_schema = cfg::schema{
-    cfg::entry{.key_         = "port",
-               .default_     = cfg::value{std::int64_t{cfg::default_endpoint_port}},
-               .description_ = "loopback TCP listener port",
-               .validator_   = tcp_port},
-    cfg::entry{
-        .key_ = "database", .default_ = cfg::value{std::string_view{"centurion.db"}}, .description_ = "SQLite database path"},
-    cfg::entry{.key_         = "migrations",
-               .default_     = cfg::value{std::string_view{""}},
-               .description_ = "SQL migration directory (empty selects the build default)"},
-    cfg::entry{.key_ = "listen", .default_ = cfg::value{true}, .description_ = "start the loopback TCP listener"},
-    cfg::entry{.key_         = "max_activities",
-               .default_     = cfg::value{std::int64_t{4}},
-               .description_ = "logical activity admission bound",
-               .validator_   = positive},
-    cfg::entry{.key_         = "max_workflows",
-               .default_     = cfg::value{std::int64_t{1}},
-               .description_ = "workflow evaluation admission bound",
-               .validator_   = positive},
+constexpr auto daemon_schema = ecfg::schema{
+    ecfg::entry{.key_         = "port",
+                .default_     = ecfg::value{std::int64_t{cfg::default_endpoint_port}},
+                .description_ = "loopback TCP listener port",
+                .validator_   = tcp_port},
+    ecfg::entry{
+        .key_ = "database", .default_ = ecfg::value{std::string_view{"centurion.db"}}, .description_ = "SQLite database path"},
+    ecfg::entry{.key_         = "migrations",
+                .default_     = ecfg::value{std::string_view{""}},
+                .description_ = "SQL migration directory (empty selects the build default)"},
+    ecfg::entry{.key_ = "listen", .default_ = ecfg::value{true}, .description_ = "start the loopback TCP listener"},
+    ecfg::entry{.key_         = "max_activities",
+                .default_     = ecfg::value{std::int64_t{4}},
+                .description_ = "logical activity admission bound",
+                .validator_   = positive},
+    ecfg::entry{.key_         = "max_workflows",
+                .default_     = ecfg::value{std::int64_t{1}},
+                .description_ = "workflow evaluation admission bound",
+                .validator_   = positive},
 };
 static_assert(daemon_schema.is_valid());
+
+// The command-line surface as one consteval argpcli declaration (ADR-0028).
+// Environment fallback, list splitting, and integer bounds are declaration
+// data — enforced by the parser, not post-parse glue. Option indices below
+// follow declaration order.
+constexpr acli::capacities daemon_capacities{.max_text_ = 96, .max_options_ = 16};
+using dcli = acli::declaration_profile<daemon_capacities>;
+
+constexpr auto daemon_cli = dcli::cmd({
+    .name_    = "centuriond",
+    .summary_ = "centurion workflow agent runner daemon",
+    .options_ = dcli::options(
+        dcli::opt({.long_name_ = "--database", .description_ = "SQLite database path", .value_ = acli::value_kind::text}),
+        dcli::opt({.long_name_   = "--migrations",
+                   .description_ = "SQL migration directory (empty selects the build default)",
+                   .value_       = acli::value_kind::text}),
+        dcli::opt({.long_name_ = "--once", .description_ = "drain ready work, then exit", .action_ = acli::option_action::set_true}),
+        dcli::opt({.long_name_   = "--migrate-only",
+                   .description_ = "apply migrations, then exit",
+                   .action_      = acli::option_action::set_true}),
+        dcli::opt({.long_name_   = "--healthcheck",
+                   .description_ = "probe the loopback TCP listener, then exit",
+                   .action_      = acli::option_action::set_true}),
+        dcli::opt({.long_name_   = "--no-listen",
+                   .description_ = "disable the loopback TCP listener",
+                   .action_      = acli::option_action::set_true}),
+        dcli::opt({.long_name_   = "--listen-port",
+                   .description_ = "explicit loopback TCP port",
+                   .value_       = acli::value_kind::unsigned_integer,
+                   .minimum_     = 1,
+                   .maximum_     = 65535}),
+        dcli::opt({.long_name_   = "--start",
+                   .description_ = "start the builtin workflow through the embedded service",
+                   .action_      = acli::option_action::set_true}),
+        dcli::opt({.long_name_ = "--start-input", .description_ = "canonical JSON input for --start", .value_ = acli::value_kind::text}),
+        dcli::opt({.long_name_   = "--start-request-id",
+                   .description_ = "UUIDv7 idempotency key for --start",
+                   .value_       = acli::value_kind::text}),
+        dcli::opt({.long_name_   = "--max-activities",
+                   .description_ = "logical activity admission bound",
+                   .value_       = acli::value_kind::unsigned_integer,
+                   .minimum_     = 1}),
+        dcli::opt({.long_name_   = "--max-workflows",
+                   .description_ = "workflow evaluation admission bound",
+                   .value_       = acli::value_kind::unsigned_integer,
+                   .minimum_     = 1}),
+        dcli::opt({.long_name_        = "--model-base-url",
+                   .description_      = "CLIProxyAPI base URL",
+                   .value_            = acli::value_kind::text,
+                   .environment_name_ = "CENTURION_CLIPROXYAPI_URL"}),
+        dcli::opt({.long_name_        = "--model-api-key",
+                   .description_      = "CLIProxyAPI bearer credential",
+                   .value_            = acli::value_kind::text,
+                   .environment_name_ = "CENTURION_CLIPROXYAPI_API_KEY"}),
+        dcli::opt({.long_name_        = "--trusted-http-hostname",
+                   .description_      = "DNS names allowed for the model transport",
+                   .value_            = acli::value_kind::text,
+                   .action_           = acli::option_action::append,
+                   .environment_name_ = "CENTURION_TRUSTED_HTTP_HOSTNAMES",
+                   .value_delimiter_  = ','})),
+});
+static_assert(!acli::overflowed(daemon_cli));
+
+// Option indices in `daemon_cli`, by declaration order.
+enum daemon_option : std::size_t {
+  opt_database = 0,
+  opt_migrations,
+  opt_once,
+  opt_migrate_only,
+  opt_healthcheck,
+  opt_no_listen,
+  opt_listen_port,
+  opt_start,
+  opt_start_input,
+  opt_start_request_id,
+  opt_max_activities,
+  opt_max_workflows,
+  opt_model_base_url,
+  opt_model_api_key,
+  opt_trusted_http_hostname,
+};
+
+/** @brief Bound on distinct trusted model-transport hostnames one invocation may declare. */
+constexpr std::size_t max_trusted_hostnames = 16;
+
+// One parse outcome that is not a valid invocation: either a help request
+// (render `message_`, exit 0) or a diagnostic (render `message_`, exit 2).
+// Previously exported by the retired centurion.argparse facade; the daemon's
+// entry point consumes exactly these two fields.
+export struct parse_exit {
+  bool        help_{false};
+  std::string message_;
+};
+
+// Render one typed-conversion failure with the declaring option's name; the
+// parser's own walk failures are rendered by `describe` instead.
+auto describe_action_failure(const acli::option_action_error& failure) -> std::string {
+  const auto name = daemon_cli.nodes_[failure.command_index_].options_[failure.option_index_].long_name_.view();
+  switch (failure.category_) {
+  case acli::option_action_error_category::out_of_range:
+    if (failure.maximum_.present()) {
+      return std::format("option '{}' value is out of range [{}, {}]", name, failure.minimum_.unsigned_,
+                         failure.maximum_.unsigned_);
+    }
+    return std::format("option '{}' value must be at least {}", name, failure.minimum_.unsigned_);
+  case acli::option_action_error_category::capacity_exceeded:
+    return std::format("option '{}' given too many values (at most {})", name, failure.available_capacity_);
+  default:
+    return std::format("option '{}' has an invalid value", name);
+  }
+}
 
 // One parsed invocation: the daemon configuration plus the healthcheck
 // request, which is a process-level probe rather than a runtime mode.
@@ -68,84 +182,111 @@ export struct invocation {
 // environment variables < explicit flags. Configuration failures surface as
 // non-help parse_exit errors: a bad file, variable, or flag value makes the
 // invocation invalid either way.
-export auto load_invocation(int argc, char** argv) -> std::expected<invocation, centurion::argparse::parse_exit> {
+export auto load_invocation(int argc, char** argv) -> std::expected<invocation, parse_exit> {
   invocation result{};
   auto&      configuration = result.configuration_;
 
-  bool                              once         = false;
-  bool                              migrate_only = false;
-  bool                              no_listen    = false;
-  std::optional<std::string>        database;
-  std::optional<std::string>        migrations;
-  std::optional<unsigned short>     listen_port;
-  std::optional<unsigned long long> max_activities;
-  std::optional<unsigned long long> max_workflows;
-  std::string                       model_base_url;
-  std::string                       model_api_key;
-  std::vector<std::string>          trusted_hostnames;
-
-  centurion::argparse::command root("centuriond", "centurion workflow agent runner daemon");
-  root.add_option("--database", database, "SQLite database path");
-  root.add_option("--migrations", migrations, "SQL migration directory (empty selects the build default)");
-  root.add_flag("--once", once, "drain ready work, then exit");
-  root.add_flag("--migrate-only", migrate_only, "apply migrations, then exit");
-  root.add_flag("--healthcheck", result.healthcheck_, "probe the loopback TCP listener, then exit");
-  root.add_flag("--no-listen", no_listen, "disable the loopback TCP listener");
-  root.add_option("--listen-port", listen_port, "explicit loopback TCP port").positive();
-  root.add_flag("--start", configuration.start_run_, "start the builtin workflow through the embedded service");
-  root.add_option("--start-input", configuration.start_input_json_, "canonical JSON input for --start");
-  root.add_option("--start-request-id", configuration.start_request_id_, "UUIDv7 idempotency key for --start");
-  root.add_option("--max-activities", max_activities, "logical activity admission bound").positive();
-  root.add_option("--max-workflows", max_workflows, "workflow evaluation admission bound").positive();
-  root.add_option("--model-base-url", model_base_url, "CLIProxyAPI base URL").envname("CENTURION_CLIPROXYAPI_URL");
-  root.add_option("--model-api-key", model_api_key, "CLIProxyAPI bearer credential").envname("CENTURION_CLIPROXYAPI_API_KEY");
-  root.add_option("--trusted-http-hostname", trusted_hostnames, "DNS names allowed for the model transport")
-      .envname("CENTURION_TRUSTED_HTTP_HOSTNAMES")
-      .delimiter(',');
-
-  const std::span               argument_values(argv, static_cast<std::size_t>(argc));
-  std::vector<std::string_view> arguments;
-  arguments.reserve(argument_values.size() > 0 ? argument_values.size() - 1U : 0U);
-  for (std::size_t index = 1; index < argument_values.size(); ++index) {
-    arguments.emplace_back(argument_values[index]);
+  const auto arguments = acli::borrowed_arguments::from_process(argc, argv);
+  const auto state     = acli::parse<daemon_cli>(arguments);
+  if (state.help_requested()) {
+    return std::unexpected(
+        parse_exit{.help_ = true, .message_ = std::string(acli::help_for<daemon_cli>(state.command_index()))});
   }
-  if (auto outcome = root.parse(arguments); !outcome) {
-    return std::unexpected(std::move(outcome.error()));
+  if (state.failed()) {
+    return std::unexpected(parse_exit{.help_ = false, .message_ = acli::describe<daemon_cli>(state.error())});
   }
+
+  // Typed extraction. Text values borrow `arguments` (argv outlives this
+  // function) or the process environment; both are copied into owned storage
+  // before returning.
+  const auto occurrences = state.options().occurrences();
+  const auto extract     = [&occurrences]<std::size_t Option>() {
+    return acli::apply_option_action<daemon_cli, 0, Option>(occurrences);
+  };
+
+  const auto database         = extract.template operator()<opt_database>();
+  const auto migrations       = extract.template operator()<opt_migrations>();
+  const auto once             = extract.template operator()<opt_once>();
+  const auto migrate_only     = extract.template operator()<opt_migrate_only>();
+  const auto healthcheck      = extract.template operator()<opt_healthcheck>();
+  const auto no_listen        = extract.template operator()<opt_no_listen>();
+  const auto listen_port      = extract.template operator()<opt_listen_port>();
+  const auto start            = extract.template operator()<opt_start>();
+  const auto start_input      = extract.template operator()<opt_start_input>();
+  const auto start_request_id = extract.template operator()<opt_start_request_id>();
+  const auto max_activities   = extract.template operator()<opt_max_activities>();
+  const auto max_workflows    = extract.template operator()<opt_max_workflows>();
+  const auto model_base_url   = extract.template operator()<opt_model_base_url>();
+  const auto model_api_key    = extract.template operator()<opt_model_api_key>();
+
+  std::array<std::string_view, max_trusted_hostnames> hostname_storage{};
+  const auto trusted_hostnames =
+      acli::apply_option_action<daemon_cli, 0, opt_trusted_http_hostname>(occurrences, std::span(hostname_storage));
+
+  const auto first_failure = [&]() -> std::optional<acli::option_action_error> {
+    if (!database) { return database.error(); }
+    if (!migrations) { return migrations.error(); }
+    if (!once) { return once.error(); }
+    if (!migrate_only) { return migrate_only.error(); }
+    if (!healthcheck) { return healthcheck.error(); }
+    if (!no_listen) { return no_listen.error(); }
+    if (!listen_port) { return listen_port.error(); }
+    if (!start) { return start.error(); }
+    if (!start_input) { return start_input.error(); }
+    if (!start_request_id) { return start_request_id.error(); }
+    if (!max_activities) { return max_activities.error(); }
+    if (!max_workflows) { return max_workflows.error(); }
+    if (!model_base_url) { return model_base_url.error(); }
+    if (!model_api_key) { return model_api_key.error(); }
+    if (!trusted_hostnames) { return trusted_hostnames.error(); }
+    return std::nullopt;
+  }();
+  if (first_failure) {
+    return std::unexpected(parse_exit{.help_ = false, .message_ = describe_action_failure(*first_failure)});
+  }
+
+  result.healthcheck_ = healthcheck->value();
 
   // Lifecycle flags escalate: migrate-only outranks a single drain pass, and a
   // healthcheck (handled before the runtime ever starts) outranks both.
-  if (once) {
+  if (once->value()) {
     configuration.mode_ = run_mode::once;
   }
-  if (migrate_only) {
+  if (migrate_only->value()) {
     configuration.mode_ = run_mode::migrate_only;
   }
-  if (!model_base_url.empty()) {
-    configuration.model_base_url_ = std::move(model_base_url);
+  configuration.start_run_ = start->value();
+  if (start_input->present()) {
+    configuration.start_input_json_ = std::string(start_input->value());
   }
-  if (!model_api_key.empty()) {
-    configuration.model_api_key_ = std::move(model_api_key);
+  if (start_request_id->present()) {
+    configuration.start_request_id_ = std::string(start_request_id->value());
   }
-  for (auto& hostname : trusted_hostnames) {
+  if (model_base_url->present() && !model_base_url->value().empty()) {
+    configuration.model_base_url_ = std::string(model_base_url->value());
+  }
+  if (model_api_key->present() && !model_api_key->value().empty()) {
+    configuration.model_api_key_ = std::string(model_api_key->value());
+  }
+  for (const auto hostname : trusted_hostnames->values()) {
     if (!hostname.empty()) {
-      configuration.trusted_http_hostnames_.push_back(std::move(hostname));
+      configuration.trusted_http_hostnames_.emplace_back(hostname);
     }
   }
 
   // Tiered configuration assembly over the schema defaults.
   const auto layout = cfg::resolve_paths(configuration.config_directory_override_);
   if (!layout) {
-    return std::unexpected(centurion::argparse::parse_exit{
+    return std::unexpected(parse_exit{
         .help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
   }
 
-  cfg::builder<daemon_schema> assembling;
-  const auto apply = [](std::expected<void, cfg::error> applied) -> std::optional<centurion::argparse::parse_exit> {
+  ecfg::builder<daemon_schema> assembling;
+  const auto apply = [](std::expected<void, ecfg::error> applied) -> std::optional<parse_exit> {
     if (applied) {
       return std::nullopt;
     }
-    return centurion::argparse::parse_exit{.help_ = false, .message_ = std::string(applied.error().message())};
+    return parse_exit{.help_ = false, .message_ = std::string(applied.error().message())};
   };
   if (auto failed = apply(assembling.apply_json_file(layout->config_))) {
     return std::unexpected(std::move(*failed));
@@ -153,33 +294,33 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   if (auto failed = apply(assembling.apply_environment("CENTURION_"))) {
     return std::unexpected(std::move(*failed));
   }
-  if (database) {
-    if (auto failed = apply(assembling.set("database", std::move(*database)))) {
+  if (database->present()) {
+    if (auto failed = apply(assembling.set("database", std::string(database->value())))) {
       return std::unexpected(std::move(*failed));
     }
   }
-  if (migrations) {
-    if (auto failed = apply(assembling.set("migrations", std::move(*migrations)))) {
+  if (migrations->present()) {
+    if (auto failed = apply(assembling.set("migrations", std::string(migrations->value())))) {
       return std::unexpected(std::move(*failed));
     }
   }
-  if (listen_port) {
-    if (auto failed = apply(assembling.set("port", std::int64_t{*listen_port}))) {
+  if (listen_port->present()) {
+    if (auto failed = apply(assembling.set("port", static_cast<std::int64_t>(listen_port->value())))) {
       return std::unexpected(std::move(*failed));
     }
   }
-  if (no_listen) {
+  if (no_listen->value()) {
     if (auto failed = apply(assembling.set("listen", false))) {
       return std::unexpected(std::move(*failed));
     }
   }
-  if (max_activities) {
-    if (auto failed = apply(assembling.set("max_activities", static_cast<std::int64_t>(*max_activities)))) {
+  if (max_activities->present()) {
+    if (auto failed = apply(assembling.set("max_activities", static_cast<std::int64_t>(max_activities->value())))) {
       return std::unexpected(std::move(*failed));
     }
   }
-  if (max_workflows) {
-    if (auto failed = apply(assembling.set("max_workflows", static_cast<std::int64_t>(*max_workflows)))) {
+  if (max_workflows->present()) {
+    if (auto failed = apply(assembling.set("max_workflows", static_cast<std::int64_t>(max_workflows->value())))) {
       return std::unexpected(std::move(*failed));
     }
   }

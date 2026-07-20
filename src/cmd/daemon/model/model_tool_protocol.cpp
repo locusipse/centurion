@@ -1,12 +1,9 @@
-module;
-
-#include <simdjson.h>
-
 module centurion.daemon.model;
 
 import centurion.daemon.workspace_read;
 import centurion.model.openai_chat;
 import centurion.store;
+import etc.json;
 import std;
 
 namespace centurion::daemon {
@@ -92,32 +89,36 @@ auto parse_arguments(std::string_view value, const store::workspace_read_tool_li
     -> std::expected<std::pair<store::workspace_read_arguments, std::string>, model_tool_protocol_error> {
   if (value.empty() || value.size() > limits.maximum_path_bytes_ + 128U)
     return std::unexpected(model_tool_protocol_error::invalid_arguments);
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  if (parser.parse(value).get(document) || !document.is_object())
+  auto doc_result = etc::json::document::parse(value);
+  if (!doc_result)
+    return std::unexpected(model_tool_protocol_error::invalid_arguments);
+  auto obj_result = doc_result->root().get_object();
+  if (!obj_result)
     return std::unexpected(model_tool_protocol_error::invalid_arguments);
   std::optional<std::string>   path;
   std::uint64_t                offset{};
   std::optional<std::uint64_t> length;
   bool                         saw_offset{};
   bool                         saw_length{};
-  for (const auto field : simdjson::dom::object(document)) {
-    const std::string_view key = field.key;
+  for (const auto member : *obj_result) {
+    const std::string_view key = member.key_;
     if (key == "path") {
-      std::string_view parsed;
-      if (path || field.value.get(parsed))
+      auto parsed = member.value_.get<std::string_view>();
+      if (path || !parsed)
         return std::unexpected(model_tool_protocol_error::invalid_arguments);
-      path = std::string(parsed);
+      path = std::string(*parsed);
     } else if (key == "offset") {
-      if (saw_offset || field.value.get(offset))
+      auto parsed = member.value_.get<std::uint64_t>();
+      if (saw_offset || !parsed)
         return std::unexpected(model_tool_protocol_error::invalid_arguments);
+      offset     = *parsed;
       saw_offset = true;
     } else if (key == "length") {
-      std::uint64_t parsed{};
-      if (saw_length || field.value.get(parsed))
+      auto parsed = member.value_.get<std::uint64_t>();
+      if (saw_length || !parsed)
         return std::unexpected(model_tool_protocol_error::invalid_arguments);
       saw_length = true;
-      length     = parsed;
+      length     = *parsed;
     } else {
       return std::unexpected(model_tool_protocol_error::invalid_arguments);
     }
@@ -128,37 +129,55 @@ auto parse_arguments(std::string_view value, const store::workspace_read_tool_li
       workspace_read_request{.path_ = std::move(*path), .offset_ = offset, .length_ = length}, limits);
   if (!normalized)
     return std::unexpected(model_tool_protocol_error::invalid_arguments);
-  const auto canonical = normalized->length_ ? std::format("{{\"length\":{},\"offset\":{},\"path\":{}}}", *normalized->length_,
-                                                           normalized->offset_, json_string(normalized->normalized_path_))
-                                             : std::format("{{\"offset\":{},\"path\":{}}}", normalized->offset_,
-                                                           json_string(normalized->normalized_path_));
+  // The writer's sticky error is unreachable for this fixed-shape body; the
+  // same holds for every converted body in this file.
+  etc::json::writer out;
+  out.begin_object();
+  if (normalized->length_) {
+    out.key("length").value(*normalized->length_);
+  }
+  out.key("offset").value(normalized->offset_);
+  out.key("path").value(normalized->normalized_path_);
+  out.end_object();
+  const auto canonical = out.finish().value_or(std::string{});
   return std::pair{std::move(*normalized), canonical};
 }
 
 auto valid_json(std::string_view value, std::uint64_t maximum_bytes) -> bool {
   if (value.empty() || value.size() > maximum_bytes)
     return false;
-  simdjson::dom::parser  parser;
-  simdjson::dom::element document;
-  return !parser.parse(value).get(document);
+  return etc::json::document::parse(value).has_value();
 }
 
 auto append_context(std::string& messages, std::string_view context_json, bool& first) -> bool {
-  simdjson::dom::parser  parser;
-  simdjson::dom::element context;
-  if (parser.parse(context_json).get(context) || !context.is_array())
+  auto doc_result = etc::json::document::parse(context_json);
+  if (!doc_result)
     return false;
-  for (const auto item : simdjson::dom::array(context)) {
-    std::string_view       role;
-    simdjson::dom::element content;
-    std::string_view       text;
-    if (!item.is_object() || item["role"].get(role) || item["content"].get(content) || !content.is_object() ||
-        content["text"].get(text) || (role != "user" && role != "assistant"))
+  auto arr_result = doc_result->root().get_array();
+  if (!arr_result)
+    return false;
+  for (const auto item : *arr_result) {
+    auto role_val = item.at_pointer("/role");
+    if (!role_val)
+      return false;
+    auto role_sv = role_val->get<std::string_view>();
+    if (!role_sv || (*role_sv != "user" && *role_sv != "assistant"))
+      return false;
+    auto text_val = item.at_pointer("/content/text");
+    if (!text_val)
+      return false;
+    auto text_sv = text_val->get<std::string_view>();
+    if (!text_sv)
       return false;
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += std::format("{{\"content\":{},\"role\":{}}}", json_string(text), json_string(role));
+    etc::json::writer frag;
+    frag.begin_object();
+    frag.key("content").value(*text_sv);
+    frag.key("role").value(*role_sv);
+    frag.end_object();
+    messages += frag.finish().value_or(std::string{});
   }
   return true;
 }
@@ -183,12 +202,30 @@ auto append_continuation(std::string& messages, std::span<const model_tool_conti
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += std::format(
-        "{{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[{{\"function\":{{\"arguments\":{},\"name\":{}}},"
-        "\"id\":{},\"type\":\"function\"}}]}}",
-        json_string(assistant.canonical_payload_json_), json_string(assistant.tool_name_), json_string(assistant.call_id_));
-    messages += std::format(",{{\"content\":{},\"role\":\"tool\",\"tool_call_id\":{}}}",
-                            json_string(result.canonical_payload_json_), json_string(result.call_id_));
+    etc::json::writer asst;
+    asst.begin_object();
+    asst.key("content").null();
+    asst.key("role").value("assistant");
+    asst.key("tool_calls").begin_array();
+    asst.begin_object();
+    asst.key("function").begin_object();
+    asst.key("arguments").value(assistant.canonical_payload_json_);
+    asst.key("name").value(assistant.tool_name_);
+    asst.end_object();
+    asst.key("id").value(assistant.call_id_);
+    asst.key("type").value("function");
+    asst.end_object();
+    asst.end_array();
+    asst.end_object();
+    messages += asst.finish().value_or(std::string{});
+    messages.push_back(',');
+    etc::json::writer res;
+    res.begin_object();
+    res.key("content").value(result.canonical_payload_json_);
+    res.key("role").value("tool");
+    res.key("tool_call_id").value(result.call_id_);
+    res.end_object();
+    messages += res.finish().value_or(std::string{});
   }
   return true;
 }

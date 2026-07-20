@@ -8,6 +8,7 @@ module;
 module centurion.daemon.workspace_read;
 
 import centurion.crypto;
+import etc.json;
 import std;
 
 namespace centurion::daemon {
@@ -159,57 +160,34 @@ auto classify_open_failure(int parent, const std::string& component, int failure
   return workspace_read_failure_class::io_failure;
 }
 
-auto json_string(std::string_view value) -> std::string {
-  constexpr auto digits = std::string_view{"0123456789abcdef"};
-  std::string    result;
-  result.reserve(value.size() + 2U);
-  result.push_back('"');
-  for (const auto character : value) {
-    const auto byte = static_cast<unsigned char>(character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (byte < 0x20U) {
-        result += "\\u00";
-        result.push_back(digits[byte >> 4U]);
-        result.push_back(digits[byte & 0x0fU]);
-      } else {
-        result.push_back(character);
-      }
-    }
-  }
-  result.push_back('"');
-  return result;
-}
-
+// The canonical durable form of one tool result (ADR-0020). Keys are emitted
+// in lexicographic order — that ordering is the canonical contract, not a
+// formatting preference, so it must survive any change to how the bytes are
+// produced.
+//
+// The writer's sticky error reports structural misuse (an unbalanced
+// container, a value without a key, a non-finite double), none of which this
+// fixed shape can produce, so `finish()` unwraps with a fallback no input
+// reaches. The same holds for every body in this file.
 auto canonical_result_json(const workspace_read_result& result) -> std::string {
-  const auto requested_length = result.requested_length_ ? std::to_string(*result.requested_length_) : std::string{"null"};
-  return std::format(
-      "{{\"actual_length\":{},\"actual_offset\":{},\"content\":{},\"content_encoding\":\"{}\","
-      "\"normalized_path\":{},\"requested_length\":{},\"requested_offset\":{},\"sha256\":\"{}\",\"truncated\":{}}}",
-      result.actual_length_, result.actual_offset_, json_string(result.content_),
-      workspace_read_content_encoding_name(result.content_encoding_), json_string(result.normalized_path_), requested_length,
-      result.requested_offset_, result.sha256_, result.truncated_ ? "true" : "false");
+  etc::json::writer out;
+  out.begin_object();
+  out.key("actual_length").value(result.actual_length_);
+  out.key("actual_offset").value(result.actual_offset_);
+  out.key("content").value(result.content_);
+  out.key("content_encoding").value(workspace_read_content_encoding_name(result.content_encoding_));
+  out.key("normalized_path").value(result.normalized_path_);
+  out.key("requested_length");
+  if (result.requested_length_) {
+    out.value(*result.requested_length_);
+  } else {
+    out.null();
+  }
+  out.key("requested_offset").value(result.requested_offset_);
+  out.key("sha256").value(result.sha256_);
+  out.key("truncated").value(result.truncated_);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 auto execution_event(workspace_read_execution_status status) -> workspace_read_event_status {
@@ -686,14 +664,32 @@ auto workspace_read_event_status_name(workspace_read_event_status value) noexcep
 }
 
 auto workspace_read_telemetry_json(const workspace_read_telemetry& value) -> std::string {
-  const auto failure = value.failure_ ? json_string(workspace_read_failure_name(*value.failure_)) : std::string{"null"};
-  const auto bytes   = value.byte_count_ ? std::to_string(*value.byte_count_) : std::string{"null"};
-  return std::format("{{\"attempt_id\":{},\"byte_count\":{},\"failure_class\":{},\"generation\":{},\"latency_ms\":{},"
-                     "\"logical_call_id\":{},\"path_sha256\":{},\"retryable\":{},\"status\":{},\"tool_name\":"
-                     "\"workspace.read_file.v1\",\"tool_version\":1,\"workspace_id\":{}}}",
-                     json_string(value.attempt_id_), bytes, failure, value.generation_, value.latency_ms_,
-                     json_string(value.logical_call_id_), json_string(value.path_sha256_), value.retryable_ ? "true" : "false",
-                     json_string(workspace_read_event_status_name(value.status_)), json_string(value.workspace_id_));
+  etc::json::writer out;
+  out.begin_object();
+  out.key("attempt_id").value(value.attempt_id_);
+  out.key("byte_count");
+  if (value.byte_count_) {
+    out.value(*value.byte_count_);
+  } else {
+    out.null();
+  }
+  out.key("failure_class");
+  if (value.failure_) {
+    out.value(workspace_read_failure_name(*value.failure_));
+  } else {
+    out.null();
+  }
+  out.key("generation").value(value.generation_);
+  out.key("latency_ms").value(value.latency_ms_);
+  out.key("logical_call_id").value(value.logical_call_id_);
+  out.key("path_sha256").value(value.path_sha256_);
+  out.key("retryable").value(value.retryable_);
+  out.key("status").value(workspace_read_event_status_name(value.status_));
+  out.key("tool_name").value("workspace.read_file.v1");
+  out.key("tool_version").value(std::int64_t{1});
+  out.key("workspace_id").value(value.workspace_id_);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 workspace_read_runtime::workspace_read_runtime(async::blocking_executor& executor, workspace_read_telemetry_sink telemetry,

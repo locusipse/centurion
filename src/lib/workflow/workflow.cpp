@@ -1,7 +1,7 @@
 module centurion.workflow;
 
 import centurion.async;
-import centurion.log;
+import etc.log;
 import centurion.notify;
 import centurion.store;
 import std;
@@ -349,7 +349,7 @@ auto workflow_worker::admit_one(const store::workflow_run& snapshot) -> std::exp
     }
     return std::unexpected(error(error_code::store, std::string(result.error().message())));
   }
-  log::info("supervisor admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
+  etc::log::info("supervisor admitted pending run {} (sequence {})", snapshot.id_, result->last_event_sequence_);
   return true;
 }
 

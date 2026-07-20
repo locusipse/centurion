@@ -37,5 +37,5 @@ target_link_libraries(
   centurion_daemon_app
   PUBLIC centurion::activity centurion::async centurion::daemon_model centurion::protocol
          centurion::store centurion::workflow centurion::lua
-  PRIVATE centurion::daemon_service centurion::config centurion::crypto centurion::error centurion::identity
-          centurion::log centurion::options centurion::http centurion::model centurion::warnings simdjson)
+  PRIVATE centurion::daemon_service centurion::config centurion::crypto etc::error centurion::identity
+          etc::json etc::log centurion::options centurion::http centurion::model centurion::warnings)

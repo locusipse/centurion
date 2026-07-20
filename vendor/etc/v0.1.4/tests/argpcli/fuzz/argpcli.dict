@@ -1,0 +1,79 @@
+# libFuzzer dictionary for the etc.argpcli token parser.
+#
+# The harness splits its input on NUL into argv-style tokens, so the separator
+# itself is the single most valuable entry here: without it the mutator has to
+# rediscover token boundaries byte by byte and a bounded run never assembles a
+# realistic command line. The remaining entries are the fuzz tree's own
+# spellings plus the grammar's structural punctuation, so mutation explores
+# option/positional/subcommand ORDERINGS — the axis that has actually produced
+# bugs — rather than spending its budget guessing names.
+
+# --- token separator (the harness's argv boundary) -------------------------
+sep="\x00"
+
+# --- structural punctuation ------------------------------------------------
+terminator="--"
+stdin_dash="-"
+assign="="
+negate="--no-"
+
+# --- command names and aliases ---------------------------------------------
+cmd_copy="copy"
+cmd_cp="cp"
+cmd_ping="ping"
+
+# --- root (inherited) options ----------------------------------------------
+opt_config="--config"
+opt_config_short="-c"
+opt_color="--color"
+opt_no_color="--no-color"
+
+# --- `copy` options ---------------------------------------------------------
+opt_force="--force"
+opt_force_short="-f"
+opt_no_force="--no-force"
+opt_output="--output"
+opt_output_short="-o"
+opt_include="--include"
+opt_include_short="-I"
+opt_jobs="--jobs"
+opt_jobs_short="-j"
+opt_mode="--mode"
+opt_verbose="--verbose"
+opt_verbose_short="-v"
+
+# --- conventional spellings the parser recognizes without declaring ---------
+opt_help="--help"
+opt_help_short="-h"
+
+# --- value shapes that reach the typed layer --------------------------------
+val_json="json"
+val_text="text"
+val_true="true"
+val_false="false"
+val_zero="0"
+val_one="1"
+val_inrange="64"
+val_outofrange="65"
+val_negative="-1"
+val_overflow="99999999999999999999"
+val_list="a,b,c"
+val_empty_segments="a,,b,"
+
+# --- assembled fragments: whole shapes the mutator can splice ---------------
+frag_attached_value="--output=x"
+frag_attached_empty="--output="
+frag_bundle="-vvv"
+frag_bundle_value="-vfo"
+frag_jobs_attached="--jobs=8"
+frag_mode_attached="--mode=json"
+
+# --- multi-token orderings (NUL-joined), seeding the permutation axis -------
+ord_opt_then_pos="copy\x00--force\x00src"
+ord_pos_then_opt="copy\x00src\x00--force"
+ord_opt_between_pos="copy\x00src\x00--force\x00dst"
+ord_global_before_cmd="--config\x00cfg\x00copy\x00src"
+ord_global_after_cmd="copy\x00src\x00--config\x00cfg"
+ord_negation_after_pos="copy\x00src\x00--no-force"
+ord_terminated="copy\x00--\x00--force"
+ord_delimited_list="copy\x00--include\x00a,b,c\x00src"

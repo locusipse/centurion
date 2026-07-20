@@ -1,8 +1,6 @@
 export module centurion.config;
 
 export import :error;
-export import :schema;
-export import :loader;
 
 import std;
 
