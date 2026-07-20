@@ -16,6 +16,20 @@ using centurion::daemon::stream_overflow;
 using centurion::daemon::stream_overflow_kind;
 using centurion::daemon::stream_record_kind;
 
+// Detection idiom for the stream_error encapsulation invariant. A name that is
+// private (or absent) makes the requires-expression ill-formed, so the concept
+// is false; a public name makes it true. This lets the pairing test assert the
+// negative -- that no write path to the classification or its evidence exists --
+// which a runtime check cannot express.
+template <class Error>
+concept writable_member_code = requires(Error& error) { error.code_; };
+
+template <class Error>
+concept writable_member_overflow = requires(Error& error) { error.overflow_; };
+
+template <class Error>
+concept writable_member_last_committed_cursor = requires(Error& error) { error.last_committed_cursor_ = stream_cursor{}; };
+
 struct test_item {
   stream_cursor cursor_{};
   std::string   payload_;
@@ -32,16 +46,16 @@ class fake_source {
     }
   };
 
-  mutable std::mutex                                  mutex_;
-  std::condition_variable                             subscribed_condition_;
-  std::condition_variable                             progress_condition_;
-  std::vector<test_item>                              items_;
-  bounded_replay_stream<test_item>::hint_callback     callback_;
-  std::function<void()>                               capture_hook_;
-  std::function<void(stream_cursor)>                  before_replay_;
-  std::function<void(stream_cursor)>                  on_measure_;
+  mutable std::mutex                                   mutex_;
+  std::condition_variable                              subscribed_condition_;
+  std::condition_variable                              progress_condition_;
+  std::vector<test_item>                               items_;
+  bounded_replay_stream<test_item>::hint_callback      callback_;
+  std::function<void()>                                capture_hook_;
+  std::function<void(stream_cursor)>                   before_replay_;
+  std::function<void(stream_cursor)>                   on_measure_;
   std::vector<std::pair<stream_cursor, stream_cursor>> served_ranges_;
-  std::size_t                                         completion_queries_{};
+  std::size_t                                          completion_queries_{};
 
 public:
   auto append(test_item item) -> void {
@@ -135,9 +149,8 @@ public:
    */
   auto wait_until_replayed(stream_cursor after, stream_cursor through) -> void {
     std::unique_lock lock(mutex_);
-    progress_condition_.wait(lock, [&] {
-      return std::ranges::find(served_ranges_, std::pair{after, through}) != served_ranges_.end();
-    });
+    progress_condition_.wait(
+        lock, [&] { return std::ranges::find(served_ranges_, std::pair{after, through}) != served_ranges_.end(); });
   }
 
   auto subscribe(bounded_replay_stream<test_item>::hint_callback callback)
@@ -339,7 +352,7 @@ TEST_CASE("bounded stream emits cursor-stable keepalives until its deadline", "[
       stop.get_token(), std::chrono::steady_clock::now() + 35ms);
 
   REQUIRE_FALSE(result.has_value());
-  CHECK(result.error().code_ == stream_error_code::deadline_exceeded);
+  CHECK(result.error().code() == stream_error_code::deadline_exceeded);
   CHECK(result.error().last_committed_cursor_ == 0U);
   CHECK(keepalives >= 2U);
 }
@@ -376,7 +389,7 @@ TEST_CASE("keepalives carry the last durable cursor without advancing it", "[dae
       stop.get_token(), std::chrono::steady_clock::now() + 60ms);
 
   REQUIRE_FALSE(result.has_value());
-  CHECK(result.error().code_ == stream_error_code::deadline_exceeded);
+  CHECK(result.error().code() == stream_error_code::deadline_exceeded);
   CHECK(item_cursors == std::vector<stream_cursor>{7U});
   REQUIRE(keepalive_cursors.size() >= 2U);
   CHECK(std::ranges::all_of(keepalive_cursors, [](stream_cursor cursor) { return cursor == 7U; }));
@@ -434,16 +447,16 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
   REQUIRE(first_result.has_value());
   REQUIRE_FALSE(first_result->has_value());
   const auto& overflow = first_result->error();
-  CHECK(overflow.code_ == stream_error_code::resource_exhausted);
+  CHECK(overflow.code() == stream_error_code::resource_exhausted);
   CHECK(overflow.last_committed_cursor_ == 1U);
-  REQUIRE(overflow.overflow_.has_value());
-  CHECK(overflow.overflow_->kind_ == stream_overflow_kind::items);
-  CHECK(overflow.overflow_->limit_ == 1U);
+  REQUIRE(overflow.overflow().has_value());
+  CHECK(overflow.overflow()->kind_ == stream_overflow_kind::items);
+  CHECK(overflow.overflow()->limit_ == 1U);
   // The item ceiling is 1 and item 2 was still queued, so item 3 projected a
   // two-item queue. Asserting the magnitude and not just the ceiling is what
   // distinguishes a real ceiling breach from an unrelated rejection.
-  CHECK(overflow.overflow_->attempted_ == 2U);
-  CHECK(overflow.overflow_->last_committed_cursor_ == 1U);
+  CHECK(overflow.overflow()->attempted_ == 2U);
+  CHECK(overflow.overflow()->last_committed_cursor_ == 1U);
 
   source.set_before_replay({});
   source.set_on_measure({});
@@ -487,15 +500,15 @@ TEST_CASE("an item larger than the byte ceiling is terminal, not resumable", "[d
 
   REQUIRE_FALSE(result.has_value());
   CHECK_FALSE(delivered);
-  CHECK(result.error().code_ == stream_error_code::item_too_large);
-  CHECK(result.error().code_ != stream_error_code::resource_exhausted);
-  REQUIRE(result.error().overflow_.has_value());
-  CHECK(result.error().overflow_->kind_ == stream_overflow_kind::item_too_large);
-  CHECK(result.error().overflow_->limit_ == 4U);
+  CHECK(result.error().code() == stream_error_code::item_too_large);
+  CHECK(result.error().code() != stream_error_code::resource_exhausted);
+  REQUIRE(result.error().overflow().has_value());
+  CHECK(result.error().overflow()->kind_ == stream_overflow_kind::item_too_large);
+  CHECK(result.error().overflow()->limit_ == 4U);
   // The item's own serialized size. On an empty queue that coincides with the
   // projected queue total; the next test drives the same rejection with a
   // non-empty queue, where the two diverge and only this value is reported.
-  CHECK(result.error().overflow_->attempted_ == 9U);
+  CHECK(result.error().overflow()->attempted_ == 9U);
 
   // Demonstrate why the classification has to be terminal: reconnecting from the
   // reported cursor reproduces the identical failure at the identical cursor.
@@ -503,7 +516,7 @@ TEST_CASE("an item larger than the byte ceiling is terminal, not resumable", "[d
       result.error().last_committed_cursor_, [](const auto&) { return true; }, stop.get_token(),
       std::chrono::steady_clock::now() + 2s);
   REQUIRE_FALSE(reconnected.has_value());
-  CHECK(reconnected.error().code_ == stream_error_code::item_too_large);
+  CHECK(reconnected.error().code() == stream_error_code::item_too_large);
   CHECK(reconnected.error().last_committed_cursor_ == result.error().last_committed_cursor_);
 }
 
@@ -560,17 +573,17 @@ TEST_CASE("an oversized item reports its own size regardless of queue occupancy"
   REQUIRE(first_result.has_value());
   REQUIRE_FALSE(first_result->has_value());
   const auto& failure = first_result->error();
-  CHECK(failure.code_ == stream_error_code::item_too_large);
-  CHECK(failure.code_ != stream_error_code::resource_exhausted);
-  REQUIRE(failure.overflow_.has_value());
-  CHECK(failure.overflow_->kind_ == stream_overflow_kind::item_too_large);
-  CHECK(failure.overflow_->limit_ == 5U);
+  CHECK(failure.code() == stream_error_code::item_too_large);
+  CHECK(failure.code() != stream_error_code::resource_exhausted);
+  REQUIRE(failure.overflow().has_value());
+  CHECK(failure.overflow()->kind_ == stream_overflow_kind::item_too_large);
+  CHECK(failure.overflow()->limit_ == 5U);
   // Not 13: the four bytes queued behind the stalled consumer are excluded.
-  CHECK(failure.overflow_->attempted_ == 9U);
+  CHECK(failure.overflow()->attempted_ == 9U);
   // The consumer accepted item 1 before the failure surfaced, so the terminal
   // report still carries the last cursor the caller durably saw.
   CHECK(failure.last_committed_cursor_ == 1U);
-  CHECK(failure.overflow_->last_committed_cursor_ == 1U);
+  CHECK(failure.overflow()->last_committed_cursor_ == 1U);
 }
 
 TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][stream][overflow][bytes][reconnect]") {
@@ -625,14 +638,14 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
   REQUIRE(first_result.has_value());
   REQUIRE_FALSE(first_result->has_value());
   const auto& overflow = first_result->error();
-  CHECK(overflow.code_ == stream_error_code::resource_exhausted);
+  CHECK(overflow.code() == stream_error_code::resource_exhausted);
   CHECK(overflow.last_committed_cursor_ == 1U);
-  REQUIRE(overflow.overflow_.has_value());
-  CHECK(overflow.overflow_->kind_ == stream_overflow_kind::bytes);
-  CHECK(overflow.overflow_->limit_ == 5U);
+  REQUIRE(overflow.overflow().has_value());
+  CHECK(overflow.overflow()->kind_ == stream_overflow_kind::bytes);
+  CHECK(overflow.overflow()->limit_ == 5U);
   // Four queued bytes plus item 3's two: a resumable overflow reports the queue
   // total, because the queue is exactly what the client drains to recover.
-  CHECK(overflow.overflow_->attempted_ == 6U);
+  CHECK(overflow.overflow()->attempted_ == 6U);
 
   source.set_before_replay({});
   source.set_on_measure({});
@@ -669,7 +682,7 @@ TEST_CASE("bounded stream cancellation wakes an idle producer promptly", "[daemo
 
   REQUIRE(result.has_value());
   REQUIRE_FALSE(result->has_value());
-  CHECK(result->error().code_ == stream_error_code::cancelled);
+  CHECK(result->error().code() == stream_error_code::cancelled);
   CHECK(std::chrono::steady_clock::now() - cancelled_at < 250ms);
 }
 
@@ -712,7 +725,7 @@ TEST_CASE("repeated cancellation races never strand an idle producer", "[daemon]
     CHECK(std::chrono::steady_clock::now() - cancelled_at < 2s);
     REQUIRE(result.has_value());
     REQUIRE_FALSE(result->has_value());
-    CHECK(result->error().code_ == stream_error_code::cancelled);
+    CHECK(result->error().code() == stream_error_code::cancelled);
     CHECK(result->error().last_committed_cursor_ == 0U);
   }
 }
@@ -778,34 +791,59 @@ TEST_CASE("stream_error code/kind pairing is enforced by construction", "[daemon
       !std::is_constructible_v<stream_error, stream_error_code, std::string, stream_cursor, std::optional<stream_overflow>>,
       "stream_error's constructor is private; no public construction path takes those four arguments");
 
+  // Blocking construction is only half the invariant. Public mutable members
+  // would still let a caller build a legal value and then forge a mismatched
+  // pair afterwards:
+  //
+  //     auto e = make_stream_error(stream_error_code::cancelled, "x");
+  //     e.overflow_ = stream_overflow{.kind_ = stream_overflow_kind::item_too_large, ...};
+  //
+  // Neither name is reachable for writing, so that forgery does not compile.
+  // These traits are the detection idiom the module asserts on; they are
+  // restated here so the test fails loudly if the encapsulation is reopened.
+  static_assert(!writable_member_code<stream_error>,
+                "stream_error's classification must not be publicly writable: a mismatched code/kind pair "
+                "could be forged after the factory established a legal one");
+  static_assert(!writable_member_overflow<stream_error>,
+                "stream_error's overflow evidence must not be publicly writable: a mismatched code/kind pair "
+                "could be forged after the factory established a legal one");
+  static_assert(std::is_same_v<decltype(std::declval<stream_error&>().overflow()), const std::optional<stream_overflow>&>,
+                "overflow() must hand back a const reference so the evidence cannot be written through the accessor");
+
+  // The cursor fields stay open by design: the safe resume point is stamped
+  // post-construction, and stamping a cursor cannot produce a mismatched pair.
+  static_assert(writable_member_last_committed_cursor<stream_error>,
+                "last_committed_cursor_ must remain publicly stampable: post-construction cursor stamping is "
+                "the documented reason stream_error is not fully sealed");
+
   // Runtime: verify that each factory produces the correct and only legal pairing.
 
   const auto no_overflow = make_stream_error(stream_error_code::cancelled, "cancelled");
-  CHECK(no_overflow.code_ == stream_error_code::cancelled);
-  CHECK_FALSE(no_overflow.overflow_.has_value());
+  CHECK(no_overflow.code() == stream_error_code::cancelled);
+  CHECK_FALSE(no_overflow.overflow().has_value());
 
   const auto no_overflow_with_cursor = make_stream_error(stream_error_code::invalid_cursor, "bad cursor", stream_cursor{42U});
-  CHECK(no_overflow_with_cursor.code_ == stream_error_code::invalid_cursor);
+  CHECK(no_overflow_with_cursor.code() == stream_error_code::invalid_cursor);
   CHECK(no_overflow_with_cursor.last_committed_cursor_ == stream_cursor{42U});
-  CHECK_FALSE(no_overflow_with_cursor.overflow_.has_value());
+  CHECK_FALSE(no_overflow_with_cursor.overflow().has_value());
 
   const auto items_overflow = make_stream_overflow_error(stream_overflow_kind::items, "item queue exhausted", 8U, 9U);
-  CHECK(items_overflow.code_ == stream_error_code::resource_exhausted);
-  REQUIRE(items_overflow.overflow_.has_value());
-  CHECK(items_overflow.overflow_->kind_ == stream_overflow_kind::items);
-  CHECK(items_overflow.overflow_->limit_ == 8U);
-  CHECK(items_overflow.overflow_->attempted_ == 9U);
+  CHECK(items_overflow.code() == stream_error_code::resource_exhausted);
+  REQUIRE(items_overflow.overflow().has_value());
+  CHECK(items_overflow.overflow()->kind_ == stream_overflow_kind::items);
+  CHECK(items_overflow.overflow()->limit_ == 8U);
+  CHECK(items_overflow.overflow()->attempted_ == 9U);
 
   const auto bytes_overflow = make_stream_overflow_error(stream_overflow_kind::bytes, "byte queue exhausted", 256U, 300U);
-  CHECK(bytes_overflow.code_ == stream_error_code::resource_exhausted);
-  REQUIRE(bytes_overflow.overflow_.has_value());
-  CHECK(bytes_overflow.overflow_->kind_ == stream_overflow_kind::bytes);
+  CHECK(bytes_overflow.code() == stream_error_code::resource_exhausted);
+  REQUIRE(bytes_overflow.overflow().has_value());
+  CHECK(bytes_overflow.overflow()->kind_ == stream_overflow_kind::bytes);
 
   const auto too_large = make_stream_overflow_error(stream_overflow_kind::item_too_large, "item too large", 256U, 512U);
-  CHECK(too_large.code_ == stream_error_code::item_too_large);
-  CHECK(too_large.code_ != stream_error_code::resource_exhausted);
-  REQUIRE(too_large.overflow_.has_value());
-  CHECK(too_large.overflow_->kind_ == stream_overflow_kind::item_too_large);
+  CHECK(too_large.code() == stream_error_code::item_too_large);
+  CHECK(too_large.code() != stream_error_code::resource_exhausted);
+  REQUIRE(too_large.overflow().has_value());
+  CHECK(too_large.overflow()->kind_ == stream_overflow_kind::item_too_large);
 }
 
 TEST_CASE("bounded stream rejects ahead and non-monotonic durable cursors", "[daemon][stream][cursor][validation]") {
@@ -817,7 +855,7 @@ TEST_CASE("bounded stream rejects ahead and non-monotonic durable cursors", "[da
   auto             ahead = stream.run(
       3U, [](const auto&) { return true; }, stop.get_token(), std::chrono::steady_clock::now() + std::chrono::seconds(1));
   REQUIRE_FALSE(ahead.has_value());
-  CHECK(ahead.error().code_ == stream_error_code::invalid_cursor);
+  CHECK(ahead.error().code() == stream_error_code::invalid_cursor);
 
   fake_source malformed;
   malformed.append({.cursor_ = 1U, .payload_ = "one"});
@@ -826,5 +864,5 @@ TEST_CASE("bounded stream rejects ahead and non-monotonic durable cursors", "[da
   auto duplicate        = malformed_stream.run(
       0U, [](const auto&) { return true; }, stop.get_token(), std::chrono::steady_clock::now() + std::chrono::seconds(1));
   REQUIRE_FALSE(duplicate.has_value());
-  CHECK(duplicate.error().code_ == stream_error_code::invalid_cursor);
+  CHECK(duplicate.error().code() == stream_error_code::invalid_cursor);
 }
