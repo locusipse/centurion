@@ -383,9 +383,9 @@ auto seed_failed_console_turn(const std::filesystem::path& database_path) -> std
 TEST_CASE("daemon invocation enforces its declared argument bounds", "[daemon][process][cli][arguments]") {
   process_workspace workspace;
 
-  // Invocation diagnostics are emitted through the logging facade, whose
-  // default sink is stdout; the exit code is the contract either way, so the
-  // rendered text is matched across both captured streams.
+  // Invocation diagnostics are emitted through the logging facade, which since
+  // etc v0.2.0 routes error/critical to stderr. The exit code is the contract
+  // regardless of stream, so the rendered text is matched across both.
   const auto rejected = [&workspace](std::initializer_list<std::string> arguments) {
     const auto result = run_command(workspace, CENTURION_DAEMON_BINARY, std::vector<std::string>(arguments));
     CHECK(WIFEXITED(result.status));
