@@ -14,6 +14,7 @@ authoritative for its column.
 |------------------------------------------------------------|----------------------------------------------|
 | Product intent, goals, user journeys, success criteria      | [docs/product-spec.md](docs/product-spec.md) |
 | Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
+| Workflow replay engine (definitions, runs, evaluators, control) | [docs/workflow-engine.md](docs/workflow-engine.md) |
 | SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |
 | Delivery sequence, current implementation status, exit gates| [docs/roadmap.md](docs/roadmap.md)           |
 | Accepted design-gap worklist (GAP-001…019) and closure      | [docs/gap-analysis.md](docs/gap-analysis.md) |
