@@ -261,16 +261,6 @@ auto selection_value_from(const store::console_model_selection& source) -> conso
 
 auto json_string(std::string_view value) -> std::string;
 
-// `etc::json::writer` overloads on the fixed-width integer types, and here
-// neither `std::size_t` nor `std::uint32_t` is one of them, so an unqualified
-// count would convert equally well to several overloads. Widening explicitly
-// picks the unsigned one and renders the same digits the retired `std::format`
-// bodies did. Constrained to unsigned so a signed field fails to compile
-// rather than silently wrapping through a huge positive value.
-constexpr auto number(std::unsigned_integral auto value) -> std::uint64_t {
-  return static_cast<std::uint64_t>(value);
-}
-
 auto refresh_result_json(const model_refresh_value& result) -> std::string {
   // The writer's sticky error is unreachable for fixed-shape bodies — all
   // structural calls are balanced and every value is typed.
@@ -279,7 +269,7 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
   out.begin_object();
   out.key("admission_ready").value(result.admission_ready_);
   out.key("completed_at_unix_ms").value(static_cast<std::int64_t>(completed));
-  out.key("discovered_count").value(number(result.discovered_count_));
+  out.key("discovered_count").value(result.discovered_count_);
   out.key("error_category");
   if (result.error_category_) {
     out.value(*result.error_category_);
@@ -298,7 +288,7 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
   } else {
     out.null();
   }
-  out.key("qualified_count").value(number(result.qualified_count_));
+  out.key("qualified_count").value(result.qualified_count_);
   out.key("readiness_detail").value(result.readiness_detail_);
   out.key("replayed").value(result.replayed_);
   out.key("snapshot_id").value(result.snapshot_id_);
@@ -308,7 +298,7 @@ auto refresh_result_json(const model_refresh_value& result) -> std::string {
   out.key("readiness_state").value(result.readiness_state_);
   out.key("readiness_reason").value(result.readiness_reason_);
   out.key("status").value(result.succeeded_ ? "succeeded" : "failed");
-  out.key("unqualified_count").value(number(result.unqualified_count_));
+  out.key("unqualified_count").value(result.unqualified_count_);
   out.end_object();
   return out.finish().value_or(std::string{});
 }
@@ -430,19 +420,19 @@ auto catalog_entry_json(const model_catalog_value& value) -> std::string {
   }
   out.key("context_limit");
   if (value.context_limit_) {
-    out.value(number(*value.context_limit_));
+    out.value(*value.context_limit_);
   } else {
     out.null();
   }
   out.key("output_limit");
   if (value.output_limit_) {
-    out.value(number(*value.output_limit_));
+    out.value(*value.output_limit_);
   } else {
     out.null();
   }
   out.key("priority");
   if (value.priority_) {
-    out.value(number(*value.priority_));
+    out.value(*value.priority_);
   } else {
     out.null();
   }
@@ -505,7 +495,7 @@ auto catalog_entry_json(const model_catalog_value& value) -> std::string {
   }
   out.key("console_selection_revision");
   if (value.console_selection_revision_) {
-    out.value(number(*value.console_selection_revision_));
+    out.value(*value.console_selection_revision_);
   } else {
     out.null();
   }
@@ -551,7 +541,7 @@ auto model_selection_json(const console_model_selection_value& value) -> std::st
   out.begin_object();
   out.key("id").value(value.id_);
   out.key("console_session_id").value(value.console_session_id_);
-  out.key("revision").value(number(value.revision_));
+  out.key("revision").value(value.revision_);
   out.key("mode").value(value.mode_);
   out.key("provider");
   if (value.provider_) {
@@ -621,7 +611,7 @@ auto routing_snapshot_json(const chat_runtime_evidence& evidence) -> std::string
     out.key("qualification_set_digest").value(route.qualification_set_digest_);
     out.key("qualification_version").value(route.qualification_version_);
     out.key("qualified_generation_id").value(route.qualified_generation_id_);
-    out.key("qualified_route_ordinal").value(number(route.qualified_route_ordinal_));
+    out.key("qualified_route_ordinal").value(route.qualified_route_ordinal_);
     out.key("registry_entry_id").value(route.registry_entry_id_);
     out.key("registry_entry_version").value(route.registry_entry_version_);
     out.key("registry_generation").value(route.registry_generation_);
@@ -1688,7 +1678,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     if (!command.available_) {
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(catalog.version_));
+      wr.key("catalog_version").value(catalog.version_);
       wr.key("command_key").value(command.key_);
       wr.key("status").value("unavailable");
       wr.key("summary").value("command capability is unavailable");
@@ -1728,7 +1718,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
         return std::unexpected(console_error(console_error_code::not_found, "console session does not exist"));
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
       wr.key("command_key").value("session.show");
       wr.key("status").value("ok");
       wr.key("session").begin_object();
@@ -1994,7 +1984,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
             console_error(console_error_code::invalid_argument, "run follow event cursor is beyond the durable run cursor"));
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(catalog.version_));
+      wr.key("catalog_version").value(catalog.version_);
       wr.key("command_key").value("run.follow");
       wr.key("status").value("ok");
       wr.key("follow").begin_object();
@@ -2091,7 +2081,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     if (command.key_ != "workflow.run") {
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
       wr.key("command_key").value(command.key_);
       wr.key("status").value("unavailable");
       wr.key("summary").value("command execution is not available in this daemon build");
@@ -2129,7 +2119,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
     const auto workflow_run_result_json = [&] {
       etc::json::writer wr;
       wr.begin_object();
-      wr.key("catalog_version").value(number(daemon_command_catalog().version_));
+      wr.key("catalog_version").value(daemon_command_catalog().version_);
       wr.key("command_key").value("workflow.run");
       wr.key("status").value("ok");
       wr.key("definition_id").value(definition_id);
