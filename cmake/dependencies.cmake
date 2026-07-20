@@ -297,6 +297,35 @@ if(uuidv7_ADDED)
   target_include_directories(uuidv7 SYSTEM INTERFACE "${uuidv7_SOURCE_DIR}")
 endif()
 
+# etc — locumipsum's C++23 modules-first STL extension framework. Supplies the
+# foundation modules etc.error, etc.log, etc.config, etc.json, and etc.argpcli
+# (ADR-0028). Consumed as a subdirectory: etc detects non-top-level use and
+# adds only its library targets; this project supplies the toolchain, the
+# `import std;` opt-in, and the shared spdlog/simdjson dependencies (same
+# pinned versions on both sides), so this block must come after those two.
+#
+# The repository is private. Vendoring or upgrading needs an authorized token:
+#   GITHUB_TOKEN=$(gh auth token) cmake --preset debug
+# Ordinary configures read the committed vendor/etc tree and need no token.
+# CUSTOM_CACHE_KEY pins the vendor path independently of the auth argument
+# (CPM otherwise hashes all download args into the cache key, which would fork
+# the path on token presence). https://github.com/locumipsum/etc
+if(DEFINED ENV{GITHUB_TOKEN})
+  set(_etc_download_auth HTTP_HEADER "Authorization: Bearer $ENV{GITHUB_TOKEN}")
+else()
+  set(_etc_download_auth "")
+endif()
+
+CPMAddPackage(
+  NAME etc
+  VERSION 0.1.0
+  URL https://github.com/locumipsum/etc/archive/refs/tags/v0.1.0.tar.gz
+  URL_HASH SHA256=07a90837e0d3f0630cc87b9b5495edd276d36131c9f79decd3eb9f35c8e22eeb
+  CUSTOM_CACHE_KEY v0.1.0
+  ${_etc_download_auth}
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
 # Abseil — support library required by Protocol Buffers.
 # https://github.com/abseil/abseil-cpp
 CPMAddPackage(

@@ -705,6 +705,11 @@ needed once vendored.
 | [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
 | [CLI11](https://github.com/CLIUtils/CLI11)             | 2.6.2      | Command-line parsing |
+| [etc](https://github.com/locumipsum/etc)               | 0.1.0      | Foundation modules |
+
+etc is a private repository; vendoring or upgrading it requires an authorized
+GitHub token (`GITHUB_TOKEN=$(gh auth token) cmake --preset debug`). Ordinary
+builds read the committed `vendor/etc` tree and need no token (ADR-0028).
 
 Botan is vendored as its pristine release archive; a minimized amalgamation
 (SHA-256/384, base64, hex, system CSPRNG only) is generated from it at
