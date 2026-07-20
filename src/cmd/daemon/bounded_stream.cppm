@@ -153,7 +153,29 @@ public:
   /** @brief Read the current durable high-water mark after subscribing. */
   using high_water_source = std::function<std::expected<stream_cursor, stream_error>()>;
 
-  /** @brief Read at most the requested number of items in `(after, through]`. */
+  /**
+   * @brief Read at most `maximum_items` items whose durable cursor falls in `(after, through]`.
+   *
+   * The result must contain no more than `maximum_items` entries; exceeding that
+   * bound terminates the stream with `invalid_cursor`.
+   *
+   * An empty result is permitted: it signals that no item deliverable to this
+   * subscriber exists in `(after, through]`.  This is the expected outcome when
+   * the hint subscription covers a coarser cursor space than the replay filter —
+   * for example, a global sequence domain advancing on every commit while this
+   * subscriber is interested only in one console session or one run.  The adapter
+   * advances its internal scan cursor to `through` and waits for a strictly later
+   * hint; the no-progress bound is the stream deadline.
+   *
+   * Callers wiring this adapter to Console or Model watch paths must pair the hint
+   * subscription with a congruent replay filter so that a hint fires only when at
+   * least one item within the filter's view has committed:
+   *   - Console watch: per-session-id notify key, per-session-id replay filter.
+   *   - Model catalog watch: global notify key, global catalog revision replay.
+   * Both are confirmed congruent; empty pages are structurally impossible for
+   * those callers but are tolerated by the adapter for defensive correctness and
+   * to accommodate future callers where the hint and filter spaces may diverge.
+   */
   using replay_source = std::function<std::expected<std::vector<Item>, stream_error>(stream_cursor after, stream_cursor through,
                                                                                      std::size_t maximum_items)>;
 
@@ -295,10 +317,21 @@ private:
           fail(std::move(page.error()));
           return;
         }
-        if (page->empty() || page->size() > _limits.replay_batch_items_) {
+        if (page->size() > _limits.replay_batch_items_) {
           fail(make_stream_error(stream_error_code::invalid_cursor,
-                                 "durable replay did not advance within the requested page bound"));
+                                 "durable replay exceeded the requested page bound"));
           return;
+        }
+        if (page->empty()) {
+          // No item deliverable to this subscriber exists in (cursor, target].
+          // This is legitimate when the hint subscription covers a coarser cursor
+          // space than the replay filter (e.g. a global sequence domain fires a
+          // hint for a commit that contains no entry matching this subscriber's
+          // view). Advance the scan cursor to target so the next loop iteration
+          // waits for a strictly later hint instead of immediately re-reading the
+          // same empty range. The no-progress bound is the stream deadline.
+          cursor = target;
+          continue;
         }
 
         for (auto& item : *page) {

@@ -52,6 +52,23 @@ public:
     }
   }
 
+  /**
+   * Fire a hint for the given cursor without appending an item. Used to
+   * simulate a hint cursor space coarser than the replay filter (e.g. a global
+   * sequence domain hint for a commit that contains no entry relevant to this
+   * subscriber).
+   */
+  auto fire_hint(stream_cursor cursor) -> void {
+    bounded_replay_stream<test_item>::hint_callback callback;
+    {
+      std::scoped_lock lock(mutex_);
+      callback = callback_;
+    }
+    if (callback) {
+      callback(cursor);
+    }
+  }
+
   auto set_capture_hook(std::function<void()> hook) -> void {
     std::scoped_lock lock(mutex_);
     capture_hook_ = std::move(hook);
@@ -535,6 +552,48 @@ TEST_CASE("repeated cancellation races never strand an idle producer", "[daemon]
     CHECK(result->error().code_ == stream_error_code::cancelled);
     CHECK(result->error().last_committed_cursor_ == 0U);
   }
+}
+
+TEST_CASE("bounded stream tolerates empty replay pages from a coarser hint source", "[daemon][stream][replay][empty-page]") {
+  using namespace std::chrono_literals;
+
+  // Simulate a hint cursor space coarser than the replay filter: the hint fires
+  // at cursor 3 (as if a commit to an unrelated entity raised the shared sequence
+  // domain), but this subscriber's replay view has no item in (0, 3].  The
+  // adapter must NOT terminate with invalid_cursor; it must advance its scan
+  // cursor to 3, wait for the next hint, and then deliver the terminal item that
+  // arrives at cursor 5.
+  fake_source source;
+  auto        stream = make_stream(
+      source,
+      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 5ms});
+
+  std::vector<stream_cursor> delivered;
+  std::stop_source           stop;
+  std::jthread               driver([&](std::stop_token) {
+    source.wait_until_subscribed();
+    // Fire a hint without adding an item — replay over (0, 3] returns empty.
+    source.fire_hint(3U);
+    // Brief pause so the producer has time to process the empty page.
+    std::this_thread::sleep_for(20ms);
+    // Now append a terminal item.  The hint fires at cursor 5 and replay over
+    // (3, 5] returns the item.
+    source.append({.cursor_ = 5U, .payload_ = "five", .terminal_ = true});
+  });
+
+  auto result = stream.run(
+      0U,
+      [&](const auto& record) {
+        if (record.kind_ == stream_record_kind::item) {
+          delivered.push_back(record.cursor_);
+        }
+        return true;
+      },
+      stop.get_token(), std::chrono::steady_clock::now() + 5s);
+  driver.join();
+
+  REQUIRE(result.has_value());
+  CHECK(delivered == std::vector<stream_cursor>{5U});
 }
 
 TEST_CASE("bounded stream rejects ahead and non-monotonic durable cursors", "[daemon][stream][cursor][validation]") {
