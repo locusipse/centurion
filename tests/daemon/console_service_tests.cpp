@@ -1767,6 +1767,80 @@ TEST_CASE("console watch periodically rechecks durable sequence when a commit ha
   CHECK(delivered == 1U);
 }
 
+TEST_CASE("console watch resumes at the durable tail without idling to its horizon",
+          "[daemon][console][watch][resume][terminal]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-resume-tail");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000005220");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  // Commit one entry so the session has a durable tail at sequence 1.
+  auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::console_repository repository(*database);
+  auto committed = repository.append_entry(alice, {.id_                 = "01990000-0000-7000-8000-000000005221",
+                                                   .console_session_id_ = created->session().id(),
+                                                   .kind_               = centurion::store::console_entry_kind::daemon_notice,
+                                                   .commit_key_         = std::string{"resume-tail"},
+                                                   .content_json_       = R"json({"message":"tail"})json",
+                                                   .created_at_         = now() + 1ms});
+  REQUIRE(committed.has_value());
+  REQUIRE(committed->sequence_ == 1U);
+
+  // A replay-only watch resumed exactly at the durable tail has nothing left to
+  // deliver. It must complete promptly through the completion projection rather
+  // than idle to the stream horizon, so a bounded wait proves there is no hang.
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+  watch.set_after_sequence(1);
+  watch.set_replay_only(true);
+  std::vector<std::uint64_t> resumed;
+  auto                       at_tail = std::async(std::launch::async, [&] {
+    return adapter.watch(watch, alice, [&](const ::centurion::v1::WatchConsoleResponse& response) {
+      resumed.push_back(response.entry().sequence());
+      return true;
+    });
+  });
+  REQUIRE(at_tail.wait_for(2s) == std::future_status::ready);
+  REQUIRE(at_tail.get().has_value());
+  CHECK(resumed.empty());
+
+  // Following live from the tail also delivers a later commit without a gap and
+  // ends only on cancellation, confirming the resume cursor is honored past the
+  // tail as well.
+  watch.set_replay_only(false);
+  std::stop_source           follow_stop;
+  std::vector<std::uint64_t> followed;
+  auto                       follower = std::async(std::launch::async, [&] {
+    return adapter.watch(
+        watch, alice,
+        [&](const ::centurion::v1::WatchConsoleResponse& response) {
+          followed.push_back(response.entry().sequence());
+          follow_stop.request_stop();
+          return true;
+        },
+        follow_stop.get_token());
+  });
+  std::this_thread::sleep_for(20ms);
+  auto second = repository.append_entry(alice, {.id_                 = "01990000-0000-7000-8000-000000005222",
+                                                .console_session_id_ = created->session().id(),
+                                                .kind_               = centurion::store::console_entry_kind::daemon_notice,
+                                                .commit_key_         = std::string{"resume-tail-follow"},
+                                                .content_json_       = R"json({"message":"second"})json",
+                                                .created_at_         = now() + 2ms});
+  REQUIRE(second.has_value());
+  REQUIRE(follower.wait_for(2s) == std::future_status::ready);
+  auto follow_result = follower.get();
+  REQUIRE_FALSE(follow_result.has_value());
+  CHECK(follow_result.error().code() == centurion::service::error_code::cancelled);
+  CHECK(followed == std::vector<std::uint64_t>{2});
+}
+
 TEST_CASE("console replay hydrates complete turn and run lineage after reconnect",
           "[daemon][console][watch][reconnect][lineage]") {
   workspace target("watch-lineage");

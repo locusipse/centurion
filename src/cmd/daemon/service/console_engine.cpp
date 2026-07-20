@@ -14,7 +14,7 @@
 import centurion.crypto;
 import centurion.notify;
 import centurion.store;
-import centurion.daemon.replay_follow;
+import centurion.daemon.bounded_stream;
 import etc.json;
 
 namespace centurion::service {
@@ -839,6 +839,76 @@ auto workflow_summary_json(const store::workflow_definition_summary& definition)
 
 auto console_notification_key(std::string_view session_id) -> std::string {
   return std::format("console:{}", session_id);
+}
+
+/**
+ * @brief Bounded interval on which the follower re-reads the durable sequence.
+ *
+ * Every committed console entry publishes an in-process hint, so live delivery
+ * is hint-driven and immediate. A commit made without that hint -- for example
+ * one appended on another connection -- still advances the durable sequence, so
+ * the follower additionally polls the high-water mark on this interval and never
+ * strands such a commit until the connection closes.
+ */
+constexpr auto console_watch_recheck_interval = std::chrono::milliseconds{250};
+
+/**
+ * @brief Effectively unbounded horizon for a console follow stream.
+ *
+ * A per-session console stream has no server-imposed deadline: it follows until
+ * the caller cancels or the transcript is refused by a saturated consumer. The
+ * bounded adapter requires an absolute deadline, so this horizon stands in for
+ * "no deadline" without risking the arithmetic edges of `time_point::max()`.
+ */
+constexpr auto console_watch_horizon = std::chrono::hours{24} * 365 * 10;
+
+/**
+ * @brief Translate an adapter stream failure into the console error contract.
+ *
+ * The substitution of the streaming mechanism must not change what a client
+ * observes, so each typed adapter failure is mapped back onto the exact console
+ * classification the hand-rolled follow loop produced:
+ *   - a domain read failure surfaces the classification captured at the failing
+ *     read rather than a generic stream error;
+ *   - a resume cursor ahead of the durable sequence is an invalid argument;
+ *   - a saturated consumer -- whether the queue ceiling was reached or the sink
+ *     refused a delivery -- is `resource_exhausted` carrying the last durably
+ *     accepted cursor, so the client resumes without a gap;
+ *   - an item that cannot be serialized within the byte ceiling is `internal`,
+ *     matching the non-resumable oversized-item mapping the listener already
+ *     applies (ADR-0034);
+ *   - caller cancellation is `cancelled`.
+ *
+ * A saturated consumer is handled by the caller before this is reached, so a
+ * `cancelled` failure here is always caller cancellation.
+ *
+ * @param error Typed adapter failure.
+ * @param captured Domain classification recorded at a failing durable read.
+ * @return The equivalent console error.
+ */
+auto watch_stream_error(daemon::stream_error error, std::optional<console_error> captured) -> console_error {
+  switch (error.code()) {
+  case daemon::stream_error_code::source_failure:
+  case daemon::stream_error_code::internal:
+    if (captured) {
+      return std::move(*captured);
+    }
+    return console_error(console_error_code::internal, "console watch stream failed");
+  case daemon::stream_error_code::invalid_argument:
+  case daemon::stream_error_code::invalid_cursor:
+    return console_error(console_error_code::invalid_argument, "console cursor exceeds the committed session sequence");
+  case daemon::stream_error_code::resource_exhausted:
+    return console_error(console_error_code::resource_exhausted,
+                         std::format("console consumer buffer is exhausted; resume after_sequence={}",
+                                     error.last_committed_cursor_));
+  case daemon::stream_error_code::item_too_large:
+    return console_error(console_error_code::internal, "console entry exceeds the stream serialized-byte ceiling");
+  case daemon::stream_error_code::deadline_exceeded:
+    return console_error(console_error_code::internal, "console watch stream exceeded its lifetime horizon");
+  case daemon::stream_error_code::cancelled:
+    return console_error(console_error_code::cancelled, "console watch was cancelled");
+  }
+  std::unreachable();
 }
 
 } // namespace
@@ -2270,59 +2340,159 @@ auto console_engine::watch(const console_principal& principal, const watch_conso
     }
   } watcher{_active_watchers};
 
-  const auto key = console_notification_key(request.console_session_id_);
-  // Subscription precedes the first durable read. A commit in the handoff
-  // window advances this key's HWM, and every wake is followed by another
-  // authoritative SQLite replay.
-  auto subscription = _notifications->notifier_.subscribe_key(key, [](std::string_view, std::uint64_t) {});
+  const auto key        = console_notification_key(request.console_session_id_);
+  const auto session_id = request.console_session_id_;
 
   auto database = open_database(_database_path);
   if (!database) {
     return std::unexpected(std::move(database.error()));
   }
   store::console_repository repository(*database);
-  auto watched = daemon::replay_to_live(
-      request.after_sequence_,
-      [&](std::uint64_t cursor) -> std::expected<daemon::replay_page<store::console_entry>, console_error> {
-        auto page = repository.watch_page(principal.id_, request.console_session_id_, cursor, watch_page_size);
+
+  using stream        = daemon::bounded_replay_stream<console_entry_value>;
+  const auto capacity = maximum_entry_bytes; // The hydrate guard caps one entry at this size.
+
+  // Bridges the domain classification of a failing durable read out of the
+  // adapter's typed-failure boundary; written on the read that fails and read
+  // only after the producer has joined, so no lock is required.
+  std::optional<console_error> captured_domain_error;
+  // A refused delivery is authoritative and resumable. It is tracked out of band
+  // rather than inferred from the adapter's terminal status: a replay-only stream
+  // can mark itself complete in the same window the sink refuses an item, which
+  // makes the adapter swallow the refusal and report success. The last cursor the
+  // sink accepted is the gap-free resume point reported to the caller.
+  bool          consumer_rejected = false;
+  std::uint64_t accepted_cursor   = request.after_sequence_;
+
+  const daemon::bounded_stream_limits limits{
+      .maximum_queued_items_ = 256U,
+      .maximum_queued_bytes_ = 4U * capacity, // A single hydrated entry never trips the item_too_large gate.
+      .replay_batch_items_   = watch_page_size,
+      .keepalive_interval_   = std::chrono::milliseconds{15'000},
+  };
+
+  const bool replay_only = request.replay_only_;
+
+  stream watcher_stream(
+      limits,
+      // Subscribe before the first durable read so a commit landing in the
+      // handoff window is observed. Immediate in-process hints feed the
+      // committed sequence straight through; a private poller additionally
+      // re-reads the durable high-water on a bounded interval so a commit made
+      // without an in-process hint is still followed. The subscription's
+      // destructor stops the poller and fences in-flight hint callbacks.
+      [this, key, session_id, principal_id = principal.id_](
+          stream::hint_callback hint) -> std::expected<stream::subscription, daemon::stream_error> {
+        struct hint_bridge {
+          notify::registration registration_;
+          std::jthread         poller_;
+        };
+        auto bridge            = std::make_shared<hint_bridge>();
+        bridge->registration_  = _notifications->notifier_.subscribe_key(
+            key, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); });
+        bridge->poller_ = std::jthread([this, hint, key, session_id, principal_id](std::stop_token poll_stop) {
+          auto database = open_database(_database_path);
+          if (!database) {
+            return; // In-process hints still drive delivery; only the no-hint recheck is unavailable.
+          }
+          store::console_repository repository(*database);
+          std::uint64_t             last = 0U;
+          while (!poll_stop.stop_requested()) {
+            // The wake is only a bounded timer: the durable high-water is re-read
+            // unconditionally below, so the returned mark is deliberately ignored.
+            static_cast<void>(_notifications->notifier_.wait_key_for(key, last, poll_stop, console_watch_recheck_interval));
+            if (poll_stop.stop_requested()) {
+              break;
+            }
+            auto session = repository.session(principal_id, session_id);
+            if (!session || !*session) {
+              continue;
+            }
+            const auto high_water = (**session).last_entry_sequence_;
+            if (high_water > last) {
+              last = high_water;
+              hint(high_water);
+            }
+          }
+        });
+        return std::static_pointer_cast<void>(bridge);
+      },
+      // High-water read after subscription. Doubles as the authorization and
+      // existence gate: an unauthorized or unknown session yields no visible
+      // row and terminates the stream with the captured classification.
+      [&]() -> std::expected<daemon::stream_cursor, daemon::stream_error> {
+        auto session = repository.session(principal.id_, session_id);
+        if (!session) {
+          captured_domain_error = domain_error(std::move(session.error()));
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "console high-water read failed"));
+        }
+        if (!*session) {
+          captured_domain_error = console_error(console_error_code::not_found, "console session does not exist");
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "console session does not exist"));
+        }
+        return (**session).last_entry_sequence_;
+      },
+      // Replay a bounded, fully hydrated page in (after, through]. Hydration runs
+      // here, on the producer's connection, so the consumer never touches the
+      // store and cannot race the producer's reads.
+      [&](daemon::stream_cursor after, daemon::stream_cursor through,
+          std::size_t maximum) -> std::expected<std::vector<console_entry_value>, daemon::stream_error> {
+        auto page = repository.watch_page(principal.id_, session_id, after, maximum);
         if (!page) {
-          return std::unexpected(domain_error(std::move(page.error())));
+          captured_domain_error = domain_error(std::move(page.error()));
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "console replay read failed"));
         }
-        return daemon::replay_page<store::console_entry>{.items = std::move(page->entries_), .has_more = page->has_more_};
+        std::vector<console_entry_value> items;
+        items.reserve(page->entries_.size());
+        for (const auto& entry : page->entries_) {
+          if (entry.sequence_ > through) {
+            break; // Entries are ascending; the remainder is beyond the requested high-water.
+          }
+          auto value = hydrated_entry(repository, entry);
+          if (!value) {
+            captured_domain_error = std::move(value.error());
+            return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "console entry hydration failed"));
+          }
+          items.push_back(std::move(*value));
+        }
+        return items;
       },
-      [&](std::uint64_t cursor, const store::console_entry& entry) -> std::expected<void, console_error> {
-        auto value = hydrated_entry(repository, entry);
-        if (!value) {
-          return std::unexpected(std::move(value.error()));
+      [](const console_entry_value& entry) -> daemon::stream_cursor { return entry.sequence_; },
+      [](const console_entry_value& entry) -> std::size_t { return entry.content_json_.size(); },
+      [](const console_entry_value&) -> bool { return false; }, // A session transcript has no terminal entry.
+      [replay_only](daemon::stream_cursor) -> bool {
+        // A per-session console stream never reaches a terminal item: the
+        // transcript can always grow, so a live follower can never complete and
+        // this returns false -- the deliberate open-ended case the adapter
+        // supports. A replay-only caller wants exactly the durable tail and no
+        // live follow, so once the adapter has drained through the captured
+        // high-water it completes rather than idling to the horizon. The query
+        // reads no durable state; it reports only the caller's follow intent.
+        return replay_only;
+      });
+
+  const auto watched = watcher_stream.run(
+      request.after_sequence_,
+      [&](const daemon::stream_record<console_entry_value>& record) -> bool {
+        if (record.kind_ != daemon::stream_record_kind::item) {
+          return true; // Keepalives carry no transcript entry; the console sink models entries only.
         }
-        if (!sink(*value)) {
-          return std::unexpected(
-              console_error(console_error_code::resource_exhausted,
-                            std::format("console consumer buffer is exhausted; resume after_sequence={}", cursor)));
-        }
-        return {};
-      },
-      [](const store::console_entry& entry) { return entry.sequence_; },
-      [](const store::console_entry&, std::uint64_t) { return true; },
-      [&](std::uint64_t cursor, std::stop_token stop_token) -> std::expected<bool, console_error> {
-        if (stop_token.stop_requested()) {
+        if (!sink(*record.item_)) {
+          consumer_rejected = true;
           return false;
         }
-        static constexpr auto durable_recheck_interval = std::chrono::milliseconds{250};
-        if (!_notifications->notifier_.wait_key_for(key, cursor, stop_token, durable_recheck_interval) &&
-            stop_token.stop_requested()) {
-          return false;
-        }
+        accepted_cursor = record.cursor_;
         return true;
       },
-      request.replay_only_,
-      stop);
+      stop, std::chrono::steady_clock::now() + console_watch_horizon);
 
-  if (!watched) {
-    return std::unexpected(std::move(watched.error()));
+  if (consumer_rejected) {
+    return std::unexpected(console_error(console_error_code::resource_exhausted,
+                                         std::format("console consumer buffer is exhausted; resume after_sequence={}",
+                                                     accepted_cursor)));
   }
-  if (stop.stop_requested()) {
-    return std::unexpected(console_error(console_error_code::cancelled, "console watch was cancelled"));
+  if (!watched) {
+    return std::unexpected(watch_stream_error(std::move(watched.error()), std::move(captured_domain_error)));
   }
   return {};
 }
