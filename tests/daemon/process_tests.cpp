@@ -393,8 +393,7 @@ TEST_CASE("daemon invocation enforces its declared argument bounds", "[daemon][p
     return result.out + result.err;
   };
 
-  // Above the uint16 ceiling: the declared maximum, previously the width of
-  // the CLI11 target type.
+  // Above the declared uint16 ceiling.
   CHECK(rejected({"--listen-port", "70000"}).find("--listen-port") != std::string::npos);
   // At or below zero: the declared minimum of one.
   CHECK(rejected({"--max-activities", "0"}).find("--max-activities") != std::string::npos);
