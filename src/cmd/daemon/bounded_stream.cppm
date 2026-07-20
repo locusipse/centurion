@@ -38,10 +38,24 @@ export enum class stream_overflow_kind {
  * unbounded reconnect loop for a resumable one.
  */
 export struct stream_overflow {
-  stream_overflow_kind kind_;                  /**< Ceiling that rejected the next item. */
-  std::size_t          limit_;                 /**< Configured ceiling. */
-  std::size_t          attempted_;             /**< Queue size that the rejected item would have produced. */
-  stream_cursor        last_committed_cursor_; /**< Last item durably accepted by the consumer. */
+  stream_overflow_kind kind_;  /**< Ceiling that rejected the next item. */
+  std::size_t          limit_; /**< Configured ceiling. */
+
+  /**
+   * Magnitude the rejection was measured against, in the units of `kind_`.
+   *
+   * For `items` and `bytes` this is the queue size the rejected item would have
+   * produced: what was already queued plus the item. Those rejections are a
+   * property of the queue state, so the diagnostic reports that state.
+   *
+   * For `item_too_large` it is the item's own serialized size. That rejection is
+   * a property of the item alone — it holds on an empty queue and every other —
+   * so the reported value deliberately does not vary with whatever happened to be
+   * queued when the producer reached the item. A client can compare it directly
+   * against `limit_` to size the gap it must close.
+   */
+  std::size_t   attempted_;
+  stream_cursor last_committed_cursor_; /**< Last item durably accepted by the consumer. */
 };
 
 /**
@@ -109,7 +123,9 @@ export [[nodiscard]] inline auto make_stream_error(stream_error_code code, std::
  * @param kind Ceiling that rejected the next item.
  * @param message Bounded daemon-private diagnostic.
  * @param limit Configured ceiling.
- * @param attempted Queue size the rejected item would have produced.
+ * @param attempted Magnitude measured against `limit`: the queue size the
+ *        rejected item would have produced for `items` and `bytes`, or the
+ *        item's own serialized size for `item_too_large`.
  * @return A resumable `resource_exhausted` or terminal `item_too_large`
  *         failure awaiting its durable cursor.
  */
@@ -212,7 +228,24 @@ public:
   /** @brief Extract the durable cursor from one replayed item. */
   using cursor_source = std::function<stream_cursor(const Item&)>;
 
-  /** @brief Measure the exact serialized queue contribution of one item. */
+  /**
+   * @brief Measure the exact serialized queue contribution of one item.
+   *
+   * The ceiling this feeds (`bounded_stream_limits::maximum_queued_bytes_`) is a
+   * **wire-budget** bound, not a memory bound. The queue holds unserialized
+   * `Item` values, whose in-memory footprint this callback never observes; what
+   * it projects is the byte count the item will occupy once serialized onto the
+   * stream. A subscriber's resident memory can therefore exceed the configured
+   * byte ceiling — sometimes by a wide margin, since an item's object graph and
+   * its encoded form are unrelated sizes. The bound exists to cap the outbound
+   * frame budget one slow subscriber can commit the daemon to, and callers must
+   * not read it as a per-subscriber heap limit.
+   *
+   * The measurement must be exact and stable for a given item: an item is
+   * measured once as it is admitted and the recorded size is subtracted when it
+   * is drained, so a callback that returns different values for the same item
+   * corrupts the queue's byte accounting.
+   */
   using serialized_size_source = std::function<std::size_t(const Item&)>;
 
   /** @brief Identify an item after which no later domain item can exist. */
@@ -395,21 +428,32 @@ private:
                                                      _limits.maximum_queued_items_, attempted_items));
               return;
             }
-            const auto attempted_bytes = bytes > std::numeric_limits<std::size_t>::max() - state->queued_bytes_
-                                             ? std::numeric_limits<std::size_t>::max()
-                                             : state->queued_bytes_ + bytes;
             // An item larger than the ceiling itself can never be queued, on an
             // empty queue or any other. Reporting it as a resumable overflow
             // would send the client back to the same cursor to re-read the same
             // item and overflow identically, forever. Classify it separately so
             // the failure is terminal, matching how the listener already treats
             // an item that exceeds its serialization bound.
+            //
+            // The reported magnitude is the item's own size rather than the
+            // projected queue total. The verdict does not depend on the queue, so
+            // neither should the evidence: reporting `queued + bytes` would make
+            // the same oversized item describe itself differently depending on
+            // transient queue occupancy the client cannot see, act on, or drain
+            // its way out of. `bytes` against `limit_` is the one actionable
+            // number for the case a client can only fix at the source.
             if (bytes > _limits.maximum_queued_bytes_) {
               fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::item_too_large,
                                                              "stream item exceeds the subscriber serialized-byte ceiling",
-                                                             _limits.maximum_queued_bytes_, attempted_bytes));
+                                                             _limits.maximum_queued_bytes_, bytes));
               return;
             }
+            // Past the oversized-item gate both operands are bounded by the
+            // ceiling, so the sum cannot wrap; the saturating form is retained
+            // defensively against a future reordering of these two checks.
+            const auto attempted_bytes = bytes > std::numeric_limits<std::size_t>::max() - state->queued_bytes_
+                                             ? std::numeric_limits<std::size_t>::max()
+                                             : state->queued_bytes_ + bytes;
             if (bytes > _limits.maximum_queued_bytes_ - std::min(state->queued_bytes_, _limits.maximum_queued_bytes_)) {
               fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::bytes,
                                                              "stream subscriber serialized-byte queue is exhausted",
