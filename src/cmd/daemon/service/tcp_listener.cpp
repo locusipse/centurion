@@ -36,6 +36,7 @@
 
 import centurion.async;
 import centurion.crypto;
+import centurion.daemon.bounded_stream;
 import centurion.notify;
 import centurion.store;
 
@@ -202,18 +203,47 @@ auto encode_stream_message(const Message& message) -> std::optional<std::string>
   return encode_frame(frame_message, payload);
 }
 
-// ADR-0032: when a stream item exceeds its serialization bound the server
-// terminates with canonical `resource_exhausted` and a *typed* last-safe durable
-// cursor, discarding no committed event. All three server streams share this one
-// construction so the message-string form never becomes the de facto contract.
-auto stream_overflow_error(rpc_operation operation, std::uint64_t last_safe_sequence) -> error {
+/** @brief Termination classification produced by the daemon's bounded stream adapter. */
+using stream_error_code = ::centurion::daemon::stream_error_code;
+
+// ADR-0032 and ADR-0034: when a server stream terminates on an exceeded bound it
+// carries a *typed* last-safe durable cursor and discards no committed event. All
+// three server streams share this one construction so the message-string form
+// never becomes the de facto contract.
+//
+// The canonical status is selected from the `stream_error_code` discriminator,
+// never from the message text or from the mere presence of overflow evidence:
+//
+//   - `resource_exhausted` (ADR-0032) is the *resumable* queue-ceiling case. The
+//     rejected item did not fit alongside what was already queued, so a client
+//     that reconnects from the last-safe cursor with an empty queue makes forward
+//     progress. This is the guarantee clients retry on.
+//   - `internal` (ADR-0034) is the *non-resumable* oversized-item case. The item
+//     exceeds the serialization bound on its own, so every reconnect re-reads it
+//     and terminates identically. Reporting it as `resource_exhausted` would send
+//     a conforming client into an unbounded reconnect loop with zero forward
+//     progress; `out_of_range` is equally wrong because it reads as a cursor or
+//     pagination fault here and invites the same retry. `internal` states what is
+//     true: a durable record cannot be serialized within the configured ceiling,
+//     which is a deployment or item-authoring concern no client action resolves.
+//
+// The `StreamCursorDetail` payload is packed for both. Under `internal` it is
+// inspection evidence for operators only and carries no reconnect semantics.
+auto canonical_stream_status(stream_error_code code) -> error_code {
+  return code == stream_error_code::item_too_large ? error_code::internal : error_code::resource_exhausted;
+}
+
+auto stream_overflow_error(rpc_operation operation, std::uint64_t last_safe_sequence, stream_error_code code) -> error {
+  const auto status  = canonical_stream_status(code);
+  const auto message = status == error_code::internal ? "stream item exceeds the serialization bound on its own"
+                                                      : "stream item exceeds the serialization bound";
   ::centurion::v1::StreamCursorDetail cursor;
   cursor.set_stream(std::string(rpc_semantics(operation).name_));
   cursor.set_last_safe_sequence(last_safe_sequence);
   ::google::protobuf::Any detail;
   if (!detail.PackFrom(cursor))
-    return error(error_code::resource_exhausted, "stream item exceeds the serialization bound");
-  return error(error_code::resource_exhausted, "stream item exceeds the serialization bound", std::move(detail));
+    return error(status, message);
+  return error(status, message, std::move(detail));
 }
 
 auto is_valid_token_format(std::string_view token) -> bool {
@@ -277,14 +307,14 @@ struct tcp_listener::impl {
     }
   };
 
-  config                                 configuration_;
-  console_engine*                        console_engine_{};
-  uv_tcp_t                               listener_{};
-  std::uint16_t                          port_{};
-  bool                                   loopback_only_{true};
-  std::atomic_bool                       stopping_{false};
-  std::mutex                             drain_mutex_;
-  std::condition_variable                drained_;
+  config                  configuration_;
+  console_engine*         console_engine_{};
+  uv_tcp_t                listener_{};
+  std::uint16_t           port_{};
+  bool                    loopback_only_{true};
+  std::atomic_bool        stopping_{false};
+  std::mutex              drain_mutex_;
+  std::condition_variable drained_;
   // Loop-owned drain state. Per this class's documented threading contract,
   // `active_jobs_`, `connections_`, and `listener_closed_` are touched only on
   // the ADR-0002 I/O loop thread and are never read by a shutting-down thread.
@@ -584,7 +614,8 @@ struct tcp_listener::impl {
               if (!encoded) {
                 // Already-buffered events are retained; only the trailing end frame
                 // is replaced by the canonical typed-cursor termination.
-                output.push_back(encode_error(stream_overflow_error(rpc_operation::watch_run, cursor)));
+                output.push_back(
+                    encode_error(stream_overflow_error(rpc_operation::watch_run, cursor, stream_error_code::item_too_large)));
                 serialization_failed = true;
                 break;
               }
@@ -614,7 +645,8 @@ struct tcp_listener::impl {
           if (auto result = service.follow_run(request, sink, entry.stop_.get_token(), principal); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
-                                   ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor))
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
+                                                                        stream_error_code::item_too_large))
                                    : encode_error(result.error()));
             }
           } else if (!entry.stop_.stop_requested()) {
@@ -808,11 +840,13 @@ struct tcp_listener::impl {
           if (auto result = consoles.watch(request, principal, sink, entry.stop_.get_token()); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
-                                   ? encode_error(stream_overflow_error(rpc_operation::watch_console, accepted_cursor))
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_console, accepted_cursor,
+                                                                        stream_error_code::item_too_large))
                                    : encode_error(result.error()));
             }
           } else if (serialization_failed) {
-            output.push_back(encode_error(stream_overflow_error(rpc_operation::watch_console, accepted_cursor)));
+            output.push_back(encode_error(
+                stream_overflow_error(rpc_operation::watch_console, accepted_cursor, stream_error_code::item_too_large)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
@@ -925,11 +959,13 @@ struct tcp_listener::impl {
           if (auto result = consoles.watch_models(request, principal, sink, entry.stop_.get_token()); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
-                                   ? encode_error(stream_overflow_error(rpc_operation::watch_models, accepted_cursor))
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_models, accepted_cursor,
+                                                                        stream_error_code::item_too_large))
                                    : encode_error(result.error()));
             }
           } else if (serialization_failed) {
-            output.push_back(encode_error(stream_overflow_error(rpc_operation::watch_models, accepted_cursor)));
+            output.push_back(encode_error(
+                stream_overflow_error(rpc_operation::watch_models, accepted_cursor, stream_error_code::item_too_large)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
@@ -1075,8 +1111,8 @@ struct tcp_listener::impl {
    * variable it signals.
    */
   auto notify_if_drained() -> void {
-    const auto closed  = listener_closed_;
-    const auto drained = stopping_.load(std::memory_order_acquire) && closed && connections_.empty() && active_jobs_ == 0U;
+    const auto       closed  = listener_closed_;
+    const auto       drained = stopping_.load(std::memory_order_acquire) && closed && connections_.empty() && active_jobs_ == 0U;
     std::scoped_lock lock(drain_mutex_);
     listener_closed_published_ = listener_closed_published_ || closed;
     drained_published_         = drained_published_ || drained;
