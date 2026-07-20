@@ -285,10 +285,19 @@ struct tcp_listener::impl {
   std::atomic_bool                       stopping_{false};
   std::mutex                             drain_mutex_;
   std::condition_variable                drained_;
+  // Loop-owned drain state. Per this class's documented threading contract,
+  // `active_jobs_`, `connections_`, and `listener_closed_` are touched only on
+  // the ADR-0002 I/O loop thread and are never read by a shutting-down thread.
   std::size_t                            active_jobs_{};
   std::list<std::unique_ptr<connection>> connections_;
   bool                                   listener_initialized_{};
   bool                                   listener_closed_{};
+  // Published drain edges guarded by `drain_mutex_`: the loop thread evaluates
+  // the loop-owned state above and latches the result here, and a waiting
+  // thread's condition predicate reads only these. This is the sole
+  // cross-thread channel for shutdown progress.
+  bool listener_closed_published_{};
+  bool drained_published_{};
 
   explicit impl(config configuration)
       : configuration_(std::move(configuration)), console_engine_(configuration_.console_engine_) {
@@ -532,8 +541,10 @@ struct tcp_listener::impl {
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an
-      // empty capability are the baseline run/health surface and stay ungated (see
-      // task 5301 for the separately tracked WatchRun authorization gap).
+      // empty capability are the baseline run/health surface and stay ungated.
+      // WatchRun declares no capability key but is not ungated: run_service
+      // authorizes it per run against console lineage, including when the
+      // request omits console_session_id (task 5301).
       const auto capability = authorize_rpc_capability(
           active_operation, [&consoles](std::string_view key) { return consoles.advertised_capability(key); });
       if (!capability) {
@@ -1050,11 +1061,26 @@ struct tcp_listener::impl {
     notify_if_drained();
   }
 
+  /**
+   * @brief Publish the loop thread's drain progress to any waiting shutdown.
+   *
+   * Called only on the I/O loop thread, which is the sole reader of
+   * `listener_closed_`, `connections_`, and `active_jobs_`. The evaluated
+   * edges are latched (never cleared) under `drain_mutex_` so a waiter that
+   * wakes spuriously cannot observe a retracted drain.
+   *
+   * `notify_all` runs inside the critical section deliberately: the waiter
+   * must reacquire `drain_mutex_` before it can return from `shutdown()` and
+   * let `impl` be destroyed, so the notify cannot outlive the condition
+   * variable it signals.
+   */
   auto notify_if_drained() -> void {
-    if (stopping_.load(std::memory_order_acquire) && listener_closed_ && connections_.empty() && active_jobs_ == 0U) {
-      std::scoped_lock lock(drain_mutex_);
-      drained_.notify_all();
-    }
+    const auto closed  = listener_closed_;
+    const auto drained = stopping_.load(std::memory_order_acquire) && closed && connections_.empty() && active_jobs_ == 0U;
+    std::scoped_lock lock(drain_mutex_);
+    listener_closed_published_ = listener_closed_published_ || closed;
+    drained_published_         = drained_published_ || drained;
+    drained_.notify_all();
   }
 
   auto shutdown() noexcept -> void {
@@ -1063,7 +1089,7 @@ struct tcp_listener::impl {
     }
     configuration_.io_executor_->post([this] { stop_on_loop(); });
     std::unique_lock lock(drain_mutex_);
-    drained_.wait(lock, [this] { return listener_closed_ && connections_.empty() && active_jobs_ == 0U; });
+    drained_.wait(lock, [this] { return drained_published_; });
   }
 
   auto drain_initialization_failure() noexcept -> void {
@@ -1075,7 +1101,7 @@ struct tcp_listener::impl {
     // before that queued callback ran, leaving the queued callback dangling.
     stopping_.store(true, std::memory_order_release);
     std::unique_lock lock(drain_mutex_);
-    drained_.wait(lock, [this] { return listener_closed_; });
+    drained_.wait(lock, [this] { return listener_closed_published_; });
   }
 };
 

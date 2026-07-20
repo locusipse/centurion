@@ -219,6 +219,25 @@ class run_service {
   std::chrono::milliseconds      _poll_interval;
   run_control_signal             _control_signal;
 
+  /**
+   * @brief Authorize one run-scoped watch/follow call against console lineage.
+   *
+   * `WatchRun` names its console optionally. When the field is present the
+   * check is the same selected-console lineage proof `PrepareRunFollow`
+   * performs. When it is absent the run itself is the authorization target:
+   * a run claimed by any console the principal does not own projects as
+   * absent, and only a run no console claims stays on the ungated baseline
+   * run surface. Omitting the identifier therefore cannot widen reach, which
+   * is the ADR-0032 rule that an identifier is never bearer authority.
+   *
+   * @param request Watch request carrying the run and optional console.
+   * @param principal Authenticated caller principal.
+   * @return Empty on success, or the same non-leaking not-found projection an
+   *         absent run produces.
+   */
+  [[nodiscard]] auto authorize_run_watch(const watch_run_request& request, std::string_view principal) const
+      -> std::expected<void, error>;
+
 public:
   /** @brief Stable principal used by the trusted in-process embedded adapter. */
   static constexpr std::string_view embedded_principal = "centurion:embedded:local";

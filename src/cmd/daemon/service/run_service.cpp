@@ -853,6 +853,33 @@ auto run_service::prepare_run_follow(const prepare_run_follow_request& request, 
   return response;
 }
 
+auto run_service::authorize_run_watch(const watch_run_request& request, std::string_view principal) const
+    -> std::expected<void, error> {
+  if (request.has_console_session_id()) {
+    prepare_run_follow_request authorization;
+    authorization.set_console_session_id(request.console_session_id());
+    authorization.set_run_id(request.run_id());
+    authorization.set_after_sequence(request.after_sequence());
+    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
+      return std::unexpected(std::move(authorized.error()));
+    return {};
+  }
+  if (_console_repository == nullptr) {
+    // Embedded and test compositions attach no console repository, so no
+    // console lineage exists to violate; the call stays on the baseline
+    // ungated run surface that get_run already occupies.
+    return {};
+  }
+  auto lineage = _console_repository->run_lineage(principal, request.run_id());
+  if (!lineage)
+    return std::unexpected(service_error(std::move(lineage.error())));
+  // The message and code are byte-identical to the absent-run rejection below,
+  // so a forbidden run is indistinguishable from one that never existed.
+  if (lineage->linked_ && !lineage->owned_)
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  return {};
+}
+
 auto run_service::start_run(const start_run_request& request, std::string_view principal)
     -> std::expected<start_run_response, error> {
   if (principal.empty()) {
@@ -977,14 +1004,8 @@ auto run_service::watch_run(const watch_run_request& request, std::string_view p
     }
     return collected;
   }
-  if (request.has_console_session_id()) {
-    prepare_run_follow_request authorization;
-    authorization.set_console_session_id(request.console_session_id());
-    authorization.set_run_id(request.run_id());
-    authorization.set_after_sequence(request.after_sequence());
-    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
-      return std::unexpected(std::move(authorized.error()));
-  }
+  if (auto authorized = authorize_run_watch(request, principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
   auto run = _repository->run(request.run_id());
   if (!run) {
     return std::unexpected(service_error(std::move(run.error())));
@@ -1021,14 +1042,8 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
   if (_notifier == nullptr && _poll_interval <= std::chrono::milliseconds::zero()) {
     return std::unexpected(error(error_code::invalid_argument, "poll interval must be positive"));
   }
-  if (request.has_console_session_id()) {
-    prepare_run_follow_request authorization;
-    authorization.set_console_session_id(request.console_session_id());
-    authorization.set_run_id(request.run_id());
-    authorization.set_after_sequence(request.after_sequence());
-    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
-      return std::unexpected(std::move(authorized.error()));
-  }
+  if (auto authorized = authorize_run_watch(request, principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
   // Validate the run exists BEFORE any sink call (not_found/invalid_argument
   // must be returned without invoking the sink — scenario 1506).
   auto run_check = _repository->run(request.run_id());

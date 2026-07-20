@@ -382,6 +382,20 @@ export struct console_linked_run {
   timestamp                  updated_at_;          /**< Latest projection update time. */
 };
 
+/**
+ * @brief Console-lineage reachability facts for one run, independent of any supplied session identifier.
+ *
+ * Answers the question a run-scoped authorization check must ask when the
+ * caller names no console: is this run owned by *some* console lineage, and is
+ * any of those lineages the caller's? A run with `linked_` false is a bare
+ * run that no console claims; a run with `linked_` true and `owned_` false is
+ * another principal's run and must project as absent.
+ */
+export struct console_run_lineage {
+  bool linked_{}; /**< The run is linked to at least one console session. */
+  bool owned_{};  /**< At least one linking console session is owned by the queried principal. */
+};
+
 /** @brief One immutable event in a workflow run's ordered history. */
 export struct workflow_event {
   std::string                id_;                 /**< Event identifier. */
@@ -2415,6 +2429,21 @@ public:
    */
   [[nodiscard]] auto linked_run(std::string_view principal, std::string_view session_id, std::string_view run_id) const
       -> std::expected<std::optional<console_linked_run>, error>;
+
+  /**
+   * @brief Summarize a run's console lineage without requiring the caller to name a session.
+   *
+   * Supports run-scoped authorization for operations whose request carries no
+   * `console_session_id`: an identifier alone is never bearer authority
+   * (ADR-0032), so a caller who names no console may still only reach runs
+   * that no console claims, or runs claimed by a console it owns.
+   *
+   * @param principal Caller principal.
+   * @param run_id Run identifier.
+   * @return Lineage facts; both flags false for an unlinked or absent run.
+   */
+  [[nodiscard]] auto run_lineage(std::string_view principal, std::string_view run_id) const
+      -> std::expected<console_run_lineage, error>;
 
   /**
    * @brief Read a bounded stable page of safe run projections linked to an authorized console.
