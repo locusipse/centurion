@@ -77,25 +77,40 @@ aliases, and options inherited from ancestor commands are all handled. Typed
 conversion (`apply_option_action<tree, Command, Option>`) converts occurrences
 to the declared scalar with bounded append/count storage.
 
-Options and positionals may be **interleaved freely** (GNU-style permutation) —
-an option is recognized wherever it appears, including after operands:
+Options may be written **anywhere** (GNU-style permutation) — before or after
+operands, and before or after the subcommand:
 
 ```sh
-tool run show RUN-ID --config-dir X        # same parse as…
-tool run show --config-dir X RUN-ID        # …this
+tool run show RUN-ID --config-dir X        # all three
+tool run show --config-dir X RUN-ID        # parse
+tool run --config-dir X show RUN-ID        # identically
 ```
 
-Positionals fill left-to-right from the non-option tokens in the order written.
-Three rules keep that unambiguous: a token after `--` is positional
-**verbatim** (never re-recognized, even if it starts with `-`); the token after
-a value-taking option is its **value** whatever it looks like (`--tag -j` binds
-`-j`); and a `-`-led token matching no declaration is an **unknown-option
-error**, never a silent operand. Token indices in occurrences and errors always
-refer to the original argument positions.
+Options are **scoped** the way Cobra/kubectl scope persistent flags: an option
+resolves against the command reached so far plus its ancestors. So a *global*
+option (declared on an ancestor) works on either side of the subcommand, while a
+subcommand's own option must follow it — `tool --json show` is an unknown-option
+error, because `--json` belongs to `show`. Positionals fill left-to-right from
+the remaining words in the order written.
 
-The stage-local `parse_options` / `parse_positionals` remain available for
-callers driving the grammars themselves; those stop at the first positional and
-do not permute.
+Four rules keep this unambiguous:
+
+- a token after `--` is positional **verbatim**, never re-recognized, and `--`
+  also ends command selection;
+- the token after a value-taking option is its **value** whatever it looks like
+  (`--tag -j` binds `-j`);
+- a `-`-led token matching no declaration is an **unknown-option error** — never
+  a silent operand, and it never swallows the next token as a guessed value;
+- command selection is a **leading run of words** and closes at the first word
+  naming no child, so an operand is never re-read as a command.
+
+Token indices in occurrences and errors always refer to the original argument
+positions. `complete` resolves its command path with the same walk, so it never
+suggests what `parse` would reject.
+
+The stage-local `select_command` / `parse_options` / `parse_positionals` remain
+available for callers driving the grammars themselves; those stop at the first
+non-command token and first positional respectively, and do not permute.
 
 ## Environment fallback, list splitting, integer ranges
 
@@ -220,8 +235,35 @@ truncated.
   `:dispatch`, `:help`, `:complete`, `:driver`); `import etc.argpcli;`
   exports all of it.
 
+## Testing
+
+Four kinds of evidence, because no single one covers this module:
+
+| Kind | What it proves |
+|------|----------------|
+| Catch2 suites | Runtime grammar, typed conversion, dispatch, driver prose. |
+| `static_assert` over `constexpr` parses | The whole walk is constant-evaluable and allocation-free by construction. |
+| Compile-fail fixtures (`compile_fail/`) | Every validation rule rejects its own violation with a rule-specific marker — one rule, one fixture, one marker. |
+| libFuzzer gate (`argpcli_fuzz_token`) | Arbitrary token streams neither crash nor trip ASan/UBSan across the walk, the typed layer, and completion. |
+
+The fuzz gate is on in the `asan` preset and runs bounded and seeded (~3s) so
+failures reproduce; `fuzz/argpcli.dict` teaches the mutator the NUL token
+separator and the tree's spellings so those runs assemble real command lines
+and explore **orderings**, the axis that has actually produced bugs here.
+Raise `ETC_FUZZ_RUNS` to deepen it, or run the binary directly with a larger
+`-runs`/`-max_total_time` and no `-seed` for exploratory fuzzing.
+
+Ordering is additionally pinned by property tests
+(`test_ordering_permutation.cpp`): the parse must be invariant to where
+options sit among the operands, checked across every interleaving of a fixed
+option/operand set rather than a handful of examples.
+
+`cmake/coverage.sh` reports llvm-cov for `src/`. Read it with the caveat at
+the top of that script — compile-time-evaluated code is invisible to runtime
+coverage, so a low number there is a question, not a defect count.
+
 ## Files
 
 One `.cppm` per partition plus `argpcli.cppm` (the primary interface).
 Tests live in `tests/argpcli/`, including the compile-fail fixtures that pin
-every validation marker.
+every validation marker and the fuzz harness under `fuzz/`.

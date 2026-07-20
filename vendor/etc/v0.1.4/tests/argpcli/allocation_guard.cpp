@@ -186,7 +186,9 @@ void operator delete[](void* memory, std::align_val_t, std::nothrow_t const&) no
 // after positional assignment has begun, so the interleaved shape is a distinct
 // control path through the same stores — armed on both its success path and its
 // failure path (an unknown option discovered after a positional) by "a permuted
-// option/positional ordering parses allocation-free".
+// option/positional ordering parses allocation-free". The same case also arms
+// the option-before-subcommand path, where selection consumes an option (and
+// its value) and keeps descending.
 //
 // POSITIONAL ARITIES: required, optional, and variadic slots — "the full
 // command-option-positional walk" and "the full compose".
@@ -253,7 +255,7 @@ TEST_CASE("reading static module metadata does not allocate", "[allocation]") {
   allocation_forbidden = true;
   auto const observed = etc::argpcli::version;
   allocation_forbidden = false;
-  REQUIRE(observed == "0.1.2");
+  REQUIRE(observed == "0.1.4");
 }
 
 TEST_CASE("built-in conversion paths do not allocate", "[allocation][conversion]") {
@@ -873,6 +875,11 @@ TEST_CASE("a permuted option/positional ordering parses allocation-free",
   char const* rejected_raw[] = {"tool", "copy", "src.txt", "--nope"};
   auto const rejected = etc::argpcli::borrowed_arguments::from_process(4, rejected_raw);
 
+  // Global option before the subcommand: selection consumes it with its value
+  // and keeps descending.
+  char const* global_raw[] = {"tool", "--config", "cfg.ini", "copy", "src.txt"};
+  auto const global_first = etc::argpcli::borrowed_arguments::from_process(5, global_raw);
+
   allocation_forbidden = true;
   etc::argpcli::argument_cursor accepted_cursor{accepted};
   auto const good = etc::argpcli::parse<tree>(accepted_cursor);
@@ -888,6 +895,13 @@ TEST_CASE("a permuted option/positional ordering parses allocation-free",
   auto const bad_category = bad.error().category();
   auto const bad_token = bad.error().token();
   auto const bad_token_index = bad.error().token_index();
+
+  etc::argpcli::argument_cursor global_cursor{global_first};
+  auto const global = etc::argpcli::parse<tree>(global_cursor);
+  auto const global_failed = global.failed();
+  auto const global_command = global.command_index();
+  auto const global_config = global.option_value(0, 0);
+  auto const global_source = global.positional_value(0);
   allocation_forbidden = false;
 
   REQUIRE_FALSE(good_failed);
@@ -900,6 +914,11 @@ TEST_CASE("a permuted option/positional ordering parses allocation-free",
   REQUIRE(bad_category == etc::argpcli::parse_error_category::unknown_long_option);
   REQUIRE(bad_token == "--nope");
   REQUIRE(bad_token_index == 2); // original argument position, program name excluded
+
+  REQUIRE_FALSE(global_failed);
+  REQUIRE(global_command == 1); // `copy`, reached past the global option
+  REQUIRE(global_config == "cfg.ini");
+  REQUIRE(global_source == "src.txt");
 }
 
 TEST_CASE("inspecting names and canonical paths does not allocate", "[allocation][name]") {

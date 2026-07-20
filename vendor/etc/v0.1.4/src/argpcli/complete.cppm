@@ -197,12 +197,14 @@ constexpr void complete_option_value(completion_result<Capacity>& result,
  * command's direct subcommand spellings (canonical names and aliases). An
  * empty partial lists every candidate for the context.
  *
- * Tokens the selection walk cannot consume (an option token before a
- * subcommand word, for example) stop the walk exactly as parsing would.
- * Option and value contexts still apply at the command reached so far, but
- * subcommand candidates are offered only when selection consumed every typed
- * token — with a residual token present the parser can never select a
- * subcommand, so none is suggested. A typed `--` terminator ends all
+ * The command path is resolved with the parser's own walk, so completion and
+ * parsing agree about which tokens are options and how many tokens each
+ * consumes: a recognized option typed before the subcommand (with its value) is
+ * consumed and selection continues past it, so subcommands are still offered
+ * after `tool --config-dir X <TAB>`. Selection closes at the first word naming
+ * no child; once such an operand is typed no later word can select a
+ * subcommand, so none is suggested. Option and value contexts still apply at
+ * the command reached so far. A typed `--` terminator ends all
  * declaration-driven completion: what follows is positional.
  *
  * @tparam Tree The declaration tree value threaded as a non-type template
@@ -217,21 +219,44 @@ export template <auto Tree, std::size_t Capacity = default_completion_capacity>
 [[nodiscard]] constexpr auto complete(borrowed_arguments const& tokens, std::string_view partial)
     -> completion_result<Capacity> {
   completion_result<Capacity> result{};
-  argument_cursor cursor{tokens};
-  auto const selection = select_command<Tree>(cursor);
-  std::size_t const selected = selection.index();
-  if (selected == npos) {
+  if (Tree.size() == 0) {
     return result;
   }
 
-  // A consumed `--` terminator ends option recognition for good: everything
-  // after it is positional, so no option or value context applies and there
-  // is nothing declaration-driven left to offer.
-  for (std::size_t offset = 0; cursor.peek(offset).has_value(); ++offset) {
-    if (*cursor.peek(offset) == "--") {
+  // A typed `--` terminator ends option recognition for good: everything after
+  // it is positional, so no option or value context applies and there is nothing
+  // declaration-driven left to offer. This is checked over the raw tokens BEFORE
+  // the walk below, which consumes the terminator as the parser does.
+  for (std::size_t index = 0; index < tokens.size(); ++index) {
+    if (tokens[index] == "--") {
       return result;
     }
   }
+
+  argument_cursor cursor{tokens};
+
+  // Resolve the command path the same way @ref parse does: recognized option
+  // tokens are consumed (with their values) and selection continues past them,
+  // so a global option typed before the subcommand does not stop the walk and
+  // subcommands are still offered after it. The walk is the parser's own, so
+  // completion and parsing cannot disagree about which tokens are options or
+  // how many tokens each consumes. Selection closes at the first word that names
+  // no child, exactly as it does when parsing.
+  std::size_t selected = 0;
+  bool selecting = true;
+  (void)detail::walk_option_tokens<Tree, default_max_occurrences>(
+      selected, cursor, [&](std::size_t, std::string_view token) {
+        if (!selecting) {
+          return false;
+        }
+        auto const child = detail::matching_child<Tree>(selected, token);
+        if (child == npos) {
+          selecting = false;
+          return false;
+        }
+        selected = child;
+        return true;
+      });
 
   // Attached value form: `--name=prefix` completes the value after `=`. The
   // value gate is the grammar's own (option_takes_value, keyed on the

@@ -66,27 +66,34 @@ import std;
 // `capacity_exceeded` error the compose surfaces as the first error, never a
 // reallocation.
 //
-// Option/positional permutation (GNU-style). Options and positionals are NOT
-// two consecutive spans of the token stream: a user may write
-// `tool show RUN-ID --config-dir X` just as readily as
-// `tool show --config-dir X RUN-ID`, and both must mean the same thing. The
-// compose therefore drives ONE permuting walk rather than running the option
-// stage to exhaustion and handing the remainder to the positional stage. Each
-// token is classified once, in order:
+// Permutation (GNU-style), and where options may appear. Options, subcommands,
+// and positionals are NOT three consecutive spans of the token stream: a user
+// may write `tool show RUN-ID --config-dir X`, `tool show --config-dir X RUN-ID`,
+// or `tool --config-dir X show RUN-ID`, and all three must mean the same thing.
+// The compose therefore drives ONE walk that does command selection, option
+// recognition, and positional assignment together. Each token is classified
+// once, in order:
 //
 //   * `--` terminates option recognition. Everything after it is positional or
 //     passthrough VERBATIM — an option-shaped token there is an ordinary value,
 //     never re-recognized.
 //   * A token that begins with `-` and is neither exactly `--` nor a lone `-`
-//     is an option of the selected command (or an inherited ancestor's), taking
-//     its value token where the declaration calls for one. This holds no matter
-//     how many positionals have already been assigned. A `-`-led token that
-//     matches no declaration stays an unknown-option error; it never falls
-//     through to positional assignment, because a mistyped option silently
-//     becoming an operand is exactly the failure mode this grammar exists to
+//     is an option, taking its value token where the declaration calls for one.
+//     It resolves against the command reached SO FAR and that command's
+//     ancestors — which is precisely what scopes the two positions: before a
+//     subcommand only its ancestors' options are in scope (the "global" or
+//     "persistent" flags of the Cobra/kubectl model), and after it the
+//     subcommand's own options join them. A `-`-led token matching no
+//     declaration stays an unknown-option error; it never falls through to
+//     positional assignment and never swallows the following token as a guessed
+//     value, because a mistyped option silently becoming an operand — or eating
+//     the subcommand name — is exactly the failure mode this grammar exists to
 //     prevent.
-//   * Everything else fills the declared positionals left-to-right, in the
-//     order those tokens were written.
+//   * A plain word descends into a subcommand while selection is still open,
+//     which it is until the first word that names no child. That word, and every
+//     plain word after it, fills the declared positionals left-to-right in the
+//     order written. Command selection therefore remains a leading run of words
+//     and an operand can never be re-read as a command, no matter what it spells.
 //
 // The walk stays single-pass and allocation-free: the option side reuses the
 // one @ref etc::argpcli::detail::walk_option_tokens grammar, and the positional side
@@ -119,10 +126,13 @@ import std;
 // raw occurrences it did parse regardless of where the walk failed; only the
 // single retained @ref etc::argpcli::parse_error reflects the precedence above.
 //
-// The stage-local @ref etc::argpcli::parse_options and
+// The stage-local @ref etc::argpcli::select_command, @ref etc::argpcli::parse_options, and
 // @ref etc::argpcli::parse_positionals remain exported and unchanged for callers that
-// drive the grammars themselves; they are the non-permuting spelling, and the
-// composed @ref etc::argpcli::parse is the user-facing one.
+// drive the grammars themselves: selection there stops at the first non-command
+// token (it does not skip options) and option parsing stops at the first
+// positional. They are the staged spelling; the composed @ref etc::argpcli::parse is
+// the user-facing one, and @ref etc::argpcli::complete resolves its command path with
+// this same walk so completion cannot suggest what parsing would reject.
 // ---------------------------------------------------------------------------
 
 namespace etc::argpcli {
@@ -663,43 +673,73 @@ export template <auto Tree, std::size_t MaxDepth = detail::selection_path_depth<
               MaxPositionalOccurrences>
       result{};
 
-  auto const selection = select_command<Tree, MaxDepth>(cursor);
-  result.selection_ = selection;
-  std::size_t const command_index = selection.index();
+  static_assert(MaxDepth >= detail::tree_path_depth<Tree>(),
+                "argpcli parse: MaxDepth is smaller than the tree's deepest command "
+                "path; the canonical path would silently truncate. Increase MaxDepth (its "
+                "default already sizes itself from the tree).");
 
-  // One permuting walk drives both grammars: option tokens are recognized
-  // wherever they appear, and every other token is offered to the positional
-  // slots in the order it was written. The first plain word is remembered
-  // because, at a command that has subcommands but declares no positional, it
-  // is an unrecognized *subcommand* rather than a surplus positional.
-  detail::positional_assigner<Tree, MaxPositionalOccurrences> assigner{command_index};
+  // ONE walk does command selection, option recognition, and positional
+  // assignment together. Each plain word either descends into a subcommand (while
+  // selection is still open) or fills a positional slot; each option token is
+  // resolved against the command reached SO FAR, which is what scopes an option
+  // written before a subcommand to that subcommand's ancestors. Selection closes
+  // permanently at the first word that names no child, so the command path stays
+  // a leading run of words and a later operand can never be mistaken for a
+  // command. The first such word is remembered because, at a command that has
+  // subcommands but declares no positional, it is an unrecognized *subcommand*
+  // rather than a surplus positional.
+  std::size_t current = Tree.size() == 0 ? npos : 0;
+  std::size_t depth = 0;
+  bool selecting = true;
   std::size_t residual_index = npos;
   std::string_view residual_token{};
+  detail::positional_assigner<Tree, MaxPositionalOccurrences> assigner{};
 
   auto const options = detail::walk_option_tokens<Tree, MaxOptionOccurrences>(
-      command_index, cursor, [&](std::size_t token_index, std::string_view token) {
+      current, cursor, [&](std::size_t token_index, std::string_view token) {
+        if (selecting) {
+          if (auto const child = detail::matching_child<Tree>(current, token); child != npos) {
+            current = child;
+            ++depth;
+            return true;
+          }
+          selecting = false;
+        }
         if (residual_index == npos) {
           residual_index = token_index;
           residual_token = token;
         }
-        return assigner.accept(token_index, token);
+        return assigner.accept(current, token_index, token);
       });
   result.options_ = options;
 
   // Whatever the walk left — the post-`--` passthrough tail, or the remainder
   // after an error stopped it — is positional verbatim, so the state carries the
   // raw occurrences it did parse regardless of where the walk failed. Tokens
-  // here never set the residual: after a terminator a plain word is passthrough,
-  // not a command miss.
+  // here never select a command and never set the residual: after a terminator a
+  // plain word is passthrough, not a command miss.
   while (!cursor.exhausted()) {
-    if (!assigner.accept(cursor.index(), cursor.peek())) {
+    if (!assigner.accept(current, cursor.index(), cursor.peek())) {
       break;
     }
     (void)cursor.advance();
   }
-  assigner.finish(cursor.index());
+  assigner.finish(current, cursor.index());
   auto const& positionals = assigner.result();
   result.positionals_ = positionals;
+
+  std::size_t const command_index = current;
+
+  // Rebuild the selection the walk performed. `exhausted` keeps its meaning:
+  // every token was consumed as a command name. Anything else — an option, a
+  // terminator, or a word that named no child — is a non-command token.
+  bool const only_commands = residual_index == npos && options.empty() &&
+                             !options.has_error() && !options.terminated();
+  result.selection_ = command_selection<detail::state_capacity<Tree>, MaxDepth>{
+      .index_ = command_index,
+      .depth_ = depth,
+      .stop_ = only_commands ? selection_stop::exhausted : selection_stop::non_command_token,
+      .path_ = detail::canonical_path<Tree, MaxDepth>(command_index)};
 
   parse_error error{};
   if (options.has_error()) {

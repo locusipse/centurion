@@ -40,10 +40,9 @@
 # debug information files
 *.dwo
 
-# build directories
-build/
-build-asan/
-build-ubsan/
+# build directories (every preset: build/, build-asan/, build-ubsan/,
+# build-coverage/, and any future one)
+build*/
 
 # vendored dependencies (CPM cache)
 vendor/

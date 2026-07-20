@@ -188,10 +188,38 @@ if(ETC_ENABLE_FUZZERS)
   add_executable(etc_argpcli_fuzzer_token
     "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/token_fuzzer.cpp")
   target_compile_features(etc_argpcli_fuzzer_token PRIVATE cxx_std_23)
-  target_compile_options(etc_argpcli_fuzzer_token
-    PRIVATE -fsanitize=fuzzer,address,undefined)
-  target_link_options(etc_argpcli_fuzzer_token
-    PRIVATE -fsanitize=fuzzer,address,undefined)
+
+  # When the build already carries sanitizers globally (the `asan` preset), add
+  # only the fuzzer instrumentation on top; otherwise the target supplies the
+  # whole set itself so the harness is still usable from a plain build.
+  if(ETC_ENABLE_SANITIZERS)
+    set(ETC_FUZZ_SANITIZERS fuzzer)
+  else()
+    set(ETC_FUZZ_SANITIZERS fuzzer,address,undefined)
+  endif()
+  target_compile_options(etc_argpcli_fuzzer_token PRIVATE -fsanitize=${ETC_FUZZ_SANITIZERS})
+  target_link_options(etc_argpcli_fuzzer_token PRIVATE -fsanitize=${ETC_FUZZ_SANITIZERS})
+
   target_link_libraries(etc_argpcli_fuzzer_token PRIVATE etc::argpcli)
   set_target_properties(etc_argpcli_fuzzer_token PROPERTIES CXX_MODULE_STD ON)
+
+  # A bounded, deterministic gate: a fixed seed and a fixed run count make a
+  # failure reproducible and keep the suite's wall clock predictable, while the
+  # dictionary lets those runs assemble real command lines instead of rediscovering
+  # token boundaries. Exploratory fuzzing is the same binary with a larger
+  # -runs/-max_total_time and no -seed; raise ETC_FUZZ_RUNS to deepen the gate.
+  set(ETC_FUZZ_RUNS 100000 CACHE STRING "libFuzzer iterations run by the argpcli fuzz gate")
+  add_test(
+    NAME argpcli_fuzz_token
+    COMMAND etc_argpcli_fuzzer_token
+      "-dict=${CMAKE_CURRENT_SOURCE_DIR}/fuzz/argpcli.dict"
+      "-runs=${ETC_FUZZ_RUNS}"
+      -max_len=192
+      -seed=1
+      -print_final_stats=1)
+  # A crash writes its artifact into the build directory and fails the gate.
+  set_tests_properties(argpcli_fuzz_token PROPERTIES
+    LABELS fuzz
+    TIMEOUT 300
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}")
 endif()

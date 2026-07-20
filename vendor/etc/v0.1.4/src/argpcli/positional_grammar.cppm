@@ -326,27 +326,29 @@ template <auto Tree, std::size_t MaxOccurrences>
 class positional_assigner {
   /** @brief The occurrences and first structured error recorded so far. */
   positional_parse<MaxOccurrences> _result{};
-  /** @brief Pre-order index of the command whose local positionals are filled. */
-  std::size_t _command_index{npos};
   /** @brief The slot currently accepting tokens. */
   std::size_t _slot{0};
   /** @brief Tokens the current slot has accepted. */
   std::size_t _accepted{0};
 
 public:
-  constexpr explicit positional_assigner(std::size_t command_index)
-      : _command_index{command_index} {
-  }
-
   // Offer one token to the next slot with capacity. Returns false when the walk
   // must stop: the token belongs to no slot (too_many) or the occurrence store
   // is full (capacity_exceeded). The caller leaves its cursor on the offending
   // token, matching the staged contract.
-  constexpr auto accept(std::size_t token_index, std::string_view value) -> bool {
-    if (_command_index >= Tree.size()) {
+  //
+  // @p command_index names the command whose local positionals are filled, and
+  // must be the same for every call on one assigner. It is an argument rather
+  // than construction state because the composed walk discovers the command and
+  // the first positional in the same pass: selection cannot descend once a
+  // positional has been assigned, so the command is already final by the time
+  // the first token is offered here.
+  constexpr auto accept(std::size_t command_index, std::size_t token_index,
+                        std::string_view value) -> bool {
+    if (command_index >= Tree.size()) {
       return false;
     }
-    auto const& command = Tree.nodes_[_command_index];
+    auto const& command = Tree.nodes_[command_index];
 
     // Advance past slots that have reached their declared maximum. Validation
     // guarantees a positive maximum_count_, so every skipped slot took at least
@@ -385,12 +387,12 @@ public:
 
   // Report the first required slot the input never filled. Slots before the
   // current one each took at least one token, so only the current slot and
-  // those after it can be empty.
-  constexpr auto finish(std::size_t end_index) -> void {
-    if (_command_index >= Tree.size() || _result.has_error()) {
+  // those after it can be empty. @p command_index must match the accept calls.
+  constexpr auto finish(std::size_t command_index, std::size_t end_index) -> void {
+    if (command_index >= Tree.size() || _result.has_error()) {
       return;
     }
-    auto const& command = Tree.nodes_[_command_index];
+    auto const& command = Tree.nodes_[command_index];
     for (std::size_t slot = _slot; slot < command.positional_count_; ++slot) {
       std::size_t const accepted = slot == _slot ? _accepted : 0;
       if (accepted == 0 && command.positionals_[slot].required_) {
@@ -443,14 +445,14 @@ public:
 export template <auto Tree, std::size_t MaxOccurrences = default_max_positional_occurrences>
 [[nodiscard]] constexpr auto parse_positionals(std::size_t command_index, argument_cursor& cursor)
     -> positional_parse<MaxOccurrences> {
-  detail::positional_assigner<Tree, MaxOccurrences> assigner{command_index};
+  detail::positional_assigner<Tree, MaxOccurrences> assigner{};
   while (!cursor.exhausted()) {
-    if (!assigner.accept(cursor.index(), cursor.peek())) {
+    if (!assigner.accept(command_index, cursor.index(), cursor.peek())) {
       break;
     }
     (void)cursor.advance();
   }
-  assigner.finish(cursor.index());
+  assigner.finish(command_index, cursor.index());
   return assigner.result();
 }
 

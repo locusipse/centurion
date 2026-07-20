@@ -249,6 +249,12 @@ struct command_selection {
  * that is not a subcommand is not an error here; classifying it is deferred to the
  * parse-error stage.
  *
+ * @note This is the *stage-local* selector: it stops at the first token that is
+ *       not a subcommand, including an option token. The composed
+ *       @ref parse instead consumes recognized options (with their values) and
+ *       keeps descending, so a global option may precede its subcommand there.
+ *       Reach for this function only when driving the stages explicitly.
+ *
  * @tparam Tree The declaration tree value, threaded as a non-type template
  *         parameter (ADR 0005). Its command names and aliases are matched.
  * @tparam MaxDepth Maximum representable path depth. Defaults to the larger of the

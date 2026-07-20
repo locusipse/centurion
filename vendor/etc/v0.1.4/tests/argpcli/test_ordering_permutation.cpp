@@ -39,7 +39,12 @@ constexpr auto tree = cli::cmd({
                                        .short_name_ = 'C',
                                        .description_ = "Configuration directory",
                                        .value_ = cli::value_kind::text,
-                                       .action_ = cli::option_action::set})),
+                                       .action_ = cli::option_action::set}),
+                             cli::opt({.long_name_ = "--color",
+                                       .description_ = "Colorize output",
+                                       .value_ = cli::value_kind::boolean,
+                                       .action_ = cli::option_action::set,
+                                       .negatable_ = true})),
     .cmds_ = cli::cmds(
         cli::cmd({
             .name_ = "show",
@@ -59,7 +64,13 @@ constexpr auto tree = cli::cmd({
                           .short_name_ = 't',
                           .description_ = "Tags",
                           .value_ = cli::value_kind::text,
-                          .action_ = cli::option_action::append})),
+                          .action_ = cli::option_action::append}),
+                cli::opt({.long_name_ = "--follow",
+                          .short_name_ = 'F',
+                          .description_ = "Follow output",
+                          .value_ = cli::value_kind::boolean,
+                          .action_ = cli::option_action::set_true,
+                          .negatable_ = true})),
             .positionals_ = cli::positionals(cli::pos({.name_ = "id",
                                                        .description_ = "Run identifier",
                                                        .value_ = cli::value_kind::text,
@@ -90,11 +101,13 @@ constexpr std::size_t run_index = 0;
 constexpr std::size_t show_index = 1;
 constexpr std::size_t watch_index = 2;
 
-// Option slots on `show`, and the inherited root slot.
+// Option slots on `show`, and the inherited root slots.
 constexpr std::size_t json_option = 0;
 constexpr std::size_t after_option = 1;
 constexpr std::size_t tag_option = 2;
+constexpr std::size_t follow_option = 3;
 constexpr std::size_t config_option = 0;
+constexpr std::size_t color_option = 1;
 
 auto parsed(std::span<std::string_view const> tokens) {
   return cli::parse<tree>(cli::borrowed_arguments::from_arguments(tokens));
@@ -622,29 +635,221 @@ TEST_CASE("completion offers options after a positional has been typed",
 }
 
 // ---------------------------------------------------------------------------
-// Known limitation, pinned deliberately
+// Global options before the subcommand (the Cobra/kubectl model)
 // ---------------------------------------------------------------------------
 
-TEST_CASE("an option before its subcommand is still a command miss",
-          "[permute][limitation]") {
-  // Permutation applies to the token walk that runs AFTER command selection, so
-  // it does not make an ancestor option recognizable BEFORE the subcommand that
-  // inherits it: selection stops at `--config-dir`, the walk parses it against
-  // the root, and `show` then reaches a root that has subcommands and no
-  // positionals — an unrecognized subcommand.
-  //
-  // Supporting `run --config-dir X show RUN-ID` would require selection itself
-  // to skip option tokens, which means knowing each option's arity to tell a
-  // value from a subcommand name. That is a deliberate change to
-  // select_command's contract, not a side effect of this one, so the current
-  // behavior is pinned here rather than left to chance.
+TEST_CASE("an ancestor option is recognized before its subcommand", "[permute][global]") {
+  // Selection consumes recognized option tokens (with their values) and keeps
+  // descending, so a global option works on either side of the subcommand.
   std::array<std::string_view, 4> tokens{"--config-dir", "X", "show", "RUN-ID"};
   auto const state = parsed(tokens);
 
-  REQUIRE(state.failed());
-  CHECK(state.error().category() == cli::parse_error_category::unknown_command);
-  CHECK(state.error().token() == "show");
-  CHECK(state.command_index() == run_index);
-  // The option itself did parse; only the subcommand placement is unsupported.
+  REQUIRE_FALSE(state.failed());
+  CHECK(state.command_index() == show_index);
   CHECK(state.option_value(run_index, config_option) == "X");
+  CHECK(state.positional_value(0) == "RUN-ID");
+}
+
+TEST_CASE("a global option parses identically on either side of the subcommand",
+          "[permute][global][property]") {
+  std::array<std::string_view, 4> before{"--config-dir", "X", "show", "RUN-ID"};
+  std::array<std::string_view, 4> after{"show", "RUN-ID", "--config-dir", "X"};
+  std::array<std::string_view, 4> between{"show", "--config-dir", "X", "RUN-ID"};
+
+  for (auto const& ordering : {std::span<std::string_view const>{before},
+                               std::span<std::string_view const>{after},
+                               std::span<std::string_view const>{between}}) {
+    auto const state = parsed(ordering);
+    REQUIRE_FALSE(state.failed());
+    CHECK(state.command_index() == show_index);
+    CHECK(state.option_value(run_index, config_option) == "X");
+    CHECK(state.positional_value(0) == "RUN-ID");
+  }
+}
+
+TEST_CASE("the attached and short spellings work before the subcommand too",
+          "[permute][global]") {
+  SECTION("attached long form consumes one token") {
+    std::array<std::string_view, 3> tokens{"--config-dir=X", "show", "RUN-ID"};
+    auto const state = parsed(tokens);
+    REQUIRE_FALSE(state.failed());
+    CHECK(state.command_index() == show_index);
+    CHECK(state.option_value(run_index, config_option) == "X");
+  }
+  SECTION("short form with a separate value consumes two") {
+    std::array<std::string_view, 4> tokens{"-C", "X", "show", "RUN-ID"};
+    auto const state = parsed(tokens);
+    REQUIRE_FALSE(state.failed());
+    CHECK(state.command_index() == show_index);
+    CHECK(state.option_value(run_index, config_option) == "X");
+  }
+}
+
+TEST_CASE("a subcommand's own option may not precede it", "[permute][global][scope]") {
+  // Scoping is the point of the model: only options declared at or above the
+  // command reached so far can appear before a subcommand. `--json` belongs to
+  // `show`, so at the root it resolves to nothing and is an unknown option
+  // rather than being silently accepted or swallowing `show` as its value.
+  std::array<std::string_view, 3> tokens{"--json", "show", "RUN-ID"};
+  auto const state = parsed(tokens);
+
+  REQUIRE(state.failed());
+  CHECK(state.error().category() == cli::parse_error_category::unknown_long_option);
+  CHECK(state.error().token() == "--json");
+  CHECK(state.error().token_index() == 0);
+}
+
+TEST_CASE("an unknown option before the subcommand never swallows it",
+          "[permute][global][scope]") {
+  // The token after an unrecognized option is NOT guessed to be its value; the
+  // unknown option is reported at its own position.
+  std::array<std::string_view, 3> tokens{"--nope", "show", "RUN-ID"};
+  auto const state = parsed(tokens);
+
+  REQUIRE(state.failed());
+  CHECK(state.error().category() == cli::parse_error_category::unknown_long_option);
+  CHECK(state.error().token() == "--nope");
+}
+
+TEST_CASE("a terminator before any subcommand ends command selection",
+          "[permute][global][terminator]") {
+  // After `--` a word is an operand, never a subcommand — so `show` here is a
+  // positional of the root, which declares none.
+  std::array<std::string_view, 2> tokens{"--", "show"};
+  auto const state = parsed(tokens);
+
+  REQUIRE(state.failed());
+  CHECK(state.error().category() == cli::parse_error_category::too_many_positionals);
+  CHECK(state.error().token() == "show");
+}
+
+TEST_CASE("an operand still closes command selection permanently",
+          "[permute][global][scope]") {
+  // `watch` is a real command, but it appears after an operand of `show`, so it
+  // is an ordinary positional value rather than a command switch.
+  std::array<std::string_view, 3> tokens{"show", "RUN-ID", "watch"};
+  auto const state = parsed(tokens);
+
+  REQUIRE_FALSE(state.failed());
+  CHECK(state.command_index() == show_index);
+  CHECK(state.positional_value(0) == "RUN-ID");
+  CHECK(state.positional_value(1, 0) == "watch");
+}
+
+// ---------------------------------------------------------------------------
+// Generated `--no-<name>` negation, in every position it can occupy
+//
+// Negation is its own branch inside the token walk (it resolves through the
+// generated-spelling pass and records a negated occurrence rather than reading
+// a value), so it needs exercising in permuted position specifically — a walk
+// that recognized declared spellings after an operand but not generated ones
+// would pass every other test here.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a local negation is recognized after a positional", "[permute][negation]") {
+  std::array<std::string_view, 3> tokens{"show", "id-1", "--no-follow"};
+  auto const state = parsed(tokens);
+
+  REQUIRE_FALSE(state.failed());
+  CHECK(state.option_present(show_index, follow_option));
+  CHECK(state.positional_value(0) == "id-1");
+
+  auto const follow =
+      cli::apply_option_action<tree, show_index, follow_option>(state.options().occurrences());
+  REQUIRE(follow.has_value());
+  CHECK(follow->value() == false); // --no-follow negates the set_true action
+}
+
+TEST_CASE("an inherited negation is recognized after a positional", "[permute][negation]") {
+  std::array<std::string_view, 3> tokens{"show", "id-1", "--no-color"};
+  auto const state = parsed(tokens);
+
+  REQUIRE_FALSE(state.failed());
+  CHECK(state.option_present(run_index, color_option));
+
+  auto const color =
+      cli::apply_option_action<tree, run_index, color_option>(state.options().occurrences());
+  REQUIRE(color.has_value());
+  CHECK(color->value() == false);
+}
+
+TEST_CASE("a global negation is recognized before its subcommand", "[permute][negation][global]") {
+  std::array<std::string_view, 3> tokens{"--no-color", "show", "id-1"};
+  auto const state = parsed(tokens);
+
+  REQUIRE_FALSE(state.failed());
+  CHECK(state.command_index() == show_index);
+  CHECK(state.option_present(run_index, color_option));
+  CHECK(state.positional_value(0) == "id-1");
+
+  auto const color =
+      cli::apply_option_action<tree, run_index, color_option>(state.options().occurrences());
+  REQUIRE(color.has_value());
+  CHECK(color->value() == false);
+}
+
+TEST_CASE("negation composes in token order regardless of placement",
+          "[permute][negation][property]") {
+  // The last occurrence wins for a `set` action, so moving the operand around
+  // the two spellings must not change which one is last.
+  std::array<std::string_view, 4> before{"show", "--color=true", "--no-color", "id-1"};
+  std::array<std::string_view, 4> straddling{"show", "--color=true", "id-1", "--no-color"};
+  std::array<std::string_view, 4> after{"show", "id-1", "--color=true", "--no-color"};
+
+  for (auto const& ordering : {std::span<std::string_view const>{before},
+                               std::span<std::string_view const>{straddling},
+                               std::span<std::string_view const>{after}}) {
+    auto const state = parsed(ordering);
+    REQUIRE_FALSE(state.failed());
+    auto const color =
+        cli::apply_option_action<tree, run_index, color_option>(state.options().occurrences());
+    REQUIRE(color.has_value());
+    CHECK(color->count() == 2);
+    CHECK(color->value() == false); // --no-color is last in all three
+  }
+
+  // Reversing the two spellings flips the result in permuted position too.
+  std::array<std::string_view, 4> reversed{"show", "id-1", "--no-color", "--color=true"};
+  auto const state = parsed(reversed);
+  REQUIRE_FALSE(state.failed());
+  auto const color =
+      cli::apply_option_action<tree, run_index, color_option>(state.options().occurrences());
+  REQUIRE(color.has_value());
+  CHECK(color->value() == true);
+}
+
+TEST_CASE("a negation with an attached value is still rejected after a positional",
+          "[permute][negation][error]") {
+  // `--no-x=y` is unexpected_value wherever it appears; permutation must not
+  // turn the malformed spelling into a positional.
+  std::array<std::string_view, 3> tokens{"show", "id-1", "--no-color=true"};
+  auto const state = parsed(tokens);
+
+  REQUIRE(state.failed());
+  CHECK(state.error().category() == cli::parse_error_category::unexpected_option_value);
+  CHECK(state.positional_count(1) == 0);
+}
+
+TEST_CASE("a negation after '--' is a positional, not an option", "[permute][negation][terminator]") {
+  std::array<std::string_view, 4> tokens{"show", "id-1", "--", "--no-color"};
+  auto const state = parsed(tokens);
+
+  REQUIRE_FALSE(state.failed());
+  CHECK_FALSE(state.option_present(run_index, color_option));
+  CHECK(state.positional_value(1, 0) == "--no-color");
+}
+
+TEST_CASE("completion offers subcommands after a global option", "[permute][global][complete]") {
+  // Completion resolves the command path with the parser's own walk, so it
+  // suggests exactly what the parser would accept in this position.
+  std::array<std::string_view, 2> typed{"--config-dir", "X"};
+  auto const result = cli::complete<tree>(cli::borrowed_arguments::from_arguments(typed), "");
+
+  CHECK(result.context_ == cli::completion_context::commands);
+  auto offered = [&](std::string_view name) {
+    return std::ranges::any_of(result.items(),
+                               [&](auto const candidate) { return candidate == name; });
+  };
+  CHECK(offered("show"));
+  CHECK(offered("watch"));
 }

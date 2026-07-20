@@ -21,7 +21,21 @@ ctest --test-dir build --output-on-failure   # run all tests
 
 Sanitizer presets: `asan` (address+undefined) and `ubsan` (undefined only, an
 isolated gate ASan can't mask) build into `build-asan/` / `build-ubsan/`;
-run ctest against those directories.
+run ctest against those directories. The `asan` preset also enables the
+libFuzzer harness and runs it as a bounded, deterministic ctest gate
+(`argpcli_fuzz_token`, ~3s); deepen it with `-DETC_FUZZ_RUNS=…`, or run the
+binary directly with a larger `-runs`/`-max_total_time` and no `-seed` to
+fuzz exploratively.
+
+```sh
+cmake/coverage.sh              # llvm-cov summary for src/
+cmake/coverage.sh --uncovered  # every uncovered region
+```
+
+Read that report with the caveat documented at the top of the script: much of
+this codebase is tested at compile time (consteval validation, `static_assert`
+suites, compile-time help rendering, compile-fail fixtures), which runtime
+coverage cannot observe. A low number is a question, not a defect count.
 
 ## Conventions
 

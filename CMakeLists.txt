@@ -243,7 +243,7 @@ include("${_cpm_file}")
 #   * Protobuf 35.1       — service contracts (https://github.com/protocolbuffers/protobuf)
 #   * Botan    3.12.0     — cryptographic primitives (https://botan.randombit.net)
 #   * uuidv7-h 0.1.6      — UUIDv7 generation (https://github.com/LiosK/uuidv7-h)
-#   * etc      0.1.2      — foundation modules (https://github.com/locumipsum/etc)
+#   * etc      0.1.4      — foundation modules (https://github.com/locumipsum/etc)
 include(cmake/dependencies.cmake)
 
 # ------------------------------------------------------------------------------

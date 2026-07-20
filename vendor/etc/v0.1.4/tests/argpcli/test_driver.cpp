@@ -101,6 +101,83 @@ TEST_CASE("describe renders each failure category as prose", "[driver]") {
   CHECK(cli::describe<tree>(cli::parse_error{}).empty());
 }
 
+// The remaining `describe` arms render text a user reads on a failed
+// invocation, so each needs its own assertion — a wrong message here ships.
+// Coverage flagged these as the unexercised arms of the switch.
+
+TEST_CASE("describe renders surplus operands and store exhaustion", "[driver][diagnostic]") {
+  // `run` declares exactly one positional, so a second operand is surplus.
+  constexpr std::array<std::string_view, 5> surplus{"--name", "x", "run", "1", "2"};
+  auto const too_many = parsed(surplus);
+  REQUIRE(too_many.error().category() == cli::parse_error_category::too_many_positionals);
+  CHECK(cli::describe<tree>(too_many.error()) == "unexpected argument '2'");
+
+  // A two-slot option store overflows on the third recorded occurrence.
+  constexpr std::array<std::string_view, 4> repeated{"--name", "x", "-v", "-v"};
+  auto const overflowed = cli::parse<tree, cli::default_path_depth, 2>(
+      cli::borrowed_arguments::from_arguments(repeated));
+  REQUIRE(overflowed.error().category() == cli::parse_error_category::capacity_exceeded);
+  CHECK(cli::describe<tree>(overflowed.error()) == "too many occurrences near '-v'");
+}
+
+TEST_CASE("describe renders every constraint kind with its members", "[driver][diagnostic]") {
+  constexpr auto constrained = cli::cmd({
+      .name_ = "grouped",
+      .summary_ = "Constraint diagnostics",
+      .options_ = cli::options(cli::opt({.long_name_ = "--alpha",
+                                         .description_ = "First",
+                                         .value_ = cli::value_kind::boolean,
+                                         .action_ = cli::option_action::set_true}),
+                               cli::opt({.long_name_ = "--beta",
+                                         .description_ = "Second",
+                                         .value_ = cli::value_kind::boolean,
+                                         .action_ = cli::option_action::set_true})),
+      .constraints_ = cli::constraints(cli::constraint({
+          .kind_ = cli::constraint_kind::mutual_exclusion,
+          .name_ = "output",
+          .members_ = cli::members("--alpha", "--beta"),
+      })),
+  });
+  static_assert(cli::valid(constrained));
+
+  constexpr std::array<std::string_view, 2> both{"--alpha", "--beta"};
+  auto const excluded = cli::parse<constrained>(cli::borrowed_arguments::from_arguments(both));
+  REQUIRE(excluded.error().category() == cli::parse_error_category::constraint_violation);
+  CHECK(cli::describe<constrained>(excluded.error()) ==
+        "options --alpha, --beta are mutually exclusive");
+
+  constexpr auto quorum = cli::cmd({
+      .name_ = "quorum",
+      .summary_ = "Quorum diagnostics",
+      .options_ = cli::options(cli::opt({.long_name_ = "--alpha",
+                                         .description_ = "First",
+                                         .value_ = cli::value_kind::boolean,
+                                         .action_ = cli::option_action::set_true}),
+                               cli::opt({.long_name_ = "--beta",
+                                         .description_ = "Second",
+                                         .value_ = cli::value_kind::boolean,
+                                         .action_ = cli::option_action::set_true})),
+      .constraints_ = cli::constraints(
+          cli::constraint({.kind_ = cli::constraint_kind::at_least_one,
+                           .name_ = "some",
+                           .members_ = cli::members("--alpha", "--beta")}),
+          cli::constraint({.kind_ = cli::constraint_kind::exactly_one,
+                           .name_ = "one",
+                           .members_ = cli::members("--alpha", "--beta")})),
+  });
+  static_assert(cli::valid(quorum));
+
+  constexpr std::array<std::string_view, 0> none{};
+  auto const missing = cli::parse<quorum>(cli::borrowed_arguments::from_arguments(none));
+  REQUIRE(missing.error().constraint_index() == 0); // at_least_one fires first
+  CHECK(cli::describe<quorum>(missing.error()) == "at least one of --alpha, --beta is required");
+
+  constexpr std::array<std::string_view, 2> two{"--alpha", "--beta"};
+  auto const excess = cli::parse<quorum>(cli::borrowed_arguments::from_arguments(two));
+  REQUIRE(excess.error().constraint_index() == 1); // exactly_one rejects two
+  CHECK(cli::describe<quorum>(excess.error()) == "exactly one of --alpha, --beta is required");
+}
+
 TEST_CASE("run composes parse, help, diagnostics, and dispatch", "[driver]") {
   cli::dispatcher<tree> handlers;
   using state_type = decltype(handlers)::state_type;

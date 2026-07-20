@@ -44,6 +44,17 @@ if(ETC_ENABLE_SANITIZERS)
   add_link_options(-fsanitize=${ETC_SANITIZER_SET})
 endif()
 
+option(ETC_ENABLE_COVERAGE "Instrument for llvm-cov source-based coverage" OFF)
+
+if(ETC_ENABLE_COVERAGE)
+  # Source-based coverage, so a gap analysis reads real executed-region data
+  # instead of a reviewer's guess about which branches a suite reaches. Applied
+  # globally for the same reason the sanitizer flags are: every object must
+  # agree on the instrumentation. Report with `cmake/coverage.sh`.
+  add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+  add_link_options(-fprofile-instr-generate)
+endif()
+
 set(CPM_DOWNLOAD_VERSION 0.40.8)
 set(CPM_DOWNLOAD_LOCATION "${CMAKE_BINARY_DIR}/cmake/CPM_${CPM_DOWNLOAD_VERSION}.cmake")
 

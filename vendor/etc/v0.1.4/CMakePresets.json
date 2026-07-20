@@ -24,7 +24,8 @@
       "inherits": "default",
       "binaryDir": "${sourceDir}/build-asan",
       "cacheVariables": {
-        "ETC_ENABLE_SANITIZERS": "ON"
+        "ETC_ENABLE_SANITIZERS": "ON",
+        "ETC_ENABLE_FUZZERS": "ON"
       }
     },
     {
@@ -34,6 +35,14 @@
       "cacheVariables": {
         "ETC_ENABLE_SANITIZERS": "ON",
         "ETC_SANITIZER_SET": "undefined"
+      }
+    },
+    {
+      "name": "coverage",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build-coverage",
+      "cacheVariables": {
+        "ETC_ENABLE_COVERAGE": "ON"
       }
     }
   ],
@@ -53,6 +62,10 @@
     {
       "name": "ubsan",
       "configurePreset": "ubsan"
+    },
+    {
+      "name": "coverage",
+      "configurePreset": "coverage"
     }
   ]
 }

@@ -195,4 +195,62 @@ TEST_CASE("structured records honor the minimum level", "[log][structured]") {
   CHECK(seen == 1);
 }
 
+// Each level shortcut is a separate one-line forwarder, so a transposed
+// `level::` argument in any one of them would ship silently — the whole point
+// of asserting them individually rather than trusting one representative.
+
+TEST_CASE("every structured level shortcut emits at its own severity",
+          "[log][structured][level]") {
+  capture sink;
+
+  log::trace("t", {{"k", 1}});
+  log::debug("d", {{"k", 2}});
+  log::info("i", {{"k", 3}});
+  log::warn("w", {{"k", 4}});
+  log::error("e", {{"k", 5}});
+  log::critical("c", {{"k", 6}});
+
+  REQUIRE(sink.records_.size() == 6);
+  CHECK(sink.records_[0] == std::pair{log::level::trace, std::string{"t"}});
+  CHECK(sink.records_[1] == std::pair{log::level::debug, std::string{"d"}});
+  CHECK(sink.records_[2] == std::pair{log::level::info, std::string{"i"}});
+  CHECK(sink.records_[3] == std::pair{log::level::warn, std::string{"w"}});
+  CHECK(sink.records_[4] == std::pair{log::level::error, std::string{"e"}});
+  CHECK(sink.records_[5] == std::pair{log::level::critical, std::string{"c"}});
+}
+
+TEST_CASE("structured fields reach the sink in emission order", "[log][structured]") {
+  std::vector<std::pair<std::string, std::string>> observed;
+  log::set_level(log::level::trace);
+  log::set_sink([&](log::record const& record) {
+    for (auto const& entry : record.fields_) {
+      observed.emplace_back(std::string{entry.key_}, log::to_json(record));
+    }
+  });
+
+  log::info("ordered", {{"first", 1}, {"second", "two"}, {"third", true}});
+
+  log::set_sink({});
+  log::set_level(log::level::info);
+
+  REQUIRE(observed.size() == 3);
+  CHECK(observed[0].first == "first");
+  CHECK(observed[1].first == "second");
+  CHECK(observed[2].first == "third");
+}
+
+TEST_CASE("level_name maps every severity to its stable spelling", "[log][level]") {
+  // The names are the wire spelling `to_json` embeds, so they are API, not
+  // cosmetics: each one is asserted rather than spot-checked.
+  CHECK(log::level_name(log::level::trace) == "trace");
+  CHECK(log::level_name(log::level::debug) == "debug");
+  CHECK(log::level_name(log::level::info) == "info");
+  CHECK(log::level_name(log::level::warn) == "warn");
+  CHECK(log::level_name(log::level::error) == "error");
+  CHECK(log::level_name(log::level::critical) == "critical");
+
+  // Constant-evaluable, so a consumer can switch on it at compile time.
+  static_assert(log::level_name(log::level::warn) == "warn");
+}
+
 } // namespace

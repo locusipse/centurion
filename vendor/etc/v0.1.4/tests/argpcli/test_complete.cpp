@@ -129,11 +129,14 @@ constexpr auto pick_values = cli::complete<tree>(tokens(run_pick), "");
 static_assert(pick_values.provider_ == cli::completion_provider::dynamic);
 static_assert(pick_values.provider_name_ == "targets");
 
-// A flag (set_true) consumes no value — and with a residual token typed, no
-// subcommand can parse either, so the context is none rather than commands.
+// A flag (set_true) consumes no value, so nothing follows it to complete as a
+// value. A typed option no longer blocks subcommand candidates, because the
+// parser permutes: `tool run --verbose <sub>` parses. `run` declares no
+// children, so the command context is offered with nothing in it.
 constexpr std::array<std::string_view, 2> run_verbose{"run", "--verbose"};
-static_assert(cli::complete<tree>(tokens(run_verbose), "").context_ ==
-              cli::completion_context::none);
+constexpr auto after_verbose = cli::complete<tree>(tokens(run_verbose), "");
+static_assert(after_verbose.context_ == cli::completion_context::commands);
+static_assert(after_verbose.empty());
 
 // A boolean `set` option follows the grammar: it consumes a value, so the
 // value context applies even though it declares no completion metadata.
@@ -146,10 +149,18 @@ constexpr std::array<std::string_view, 1> just_run{"run"};
 static_assert(cli::complete<tree>(tokens(just_run), "--enabled=t").context_ ==
               cli::completion_context::option_value);
 
-// A residual token the walk cannot consume disables subcommand candidates
-// entirely: `tool --format json r<TAB>` can never parse `run`.
+// A global option typed before the subcommand is consumed with its value, so
+// subcommands are still offered after it: `tool --format json r<TAB>` completes
+// to `run`, which is exactly what the parser now accepts.
 constexpr std::array<std::string_view, 2> format_value{"--format", "json"};
-static_assert(cli::complete<tree>(tokens(format_value), "r").context_ ==
+constexpr auto after_global = cli::complete<tree>(tokens(format_value), "r");
+static_assert(after_global.context_ == cli::completion_context::commands);
+static_assert(after_global.size() == 1 && after_global[0] == "run");
+
+// A word the walk cannot consume still disables subcommand candidates: once an
+// operand has been typed, no later word can select a subcommand.
+constexpr std::array<std::string_view, 1> stray_word{"stray"};
+static_assert(cli::complete<tree>(tokens(stray_word), "r").context_ ==
               cli::completion_context::none);
 
 // A typed `--` terminator ends declaration-driven completion: what follows is

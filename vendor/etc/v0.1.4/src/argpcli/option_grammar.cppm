@@ -556,18 +556,25 @@ namespace detail {
 
 // The option token walk, parameterized by what happens at a *non-option* token.
 //
-// `on_positional(token_index, token)` is invoked with the cursor still resting
-// on that token; returning false stops the walk with the cursor unmoved (the
-// staged contract @ref parse_options publishes), and returning true consumes
-// the token and keeps recognizing options after it (GNU-style permutation, as
-// the composed @ref parse drives it). Splitting the walk this way keeps exactly
-// one copy of the long/short/bundle/value/terminator grammar: the staged and
-// permuting entry points differ only in that one decision, so an option form
-// cannot be recognized in one and missed in the other.
-template <auto Tree, std::size_t MaxOccurrences, typename OnPositional>
-[[nodiscard]] constexpr auto walk_option_tokens(std::size_t command_index, argument_cursor& cursor,
-                                                OnPositional on_positional)
-    -> option_parse<MaxOccurrences> {
+// `on_word(token_index, token)` is invoked with the cursor still resting on that
+// token; returning false stops the walk with the cursor unmoved (the staged
+// contract @ref parse_options publishes), and returning true consumes the token
+// and keeps recognizing options after it. Splitting the walk this way keeps
+// exactly one copy of the long/short/bundle/value/terminator grammar, so an
+// option form cannot be recognized by one caller and missed by another. Three
+// callers drive it: @ref parse_options (stop at the first word), the composed
+// @ref parse (claim the word as a subcommand or a positional and carry on), and
+// @ref complete (claim it as a subcommand only).
+//
+// @p command_index is a REFERENCE the callback may retarget. Options resolve
+// against whatever command it names at the moment each option token is read, so
+// a caller that descends into a subcommand mid-walk gets exactly the intended
+// scoping: before the subcommand only the commands reached so far (and their
+// ancestors) can supply an option, and after it the subcommand's own options
+// come into scope too.
+template <auto Tree, std::size_t MaxOccurrences, typename OnWord>
+[[nodiscard]] constexpr auto walk_option_tokens(std::size_t& command_index, argument_cursor& cursor,
+                                                OnWord on_word) -> option_parse<MaxOccurrences> {
   option_parse<MaxOccurrences> result{};
 
   if (command_index >= Tree.size()) {
@@ -607,12 +614,12 @@ template <auto Tree, std::size_t MaxOccurrences, typename OnPositional>
       break;
     }
 
-    // A non-option token (a positional, including "-" alone) is handed to the
-    // caller's policy with the cursor still on it, so a staged walk can stop
-    // here exactly as before while a permuting walk claims the token and
-    // carries on recognizing options after it.
+    // A plain word (a subcommand name, a positional, or "-" alone) is handed to
+    // the caller's policy with the cursor still on it, so a staged walk can stop
+    // here exactly as before while a permuting walk claims the token and carries
+    // on recognizing options after it.
     if (!detail::is_option_token(token)) {
-      if (!on_positional(cursor.index(), token)) {
+      if (!on_word(cursor.index(), token)) {
         break;
       }
       (void)cursor.advance();
