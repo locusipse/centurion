@@ -340,6 +340,30 @@ public:
   /** @brief Consume one item or keepalive; false requests cancellation. */
   using sink = std::function<bool(const stream_record<Item>&)>;
 
+  /**
+   * @brief Test-only observation point fired after each admit-or-reject decision.
+   *
+   * Invoked on the producer thread, off the shared-state lock, once the queue
+   * ceilings have been evaluated for one item and the outcome is durably
+   * recorded in the shared state: either the item is queued, or the terminal
+   * overflow failure has been published and the queue drained. `admitted` is
+   * false in the rejection case.
+   *
+   * This exists because the ceiling tests are a race the adapter's other
+   * observation points cannot fence. The serialized-size callback runs *before*
+   * the producer takes the lock, so a test that releases its consumer there
+   * lets the consumer drain the queue first and the ceiling is never breached.
+   * That failure mode is closed rather than open -- the test asserts an overflow
+   * that did not happen -- but it is a load-bearing flake under contention. A
+   * consumer released from this hook cannot run ahead of the decision under test.
+   *
+   * The observer is unset in production and the adapter never calls it. It reads
+   * state and must not mutate the adapter, block the producer indefinitely, or
+   * throw; an escaping exception is caught by the producer's boundary and
+   * terminates the stream with `internal`.
+   */
+  using admission_observer = std::function<void(stream_cursor cursor, bool admitted)>;
+
 private:
   struct queued_item {
     Item          item_;
@@ -366,6 +390,7 @@ private:
   serialized_size_source _serialized_size;
   terminal_source        _terminal;
   completion_source      _complete;
+  admission_observer     _on_admission;
 
   [[nodiscard]] auto valid() const noexcept -> bool {
     return _limits.maximum_queued_items_ > 0U && _limits.maximum_queued_bytes_ > 0U && _limits.replay_batch_items_ > 0U &&
@@ -482,17 +507,23 @@ private:
           const auto bytes       = _serialized_size(item);
           const auto is_terminal = _terminal(item);
 
-          {
+          // The admit-or-reject decision is evaluated under the lock and its
+          // outcome reported afterwards, so the observation point below is
+          // reached only once the decision is durably recorded in the shared
+          // state. Firing it from inside the lock, or before the ceilings are
+          // tested, would hand an observer a decision that has not happened yet.
+          enum class admission { stopped, rejected, admitted };
+          const auto outcome = [&]() -> admission {
             std::scoped_lock lock(state->mutex_);
             if (state->failure_ || state->producer_complete_) {
-              return;
+              return admission::stopped;
             }
             const auto attempted_items = state->queue_.size() + 1U;
             if (attempted_items > _limits.maximum_queued_items_) {
               fail_locked(*state,
                           make_stream_overflow_error(stream_overflow_kind::items, "stream subscriber item queue is exhausted",
                                                      _limits.maximum_queued_items_, attempted_items));
-              return;
+              return admission::rejected;
             }
             // An item larger than the ceiling itself can never be queued, on an
             // empty queue or any other. Reporting it as a resumable overflow
@@ -512,7 +543,7 @@ private:
               fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::item_too_large,
                                                              "stream item exceeds the subscriber serialized-byte ceiling",
                                                              _limits.maximum_queued_bytes_, bytes));
-              return;
+              return admission::rejected;
             }
             // Past the oversized-item gate both operands are bounded by the
             // ceiling, so the sum cannot wrap; the saturating form is retained
@@ -524,7 +555,7 @@ private:
               fail_locked(*state, make_stream_overflow_error(stream_overflow_kind::bytes,
                                                              "stream subscriber serialized-byte queue is exhausted",
                                                              _limits.maximum_queued_bytes_, attempted_bytes));
-              return;
+              return admission::rejected;
             }
             state->queue_.push_back(queued_item{.item_ = std::move(item), .cursor_ = item_cursor, .bytes_ = bytes});
             state->queued_bytes_ += bytes;
@@ -533,6 +564,16 @@ private:
               state->producer_complete_ = true;
             }
             state->condition_.notify_all();
+            return admission::admitted;
+          }();
+
+          // `stopped` means another thread already terminated the stream, so no
+          // decision was made about this item and there is nothing to report.
+          if (_on_admission && outcome != admission::stopped) {
+            _on_admission(item_cursor, outcome == admission::admitted);
+          }
+          if (outcome != admission::admitted) {
+            return;
           }
           if (is_terminal) {
             return;
@@ -555,13 +596,16 @@ public:
    * @param serialized_size Measures the item's exact serialized queue bytes.
    * @param terminal Identifies the final possible domain item.
    * @param complete Reports that the source can never advance past a cursor.
+   * @param on_admission Test-only post-decision observation point. Defaults to
+   *        unset, in which case the adapter never calls it and the parameter has
+   *        no effect on production behavior.
    */
   bounded_replay_stream(bounded_stream_limits limits, subscribe_source subscribe, high_water_source high_water,
                         replay_source replay, cursor_source cursor, serialized_size_source serialized_size,
-                        terminal_source terminal, completion_source complete)
+                        terminal_source terminal, completion_source complete, admission_observer on_admission = {})
       : _limits(limits), _subscribe(std::move(subscribe)), _high_water(std::move(high_water)), _replay(std::move(replay)),
         _cursor(std::move(cursor)), _serialized_size(std::move(serialized_size)), _terminal(std::move(terminal)),
-        _complete(std::move(complete)) {
+        _complete(std::move(complete)), _on_admission(std::move(on_admission)) {
   }
 
   /**

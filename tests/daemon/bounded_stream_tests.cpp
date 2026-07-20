@@ -53,7 +53,6 @@ class fake_source {
   bounded_replay_stream<test_item>::hint_callback      callback_;
   std::function<void()>                                capture_hook_;
   std::function<void(stream_cursor)>                   before_replay_;
-  std::function<void(stream_cursor)>                   on_measure_;
   std::vector<std::pair<stream_cursor, stream_cursor>> served_ranges_;
   std::size_t                                          completion_queries_{};
 
@@ -100,34 +99,16 @@ public:
   }
 
   /**
-   * Install a hook fired from the adapter's serialized-size callback, on the
-   * producer thread, with the cursor of the item being measured.
-   *
-   * The adapter measures an item immediately before it takes the shared-state
-   * lock and tests that item against the queue ceilings. This hook is therefore
-   * the last producer-observable point ahead of an admit-or-reject decision,
-   * which is what makes it a usable sequencing point for the overflow tests: a
-   * consumer released here cannot run ahead of the producer's arrival at the
-   * item under test.
-   */
-  auto set_on_measure(std::function<void(stream_cursor)> hook) -> void {
-    std::scoped_lock lock(mutex_);
-    on_measure_ = std::move(hook);
-  }
-
-  /**
    * Serialized-size callback wired into every stream built by `make_stream`.
-   * Fires `on_measure_` off-lock, then reports the payload's exact size.
+   *
+   * This deliberately carries no sequencing hook. The adapter measures an item
+   * *before* it takes the shared-state lock, so measurement is not a usable
+   * fence for the admit-or-reject decision: a consumer released here can drain
+   * the queue and erase the very overflow the test is trying to observe. Tests
+   * that need to sequence against a ceiling decision use the adapter's
+   * post-decision `admission_observer` instead.
    */
-  auto measure(const test_item& item) -> std::size_t {
-    std::function<void(stream_cursor)> hook;
-    {
-      std::scoped_lock lock(mutex_);
-      hook = on_measure_;
-    }
-    if (hook) {
-      hook(item.cursor_);
-    }
+  auto measure(const test_item& item) const -> std::size_t {
     return item.payload_.size();
   }
 
@@ -226,12 +207,14 @@ public:
   }
 };
 
-auto make_stream(fake_source& source, bounded_stream_limits limits = {}) -> bounded_replay_stream<test_item> {
+auto make_stream(fake_source& source, bounded_stream_limits limits = {},
+                 bounded_replay_stream<test_item>::admission_observer on_admission = {}) -> bounded_replay_stream<test_item> {
   return bounded_replay_stream<test_item>(
       limits, [&](auto callback) { return source.subscribe(std::move(callback)); }, [&] { return source.high_water(); },
       [&](auto after, auto through, auto maximum) { return source.replay(after, through, maximum); },
       [](const test_item& item) { return item.cursor_; }, [&](const test_item& item) { return source.measure(item); },
-      [](const test_item& item) { return item.terminal_; }, [&](stream_cursor delivered) { return source.complete(delivered); });
+      [](const test_item& item) { return item.terminal_; }, [&](stream_cursor delivered) { return source.complete(delivered); },
+      std::move(on_admission));
 }
 
 } // namespace
@@ -413,17 +396,21 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
     }
   });
   // Deterministic hand-back, replacing a wall-clock pause. The overflow requires
-  // item 2 to still be queued when the producer tests item 3, so the consumer
-  // must not resume draining until the producer has reached item 3. The adapter
-  // measures an item immediately before that ceiling test, which makes this the
-  // latest -- and only causal -- point at which the consumer can be released.
-  source.set_on_measure([&](stream_cursor cursor) {
-    if (cursor == 3U) {
-      release_first_delivery.release();
-    }
-  });
+  // item 2 to still be queued when the producer tests item 3 against the item
+  // ceiling, so the consumer must not resume draining until that decision has
+  // been made. Releasing from the serialized-size measurement is too early: the
+  // adapter measures an item *before* it takes the shared-state lock, so a
+  // consumer woken there can drain item 2 and leave room for item 3, and no
+  // overflow fires. Release from the post-decision hook instead, which the
+  // adapter reaches only once the rejection is recorded.
   auto constrained = make_stream(
-      source, {.maximum_queued_items_ = 1U, .maximum_queued_bytes_ = 64U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s});
+      source, {.maximum_queued_items_ = 1U, .maximum_queued_bytes_ = 64U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s},
+      [&](stream_cursor cursor, bool admitted) {
+        if (cursor == 3U) {
+          CHECK_FALSE(admitted);
+          release_first_delivery.release();
+        }
+      });
 
   std::optional<std::expected<void, stream_error>> first_result;
   std::jthread                                     first([&](std::stop_token) {
@@ -459,7 +446,6 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
   CHECK(overflow.overflow()->last_committed_cursor_ == 1U);
 
   source.set_before_replay({});
-  source.set_on_measure({});
   auto                       resumed = make_stream(source);
   std::vector<stream_cursor> replayed;
   std::stop_source           stop;
@@ -543,13 +529,20 @@ TEST_CASE("an oversized item reports its own size regardless of queue occupancy"
       producer_gate.acquire();
     }
   });
-  source.set_on_measure([&](stream_cursor cursor) {
-    if (cursor == 3U) {
-      release_first_delivery.release();
-    }
-  });
+  // The point of this test is that the reported magnitude ignores queue
+  // occupancy, so item 2's four bytes must still be queued when item 3 is
+  // rejected. Releasing the consumer from the pre-lock serialized-size
+  // measurement would let it drain item 2 first and quietly reduce this to the
+  // empty-queue case, which asserts the same number for a weaker reason. The
+  // post-decision hook cannot be reached before the rejection it reports.
   auto constrained = make_stream(
-      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 5U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s});
+      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 5U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s},
+      [&](stream_cursor cursor, bool admitted) {
+        if (cursor == 3U) {
+          CHECK_FALSE(admitted);
+          release_first_delivery.release();
+        }
+      });
 
   std::optional<std::expected<void, stream_error>> first_result;
   std::jthread                                     first([&](std::stop_token) {
@@ -605,16 +598,18 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
       producer_gate.acquire();
     }
   });
-  // Same deterministic hand-back as the item-ceiling case: item 2's four bytes
-  // must still be queued when item 3 is tested, so the consumer is released from
-  // the producer's measurement of item 3 rather than after a timed pause.
-  source.set_on_measure([&](stream_cursor cursor) {
-    if (cursor == 3U) {
-      release_first_delivery.release();
-    }
-  });
+  // Same deterministic hand-back as the item-ceiling case, and for the same
+  // reason: item 2's four bytes must still be queued when item 3 is tested
+  // against the byte ceiling, so the consumer is released from the post-decision
+  // hook rather than from the earlier, pre-lock serialized-size measurement.
   auto constrained = make_stream(
-      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 5U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s});
+      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 5U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s},
+      [&](stream_cursor cursor, bool admitted) {
+        if (cursor == 3U) {
+          CHECK_FALSE(admitted);
+          release_first_delivery.release();
+        }
+      });
 
   std::optional<std::expected<void, stream_error>> first_result;
   std::jthread                                     first([&](std::stop_token) {
@@ -648,7 +643,6 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
   CHECK(overflow.overflow()->attempted_ == 6U);
 
   source.set_before_replay({});
-  source.set_on_measure({});
   auto                       resumed = make_stream(source);
   std::vector<stream_cursor> replayed;
   std::stop_source           stop;
