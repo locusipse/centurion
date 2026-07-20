@@ -32,13 +32,16 @@ class fake_source {
     }
   };
 
-  mutable std::mutex                              mutex_;
-  std::condition_variable                         subscribed_condition_;
-  std::vector<test_item>                          items_;
-  bounded_replay_stream<test_item>::hint_callback callback_;
-  std::function<void()>                           capture_hook_;
-  std::function<void(stream_cursor)>              before_replay_;
-  std::size_t                                     completion_queries_{};
+  mutable std::mutex                                  mutex_;
+  std::condition_variable                             subscribed_condition_;
+  std::condition_variable                             progress_condition_;
+  std::vector<test_item>                              items_;
+  bounded_replay_stream<test_item>::hint_callback     callback_;
+  std::function<void()>                               capture_hook_;
+  std::function<void(stream_cursor)>                  before_replay_;
+  std::function<void(stream_cursor)>                  on_measure_;
+  std::vector<std::pair<stream_cursor, stream_cursor>> served_ranges_;
+  std::size_t                                         completion_queries_{};
 
 public:
   auto append(test_item item) -> void {
@@ -82,6 +85,61 @@ public:
     before_replay_ = std::move(hook);
   }
 
+  /**
+   * Install a hook fired from the adapter's serialized-size callback, on the
+   * producer thread, with the cursor of the item being measured.
+   *
+   * The adapter measures an item immediately before it takes the shared-state
+   * lock and tests that item against the queue ceilings. This hook is therefore
+   * the last producer-observable point ahead of an admit-or-reject decision,
+   * which is what makes it a usable sequencing point for the overflow tests: a
+   * consumer released here cannot run ahead of the producer's arrival at the
+   * item under test.
+   */
+  auto set_on_measure(std::function<void(stream_cursor)> hook) -> void {
+    std::scoped_lock lock(mutex_);
+    on_measure_ = std::move(hook);
+  }
+
+  /**
+   * Serialized-size callback wired into every stream built by `make_stream`.
+   * Fires `on_measure_` off-lock, then reports the payload's exact size.
+   */
+  auto measure(const test_item& item) -> std::size_t {
+    std::function<void(stream_cursor)> hook;
+    {
+      std::scoped_lock lock(mutex_);
+      hook = on_measure_;
+    }
+    if (hook) {
+      hook(item.cursor_);
+    }
+    return item.payload_.size();
+  }
+
+  /**
+   * Block until the adapter has queried the durable completion projection at
+   * least `at_least` times. The adapter issues that query only once it has
+   * drained through its scan cursor and is about to wait, so this is a causal
+   * proxy for "the producer has caught up and gone idle".
+   */
+  auto wait_until_completion_queried(std::size_t at_least) -> void {
+    std::unique_lock lock(mutex_);
+    progress_condition_.wait(lock, [&] { return completion_queries_ >= at_least; });
+  }
+
+  /**
+   * Block until a replay over the exact range `(after, through]` has been
+   * served. Waiting on a range that has already returned proves the adapter has
+   * consumed that page rather than merely requested it.
+   */
+  auto wait_until_replayed(stream_cursor after, stream_cursor through) -> void {
+    std::unique_lock lock(mutex_);
+    progress_condition_.wait(lock, [&] {
+      return std::ranges::find(served_ranges_, std::pair{after, through}) != served_ranges_.end();
+    });
+  }
+
   auto subscribe(bounded_replay_stream<test_item>::hint_callback callback)
       -> std::expected<bounded_replay_stream<test_item>::subscription, stream_error> {
     std::scoped_lock lock(mutex_);
@@ -119,6 +177,7 @@ public:
   auto complete(stream_cursor delivered) -> bool {
     std::scoped_lock lock(mutex_);
     ++completion_queries_;
+    progress_condition_.notify_all();
     return std::ranges::any_of(items_, [&](const test_item& item) { return item.terminal_ && item.cursor_ <= delivered; });
   }
 
@@ -148,6 +207,8 @@ public:
         }
       }
     }
+    served_ranges_.emplace_back(after, through);
+    progress_condition_.notify_all();
     return result;
   }
 };
@@ -156,7 +217,7 @@ auto make_stream(fake_source& source, bounded_stream_limits limits = {}) -> boun
   return bounded_replay_stream<test_item>(
       limits, [&](auto callback) { return source.subscribe(std::move(callback)); }, [&] { return source.high_water(); },
       [&](auto after, auto through, auto maximum) { return source.replay(after, through, maximum); },
-      [](const test_item& item) { return item.cursor_; }, [](const test_item& item) { return item.payload_.size(); },
+      [](const test_item& item) { return item.cursor_; }, [&](const test_item& item) { return source.measure(item); },
       [](const test_item& item) { return item.terminal_; }, [&](stream_cursor delivered) { return source.complete(delivered); });
 }
 
@@ -234,7 +295,12 @@ TEST_CASE("bounded stream keeps following a source that is not yet complete", "[
   std::stop_source           stop;
   std::jthread               committer([&](std::stop_token) {
     source.wait_until_subscribed();
-    std::this_thread::sleep_for(20ms);
+    // The adapter queries the completion projection only after it has drained
+    // through the resume cursor and is about to wait. Waiting for that query is
+    // a causal proof that the "source not yet complete" branch ran while no
+    // terminal item existed -- the property under test -- with no dependence on
+    // how fast the producer got there.
+    source.wait_until_completion_queried(1U);
     source.append({.cursor_ = 2U, .payload_ = "two", .terminal_ = true});
   });
 
@@ -333,6 +399,16 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
       producer_gate.acquire();
     }
   });
+  // Deterministic hand-back, replacing a wall-clock pause. The overflow requires
+  // item 2 to still be queued when the producer tests item 3, so the consumer
+  // must not resume draining until the producer has reached item 3. The adapter
+  // measures an item immediately before that ceiling test, which makes this the
+  // latest -- and only causal -- point at which the consumer can be released.
+  source.set_on_measure([&](stream_cursor cursor) {
+    if (cursor == 3U) {
+      release_first_delivery.release();
+    }
+  });
   auto constrained = make_stream(
       source, {.maximum_queued_items_ = 1U, .maximum_queued_bytes_ = 64U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s});
 
@@ -353,8 +429,6 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
 
   first_delivery_started.wait();
   producer_gate.release();
-  std::this_thread::sleep_for(10ms);
-  release_first_delivery.release();
   first.join();
 
   REQUIRE(first_result.has_value());
@@ -365,9 +439,14 @@ TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnec
   REQUIRE(overflow.overflow_.has_value());
   CHECK(overflow.overflow_->kind_ == stream_overflow_kind::items);
   CHECK(overflow.overflow_->limit_ == 1U);
+  // The item ceiling is 1 and item 2 was still queued, so item 3 projected a
+  // two-item queue. Asserting the magnitude and not just the ceiling is what
+  // distinguishes a real ceiling breach from an unrelated rejection.
+  CHECK(overflow.overflow_->attempted_ == 2U);
   CHECK(overflow.overflow_->last_committed_cursor_ == 1U);
 
   source.set_before_replay({});
+  source.set_on_measure({});
   auto                       resumed = make_stream(source);
   std::vector<stream_cursor> replayed;
   std::stop_source           stop;
@@ -413,6 +492,9 @@ TEST_CASE("an item larger than the byte ceiling is terminal, not resumable", "[d
   REQUIRE(result.error().overflow_.has_value());
   CHECK(result.error().overflow_->kind_ == stream_overflow_kind::item_too_large);
   CHECK(result.error().overflow_->limit_ == 4U);
+  // The item's own serialized size. On an empty queue that coincides with the
+  // projected queue total; the next test drives the same rejection with a
+  // non-empty queue, where the two diverge and only this value is reported.
   CHECK(result.error().overflow_->attempted_ == 9U);
 
   // Demonstrate why the classification has to be terminal: reconnecting from the
@@ -425,16 +507,20 @@ TEST_CASE("an item larger than the byte ceiling is terminal, not resumable", "[d
   CHECK(reconnected.error().last_committed_cursor_ == result.error().last_committed_cursor_);
 }
 
-TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][stream][overflow][bytes][reconnect]") {
+TEST_CASE("an oversized item reports its own size regardless of queue occupancy", "[daemon][stream][overflow][bytes]") {
   using namespace std::chrono_literals;
 
-  // The resumable case: every individual item fits under the ceiling, and only
-  // their sum while a slow consumer holds the queue exceeds it. Draining frees
-  // room, so reconnecting from the reported cursor must make forward progress.
+  // `item_too_large` is a verdict on the item alone, so its evidence must not
+  // vary with transient queue state. Here the rejection happens while four bytes
+  // are still queued behind a stalled consumer: the projected queue total would
+  // be 13, but the reported magnitude is the item's own 9 -- the same value the
+  // empty-queue case reports for the same item. A client that cannot drain its
+  // way out of this failure gets one stable number to compare against the
+  // ceiling instead of one that moves with occupancy it cannot observe.
   fake_source source;
   source.append({.cursor_ = 1U, .payload_ = "a"});
   source.append({.cursor_ = 2U, .payload_ = "bbbb"});
-  source.append({.cursor_ = 3U, .payload_ = "cc", .terminal_ = true});
+  source.append({.cursor_ = 3U, .payload_ = "oversized", .terminal_ = true});
 
   std::latch            first_delivery_started(1);
   std::binary_semaphore producer_gate(0);
@@ -442,6 +528,11 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
   source.set_before_replay([&](stream_cursor after) {
     if (after == 1U) {
       producer_gate.acquire();
+    }
+  });
+  source.set_on_measure([&](stream_cursor cursor) {
+    if (cursor == 3U) {
+      release_first_delivery.release();
     }
   });
   auto constrained = make_stream(
@@ -464,8 +555,71 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
 
   first_delivery_started.wait();
   producer_gate.release();
-  std::this_thread::sleep_for(10ms);
-  release_first_delivery.release();
+  first.join();
+
+  REQUIRE(first_result.has_value());
+  REQUIRE_FALSE(first_result->has_value());
+  const auto& failure = first_result->error();
+  CHECK(failure.code_ == stream_error_code::item_too_large);
+  CHECK(failure.code_ != stream_error_code::resource_exhausted);
+  REQUIRE(failure.overflow_.has_value());
+  CHECK(failure.overflow_->kind_ == stream_overflow_kind::item_too_large);
+  CHECK(failure.overflow_->limit_ == 5U);
+  // Not 13: the four bytes queued behind the stalled consumer are excluded.
+  CHECK(failure.overflow_->attempted_ == 9U);
+  // The consumer accepted item 1 before the failure surfaced, so the terminal
+  // report still carries the last cursor the caller durably saw.
+  CHECK(failure.last_committed_cursor_ == 1U);
+  CHECK(failure.overflow_->last_committed_cursor_ == 1U);
+}
+
+TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][stream][overflow][bytes][reconnect]") {
+  using namespace std::chrono_literals;
+
+  // The resumable case: every individual item fits under the ceiling, and only
+  // their sum while a slow consumer holds the queue exceeds it. Draining frees
+  // room, so reconnecting from the reported cursor must make forward progress.
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "a"});
+  source.append({.cursor_ = 2U, .payload_ = "bbbb"});
+  source.append({.cursor_ = 3U, .payload_ = "cc", .terminal_ = true});
+
+  std::latch            first_delivery_started(1);
+  std::binary_semaphore producer_gate(0);
+  std::binary_semaphore release_first_delivery(0);
+  source.set_before_replay([&](stream_cursor after) {
+    if (after == 1U) {
+      producer_gate.acquire();
+    }
+  });
+  // Same deterministic hand-back as the item-ceiling case: item 2's four bytes
+  // must still be queued when item 3 is tested, so the consumer is released from
+  // the producer's measurement of item 3 rather than after a timed pause.
+  source.set_on_measure([&](stream_cursor cursor) {
+    if (cursor == 3U) {
+      release_first_delivery.release();
+    }
+  });
+  auto constrained = make_stream(
+      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 5U, .replay_batch_items_ = 1U, .keepalive_interval_ = 1s});
+
+  std::optional<std::expected<void, stream_error>> first_result;
+  std::jthread                                     first([&](std::stop_token) {
+    std::stop_source stop;
+    first_result = constrained.run(
+        0U,
+        [&](const auto& record) {
+          REQUIRE(record.kind_ == stream_record_kind::item);
+          REQUIRE(record.cursor_ == 1U);
+          first_delivery_started.count_down();
+          release_first_delivery.acquire();
+          return true;
+        },
+        stop.get_token(), std::chrono::steady_clock::now() + 2s);
+  });
+
+  first_delivery_started.wait();
+  producer_gate.release();
   first.join();
 
   REQUIRE(first_result.has_value());
@@ -476,9 +630,12 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
   REQUIRE(overflow.overflow_.has_value());
   CHECK(overflow.overflow_->kind_ == stream_overflow_kind::bytes);
   CHECK(overflow.overflow_->limit_ == 5U);
+  // Four queued bytes plus item 3's two: a resumable overflow reports the queue
+  // total, because the queue is exactly what the client drains to recover.
   CHECK(overflow.overflow_->attempted_ == 6U);
 
   source.set_before_replay({});
+  source.set_on_measure({});
   auto                       resumed = make_stream(source);
   std::vector<stream_cursor> replayed;
   std::stop_source           stop;
@@ -524,6 +681,12 @@ TEST_CASE("repeated cancellation races never strand an idle producer", "[daemon]
   // blocking on the condition variable is exactly the case a bare `notify_all`
   // loses. One cancellation rarely lands there, so drive the subscribe/cancel
   // path repeatedly and vary when the stop arrives relative to subscription.
+  //
+  // The graduated sleep below is deliberate jitter, not sequencing: it exists to
+  // sweep the stop request across the window rather than to order two steps, so
+  // unlike the overflow tests there is no event to gate on and nothing here to
+  // make deterministic. A slow machine widens the sweep; it cannot invert an
+  // ordering the assertions depend on.
   for (std::size_t attempt = 0; attempt < 64U; ++attempt) {
     fake_source source;
     auto        stream = make_stream(
@@ -574,8 +737,11 @@ TEST_CASE("bounded stream tolerates empty replay pages from a coarser hint sourc
     source.wait_until_subscribed();
     // Fire a hint without adding an item — replay over (0, 3] returns empty.
     source.fire_hint(3U);
-    // Brief pause so the producer has time to process the empty page.
-    std::this_thread::sleep_for(20ms);
+    // Wait until that empty page has actually been served. Once the source has
+    // returned an empty vector for (0, 3] the adapter's empty-page branch is
+    // committed to run, so appending now cannot fold the terminal item into the
+    // same replay and quietly skip the branch under test.
+    source.wait_until_replayed(0U, 3U);
     // Now append a terminal item.  The hint fires at cursor 5 and replay over
     // (3, 5] returns the item.
     source.append({.cursor_ = 5U, .payload_ = "five", .terminal_ = true});
