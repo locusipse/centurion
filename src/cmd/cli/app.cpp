@@ -194,16 +194,6 @@ auto selects_a_verb(std::span<const std::string_view> arguments) -> bool {
   return !state.failed() && state.command_index() != 0;
 }
 
-// Render one typed-conversion failure with the declaring option's name; the
-// parser's own walk failures are rendered by `describe` instead.
-auto describe_action_failure(const acli::option_action_error& failure) -> std::string {
-  const auto name = cli_tree.nodes_[failure.command_index_].options_[failure.option_index_].long_name_.view();
-  if (failure.category_ == acli::option_action_error_category::out_of_range && !failure.maximum_.present()) {
-    return std::format("option '{}' value must be at least {}", name, failure.minimum_.unsigned_);
-  }
-  return std::format("option '{}' has an invalid value", name);
-}
-
 } // namespace
 
 auto request_watch_stop() -> void {
@@ -258,7 +248,7 @@ auto parse_arguments(std::span<const std::string_view> arguments) -> std::expect
   const auto staged = [&occurrences, &action_failure]<std::size_t Command, std::size_t Option>() {
     auto applied = acli::apply_option_action<cli_tree, Command, Option>(occurrences);
     if (!applied && !action_failure) {
-      action_failure = describe_action_failure(applied.error());
+      action_failure = acli::describe<cli_tree>(applied.error());
     }
     return applied;
   };
