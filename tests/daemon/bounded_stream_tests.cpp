@@ -5,13 +5,13 @@ import std;
 
 namespace {
 
-using centurion::service::detail::bounded_replay_stream;
-using centurion::service::detail::bounded_stream_limits;
-using centurion::service::detail::stream_cursor;
-using centurion::service::detail::stream_error;
-using centurion::service::detail::stream_error_code;
-using centurion::service::detail::stream_overflow_kind;
-using centurion::service::detail::stream_record_kind;
+using centurion::daemon::bounded_replay_stream;
+using centurion::daemon::bounded_stream_limits;
+using centurion::daemon::stream_cursor;
+using centurion::daemon::stream_error;
+using centurion::daemon::stream_error_code;
+using centurion::daemon::stream_overflow_kind;
+using centurion::daemon::stream_record_kind;
 
 struct test_item {
   stream_cursor cursor_{};
