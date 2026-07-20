@@ -9,7 +9,7 @@ import :support;
 import centurion.activity;
 import centurion.async;
 import centurion.crypto;
-import centurion.log;
+import etc.log;
 import centurion.store;
 import centurion.workflow;
 import std;
@@ -177,7 +177,7 @@ export auto run_console_projection(service::console_engine& consoles, std::chron
   const auto cancellation = co_await async::current_stop_token();
   while (!cancellation.stop_requested()) {
     if (auto reconciled = consoles.reconcile(); !reconciled) {
-      log::error("continuous console terminal projection failed: {}", reconciled.error().message());
+      etc::log::error("continuous console terminal projection failed: {}", reconciled.error().message());
     }
     if (co_await async::sleep_for(poll_interval) == async::wait_status::cancelled)
       break;

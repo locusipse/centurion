@@ -14,4 +14,4 @@ set_target_properties(centurion_workflow PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_workflow
   PUBLIC centurion::async etc::error centurion::notify centurion::store
-  PRIVATE centurion::log centurion::options centurion::warnings)
+  PRIVATE etc::log centurion::options centurion::warnings)

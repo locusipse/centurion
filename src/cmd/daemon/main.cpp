@@ -12,7 +12,7 @@ import centurion.argparse;
 import centurion.config;
 import centurion.daemon;
 import centurion.daemon.config;
-import centurion.log;
+import etc.log;
 import centurion.protocol;
 import std;
 
@@ -43,10 +43,10 @@ auto probe_listener(std::uint16_t port) -> bool {
 auto run_healthcheck(const configuration& configuration) -> int {
   const std::uint16_t port = configuration.listener_port_.value_or(cfg::default_endpoint_port);
   if (!probe_listener(port)) {
-    centurion::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", port);
+    etc::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", port);
     return 1;
   }
-  centurion::log::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", port);
+  etc::log::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", port);
   return 0;
 }
 
@@ -61,18 +61,18 @@ auto main(int argc, char** argv) -> int {
       std::println("{}", invocation.error().message_);
       return 0;
     }
-    log::error("{}", invocation.error().message_);
+    etc::log::error("{}", invocation.error().message_);
     return 2;
   }
   if (invocation->healthcheck_) {
     return run_healthcheck(invocation->configuration_);
   }
-  log::info("centuriond starting (API {})", centurion::protocol::api_package());
+  etc::log::info("centuriond starting (API {})", centurion::protocol::api_package());
   auto result = centurion::daemon::run(std::move(invocation->configuration_));
   if (!result) {
-    log::error("centuriond failed: {}", result.error());
+    etc::log::error("centuriond failed: {}", result.error());
     return 1;
   }
-  log::info("centuriond stopped cleanly");
+  etc::log::info("centuriond stopped cleanly");
   return 0;
 }
