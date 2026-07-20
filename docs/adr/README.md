@@ -77,6 +77,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0027 — Generalized durable agent turns and provider-neutral handoffs](0027-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
 - [0028 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0028-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted)
 - [0029 — Model-attempt pre-dispatch state boundary](0029-model-attempt-predispatch-state-boundary.md) (accepted)
+- [0030 — Non-resumable oversized-item stream termination and canonical status mapping](0030-non-resumable-oversized-item-stream-termination.md) (proposed)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
