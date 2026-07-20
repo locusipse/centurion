@@ -7,9 +7,12 @@ namespace {
 
 using centurion::daemon::bounded_replay_stream;
 using centurion::daemon::bounded_stream_limits;
+using centurion::daemon::make_stream_error;
+using centurion::daemon::make_stream_overflow_error;
 using centurion::daemon::stream_cursor;
 using centurion::daemon::stream_error;
 using centurion::daemon::stream_error_code;
+using centurion::daemon::stream_overflow;
 using centurion::daemon::stream_overflow_kind;
 using centurion::daemon::stream_record_kind;
 
@@ -98,10 +101,7 @@ public:
     {
       std::scoped_lock lock(mutex_);
       if (!callback_) {
-        return std::unexpected(stream_error{.code_                  = stream_error_code::source_failure,
-                                            .message_               = "capture occurred before subscription",
-                                            .last_committed_cursor_ = {},
-                                            .overflow_              = std::nullopt});
+        return std::unexpected(make_stream_error(stream_error_code::source_failure, "capture occurred before subscription"));
       }
       captured = items_.empty() ? 0U : items_.back().cursor_;
       hook     = capture_hook_;
@@ -594,6 +594,52 @@ TEST_CASE("bounded stream tolerates empty replay pages from a coarser hint sourc
 
   REQUIRE(result.has_value());
   CHECK(delivered == std::vector<stream_cursor>{5U});
+}
+
+TEST_CASE("stream_error code/kind pairing is enforced by construction", "[daemon][stream][error][pairing]") {
+  // Compile-time guarantee: stream_error is not an aggregate, so aggregate
+  // initialization syntax (e.g. stream_error{.code_ = ..., .overflow_ = ...})
+  // is a compile error.  Illegal code/kind combinations are therefore not
+  // constructible by any caller — including a caller that tries to pair
+  // resource_exhausted with an item_too_large overflow or vice versa.
+  static_assert(!std::is_aggregate_v<stream_error>,
+                "stream_error must not be an aggregate: aggregate init is rejected at compile time, "
+                "preventing code/kind pairings that bypass the factory invariant");
+
+  // The private constructor is inaccessible: no external code can call it
+  // directly with an arbitrary code/kind combination.
+  static_assert(
+      !std::is_constructible_v<stream_error, stream_error_code, std::string, stream_cursor, std::optional<stream_overflow>>,
+      "stream_error's constructor is private; no public construction path takes those four arguments");
+
+  // Runtime: verify that each factory produces the correct and only legal pairing.
+
+  const auto no_overflow = make_stream_error(stream_error_code::cancelled, "cancelled");
+  CHECK(no_overflow.code_ == stream_error_code::cancelled);
+  CHECK_FALSE(no_overflow.overflow_.has_value());
+
+  const auto no_overflow_with_cursor = make_stream_error(stream_error_code::invalid_cursor, "bad cursor", stream_cursor{42U});
+  CHECK(no_overflow_with_cursor.code_ == stream_error_code::invalid_cursor);
+  CHECK(no_overflow_with_cursor.last_committed_cursor_ == stream_cursor{42U});
+  CHECK_FALSE(no_overflow_with_cursor.overflow_.has_value());
+
+  const auto items_overflow = make_stream_overflow_error(stream_overflow_kind::items, "item queue exhausted", 8U, 9U);
+  CHECK(items_overflow.code_ == stream_error_code::resource_exhausted);
+  REQUIRE(items_overflow.overflow_.has_value());
+  CHECK(items_overflow.overflow_->kind_ == stream_overflow_kind::items);
+  CHECK(items_overflow.overflow_->limit_ == 8U);
+  CHECK(items_overflow.overflow_->attempted_ == 9U);
+
+  const auto bytes_overflow = make_stream_overflow_error(stream_overflow_kind::bytes, "byte queue exhausted", 256U, 300U);
+  CHECK(bytes_overflow.code_ == stream_error_code::resource_exhausted);
+  REQUIRE(bytes_overflow.overflow_.has_value());
+  CHECK(bytes_overflow.overflow_->kind_ == stream_overflow_kind::bytes);
+
+  const auto too_large = make_stream_overflow_error(stream_overflow_kind::item_too_large, "item too large", 256U, 512U);
+  CHECK(too_large.code_ == stream_error_code::item_too_large);
+  CHECK(too_large.code_ != stream_error_code::resource_exhausted);
+  REQUIRE(too_large.overflow_.has_value());
+  CHECK(too_large.overflow_->kind_ == stream_overflow_kind::item_too_large);
 }
 
 TEST_CASE("bounded stream rejects ahead and non-monotonic durable cursors", "[daemon][stream][cursor][validation]") {

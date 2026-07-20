@@ -44,35 +44,67 @@ export struct stream_overflow {
   stream_cursor        last_committed_cursor_; /**< Last item durably accepted by the consumer. */
 };
 
-/** @brief Typed failure returned when a bounded stream cannot continue. */
-export struct stream_error {
-  stream_error_code              code_;                    /**< Stable failure classification. */
-  std::string                    message_;                 /**< Bounded daemon-private diagnostic. */
+/**
+ * @brief Typed failure returned when a bounded stream cannot continue.
+ *
+ * `stream_error` is not constructible via aggregate initialization. The only
+ * valid construction paths are `make_stream_error` (no overflow evidence) and
+ * `make_stream_overflow_error` (overflow evidence with a derived code). Both
+ * factories enforce the code/kind pairing required by ADR-0028 and ADR-0030:
+ * `resource_exhausted` only for resumable queue-ceiling overflow (`items` or
+ * `bytes` kind), and `item_too_large` only for the non-resumable oversized-item
+ * case. Direct construction that bypasses the factories is a compile error.
+ *
+ * `last_committed_cursor_` and `overflow_->last_committed_cursor_` are public
+ * because they are stamped post-construction under the shared-state lock, after
+ * the last delivery the consumer accepted has been recorded.
+ */
+export class stream_error {
+public:
+  stream_error_code              code_{};                   /**< Stable failure classification. */
+  std::string                    message_{};                /**< Bounded daemon-private diagnostic. */
   stream_cursor                  last_committed_cursor_{}; /**< Safe durable cursor for inspection or resumption. */
-  std::optional<stream_overflow> overflow_;                /**< Evidence for `resource_exhausted` and `item_too_large`. */
+  std::optional<stream_overflow> overflow_{};              /**< Evidence for `resource_exhausted` and `item_too_large`. */
+
+private:
+  // Only the named factory functions may construct stream_error values. The
+  // private constructor prevents aggregate initialization and any ad-hoc
+  // pairing of code_ and overflow_->kind_.
+  stream_error(stream_error_code code, std::string message, stream_cursor cursor, std::optional<stream_overflow> overflow)
+      : code_(code), message_(std::move(message)), last_committed_cursor_(cursor), overflow_(std::move(overflow)) {
+  }
+
+  friend auto make_stream_error(stream_error_code, std::string, stream_cursor) -> stream_error;
+  friend auto make_stream_overflow_error(stream_overflow_kind, std::string, std::size_t, std::size_t) -> stream_error;
 };
 
 /**
  * @brief Build a typed failure with no overflow evidence.
  *
- * The adapter's callers supply the classification and a bounded diagnostic; the
- * durable cursor is stamped later, under the shared-state lock, so it always
- * reflects the last delivery the consumer actually accepted.
+ * The adapter's callers supply the classification and a bounded diagnostic.
+ * `last_cursor` defaults to the zero cursor; callers that know the safe resume
+ * point at construction time may pass it directly. The cursor can also be
+ * stamped later, under the shared-state lock, via the public
+ * `last_committed_cursor_` field.
  *
  * @param code Stable failure classification.
  * @param message Bounded daemon-private diagnostic.
- * @return A fully initialized failure awaiting its durable cursor.
+ * @param last_cursor Last durable cursor safely delivered to the consumer.
+ * @return A fully initialized failure.
  */
-[[nodiscard]] inline auto make_stream_error(stream_error_code code, std::string message) -> stream_error {
-  return stream_error{.code_ = code, .message_ = std::move(message), .last_committed_cursor_ = {}, .overflow_ = std::nullopt};
+export [[nodiscard]] inline auto make_stream_error(stream_error_code code, std::string message,
+                                                   stream_cursor last_cursor = {}) -> stream_error {
+  return stream_error(code, std::move(message), last_cursor, std::nullopt);
 }
 
 /**
  * @brief Build a typed overflow failure for one exceeded ceiling.
  *
- * The classification is derived from the ceiling rather than supplied, so a
- * non-resumable oversized item can never be reported as `resource_exhausted`
- * and send a client into an unbounded reconnect loop.
+ * The classification is derived from `kind` rather than supplied by the caller,
+ * so a non-resumable oversized item can never be reported as
+ * `resource_exhausted` and send a client into an unbounded reconnect loop.
+ * `items` and `bytes` kinds produce `resource_exhausted`; `item_too_large`
+ * produces `item_too_large`. This pairing is the construction invariant.
  *
  * @param kind Ceiling that rejected the next item.
  * @param message Bounded daemon-private diagnostic.
@@ -81,14 +113,12 @@ export struct stream_error {
  * @return A resumable `resource_exhausted` or terminal `item_too_large`
  *         failure awaiting its durable cursor.
  */
-[[nodiscard]] inline auto make_stream_overflow_error(stream_overflow_kind kind, std::string message, std::size_t limit,
-                                                     std::size_t attempted) -> stream_error {
-  return stream_error{.code_    = kind == stream_overflow_kind::item_too_large ? stream_error_code::item_too_large
-                                                                               : stream_error_code::resource_exhausted,
-                      .message_ = std::move(message),
-                      .last_committed_cursor_ = {},
-                      .overflow_ =
-                          stream_overflow{.kind_ = kind, .limit_ = limit, .attempted_ = attempted, .last_committed_cursor_ = {}}};
+export [[nodiscard]] inline auto make_stream_overflow_error(stream_overflow_kind kind, std::string message, std::size_t limit,
+                                                            std::size_t attempted) -> stream_error {
+  const auto code = kind == stream_overflow_kind::item_too_large ? stream_error_code::item_too_large
+                                                                 : stream_error_code::resource_exhausted;
+  return stream_error(code, std::move(message), {},
+                      stream_overflow{.kind_ = kind, .limit_ = limit, .attempted_ = attempted, .last_committed_cursor_ = {}});
 }
 
 /** @brief Item and serialized-byte budgets for one connection-local subscriber. */
@@ -436,16 +466,11 @@ public:
   [[nodiscard]] auto run(stream_cursor after_cursor, const sink& consumer, std::stop_token stop,
                          std::chrono::steady_clock::time_point deadline) const -> std::expected<void, stream_error> {
     if (!valid() || !consumer || deadline <= std::chrono::steady_clock::now()) {
-      return std::unexpected(stream_error{.code_                  = stream_error_code::invalid_argument,
-                                          .message_               = "bounded stream configuration is invalid",
-                                          .last_committed_cursor_ = after_cursor,
-                                          .overflow_              = std::nullopt});
+      return std::unexpected(make_stream_error(stream_error_code::invalid_argument, "bounded stream configuration is invalid",
+                                               after_cursor));
     }
     if (stop.stop_requested()) {
-      return std::unexpected(stream_error{.code_                  = stream_error_code::cancelled,
-                                          .message_               = "stream cancelled",
-                                          .last_committed_cursor_ = after_cursor,
-                                          .overflow_              = std::nullopt});
+      return std::unexpected(make_stream_error(stream_error_code::cancelled, "stream cancelled", after_cursor));
     }
 
     auto state                                           = std::make_shared<shared_state>();
@@ -464,10 +489,8 @@ public:
         }
       });
     } catch (...) {
-      return std::unexpected(stream_error{.code_                  = stream_error_code::internal,
-                                          .message_               = "stream subscription callback threw",
-                                          .last_committed_cursor_ = after_cursor,
-                                          .overflow_              = std::nullopt});
+      return std::unexpected(
+          make_stream_error(stream_error_code::internal, "stream subscription callback threw", after_cursor));
     }
     if (!subscribed) {
       auto failure                   = std::move(subscribed.error());
@@ -475,20 +498,16 @@ public:
       return std::unexpected(std::move(failure));
     }
     if (!*subscribed) {
-      return std::unexpected(stream_error{.code_                  = stream_error_code::source_failure,
-                                          .message_               = "stream source returned an empty subscription",
-                                          .last_committed_cursor_ = after_cursor,
-                                          .overflow_              = std::nullopt});
+      return std::unexpected(
+          make_stream_error(stream_error_code::source_failure, "stream source returned an empty subscription", after_cursor));
     }
 
     std::expected<stream_cursor, stream_error> captured;
     try {
       captured = _high_water();
     } catch (...) {
-      return std::unexpected(stream_error{.code_                  = stream_error_code::internal,
-                                          .message_               = "stream high-water callback threw",
-                                          .last_committed_cursor_ = after_cursor,
-                                          .overflow_              = std::nullopt});
+      return std::unexpected(
+          make_stream_error(stream_error_code::internal, "stream high-water callback threw", after_cursor));
     }
     if (!captured) {
       auto failure                   = std::move(captured.error());
@@ -496,10 +515,9 @@ public:
       return std::unexpected(std::move(failure));
     }
     if (*captured < after_cursor) {
-      return std::unexpected(stream_error{.code_                  = stream_error_code::invalid_cursor,
-                                          .message_               = "resume cursor is ahead of the durable high-water mark",
-                                          .last_committed_cursor_ = after_cursor,
-                                          .overflow_              = std::nullopt});
+      return std::unexpected(
+          make_stream_error(stream_error_code::invalid_cursor, "resume cursor is ahead of the durable high-water mark",
+                            after_cursor));
     }
     {
       std::scoped_lock lock(state->mutex_);
