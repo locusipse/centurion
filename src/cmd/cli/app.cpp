@@ -176,6 +176,24 @@ constexpr auto run_start_index     = acli::find_command<cli_tree>("run", "start"
 constexpr auto run_show_index      = acli::find_command<cli_tree>("run", "show");
 constexpr auto run_watch_index     = acli::find_command<cli_tree>("run", "watch");
 
+// Whether the tokens select a verb rather than the bare root.
+//
+// A leading `--` flag no longer implies a bare invocation: a global option
+// declared on the root may be written on either side of the verb, so
+// `centurion --config-dir X run show ID` is a `run show` invocation. The
+// grammar is asked directly rather than scanning for a verb-shaped token,
+// because only the grammar knows which options consume the next token —
+// `--config-dir run` names a directory, and must not read as the `run` verb.
+//
+// A parse failure counts as "no verb", which preserves the historical reading
+// of root-level flags the TUI declares but the root does not (`--session`);
+// those still open the TUI, and a genuinely malformed invocation reports its
+// diagnostic from the TUI path exactly as before.
+auto selects_a_verb(std::span<const std::string_view> arguments) -> bool {
+  const auto state = acli::parse<cli_tree>(acli::borrowed_arguments::from_arguments(arguments));
+  return !state.failed() && state.command_index() != 0;
+}
+
 // Render one typed-conversion failure with the declaring option's name; the
 // parser's own walk failures are rendered by `describe` instead.
 auto describe_action_failure(const acli::option_action_error& failure) -> std::string {
@@ -588,7 +606,7 @@ auto run(int argc, char** argv) -> int {
     arguments.emplace_back(argv_span[index]);
   }
   const auto interactive_terminal = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0;
-  if (interactive_terminal && (arguments.empty() || arguments.front().starts_with("--"))) {
+  if (interactive_terminal && (arguments.empty() || (arguments.front().starts_with("--") && !selects_a_verb(arguments)))) {
     std::vector<std::string_view> tui_arguments{"tui"};
     tui_arguments.insert(tui_arguments.end(), arguments.begin(), arguments.end());
     auto parsed = parse_arguments(tui_arguments);
