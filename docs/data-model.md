@@ -1526,8 +1526,13 @@ Migration 0016 also creates the immutable published `artifacts` authority with
 version, byte-size, media-type, storage-class, chunk-size, verified digest,
 retention, and audit-hold fields. Upload declaration fields are immutable;
 generation and committed offset cannot move backward, and a terminal upload
-cannot be reassigned. Filesystem flushing, rename publication, reconciliation,
-and authorized transfer remain later service/repository work.
+cannot be reassigned. The `artifact_repository` and `ArtifactService` handlers
+implement authorized metadata reads, confined-staging flushing, generation-fenced
+offset advance, digest/size verification, the out-of-transaction rename plus the
+one-transaction metadata-and-terminal-outcome publication, and bounded download.
+Startup reconciliation of the rename/transaction crash window, committed-offset
+resume across a daemon restart, generation-fenced TTL expiry, and retention /
+audit-hold policy remain later reconciliation work.
 
 #### `context_record_artifacts`
 
