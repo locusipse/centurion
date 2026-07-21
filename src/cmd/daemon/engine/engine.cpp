@@ -5,6 +5,7 @@ module;
 #include <run_control_console_bridge.hpp>
 
 #include <artifact_reconcile.hpp>
+#include <artifact_readiness.hpp>
 #include <chat_prerequisites.hpp>
 #include <csignal>
 #include <ingress.hpp>
@@ -2274,7 +2275,15 @@ auto engine::initialize() -> std::expected<void, error> {
     // database; the upload-serving composition reuses this same layout.
     {
       const auto artifact_root = std::filesystem::path(configuration.database_path_).parent_path() / "artifacts";
-      auto       reconciled =
+      // Fail the artifact-transfer capabilities closed before readiness when their
+      // confined roots are unsafe (a symlinked, non-directory, or group/world-writable
+      // staging or published root). ADR-0032: unsafe permissions, replacement, or path
+      // shape fails before readiness rather than serving over an unsafe root.
+      if (auto safe = service::verify_artifact_roots(artifact_root / "staging", artifact_root / "published"); !safe.ok_) {
+        return std::unexpected(
+            error(error_code::recovery, std::format("artifact capability precondition failed: {}", safe.reason_)));
+      }
+      auto reconciled =
           service::reconcile_staged_artifacts(*runtime._database, artifact_root / "staging", artifact_root / "published");
       if (!reconciled) {
         return std::unexpected(error(error_code::recovery, std::format("reconcile artifact uploads: {}", reconciled.error())));

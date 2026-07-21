@@ -1,5 +1,6 @@
 #include "console_service.hpp"
 
+#include "artifact_readiness.hpp"
 #include "console_command.hpp"
 
 #include <cstdint>
@@ -318,6 +319,10 @@ auto protobuf_link(const console_run_link_value& link) -> ::centurion::v1::Conso
 } // namespace
 
 console_service::console_service(console_engine& engine) noexcept : _engine(std::addressof(engine)) {
+}
+
+console_service::console_service(console_engine& engine, rpc_capability_probe capability_extension) noexcept
+    : _engine(std::addressof(engine)), _capability_extension(std::move(capability_extension)) {
 }
 
 auto console_service::create(const ::centurion::v1::CreateConsoleSessionRequest& request, std::string_view principal)
@@ -666,6 +671,11 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
     (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
                                        std::string(chat_prerequisite_key(capability.capability_))] = capability.ready_ ? 1U : 0U;
   }
+  // Every new artifact-transfer capability advertises its readiness: 1 when its
+  // startup precondition holds, 0 when degraded (the same evidence the dispatch
+  // gate consults through advertised_capability, which fails an unmet key closed).
+  for (const auto key : {artifact_metadata_capability, artifact_download_capability, artifact_upload_capability})
+    (*response.mutable_capabilities())[std::string(key)] = advertised_capability(key).value_or(0U);
   return response;
 }
 
@@ -698,7 +708,10 @@ auto console_service::advertised_capability(std::string_view capability) const -
     return available("interaction.list") && available("interaction.answer") ? 1U : 0U;
   if (capability == "centurion.console.session_close_command")
     return available("session.close") ? 1U : 0U;
-  return std::nullopt;
+  // Keys the console does not own (for example the artifact-transfer capabilities)
+  // are resolved by the injected extension probe, which fails closed by returning
+  // nullopt for anything it does not advertise.
+  return _capability_extension ? _capability_extension(capability) : std::nullopt;
 }
 
 } // namespace centurion::service

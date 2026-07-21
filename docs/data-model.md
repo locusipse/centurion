@@ -76,7 +76,8 @@ invariants described below. Migration 0016 provides their reversible schema
 substrate, migration 0018 closes the checkpoint-reference guard defect, and the
 typed turn repository and admission compiler are implemented. Supervisor
 execution, provider fallback, and bounded `GetAgentTurn` inspection/readiness
-are implemented. List/watch inspection, transfer I/O, audit production, broader
+are implemented, as are the redacted RPC-audit write surface and the artifact
+health/readiness projections. List/watch inspection, transfer I/O, broader
 service capabilities, and aggregate release proof remain later gated work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
@@ -1709,9 +1710,12 @@ a durable cursor table without changing event ordering.
 
 ADR-0032 keeps connection-local stream queues and keepalives outside SQLite.
 Run, console, and model sequences plus artifact offsets remain the sole durable
-resume authority. The planned audit extension stores no payload, secret,
-certificate, canonical host path, or artifact bytes. Migration 0016 creates
-this append-only table with a `record_version`, bounded canonical status code,
+resume authority. The append-only write surface (`rpc_audit_repository`) and its
+redacting recorder are implemented: the recorder reduces the principal to a
+stable `sha256:`-prefixed reference and records only durable entity references,
+so the persisted entry stores no payload, secret, certificate, credential,
+canonical host path, or artifact bytes. Migration 0016 creates this append-only
+table with a `record_version`, bounded canonical status code,
 deadline/cancellation classes, and stream termination classification.
 
 ### Configuration and runtime ownership

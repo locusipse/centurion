@@ -1,6 +1,7 @@
 #pragma once
 
 #include "console_engine.hpp"
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 
 #include <centurion/v1/console.pb.h>
@@ -16,7 +17,8 @@ namespace centurion::service {
 
 /** @brief Generated-message adapter over Protobuf-free daemon console operations. */
 class console_service {
-  console_engine* _engine;
+  console_engine*      _engine;
+  rpc_capability_probe _capability_extension;
 
 public:
   /** @brief Non-blocking adapter sink for one committed console response. */
@@ -25,6 +27,17 @@ public:
   using model_watch_sink = std::function<bool(const ::centurion::v1::WatchModelsResponse&)>;
 
   explicit console_service(console_engine& engine) noexcept;
+
+  /**
+   * @brief Construct with an additional capability probe consulted for keys the console does not own.
+   * @param engine Console engine backing the console/chat surfaces.
+   * @param capability_extension Fail-closed probe consulted for non-console capability keys (for
+   *        example the artifact-transfer capabilities); an empty probe advertises nothing extra.
+   * @note The extension is consulted only after the console's own keys, so it never
+   *       overrides a console capability and its `nullopt` for a key it does not own
+   *       simply lets the daemon-wide gate fail that key closed.
+   */
+  explicit console_service(console_engine& engine, rpc_capability_probe capability_extension) noexcept;
 
   auto create(const ::centurion::v1::CreateConsoleSessionRequest& request, std::string_view principal)
       -> std::expected<::centurion::v1::CreateConsoleSessionResponse, error>;

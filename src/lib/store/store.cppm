@@ -53,6 +53,7 @@ export class tool_registry_repository;
 export class tool_call_repository;
 export class agent_turn_repository;
 export class rpc_request_repository;
+export class rpc_audit_repository;
 export class artifact_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
@@ -73,6 +74,7 @@ export class database {
   friend class tool_call_repository;
   friend class agent_turn_repository;
   friend class rpc_request_repository;
+  friend class rpc_audit_repository;
   friend class artifact_repository;
 
 public:
@@ -314,6 +316,85 @@ public:
    */
   auto execute(const rpc_request_identity& identity, timestamp executed_at, const rpc_mutation& mutation)
       -> std::expected<rpc_request_admission, error>;
+};
+
+/** @brief Transport identity recorded on a redacted RPC audit entry (ADR-0032). */
+export enum class rpc_audit_transport { embedded, loopback, grpc_in_process, unix, tls };
+
+/** @brief Whether the recorded authorization decision admitted or refused the call. */
+export enum class rpc_audit_authorization { allowed, denied };
+
+/** @brief Attribution of a recorded deadline outcome. */
+export enum class rpc_audit_deadline_class { none, client, server };
+
+/** @brief Attribution of a recorded cancellation relative to the durable commit boundary. */
+export enum class rpc_audit_cancellation_class { none, pre_commit, post_commit };
+
+/** @brief Canonical terminal classification for a recorded server stream. */
+export enum class rpc_audit_stream_termination {
+  completed,
+  cancelled,
+  deadline_exceeded,
+  resource_exhausted,
+  transport_closed,
+};
+
+/**
+ * @brief One append-only redacted RPC authorization/termination audit entry (ADR-0032).
+ *
+ * Every field is already redacted by the caller before it reaches the store:
+ * `principal_` is a stable reference or digest and never a raw credential or
+ * token, `target_id_` is a durable entity reference and never a filesystem path
+ * or artifact content, and `peer_json_` is bounded redacted metadata. The store
+ * persists the entry verbatim into the append-only `rpc_audit_entries` table and
+ * derives no sensitive value of its own; redaction is the recorder's contract.
+ */
+export struct rpc_audit_entry {
+  std::string                                 id_;                 /**< Caller-supplied canonical UUIDv7 identity. */
+  std::optional<std::int64_t>                 rpc_request_id_;     /**< Related idempotent ledger row, when present. */
+  std::string                                 principal_;          /**< Redacted principal reference; never a raw credential. */
+  rpc_audit_transport                         transport_;          /**< Transport the call arrived on. */
+  std::string                                 service_;            /**< Fully qualified service name. */
+  std::string                                 method_;             /**< Invoked method name. */
+  std::optional<std::string>                  target_kind_;        /**< Authorized resource kind, when scoped to one. */
+  std::optional<std::string>                  target_id_;          /**< Redacted resource reference; never a path. */
+  rpc_audit_authorization                     authorization_;      /**< Allow/deny outcome of the authorization decision. */
+  std::string                                 peer_json_{"{}"};    /**< Bounded redacted peer metadata JSON object. */
+  std::string                                 status_code_;        /**< Canonical lowercase terminal status token. */
+  std::optional<rpc_audit_deadline_class>     deadline_class_;     /**< Deadline attribution, when a deadline governed. */
+  std::optional<rpc_audit_cancellation_class> cancellation_class_; /**< Cancellation attribution, when cancelled. */
+  std::optional<rpc_audit_stream_termination> stream_termination_; /**< Stream terminal classification, for stream calls. */
+  timestamp                                   created_at_;         /**< Decision time. */
+};
+
+/**
+ * @brief Append-only durable writer and reader for redacted RPC audit evidence (ADR-0032).
+ *
+ * The table is immutable and non-deletable by trigger; `record` only ever inserts
+ * one already-redacted entry, and `entries` is a bounded operator/audit read that
+ * returns every recorded entry in decision order. No sensitive value is ever
+ * derived here — the recorder that constructs the entry owns redaction.
+ */
+export class rpc_audit_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that must outlive this repository. */
+  explicit rpc_audit_repository(database& target) noexcept;
+
+  /**
+   * @brief Append one already-redacted audit entry to the immutable audit log.
+   * @param entry Fully redacted authorization/termination evidence.
+   * @return Nothing, or a classified error (including a constraint failure when a
+   *         column bound — a malformed identity or a non-canonical status token — is violated).
+   */
+  auto record(const rpc_audit_entry& entry) -> std::expected<void, error>;
+
+  /**
+   * @brief Read every recorded audit entry in decision order for operator audit.
+   * @return Entries ordered by `created_at` then `id`, or a classified error.
+   */
+  [[nodiscard]] auto entries() const -> std::expected<std::vector<rpc_audit_entry>, error>;
 };
 
 /** @brief Non-suspending builder for the first event payload of an RPC-created run. */
