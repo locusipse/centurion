@@ -17,6 +17,7 @@ import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 
+import centurion.daemon.bounded_stream;
 import centurion.daemon.replay_follow;
 
 namespace centurion::service {
@@ -623,6 +624,85 @@ constexpr auto is_terminal_status(store::run_status status) noexcept -> bool {
          status == store::run_status::cancelled || status == store::run_status::nondeterministic;
 }
 
+/**
+ * @brief Effectively unbounded horizon for a run follow stream.
+ *
+ * The pre-migration poll and hint loops imposed no server-side deadline: a
+ * follow ran until the run reached a terminal event or the caller cancelled.
+ * The bounded adapter requires an absolute deadline, so this horizon stands in
+ * for "no deadline" without risking the arithmetic edges of `time_point::max()`.
+ * The transport's own WatchRun duration bound remains the real lifetime cap.
+ */
+constexpr auto run_watch_horizon = std::chrono::hours{24} * 365 * 10;
+
+/**
+ * @brief One fully projected run event carried through the bounded adapter.
+ *
+ * The Protobuf projection is performed once, on the producer's connection, so
+ * the consuming sink never touches the store. The terminal flag and serialized
+ * size are captured alongside it so the adapter's cursor, terminal, and
+ * byte-ceiling callbacks are pure reads of this record.
+ */
+struct run_watch_delivery {
+  watch_run_response response_; /**< Projected wire response delivered to the sink. */
+  std::uint64_t      sequence_; /**< Durable event sequence (the stream cursor). */
+  bool               terminal_; /**< True for the final possible run event. */
+  std::size_t        bytes_;    /**< Exact serialized size for the byte ceiling. */
+};
+
+/**
+ * @brief Translate an adapter stream failure into the run-service error contract.
+ *
+ * The substitution of the streaming mechanism must not change what a client
+ * observes, so each typed adapter failure is mapped back onto the exact
+ * classification the hand-rolled follow loop produced:
+ *   - a durable read or projection failure surfaces the domain classification
+ *     captured at the failing read rather than a generic stream error;
+ *   - a saturated consumer is `resource_exhausted` carrying the last durably
+ *     accepted cursor, byte-identical to the pre-migration refusal message, so
+ *     the client resumes without a gap;
+ *   - an item that cannot be serialized within the byte ceiling is `internal`,
+ *     reusing the non-resumable oversized-item classification the listener
+ *     already applies (tcp_listener.cpp `canonical_stream_status`, ADR-0034);
+ *   - caller cancellation is `cancelled`.
+ *
+ * A caller-requested cancellation is resolved to a clean success by follow_run
+ * before this is reached, and a refused delivery is tracked out of band, so
+ * neither the `cancelled` nor the resumable-overflow case here is the common
+ * path.
+ *
+ * @param failure Typed adapter failure.
+ * @param captured Domain classification recorded at a failing durable read.
+ * @return The equivalent run-service error.
+ */
+auto run_watch_stream_error(daemon::stream_error failure, std::optional<error> captured) -> error {
+  switch (failure.code()) {
+  case daemon::stream_error_code::source_failure:
+  case daemon::stream_error_code::internal:
+    if (captured) {
+      return std::move(*captured);
+    }
+    return error(error_code::internal, "run watch stream failed");
+  case daemon::stream_error_code::invalid_argument:
+  case daemon::stream_error_code::invalid_cursor:
+    // Unreachable on the run surface in practice: the resume cursor is clamped
+    // to the durable head so it can never sit ahead of the high-water mark, and
+    // the adapter configuration is fixed. A non-monotonic durable replay is the
+    // only remaining source and is a durable-data defect, not a client fault.
+    return error(error_code::internal, "run watch stream observed an invalid durable cursor");
+  case daemon::stream_error_code::resource_exhausted:
+    return error(error_code::resource_exhausted,
+                 std::format("run consumer buffer is exhausted; resume after_sequence={}", failure.last_committed_cursor_));
+  case daemon::stream_error_code::item_too_large:
+    return error(error_code::internal, "run event exceeds the stream serialized-byte ceiling");
+  case daemon::stream_error_code::deadline_exceeded:
+    return error(error_code::internal, "run watch stream exceeded its lifetime horizon");
+  case daemon::stream_error_code::cancelled:
+    return error(error_code::cancelled, "run watch was cancelled");
+  }
+  std::unreachable();
+}
+
 auto canonical_control_request(std::string_view console_session_id, std::string_view run_id,
                                std::uint64_t expected_event_sequence) -> std::string {
   std::string canonical;
@@ -1054,6 +1134,17 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
     return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
   }
 
+  // Dual-path (decision 794): when a notifier is attached the follow migrates
+  // onto the bounded replay-to-live adapter that WatchConsole already uses. When
+  // no notifier is present the run stays on the hand-rolled poll loop below,
+  // retained verbatim so the poll callers (run_control_console_bridge, ingress)
+  // observe byte-identical behavior. The two paths coexist; the notifier's
+  // presence — not the request — selects between them.
+  if (_notifier != nullptr) {
+    return follow_run_streamed(request, sink, std::move(stop));
+  }
+
+  // --- Poll fallback (no notifier): hand-rolled replay-to-live loop, verbatim. ---
   // Establish the per-run subscription BEFORE the initial store replay.
   // This is load-bearing: a publish that arrives during or immediately after
   // the initial replay updates the HWM while the subscription is active, so
@@ -1121,6 +1212,147 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
 
   if (!consumed_events) {
     return std::unexpected(std::move(consumed_events.error()));
+  }
+  return {};
+}
+
+auto run_service::follow_run_streamed(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
+    -> std::expected<void, error> {
+  using stream = daemon::bounded_replay_stream<run_watch_delivery>;
+
+  const std::string run_id = request.run_id();
+
+  // Bridges the domain classification of a failing durable read out of the
+  // adapter's typed-failure boundary; written on the read that fails and read
+  // only after the producer has joined, so no lock is required.
+  std::optional<error> captured_domain_error;
+  // A refused delivery is authoritative and resumable. It is tracked out of band
+  // rather than inferred from the adapter's terminal status: the adapter reports
+  // a sink refusal as `cancelled`, indistinguishable there from a caller stop.
+  // The last cursor the sink accepted is the gap-free resume point, matching the
+  // pre-migration "run consumer buffer is exhausted" refusal exactly.
+  bool          consumer_rejected = false;
+  std::uint64_t accepted_cursor   = request.after_sequence();
+
+  const daemon::bounded_stream_limits limits{
+      .maximum_queued_items_ = 256U,
+      // The WatchRun wire bound caps one response at 1 MiB (rpc_semantics); this
+      // ceiling sits well above it so a single valid event never trips the
+      // non-resumable item_too_large gate, mirroring WatchConsole's headroom.
+      .maximum_queued_bytes_ = 8U * 1024U * 1024U,
+      .replay_batch_items_   = 256U,
+      .keepalive_interval_   = std::chrono::milliseconds{15'000},
+  };
+
+  stream watcher_stream(
+      limits,
+      // subscribe_source: wrap run_notifier::subscribe_run, established before the
+      // first durable read so a commit landing in the handoff window is observed.
+      // Unlike WatchConsole no durable-recheck poller is needed: every run commit
+      // publishes an in-process hint through the store's post-commit hook (the
+      // listener wires that hook onto both the workflow and run-control
+      // repositories), so there is no hint-less commit path for a run to strand.
+      // The registration's destructor synchronously fences in-flight hints.
+      [this, run_id](stream::hint_callback hint) -> std::expected<stream::subscription, daemon::stream_error> {
+        auto registration = std::make_shared<notify::registration>(
+            _notifier->subscribe_run(run_id, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); }));
+        return std::static_pointer_cast<void>(registration);
+      },
+      // high_water_source: read the durable run head after subscription, clamped
+      // up to the caller's resume cursor. The pre-migration ungated run surface
+      // treats a resume at or past the durable head as "already caught up" rather
+      // than an error — it completes promptly when the run is terminal (via the
+      // completion_source below) and waits for new commits otherwise. WatchConsole
+      // rejects such a cursor upstream in PrepareRunFollow; the run surface without
+      // a console does not, so the clamp preserves that exact behavior instead of
+      // letting the adapter's cursor-ahead guard surface an invalid_cursor.
+      [&]() -> std::expected<daemon::stream_cursor, daemon::stream_error> {
+        auto current = _repository->run(run_id);
+        if (!current) {
+          captured_domain_error = service_error(std::move(current.error()));
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "run high-water read failed"));
+        }
+        if (!*current) {
+          captured_domain_error = error(error_code::not_found, "workflow run does not exist");
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "workflow run does not exist"));
+        }
+        return std::max<daemon::stream_cursor>((**current).last_event_sequence_, request.after_sequence());
+      },
+      // replay_source: read a bounded, fully projected page in (after, through].
+      // The Protobuf projection runs here, on the producer's connection, so the
+      // consumer never touches the store and cannot race the producer's reads.
+      [&](daemon::stream_cursor after, daemon::stream_cursor through,
+          std::size_t maximum) -> std::expected<std::vector<run_watch_delivery>, daemon::stream_error> {
+        auto stored_events = _repository->events(run_id, after);
+        if (!stored_events) {
+          captured_domain_error = service_error(std::move(stored_events.error()));
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "run event replay read failed"));
+        }
+        std::vector<run_watch_delivery> items;
+        items.reserve(std::min(maximum, stored_events->size()));
+        for (const auto& stored_event : *stored_events) {
+          if (stored_event.sequence_ > through || items.size() >= maximum) {
+            break; // Events are ascending; stop at the requested high-water or the page bound.
+          }
+          auto event_proto = protobuf_event(stored_event);
+          if (!event_proto) {
+            captured_domain_error = std::move(event_proto.error());
+            return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "run event projection failed"));
+          }
+          watch_run_response response;
+          *response.mutable_event() = std::move(*event_proto);
+          const auto bytes    = response.ByteSizeLong();
+          const auto terminal = is_terminal_event(stored_event.event_type_);
+          items.push_back(run_watch_delivery{
+              .response_ = std::move(response), .sequence_ = stored_event.sequence_, .terminal_ = terminal, .bytes_ = bytes});
+        }
+        return items;
+      },
+      [](const run_watch_delivery& delivery) -> daemon::stream_cursor { return delivery.sequence_; },
+      [](const run_watch_delivery& delivery) -> std::size_t { return delivery.bytes_; },
+      [](const run_watch_delivery& delivery) -> bool { return delivery.terminal_; },
+      // completion_source — the load-bearing terminal shortcut, mapped verbatim
+      // from the pre-migration wait callback: the source can never advance past
+      // `delivered` once the run is terminal and its durable head is at or below
+      // the delivered cursor. Without it a resume at or past a terminal run would
+      // idle to the horizon before reporting a clean close. This is one bounded
+      // single-row run read per producer wake, run off the adapter's lock.
+      [this, run_id](daemon::stream_cursor delivered) -> bool {
+        auto current = _repository->run(run_id);
+        if (!current || !*current) {
+          // Indeterminate; the adapter re-asks after the next hint. Run existence
+          // was already gated at stream start and run rows are not deleted mid-follow.
+          return false;
+        }
+        return is_terminal_status((**current).status_) && (**current).last_event_sequence_ <= delivered;
+      });
+
+  const auto watched = watcher_stream.run(
+      request.after_sequence(),
+      [&](const daemon::stream_record<run_watch_delivery>& record) -> bool {
+        if (record.kind_ != daemon::stream_record_kind::item) {
+          return true; // Keepalives carry no run event; the run sink models committed events only.
+        }
+        if (!sink(record.item_->response_)) {
+          consumer_rejected = true;
+          return false;
+        }
+        accepted_cursor = record.cursor_;
+        return true;
+      },
+      stop, std::chrono::steady_clock::now() + run_watch_horizon);
+
+  if (consumer_rejected) {
+    return std::unexpected(error(error_code::resource_exhausted,
+                                 std::format("run consumer buffer is exhausted; resume after_sequence={}", accepted_cursor)));
+  }
+  if (!watched) {
+    // A cancelled stream the caller actually requested is a clean close, matching
+    // the pre-migration poll loop that returned success once its stop was set.
+    if (watched.error().code() == daemon::stream_error_code::cancelled && stop.stop_requested()) {
+      return {};
+    }
+    return std::unexpected(run_watch_stream_error(std::move(watched.error()), std::move(captured_domain_error)));
   }
   return {};
 }
