@@ -2275,10 +2275,22 @@ auto engine::initialize() -> std::expected<void, error> {
     // database; the upload-serving composition reuses this same layout.
     {
       const auto artifact_root = std::filesystem::path(configuration.database_path_).parent_path() / "artifacts";
+      // Create the confined roots owner-only (0700) BEFORE verifying them, so a first
+      // boot under a permissive umask cannot mint a group/world-writable root that only
+      // the next boot would catch (ADR-0032). A missing component is created 0700; an
+      // already-present component is left untouched for the verify below to gate.
+      for (const auto* leaf : {"staging", "published"}) {
+        if (auto failed = service::ensure_artifact_root(artifact_root / leaf)) {
+          return std::unexpected(
+              error(error_code::recovery, std::format("artifact root preparation failed: {}", *failed)));
+        }
+      }
       // Fail the artifact-transfer capabilities closed before readiness when their
       // confined roots are unsafe (a symlinked, non-directory, or group/world-writable
       // staging or published root). ADR-0032: unsafe permissions, replacement, or path
-      // shape fails before readiness rather than serving over an unsafe root.
+      // shape fails before readiness rather than serving over an unsafe root. This runs
+      // AFTER creation so a freshly created root is verified 0700 and a pre-existing
+      // unsafe root still fails closed on the very first boot.
       if (auto safe = service::verify_artifact_roots(artifact_root / "staging", artifact_root / "published"); !safe.ok_) {
         return std::unexpected(
             error(error_code::recovery, std::format("artifact capability precondition failed: {}", safe.reason_)));

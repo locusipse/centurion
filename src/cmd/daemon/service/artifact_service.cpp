@@ -1,5 +1,7 @@
 #include "artifact_service.hpp"
 
+#include "artifact_readiness.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -227,8 +229,12 @@ artifact_service::artifact_service(store::artifact_repository& artifacts, store:
                                    std::filesystem::path staging_root, std::filesystem::path published_root, clock_source clock)
     : _artifacts(std::addressof(artifacts)), _consoles(std::addressof(consoles)), _clock(std::move(clock)) {
   std::error_code ignored;
-  std::filesystem::create_directories(staging_root, ignored);
-  std::filesystem::create_directories(published_root, ignored);
+  // Create the confined roots owner-only (0700) rather than at the umask default, so
+  // a first boot under a permissive umask can never mint a group/world-writable root
+  // (ADR-0032). Creation is best-effort here; the daemon's readiness path additionally
+  // runs `verify_artifact_roots` after this so an unsafe pre-existing root fails closed.
+  static_cast<void>(ensure_artifact_root(staging_root));
+  static_cast<void>(ensure_artifact_root(published_root));
   _staging_root   = std::filesystem::weakly_canonical(staging_root, ignored);
   if (_staging_root.empty())
     _staging_root = staging_root.lexically_normal();
