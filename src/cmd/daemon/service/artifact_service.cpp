@@ -617,8 +617,33 @@ auto artifact_service::commit_artifact_upload(const ::centurion::v1::CommitArtif
                                       : store_error(artifact.error()));
     return respond(**artifact, true);
   }
-  // A `committing` upload is the durable crash-window state resolved by startup
-  // reconciliation; in-session it should not be observed here.
+  // A `committing` upload is the durable crash window: a rename that failed mid-commit
+  // (transient EIO/EXDEV) after `begin_committing` strands the row here until the next
+  // startup reconcile. Recover it in-session by re-driving the SAME single-upload
+  // reconciliation core startup uses (rename-if-needed + publish, or fail closed on
+  // missing/ambiguous evidence) so a retry finishes it without a restart (ADR-0032),
+  // never forking a second reconciliation path with different fail-closed rules.
+  if (record.status_ == store::artifact_upload_status::committing) {
+    artifact_reconciliation_summary summary;
+    if (auto reconciled = reconcile_one_upload(record, summary); !reconciled)
+      return std::unexpected(std::move(reconciled.error()));
+    auto refreshed = _artifacts->linked_upload(principal, request.console_session_id(), request.upload_id());
+    if (!refreshed)
+      return std::unexpected(store_error(refreshed.error()));
+    if (!*refreshed)
+      return std::unexpected(upload_not_found());
+    const auto& recovered = **refreshed;
+    // Reconciliation either published the artifact or failed the upload closed on
+    // missing/ambiguous evidence; only a now-`committed` row yields a published artifact.
+    if (recovered.status_ != store::artifact_upload_status::committed || !recovered.artifact_id_)
+      return std::unexpected(error(error_code::failed_precondition, "artifact upload could not be recovered for commit"));
+    auto artifact = _artifacts->linked_artifact(principal, request.console_session_id(), *recovered.artifact_id_);
+    if (!artifact || !*artifact)
+      return std::unexpected(artifact ? error(error_code::internal, "recovered artifact is missing")
+                                      : store_error(artifact.error()));
+    return respond(**artifact, true);
+  }
+  // Any other non-`staging` state (aborted, expired, failed) cannot be committed.
   if (record.status_ != store::artifact_upload_status::staging)
     return std::unexpected(error(error_code::failed_precondition, "artifact upload cannot be committed from its current state"));
   if (request.generation() != record.generation_)
@@ -715,15 +740,10 @@ auto artifact_service::abort_artifact_upload(const ::centurion::v1::AbortArtifac
   return response;
 }
 
-auto artifact_service::reconcile_pending_uploads() -> std::expected<artifact_reconciliation_summary, error> {
-  auto pending = _artifacts->pending_uploads();
-  if (!pending)
-    return std::unexpected(store_error(pending.error()));
-
-  artifact_reconciliation_summary summary;
-
-  // Mark one upload failed under its generation fence; the sole fail-closed action.
-  const auto fail_closed = [&](const store::artifact_upload& upload) -> std::expected<void, error> {
+auto artifact_service::reconcile_one_upload(const store::artifact_upload& upload, artifact_reconciliation_summary& summary)
+    -> std::expected<void, error> {
+  // Mark this upload failed under its generation fence; the sole fail-closed action.
+  const auto fail_closed = [&]() -> std::expected<void, error> {
     if (auto failed = _artifacts->fail_upload(upload.id_, upload.generation_, _clock()); !failed)
       return std::unexpected(store_error_precise(failed.error()));
     ++summary.failed_closed_;
@@ -732,7 +752,7 @@ auto artifact_service::reconcile_pending_uploads() -> std::expected<artifact_rec
 
   // Finish an interrupted publication from a verified object, exactly as commit
   // does, so a reconciled artifact is byte-identical to a normally published one.
-  const auto finish_publication = [&](const store::artifact_upload& upload) -> std::expected<void, error> {
+  const auto finish_publication = [&]() -> std::expected<void, error> {
     const auto now       = _clock();
     auto       published = _artifacts->publish(
         upload.id_, upload.generation_,
@@ -756,74 +776,71 @@ auto artifact_service::reconcile_pending_uploads() -> std::expected<artifact_rec
     return {};
   };
 
+  if (upload.status_ == store::artifact_upload_status::committing) {
+    // Without the durably recorded rename target there is no evidence to resolve
+    // the crash window, and confine fails closed on a symlinked/replaced object.
+    auto published = upload.commit_object_key_ ? confine(_published_root, *upload.commit_object_key_)
+                                               : std::unexpected(error(error_code::failed_precondition, "no rename target"));
+    auto staging = confine(_staging_root, upload.temp_object_key_);
+    if (!published || !staging)
+      return fail_closed();
+    // The rename already completed and the published object verifies.
+    auto published_ok = object_matches(*published, upload.declared_size_, upload.declared_sha256_);
+    if (!published_ok)
+      return std::unexpected(std::move(published_ok.error()));
+    if (*published_ok) {
+      if (auto finished = finish_publication(); !finished)
+        return std::unexpected(std::move(finished.error()));
+      std::error_code ec;
+      std::filesystem::remove(*staging, ec); // defensive: normally already renamed away
+      return {};
+    }
+    // The rename had not yet occurred and the fully staged object still verifies:
+    // complete the rename OUTSIDE the transaction, then publish (ADR-0032).
+    auto staging_ok = object_matches(*staging, upload.declared_size_, upload.declared_sha256_);
+    if (!staging_ok)
+      return std::unexpected(std::move(staging_ok.error()));
+    if (*staging_ok) {
+      std::error_code ec;
+      std::filesystem::rename(*staging, *published, ec);
+      if (ec)
+        return std::unexpected(error(error_code::internal, "could not complete the interrupted artifact rename"));
+      return finish_publication();
+    }
+    // Neither object is present and verified: never guess past missing evidence.
+    return fail_closed();
+  }
+
+  // A `staging` upload: reconcile the temp object against the durable offset.
+  auto staging = confine(_staging_root, upload.temp_object_key_);
+  if (!staging) // symlinked or replaced staging object
+    return fail_closed();
+  auto size = object_size(*staging);
+  if (!size)
+    return std::unexpected(std::move(size.error()));
+  if (!size->has_value() || **size < upload.committed_offset_)
+    // Missing object, or fewer durable bytes than the committed offset (short).
+    return fail_closed();
+  if (**size > upload.committed_offset_) {
+    if (auto truncated = truncate_object(*staging, upload.committed_offset_); !truncated)
+      return std::unexpected(std::move(truncated.error()));
+    ++summary.truncated_;
+    return {};
+  }
+  ++summary.consistent_;
+  return {};
+}
+
+auto artifact_service::reconcile_pending_uploads() -> std::expected<artifact_reconciliation_summary, error> {
+  auto pending = _artifacts->pending_uploads();
+  if (!pending)
+    return std::unexpected(store_error(pending.error()));
+
+  artifact_reconciliation_summary summary;
   for (const auto& upload : *pending) {
     ++summary.scanned_;
-
-    if (upload.status_ == store::artifact_upload_status::committing) {
-      // Without the durably recorded rename target there is no evidence to resolve
-      // the crash window, and confine fails closed on a symlinked/replaced object.
-      auto published = upload.commit_object_key_ ? confine(_published_root, *upload.commit_object_key_)
-                                                 : std::unexpected(error(error_code::failed_precondition, "no rename target"));
-      auto staging = confine(_staging_root, upload.temp_object_key_);
-      if (!published || !staging) {
-        if (auto failed = fail_closed(upload); !failed)
-          return std::unexpected(std::move(failed.error()));
-        continue;
-      }
-      // The rename already completed and the published object verifies.
-      auto published_ok = object_matches(*published, upload.declared_size_, upload.declared_sha256_);
-      if (!published_ok)
-        return std::unexpected(std::move(published_ok.error()));
-      if (*published_ok) {
-        if (auto finished = finish_publication(upload); !finished)
-          return std::unexpected(std::move(finished.error()));
-        std::error_code ec;
-        std::filesystem::remove(*staging, ec); // defensive: normally already renamed away
-        continue;
-      }
-      // The rename had not yet occurred and the fully staged object still verifies:
-      // complete the rename OUTSIDE the transaction, then publish (ADR-0032).
-      auto staging_ok = object_matches(*staging, upload.declared_size_, upload.declared_sha256_);
-      if (!staging_ok)
-        return std::unexpected(std::move(staging_ok.error()));
-      if (*staging_ok) {
-        std::error_code ec;
-        std::filesystem::rename(*staging, *published, ec);
-        if (ec)
-          return std::unexpected(error(error_code::internal, "could not complete the interrupted artifact rename"));
-        if (auto finished = finish_publication(upload); !finished)
-          return std::unexpected(std::move(finished.error()));
-        continue;
-      }
-      // Neither object is present and verified: never guess past missing evidence.
-      if (auto failed = fail_closed(upload); !failed)
-        return std::unexpected(std::move(failed.error()));
-      continue;
-    }
-
-    // A `staging` upload: reconcile the temp object against the durable offset.
-    auto staging = confine(_staging_root, upload.temp_object_key_);
-    if (!staging) { // symlinked or replaced staging object
-      if (auto failed = fail_closed(upload); !failed)
-        return std::unexpected(std::move(failed.error()));
-      continue;
-    }
-    auto size = object_size(*staging);
-    if (!size)
-      return std::unexpected(std::move(size.error()));
-    if (!size->has_value() || **size < upload.committed_offset_) {
-      // Missing object, or fewer durable bytes than the committed offset (short).
-      if (auto failed = fail_closed(upload); !failed)
-        return std::unexpected(std::move(failed.error()));
-      continue;
-    }
-    if (**size > upload.committed_offset_) {
-      if (auto truncated = truncate_object(*staging, upload.committed_offset_); !truncated)
-        return std::unexpected(std::move(truncated.error()));
-      ++summary.truncated_;
-      continue;
-    }
-    ++summary.consistent_;
+    if (auto reconciled = reconcile_one_upload(upload, summary); !reconciled)
+      return std::unexpected(std::move(reconciled.error()));
   }
   return summary;
 }

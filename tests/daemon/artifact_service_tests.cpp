@@ -492,6 +492,49 @@ TEST_CASE("download seeks each chunk instead of slurping the whole object into m
   CHECK(tail[0].chunk().data() == content.substr(chunk_size * 2U, chunk_size));
 }
 
+TEST_CASE("a commit stranded committing by a rename failure is recovered in-session on retry",
+          "[daemon][artifact][commit][reconcile][in-session]") {
+  fixture    f;
+  const auto content   = std::string(chunk_size, 'a') + std::string(64, 'b');
+  const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000d3", content);
+
+  centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_console_session_id(std::string(owner_console));
+  commit.set_upload_id(upload_id);
+  commit.set_generation(1);
+
+  // Inject a transient rename failure: with the published root absent, the atomic
+  // rename after begin_committing fails, durably stranding the row in `committing`
+  // exactly as a transient EIO/EXDEV would (the row is data-safe but, before this
+  // fix, invisible until the next daemon startup reconcile).
+  const auto published_root = f.published_path("seed").parent_path();
+  std::filesystem::remove_all(published_root);
+  auto failed = f.service_.commit_artifact_upload(commit, owner);
+  REQUIRE_FALSE(failed.has_value());
+  CHECK(failed.error().code() == error_code::internal);
+  CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_COMMITTING);
+
+  // The transient condition clears; a retry re-drives the SAME reconcile core and
+  // completes the publication within the running daemon, without any restart.
+  std::filesystem::create_directories(published_root);
+  auto recovered = f.service_.commit_artifact_upload(commit, owner);
+  REQUIRE(recovered.has_value());
+  CHECK(recovered->achieved_state()); // recovered through reconciliation, not a fresh publish
+  CHECK(recovered->artifact().size_bytes() == content.size());
+  CHECK(recovered->artifact().digest().value() == digest_bytes(content));
+  CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_COMMITTED);
+  CHECK(f.staging_object_count() == 0U);
+
+  // The recovered artifact is readable and byte-identical to a normal publication.
+  centurion::v1::GetArtifactRequest get;
+  get.set_console_session_id(std::string(owner_console));
+  get.set_artifact_id(recovered->artifact().id());
+  auto artifact = f.service_.get_artifact(get, owner);
+  REQUIRE(artifact.has_value());
+  CHECK(artifact->artifact().digest().value() == digest_bytes(content));
+  CHECK(std::filesystem::exists(f.published_path(recovered->artifact().id())));
+}
+
 TEST_CASE("upload resumes exactly at the committed offset after a reconnect", "[daemon][artifact][upload][resume]") {
   fixture    f;
   const auto content = std::string(chunk_size, 'a') + std::string(chunk_size, 'b') + std::string(64, 'c');
