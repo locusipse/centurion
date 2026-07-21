@@ -33,6 +33,7 @@ target_sources(
          "${CMAKE_CURRENT_SOURCE_DIR}"
          FILES
          agent_service.hpp
+         artifact_reconcile.hpp
          artifact_service.hpp
          chat_prerequisites.hpp
          console_command.hpp

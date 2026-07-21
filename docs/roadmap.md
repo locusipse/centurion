@@ -82,8 +82,13 @@ cross-route execution share the original global ceilings. Workflow-agent
 version 2 freezes exact `workflow.agent.default` candidates and generation
 provenance without reading console selection, then uses the same adapter,
 checkpoint, tool, handoff, cancellation, result-publication, and global-budget
-path; version 1 remains unchanged. Filesystem publication/reconciliation and
-service audit production remain unimplemented. Owner-authorized `GetAgentTurn`
+path; version 1 remains unchanged. Confined artifact filesystem publication and
+startup staging reconciliation — committed-offset resume across a restart,
+uncommitted-trailing-byte truncation, generation-fenced completion of the
+rename/transaction crash window, and generation-fenced TTL expiry, all
+fail-closed on missing or ambiguous evidence and never deleting a published or
+audit-held artifact — are now implemented (ADR-0032); redacted RPC audit-evidence
+production and the artifact health/readiness projections remain unimplemented. Owner-authorized `GetAgentTurn`
 inspection now reconstructs bounded redacted turn, checkpoint, frozen
 attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
 terminal lineage after reopen. The canonical

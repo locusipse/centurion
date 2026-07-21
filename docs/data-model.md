@@ -1500,7 +1500,7 @@ Large or binary artifact bodies remain on disk. Inline content has an explicit
 size ceiling. Under ADR-0032, sensitive storage URIs remain daemon-private and
 published size, chunk, and verified digest fields are immutable.
 
-#### `artifact_uploads` (migration 0016 schema)
+#### `artifact_uploads` (migration 0016 schema; `commit_object_key` added in migration 0021)
 
 | Column | Meaning |
 |---|---|
@@ -1510,17 +1510,27 @@ published size, chunk, and verified digest fields are immutable.
 | Confined opaque temp-object key | Daemon-owned staging object, never a client path |
 | `status`, `generation`, committed offset | Fenced staging and exact resume position |
 | Fixed chunk size, terminal artifact ID | Transfer bounds and published result |
+| `commit_object_key` | Pre-allocated published-object identity recorded at `committing`; the durable rename target reconciliation resolves |
 | `created_at`, `updated_at`, `expires_at` | Staging lifecycle and bounded TTL |
 
 States are `staging`, `committing`, `committed`, `aborted`, `expired`, and
 `failed`. Authority and declaration fields are immutable; offsets advance only
 after bytes are flushed and only under the current generation. Terminal state
 is single-assignment, and only `committed` references exactly one immutable
-artifact. Startup reconciliation truncates uncommitted trailing bytes, closes a
-generation-matching rename/transaction window, and fails closed on missing,
-short, symlinked, or replaced staging evidence. Abort and expiry remove only
-the upload's owned temp object. Staging cannot receive an audit hold and cleanup
-cannot delete a published artifact.
+artifact. Entering `committing` durably records `commit_object_key`, the
+pre-allocated published-artifact identity the commit path renames the confined
+staging object to outside the writer transaction; it is null in every other
+state and equals `artifact_id` once committed. Startup reconciliation uses it to
+finish an interrupted publication: it completes a rename that already occurred
+(the published object verifies) or a rename that had not yet occurred (the fully
+staged object still verifies), truncates uncommitted trailing bytes on a
+`staging` object longer than its committed offset, and fails closed — never
+guessing past missing evidence — on missing, short, symlinked, or replaced
+staging/published evidence. Abort and expiry win a conditional generation fence
+and then remove only the upload's owned temp object. Staging has no audit-hold
+column and cannot receive one; reconciliation and expiry act only on
+`staging`/`committing` rows and never delete a published (`committed`) artifact,
+which stays governed by the `artifacts` retention and audit-hold policy.
 
 Migration 0016 also creates the immutable published `artifacts` authority with
 version, byte-size, media-type, storage-class, chunk-size, verified digest,
@@ -1530,9 +1540,12 @@ cannot be reassigned. The `artifact_repository` and `ArtifactService` handlers
 implement authorized metadata reads, confined-staging flushing, generation-fenced
 offset advance, digest/size verification, the out-of-transaction rename plus the
 one-transaction metadata-and-terminal-outcome publication, and bounded download.
-Startup reconciliation of the rename/transaction crash window, committed-offset
-resume across a daemon restart, generation-fenced TTL expiry, and retention /
-audit-hold policy remain later reconciliation work.
+Startup reconciliation of the rename/transaction crash window (via
+`artifact_repository::pending_uploads`/`fail_upload` and the service reconciler),
+committed-offset resume across a daemon restart (a reconnecting client continues
+exactly at the durable committed offset), and generation-fenced TTL expiry (via
+`expire_staging`) are implemented; a published artifact stays governed by the
+committed retention and audit-hold policy and is never deleted by staging cleanup.
 
 #### `context_record_artifacts`
 
