@@ -15,6 +15,7 @@
 #include <iterator>
 #include <optional>
 #include <string>
+#include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -302,6 +303,23 @@ auto read_file(const std::filesystem::path& path) -> std::expected<std::string, 
   if (input.bad())
     return std::unexpected(error(error_code::internal, "could not read the confined object"));
   return content;
+}
+
+// Read exactly `length` bytes from an already-open confined object at `offset`.
+// Resident memory is bounded by `length`, so a caller streaming an artifact chunk
+// by chunk never materializes more than one chunk regardless of the artifact size.
+auto pread_exact(int fd, std::uint64_t offset, std::size_t length) -> std::expected<std::string, error> {
+  std::string buffer(length, '\0');
+  std::size_t filled = 0;
+  while (filled < length) {
+    const auto count = ::pread(fd, buffer.data() + filled, length - filled, static_cast<off_t>(offset + filled));
+    if (count < 0)
+      return std::unexpected(error(error_code::internal, "could not read the published artifact object"));
+    if (count == 0)
+      return std::unexpected(error(error_code::internal, "published artifact object ended before its recorded size"));
+    filled += static_cast<std::size_t>(count);
+  }
+  return buffer;
 }
 
 // Size of a confined regular file. An absent object reports `nullopt`; a
@@ -862,25 +880,47 @@ auto artifact_service::download_artifact(const ::centurion::v1::DownloadArtifact
   auto path = confine(_published_root, record.id_);
   if (!path)
     return std::unexpected(std::move(path.error()));
-  auto content = read_file(*path);
-  if (!content)
-    return std::unexpected(std::move(content.error()));
-  if (content->size() != record.byte_size_)
+  // Open the published object once and seek/pread each bounded chunk at its exact
+  // offset (ADR-0032), so resident memory stays bounded by the fixed chunk size
+  // rather than the total artifact size even for an artifact near the size ceiling.
+  const int fd = ::open(path->c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return std::unexpected(error(error_code::internal, "could not open the published artifact object for reading"));
+  struct ::stat info {};
+  if (::fstat(fd, &info) != 0) {
+    ::close(fd);
+    return std::unexpected(error(error_code::internal, "could not stat the published artifact object"));
+  }
+  // The on-disk object must be a regular file of exactly the recorded size; a short,
+  // grown, or replaced object is a store inconsistency rather than a client error.
+  if (!S_ISREG(info.st_mode) || static_cast<std::uint64_t>(info.st_size) != record.byte_size_) {
+    ::close(fd);
     return std::unexpected(error(error_code::internal, "published artifact size is inconsistent"));
+  }
 
   for (std::uint64_t pos = request.offset(); pos < record.byte_size_;) {
-    if (stop.stop_requested())
+    if (stop.stop_requested()) {
+      ::close(fd);
       return {};
+    }
     const auto length = std::min<std::uint64_t>(record.chunk_size_, record.byte_size_ - pos);
+    auto       bytes  = pread_exact(fd, pos, static_cast<std::size_t>(length));
+    if (!bytes) {
+      ::close(fd);
+      return std::unexpected(std::move(bytes.error()));
+    }
     ::centurion::v1::DownloadArtifactResponse frame;
     auto*                                     chunk = frame.mutable_chunk();
     chunk->set_artifact_id(record.id_);
     chunk->set_offset(pos);
-    chunk->set_data(content->substr(static_cast<std::size_t>(pos), static_cast<std::size_t>(length)));
-    if (!sink(frame))
+    chunk->set_data(std::move(*bytes));
+    if (!sink(frame)) {
+      ::close(fd);
       return {};
+    }
     pos += length;
   }
+  ::close(fd);
   if (stop.stop_requested())
     return {};
   ::centurion::v1::DownloadArtifactResponse terminal;

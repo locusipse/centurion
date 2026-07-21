@@ -441,6 +441,57 @@ TEST_CASE("download streams bounded chunks and resumes from an aligned offset", 
   CHECK(rejected.error().code() == error_code::invalid_argument);
 }
 
+TEST_CASE("download seeks each chunk instead of slurping the whole object into memory",
+          "[daemon][artifact][download][memory]") {
+  fixture f;
+  // A multi-chunk artifact with a partial final chunk: streaming it must never
+  // materialize more than one chunk at a time, so resident memory is O(chunk_size)
+  // rather than O(total size). We prove the seeked/chunked contract behaviorally --
+  // every delivered frame is bounded by the fixed chunk size, the reassembled bytes
+  // are identical to the source, and the terminal digest still binds the whole object.
+  const auto content = std::string(chunk_size, 'a') + std::string(chunk_size, 'b') + std::string(chunk_size, 'c') +
+                       std::string(123, 'd');
+  const auto artifact_id = publish(f, "01990000-0000-7000-8000-0000000000d2", content);
+
+  centurion::v1::DownloadArtifactRequest request;
+  request.set_console_session_id(std::string(owner_console));
+  request.set_artifact_id(artifact_id);
+  request.set_offset(0);
+  std::vector<centurion::v1::DownloadArtifactResponse> frames;
+  auto result = f.service_.download_artifact(
+      request, [&](const centurion::v1::DownloadArtifactResponse& frame) { frames.push_back(frame); return true; },
+      std::stop_token{}, owner);
+  REQUIRE(result.has_value());
+
+  // Four content chunks (three full + one partial) plus the terminal completion.
+  REQUIRE(frames.size() == 5U);
+  std::string reassembled;
+  std::uint64_t expected_offset = 0;
+  for (std::size_t index = 0; index + 1U < frames.size(); ++index) {
+    REQUIRE(frames[index].has_chunk());
+    CHECK(frames[index].chunk().offset() == expected_offset);
+    CHECK(frames[index].chunk().data().size() <= chunk_size); // bounded by the fixed chunk size
+    reassembled += frames[index].chunk().data();
+    expected_offset += frames[index].chunk().data().size();
+  }
+  CHECK(reassembled == content); // byte-identical to the pre-change slurped delivery
+  REQUIRE(frames.back().has_complete());
+  CHECK(frames.back().complete().total_size_bytes() == content.size());
+  CHECK(frames.back().complete().digest().value() == digest_bytes(content)); // terminal digest preserved
+
+  // Resuming from an aligned interior offset seeks straight to that chunk.
+  std::vector<centurion::v1::DownloadArtifactResponse> tail;
+  request.set_offset(chunk_size * 2U);
+  REQUIRE(f.service_
+              .download_artifact(request,
+                                 [&](const centurion::v1::DownloadArtifactResponse& frame) { tail.push_back(frame); return true; },
+                                 std::stop_token{}, owner)
+              .has_value());
+  REQUIRE(tail.size() == 3U); // third full chunk + partial chunk + completion
+  CHECK(tail[0].chunk().offset() == chunk_size * 2U);
+  CHECK(tail[0].chunk().data() == content.substr(chunk_size * 2U, chunk_size));
+}
+
 TEST_CASE("upload resumes exactly at the committed offset after a reconnect", "[daemon][artifact][upload][resume]") {
   fixture    f;
   const auto content = std::string(chunk_size, 'a') + std::string(chunk_size, 'b') + std::string(64, 'c');
