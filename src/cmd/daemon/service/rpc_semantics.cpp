@@ -76,9 +76,25 @@ constexpr std::array policies{
                             30s, 120s, rpc_idempotency::request_ledger, true, false},
     rpc_operation_semantics{"centurion.v1.AgentService.GetAgentTurn", "centurion.agent.generalized_turns", 8 * kib, mib, 10s, 60s,
                             rpc_idempotency::read_only, false, true},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifact", "centurion.artifacts.metadata", 4 * kib, 64 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.ListArtifacts", "centurion.artifacts.metadata", 8 * kib, 256 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.DownloadArtifact", "centurion.artifacts.download", 4 * kib, mib, 30s,
+                            24h, rpc_idempotency::stream_cursor, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.BeginArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.UploadArtifact", "centurion.artifacts.upload", mib, 64 * kib, 60s, 24h,
+                            rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifactUpload", "centurion.artifacts.upload", 4 * kib, 64 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.CommitArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.AbortArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::achieved_state, true, false},
 };
 
-static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::get_agent_turn) + 1U);
+static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U);
 
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};

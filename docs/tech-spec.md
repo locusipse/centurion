@@ -22,7 +22,8 @@ and
 are accepted and now govern the generalized-turn and complete-service-plane
 target architecture. Their additive common, generalized-turn inspection, and
 artifact service wire contracts plus golden descriptor fixtures are now
-implemented. Reversible persistence, typed turn repositories, generalized
+implemented, and the canonical per-operation RPC semantics table now registers
+every `ArtifactService` operation. Reversible persistence, typed turn repositories, generalized
 chat/workflow admission, and the provider-neutral handoff compiler are also
 implemented. The compiler projects only the current checkpoint's committed,
 owner-authorized context, accepted transcript, terminal tool-result, artifact,
@@ -1415,10 +1416,18 @@ projection validates transport, stream, deadline, artifact, concurrency, and
 shutdown bounds before readiness. gRPC completion threads own no application
 state and cross through bounded `centurion.async`/libuv adapters; shutdown joins
 them before application teardown. gRPC C++ 1.82.1 is the accepted future pinned
-archive dependency. The additive messages and service descriptors are delivered
-without runtime consumers or advertised capabilities; the stream adapter,
-artifact authority, transports, configuration, and dependency remain future
-work.
+archive dependency. The additive messages and service descriptors are delivered,
+and every `ArtifactService` operation is registered in the daemon's canonical
+per-operation RPC semantics table with its capability key
+(`centurion.artifacts.metadata`, `centurion.artifacts.download`, or
+`centurion.artifacts.upload`), request/response byte ceilings, deadlines, and
+idempotency class — metadata and upload-state reads are read-only,
+`DownloadArtifact` resumes from a durable offset cursor, `BeginArtifactUpload`
+and `UploadArtifact` are request-ledger mutations, and `CommitArtifactUpload`
+and `AbortArtifactUpload` converge to a terminal achieved state. No runtime
+handler, transport routing, or advertised capability yet exists; the stream
+adapter, artifact authority, transports, configuration, and dependency remain
+future work.
 
 ### Service boundary
 

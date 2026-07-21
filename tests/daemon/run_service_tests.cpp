@@ -59,7 +59,7 @@ constexpr auto fixed_time() -> centurion::store::timestamp {
 TEST_CASE("canonical RPC policies cover every shipped operation with bounded deadlines and messages",
           "[service][rpc][semantics][bounds]") {
   using centurion::service::rpc_operation;
-  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::get_agent_turn); ++value) {
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
     const auto& policy = centurion::service::rpc_semantics(static_cast<rpc_operation>(value));
     CHECK_FALSE(policy.name_.empty());
     CHECK(policy.maximum_request_bytes_ > 0U);
@@ -80,7 +80,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   // at different positions — silently giving every later operation the wrong limits,
   // deadline, and mutating flag. Every row is therefore bound to its enumerator by
   // name here, so a misordered insertion fails loudly instead of drifting.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 29> bindings{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> bindings{{
       {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
       {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
       {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
@@ -110,14 +110,69 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
       {rpc_operation::show_workspace, "centurion.v1.WorkspaceService.ShowWorkspace"},
       {rpc_operation::select_workspace, "centurion.v1.WorkspaceService.SelectWorkspace"},
       {rpc_operation::get_agent_turn, "centurion.v1.AgentService.GetAgentTurn"},
+      {rpc_operation::get_artifact, "centurion.v1.ArtifactService.GetArtifact"},
+      {rpc_operation::list_artifacts, "centurion.v1.ArtifactService.ListArtifacts"},
+      {rpc_operation::download_artifact, "centurion.v1.ArtifactService.DownloadArtifact"},
+      {rpc_operation::begin_artifact_upload, "centurion.v1.ArtifactService.BeginArtifactUpload"},
+      {rpc_operation::upload_artifact, "centurion.v1.ArtifactService.UploadArtifact"},
+      {rpc_operation::get_artifact_upload, "centurion.v1.ArtifactService.GetArtifactUpload"},
+      {rpc_operation::commit_artifact_upload, "centurion.v1.ArtifactService.CommitArtifactUpload"},
+      {rpc_operation::abort_artifact_upload, "centurion.v1.ArtifactService.AbortArtifactUpload"},
   }};
-  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::get_agent_turn) + 1U,
+  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
                 "every enumerator must be bound to its canonical method name");
 
   for (const auto& [operation, name] : bindings) {
     INFO(name);
     CHECK(centurion::service::rpc_semantics(operation).name_ == name);
   }
+}
+
+TEST_CASE("ArtifactService operations register their ADR-0032 capability, idempotency, and streaming semantics",
+          "[service][rpc][semantics][artifact]") {
+  using centurion::service::rpc_idempotency;
+  using centurion::service::rpc_operation;
+  using centurion::service::rpc_semantics;
+  using centurion::service::rpc_streams;
+
+  struct expectation {
+    rpc_operation    operation;
+    std::string_view capability;
+    rpc_idempotency  idempotency;
+    bool             mutating;
+    bool             stream;
+  };
+
+  // Capability split follows ADR-0032 "Artifact authority and transfer": metadata
+  // reads, offset download, and durable upload staging negotiate independently.
+  // Begin/Upload are keyed by a durable request ledger; Commit/Abort converge to a
+  // terminal published/aborted state, so a new equivalent request is achieved-state.
+  constexpr std::array<expectation, 8> expectations{{
+      {rpc_operation::get_artifact, "centurion.artifacts.metadata", rpc_idempotency::read_only, false, false},
+      {rpc_operation::list_artifacts, "centurion.artifacts.metadata", rpc_idempotency::read_only, false, false},
+      {rpc_operation::download_artifact, "centurion.artifacts.download", rpc_idempotency::stream_cursor, false, true},
+      {rpc_operation::begin_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::request_ledger, true, false},
+      {rpc_operation::upload_artifact, "centurion.artifacts.upload", rpc_idempotency::request_ledger, true, false},
+      {rpc_operation::get_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::read_only, false, false},
+      {rpc_operation::commit_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::achieved_state, true, false},
+      {rpc_operation::abort_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::achieved_state, true, false},
+  }};
+
+  for (const auto& [operation, capability, idempotency, mutating, stream] : expectations) {
+    const auto& policy = rpc_semantics(operation);
+    INFO(policy.name_);
+    CHECK(policy.capability_ == capability);
+    CHECK(policy.idempotency_ == idempotency);
+    CHECK(policy.mutating_ == mutating);
+    CHECK_FALSE(policy.accepts_field_mask_);
+    CHECK(rpc_streams(operation) == stream);
+    CHECK(policy.default_deadline_ <= policy.maximum_deadline_);
+  }
+
+  // Only DownloadArtifact resumes from a durable offset cursor; the client-streamed
+  // upload is a ledgered mutation, not a server durable-cursor stream.
+  CHECK(rpc_streams(rpc_operation::download_artifact));
+  CHECK_FALSE(rpc_streams(rpc_operation::upload_artifact));
 }
 
 TEST_CASE("canonical RPC streams keep their declared long-lived deadline", "[service][rpc][semantics][stream][deadline]") {
