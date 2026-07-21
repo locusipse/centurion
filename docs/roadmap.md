@@ -677,7 +677,7 @@ submission rather than exposing only an aggregate count.
 - Use fake activities and a fake model server before relying on providers.
 - Every public C++ API is documented when introduced.
 - All C++ follows the modules-first conventions in
-  [style_guide.md](style_guide.md).
+  [coding_style_guide.md](coding_style_guide.md).
 - All third-party libraries follow the repository's CPM release-archive,
   checksum, vendoring, and version-documentation convention.
 - Do not declare a milestone complete based only on happy-path demos.

@@ -1,0 +1,48 @@
+# `centuriond` — daemon internals
+
+Orientation map for the daemon binary. This is the "where things live and how
+they stack" guide; the deep architecture lives in
+[docs/tech-spec.md](../../../docs/tech-spec.md) and
+[docs/workflow-engine.md](../../../docs/workflow-engine.md), and mechanics live
+in the code. Start here when you're new to `src/cmd/daemon/`.
+
+## What this is
+
+`centuriond` is the durable workflow/agent runtime process. `main.cpp` is the
+only translation unit outside a module — it does process-level concerns
+(argument parsing via `config.cppm`, the healthcheck probe, the run loop,
+signals, exit codes) and nothing else. All runtime logic is in the three
+libraries below.
+
+## Layout
+
+| Path | Library / unit | Owns |
+|------|----------------|------|
+| `main.cpp` | `centuriond` exe | Process entry: healthcheck, lifecycle loop, signals. |
+| `config.cppm` | (module, owned by the exe) | Command-line schema + effective-configuration assembly. Composition-root policy; nothing else links it. |
+| `engine/` | `centurion::daemon_app` (`centurion.daemon`) | The composition root and lifecycle API (`run`, `configuration`). See [engine/README.md](engine/README.md). |
+| `model/` | `centurion::daemon_model` (`centurion.daemon.model`) | Model qualification, refresh, adapter profiles, catalog. Clean C++ modules. |
+| `service/` | `centurion::daemon_service` (`centurion::service`) | Protobuf-facing application services + the transport adapter. The modules-first exception. See [service/README.md](service/README.md). |
+
+## How the layers stack
+
+Dependencies run in one direction — `service/` is the foundation, `model/` sits
+on it, `engine/` composes both, and the entry point sees only the engine:
+
+```
+main.cpp ──▶ engine (daemon_app) ──▶ model (daemon_model) ──▶ service (daemon_service)
+                     └───────────────────────────────────────▶ service
+```
+
+`main.cpp` links **only** `centurion::daemon_app`, so it sees just the engine's
+lifecycle API — never a store, service, or transport type. The terminal CLI
+(`src/cmd/cli/`) does not link any of these; it reaches the daemon only through
+the `centurion.v1` Protobuf contract (ADR-0010).
+
+## Reading order
+
+1. This file — the layout.
+2. [engine/README.md](engine/README.md) — the composition root and lifecycle.
+3. [service/README.md](service/README.md) — how requests enter and services run.
+4. [docs/workflow-engine.md](../../../docs/workflow-engine.md) and
+   [docs/tech-spec.md](../../../docs/tech-spec.md) — the durable architecture.
