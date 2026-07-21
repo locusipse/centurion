@@ -156,6 +156,22 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.workspace."
   PROPERTIES LABELS "daemon;workspace;service;unit")
 
+add_executable(centurion_artifact_service_tests artifact_service_tests.cpp)
+
+target_compile_definitions(
+  centurion_artifact_service_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_artifact_service_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::crypto centurion::options
+          centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_artifact_service_tests
+  TEST_PREFIX "centurion.daemon.artifact."
+  PROPERTIES LABELS "daemon;artifact;service;unit")
+
 add_executable(centurion_workspace_read_tests workspace_read_tests.cpp)
 
 set_target_properties(centurion_workspace_read_tests PROPERTIES CXX_MODULE_STD ON)

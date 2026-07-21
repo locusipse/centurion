@@ -53,6 +53,7 @@ export class tool_registry_repository;
 export class tool_call_repository;
 export class agent_turn_repository;
 export class rpc_request_repository;
+export class artifact_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -72,6 +73,7 @@ export class database {
   friend class tool_call_repository;
   friend class agent_turn_repository;
   friend class rpc_request_repository;
+  friend class artifact_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -2935,6 +2937,210 @@ export struct durable_timer {
 export struct activity_recovery {
   std::size_t retryable_;               /**< Pure or idempotent activities returned to pending. */
   std::size_t reconciliation_required_; /**< Ambiguous effects stopped for reconciliation. */
+};
+
+/** @brief Immutable published-artifact classification (mirrors the schema `kind` check). */
+export enum class artifact_kind {
+  text,       /**< UTF-8 textual artifact. */
+  binary,     /**< Opaque binary artifact. */
+  structured, /**< Structured (for example JSON) artifact. */
+};
+
+/** @brief Durable staging lifecycle of one artifact upload (mirrors the schema `status` check). */
+export enum class artifact_upload_status {
+  staging,    /**< Accepting generation-fenced ordered chunks. */
+  committing, /**< Generation-fenced publication in progress; a crash here is resolved by startup reconciliation (task 5286). */
+  committed,  /**< Terminal: exactly one immutable artifact was published. */
+  aborted,    /**< Terminal: staging was cleaned up by an authorized abort. */
+  expired,    /**< Terminal: staging exceeded its bounded TTL (swept by task 5286). */
+  failed,     /**< Terminal: admission or verification failed closed. */
+};
+
+/** @brief Immutable declaration admitted when one upload is begun. */
+export struct new_artifact_upload {
+  std::string                id_;                 /**< New upload identifier (UUIDv7). */
+  std::string                principal_;          /**< Authenticated principal that admitted the declaration. */
+  std::string                console_session_id_; /**< Owned console proving lineage. */
+  std::string                run_id_;             /**< Linked run the artifact belongs to. */
+  std::optional<std::string> workspace_id_;       /**< Optional related workspace. */
+  artifact_kind              kind_;               /**< Declared artifact classification. */
+  std::string                media_type_;         /**< Declared media type. */
+  std::uint64_t              declared_size_;      /**< Declared total content size in bytes. */
+  std::string                declared_sha256_;    /**< Declared lowercase-hex content digest. */
+  std::string                temp_object_key_;    /**< Confined daemon-owned opaque staging object key. */
+  std::uint32_t              chunk_size_;         /**< Fixed transfer chunk size in bytes. */
+  timestamp                  created_at_;         /**< Admission time. */
+  timestamp                  expires_at_;         /**< Bounded staging TTL boundary. */
+};
+
+/** @brief Full durable projection of one artifact upload, including daemon-private staging fields. */
+export struct artifact_upload {
+  std::string                id_;                 /**< Upload identifier. */
+  std::string                principal_;          /**< Admitting principal. */
+  std::string                console_session_id_; /**< Console lineage. */
+  std::string                run_id_;             /**< Linked run. */
+  std::optional<std::string> workspace_id_;       /**< Optional related workspace. */
+  artifact_kind              kind_;               /**< Declared classification. */
+  std::string                media_type_;         /**< Declared media type. */
+  std::uint64_t              declared_size_;      /**< Declared total size. */
+  std::string                declared_sha256_;    /**< Declared content digest. */
+  std::string                temp_object_key_;    /**< Confined staging object key (never exposed to peers). */
+  artifact_upload_status     status_;             /**< Current staging state. */
+  std::uint64_t              generation_;         /**< Monotonic fence generation. */
+  std::uint64_t              committed_offset_;   /**< Last flushed durable offset. */
+  std::uint32_t              chunk_size_;         /**< Fixed transfer chunk size. */
+  std::optional<std::string> artifact_id_;        /**< Published artifact identity, set only when committed. */
+  timestamp                  created_at_;         /**< Admission time. */
+  timestamp                  updated_at_;         /**< Latest projection update. */
+  timestamp                  expires_at_;         /**< Bounded staging TTL boundary. */
+};
+
+/** @brief Outcome of begin/commit-style upload writes coordinated through the RPC ledger. */
+export struct artifact_upload_admission {
+  artifact_upload upload_;          /**< Current durable upload projection. */
+  bool            replayed_{};      /**< True when a prior identical request was replayed. */
+};
+
+/** @brief Immutable published-artifact authority written atomically at commit. */
+export struct new_published_artifact {
+  std::string                id_;               /**< New artifact identifier (UUIDv7). */
+  std::string                run_id_;           /**< Owning run. */
+  std::optional<std::string> workspace_id_;     /**< Optional related workspace. */
+  artifact_kind              kind_;             /**< Artifact classification. */
+  std::string                title_;            /**< Human-readable title. */
+  std::string                storage_uri_;      /**< Confined daemon-private storage reference. */
+  std::string                content_sha256_;   /**< Verified lowercase-hex content digest. */
+  std::uint64_t              byte_size_;        /**< Verified total size in bytes. */
+  std::string                media_type_;       /**< Media type. */
+  std::uint32_t              chunk_size_;       /**< Fixed transfer chunk size. */
+  timestamp                  created_at_;       /**< Publication time. */
+};
+
+/** @brief Bounded immutable projection of one published artifact (no storage path or credential). */
+export struct artifact_record {
+  std::string                id_;                   /**< Artifact identifier. */
+  std::string                run_id_;               /**< Owning run. */
+  std::optional<std::string> workspace_id_;         /**< Optional related workspace. */
+  artifact_kind              kind_;                 /**< Artifact classification. */
+  std::string                media_type_;           /**< Media type. */
+  std::uint64_t              byte_size_;            /**< Total size in bytes. */
+  std::string                content_sha256_;       /**< Verified content digest. */
+  std::uint32_t              chunk_size_;           /**< Fixed transfer chunk size. */
+  std::string                storage_uri_;          /**< Confined daemon-private storage reference (never exposed to peers). */
+  std::string                storage_class_;        /**< `inline`, `managed_file`, or `external`. */
+  std::optional<std::string> inline_content_;       /**< Optional inline content for small textual artifacts. */
+  std::optional<timestamp>   retention_expires_at_; /**< Optional retention boundary. */
+  bool                       audit_hold_;           /**< Whether the artifact is on audit hold. */
+  timestamp                  created_at_;           /**< Publication time. */
+};
+
+/**
+ * @brief Durable artifact-transfer authority: confined staging, generation-fenced
+ *        progress, atomic publication, and non-leaking authorized reads (ADR-0032).
+ *
+ * Authorization is proven inside each read/authorize query by joining the
+ * upload or artifact's run through `console_run_links` to a console owned by the
+ * caller, so a foreign or absent identifier is indistinguishable to the peer
+ * (the same non-leaking projection `console_repository::linked_run` provides).
+ * Startup reconciliation, resume across restart, TTL expiry, and retention are
+ * deliberately out of scope here and are owned by task 5286.
+ */
+export class artifact_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that must outlive this repository. */
+  explicit artifact_repository(database& target) noexcept;
+
+  /**
+   * @brief Idempotently admit one immutable upload declaration through the RPC ledger.
+   * @param request Immutable staging declaration.
+   * @param identity Principal-scoped durable request identity.
+   * @return Newly admitted or exactly replayed upload projection, or a classified error.
+   */
+  auto begin_upload(const new_artifact_upload& request, const rpc_request_identity& identity)
+      -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Read one authorized upload projection through owned-console and linked-run lineage.
+   * @param principal Caller principal.
+   * @param console_session_id Console named by the caller.
+   * @param upload_id Upload identifier.
+   * @return Projection, or empty for every absent or unauthorized target.
+   */
+  [[nodiscard]] auto linked_upload(std::string_view principal, std::string_view console_session_id,
+                                   std::string_view upload_id) const -> std::expected<std::optional<artifact_upload>, error>;
+
+  /**
+   * @brief Conditionally advance the durable committed offset under the current generation fence.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the caller flushed against.
+   * @param new_offset New committed offset (must strictly advance and not exceed the declared size).
+   * @param updated_at Update time.
+   * @return Updated projection, or `conflict` when the fence or ordering does not hold.
+   */
+  auto advance_offset(std::string_view upload_id, std::uint64_t expected_generation, std::uint64_t new_offset,
+                      timestamp updated_at) -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Move a fully staged upload into the generation-fenced `committing` state.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the caller verified against.
+   * @param updated_at Update time.
+   * @return Updated projection, or `conflict`/`failed_precondition` when the fence or size does not hold.
+   */
+  auto begin_committing(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+      -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Publish immutable artifact metadata and the terminal upload outcome in one writer transaction.
+   * @param upload_id Committing upload identifier.
+   * @param expected_generation Fenced generation.
+   * @param artifact Immutable published artifact authority.
+   * @param published_at Publication time.
+   * @return The published artifact and terminal upload projection, or a classified error.
+   * @note The filesystem atomic rename happens in the service BEFORE this call; this
+   *       transaction never spans that filesystem work (ADR-0032).
+   */
+  auto publish(std::string_view upload_id, std::uint64_t expected_generation, const new_published_artifact& artifact,
+               timestamp published_at) -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Idempotently win a generation fence and mark an upload aborted.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the caller fenced against.
+   * @param updated_at Update time.
+   * @return Terminal projection plus whether the abort was already achieved, or a classified error.
+   */
+  auto abort_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+      -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Read one authorized published-artifact projection through owned-console and linked-run lineage.
+   * @param principal Caller principal.
+   * @param console_session_id Console named by the caller.
+   * @param artifact_id Artifact identifier.
+   * @return Projection, or empty for every absent or unauthorized target.
+   */
+  [[nodiscard]] auto linked_artifact(std::string_view principal, std::string_view console_session_id,
+                                     std::string_view artifact_id) const -> std::expected<std::optional<artifact_record>, error>;
+
+  /**
+   * @brief Read one bounded stable page of authorized artifact metadata.
+   * @param principal Caller principal.
+   * @param console_session_id Console named by the caller.
+   * @param run_filter Optional run identifier the artifacts must belong to.
+   * @param workspace_filter Optional workspace identifier the artifacts must reference.
+   * @param kinds Optional classification allowlist; empty accepts every kind.
+   * @param after_id Optional exclusive artifact-id cursor.
+   * @param limit Maximum rows, from one through 101.
+   * @return Ordered projections, or a classified error.
+   */
+  [[nodiscard]] auto linked_artifacts_page(std::string_view principal, std::string_view console_session_id,
+                                           std::optional<std::string_view> run_filter,
+                                           std::optional<std::string_view> workspace_filter,
+                                           std::span<const artifact_kind> kinds, std::optional<std::string_view> after_id,
+                                           std::size_t limit) const -> std::expected<std::vector<artifact_record>, error>;
 };
 
 /** @brief Typed durable scheduler operations for activities and attempts. */
