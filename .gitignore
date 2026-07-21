@@ -42,10 +42,11 @@
 *.out
 *.app
 
-# Build directories
-build/
-Build/
-build-*/
+# Build directories (root-anchored so nested vendored dirs like
+# vendor/botan/*/src/build-data are not accidentally ignored)
+/build/
+/Build/
+/build-*/
 
 # In-source build output dirs (CMAKE_*_OUTPUT_DIRECTORY at the repo root).
 # Anchored to root so src/ subdirs named bin/lib are unaffected.
