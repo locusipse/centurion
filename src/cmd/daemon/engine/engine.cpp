@@ -5,7 +5,6 @@ module;
 #include <run_control_console_bridge.hpp>
 
 #include <chat_prerequisites.hpp>
-#include <csignal>
 #include <ingress.hpp>
 #include <tcp_listener.hpp>
 
@@ -2122,12 +2121,6 @@ auto engine::shutdown() -> std::expected<void, error> {
 
 namespace {
 
-volatile std::sig_atomic_t shutdown_requested = 0;
-
-extern "C" auto handle_shutdown_signal(int) -> void {
-  shutdown_requested = 1;
-}
-
 auto to_engine_mode(run_mode mode) -> engine_mode {
   switch (mode) {
   case run_mode::continuous:
@@ -2186,15 +2179,15 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
     return std::unexpected(std::string(initialized.error().message()));
   }
 
+  // Process signal handling is edge-owned (src/cmd/daemon/main.cpp, tech-spec
+  // §1 "Edge-owned lifecycle"): this library installs no signal handler and
+  // observes only the `std::stop_token` a caller supplies via
+  // `configuration.shutdown_token_`. Embedded/test callers that never
+  // request a stop rely on `runtime.running()` alone.
   if (configuration.mode_ == run_mode::continuous) {
-    shutdown_requested            = 0;
-    const auto previous_interrupt = std::signal(SIGINT, handle_shutdown_signal);
-    const auto previous_terminate = std::signal(SIGTERM, handle_shutdown_signal);
-    while (shutdown_requested == 0 && !configuration.shutdown_token_.stop_requested() && runtime.running()) {
+    while (!configuration.shutdown_token_.stop_requested() && runtime.running()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    std::signal(SIGINT, previous_interrupt);
-    std::signal(SIGTERM, previous_terminate);
   }
   if (auto stopped = runtime.shutdown(); !stopped) {
     return std::unexpected(std::string(stopped.error().message()));

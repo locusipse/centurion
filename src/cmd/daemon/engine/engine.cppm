@@ -32,16 +32,19 @@ export enum class model_child_fault {
 
 /** @brief Minimal daemon configuration used before the full configuration layer. */
 export struct configuration {
-  std::filesystem::path      database_path_;               /**< SQLite database path. */
-  std::filesystem::path      migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
-  run_mode                   mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
-  std::size_t                max_activity_concurrency_{4}; /**< Logical activity admission bound. */
-  std::size_t                max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds  activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
-  std::stop_token            shutdown_token_{};            /**< Optional embedded-lifecycle cancellation. */
-  bool                       start_run_{false};            /**< Start the builtin workflow through the embedded service. */
-  std::string                start_input_json_{"{}"};      /**< Canonical JSON input for the embedded start. */
-  std::optional<std::string> start_request_id_{};          /**< Optional UUIDv7 idempotency key for the embedded start. */
+  std::filesystem::path     database_path_;               /**< SQLite database path. */
+  std::filesystem::path     migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
+  run_mode                  mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
+  std::size_t               max_activity_concurrency_{4}; /**< Logical activity admission bound. */
+  std::size_t               max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
+  std::chrono::milliseconds activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
+  std::stop_token           shutdown_token_{};            /**< Cancellation token; the process edge (main.cpp) supplies one
+                                                                derived from its `std::stop_source` in continuous mode, embedded
+                                                                and test callers may supply their own, and this library never
+                                                                installs a signal handler of its own. */
+  bool                       start_run_{false};           /**< Start the builtin workflow through the embedded service. */
+  std::string                start_input_json_{"{}"};     /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string> start_request_id_{};         /**< Optional UUIDv7 idempotency key for the embedded start. */
   // Loopback TCP transport (ADR-0003, tech-spec 468). The `centuriond` binary
   // turns the listener on for continuous mode (the containerized operator
   // surface a compose socket-accept healthcheck depends on); the library
