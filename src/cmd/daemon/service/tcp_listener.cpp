@@ -1,6 +1,7 @@
 #include "tcp_listener.hpp"
 
 #include "agent_service.hpp"
+#include "artifact_readiness.hpp"
 #include "console_service.hpp"
 #include "interaction_service.hpp"
 #include "rpc_semantics.hpp"
@@ -21,6 +22,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <future>
 #include <limits>
 #include <list>
@@ -567,7 +569,12 @@ struct tcp_listener::impl {
       interaction_service interactions(interaction_repository, console_repository);
       workspace_service   workspaces(workspace_repository, request_repository);
       agent_service       agents(turn_repository, tool_repository, repository);
-      console_service     consoles(*console_engine_);
+      // Advertise the artifact-transfer capabilities' readiness through the same
+      // capability probe the dispatch gate consults; the confined roots mirror the
+      // startup layout (parent of the database / "artifacts").
+      const auto          artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
+      console_service     consoles(*console_engine_,
+                               artifact_capability_probe(artifact_root / "staging", artifact_root / "published"));
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an

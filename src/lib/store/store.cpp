@@ -17674,4 +17674,262 @@ WHERE sessions.owner_principal = ?1 AND sessions.id = ?2
   return records;
 }
 
+namespace {
+
+auto rpc_audit_transport_text(rpc_audit_transport value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_transport::embedded:
+    return "embedded";
+  case rpc_audit_transport::loopback:
+    return "loopback";
+  case rpc_audit_transport::grpc_in_process:
+    return "grpc_in_process";
+  case rpc_audit_transport::unix:
+    return "unix";
+  case rpc_audit_transport::tls:
+    return "tls";
+  }
+  return "embedded";
+}
+
+auto rpc_audit_authorization_text(rpc_audit_authorization value) -> std::string_view {
+  return value == rpc_audit_authorization::allowed ? "allowed" : "denied";
+}
+
+auto rpc_audit_deadline_text(rpc_audit_deadline_class value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_deadline_class::none:
+    return "none";
+  case rpc_audit_deadline_class::client:
+    return "client";
+  case rpc_audit_deadline_class::server:
+    return "server";
+  }
+  return "none";
+}
+
+auto rpc_audit_cancellation_text(rpc_audit_cancellation_class value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_cancellation_class::none:
+    return "none";
+  case rpc_audit_cancellation_class::pre_commit:
+    return "pre_commit";
+  case rpc_audit_cancellation_class::post_commit:
+    return "post_commit";
+  }
+  return "none";
+}
+
+auto rpc_audit_stream_termination_text(rpc_audit_stream_termination value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_stream_termination::completed:
+    return "completed";
+  case rpc_audit_stream_termination::cancelled:
+    return "cancelled";
+  case rpc_audit_stream_termination::deadline_exceeded:
+    return "deadline_exceeded";
+  case rpc_audit_stream_termination::resource_exhausted:
+    return "resource_exhausted";
+  case rpc_audit_stream_termination::transport_closed:
+    return "transport_closed";
+  }
+  return "completed";
+}
+
+auto parse_rpc_audit_transport(std::string_view value) -> std::expected<rpc_audit_transport, error> {
+  if (value == "embedded")
+    return rpc_audit_transport::embedded;
+  if (value == "loopback")
+    return rpc_audit_transport::loopback;
+  if (value == "grpc_in_process")
+    return rpc_audit_transport::grpc_in_process;
+  if (value == "unix")
+    return rpc_audit_transport::unix;
+  if (value == "tls")
+    return rpc_audit_transport::tls;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown transport"));
+}
+
+auto parse_rpc_audit_deadline(std::string_view value) -> std::expected<rpc_audit_deadline_class, error> {
+  if (value == "none")
+    return rpc_audit_deadline_class::none;
+  if (value == "client")
+    return rpc_audit_deadline_class::client;
+  if (value == "server")
+    return rpc_audit_deadline_class::server;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown deadline class"));
+}
+
+auto parse_rpc_audit_cancellation(std::string_view value) -> std::expected<rpc_audit_cancellation_class, error> {
+  if (value == "none")
+    return rpc_audit_cancellation_class::none;
+  if (value == "pre_commit")
+    return rpc_audit_cancellation_class::pre_commit;
+  if (value == "post_commit")
+    return rpc_audit_cancellation_class::post_commit;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown cancellation class"));
+}
+
+auto parse_rpc_audit_stream_termination(std::string_view value) -> std::expected<rpc_audit_stream_termination, error> {
+  if (value == "completed")
+    return rpc_audit_stream_termination::completed;
+  if (value == "cancelled")
+    return rpc_audit_stream_termination::cancelled;
+  if (value == "deadline_exceeded")
+    return rpc_audit_stream_termination::deadline_exceeded;
+  if (value == "resource_exhausted")
+    return rpc_audit_stream_termination::resource_exhausted;
+  if (value == "transport_closed")
+    return rpc_audit_stream_termination::transport_closed;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown stream termination"));
+}
+
+auto read_optional_column_text(sqlite3_stmt* row, int index) -> std::optional<std::string> {
+  if (sqlite3_column_type(row, index) == SQLITE_NULL)
+    return std::nullopt;
+  const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(row, index));
+  return text == nullptr ? std::optional<std::string>{} : std::optional<std::string>{std::string(text)};
+}
+
+auto read_column_text(sqlite3_stmt* row, int index) -> std::string {
+  const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(row, index));
+  return text == nullptr ? std::string{} : std::string(text);
+}
+
+constexpr std::string_view rpc_audit_columns =
+    "id, rpc_request_id, principal, transport, service, method, target_kind, target_id, authorization, peer_json, "
+    "status_code, deadline_class, cancellation_class, stream_termination, created_at";
+
+auto read_rpc_audit_row(sqlite3_stmt* row) -> std::expected<rpc_audit_entry, error> {
+  rpc_audit_entry entry;
+  entry.id_ = read_column_text(row, 0);
+  if (sqlite3_column_type(row, 1) != SQLITE_NULL)
+    entry.rpc_request_id_ = sqlite3_column_int64(row, 1);
+  entry.principal_ = read_column_text(row, 2);
+  auto transport   = parse_rpc_audit_transport(read_column_text(row, 3));
+  if (!transport)
+    return std::unexpected(std::move(transport.error()));
+  entry.transport_   = *transport;
+  entry.service_     = read_column_text(row, 4);
+  entry.method_      = read_column_text(row, 5);
+  entry.target_kind_ = read_optional_column_text(row, 6);
+  entry.target_id_   = read_optional_column_text(row, 7);
+  const auto authorization = read_column_text(row, 8);
+  if (authorization == "allowed")
+    entry.authorization_ = rpc_audit_authorization::allowed;
+  else if (authorization == "denied")
+    entry.authorization_ = rpc_audit_authorization::denied;
+  else
+    return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown authorization outcome"));
+  entry.peer_json_   = read_column_text(row, 9);
+  entry.status_code_ = read_column_text(row, 10);
+  if (auto text = read_optional_column_text(row, 11)) {
+    auto parsed = parse_rpc_audit_deadline(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    entry.deadline_class_ = *parsed;
+  }
+  if (auto text = read_optional_column_text(row, 12)) {
+    auto parsed = parse_rpc_audit_cancellation(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    entry.cancellation_class_ = *parsed;
+  }
+  if (auto text = read_optional_column_text(row, 13)) {
+    auto parsed = parse_rpc_audit_stream_termination(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    entry.stream_termination_ = *parsed;
+  }
+  entry.created_at_ = timestamp{std::chrono::milliseconds{sqlite3_column_int64(row, 14)}};
+  return entry;
+}
+
+} // namespace
+
+rpc_audit_repository::rpc_audit_repository(database& target) noexcept : _database(std::addressof(target)) {
+}
+
+auto rpc_audit_repository::record(const rpc_audit_entry& entry) -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot record an RPC audit entry in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin RPC audit record"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO rpc_audit_entries
+  (id, rpc_request_id, principal, transport, service, method, target_kind, target_id, authorization, peer_json,
+   status_code, deadline_class, cancellation_class, stream_termination, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array texts{
+      std::tuple{1, std::string_view(entry.id_), std::string_view("bind audit entry id")},
+      std::tuple{3, std::string_view(entry.principal_), std::string_view("bind audit entry principal")},
+      std::tuple{4, rpc_audit_transport_text(entry.transport_), std::string_view("bind audit entry transport")},
+      std::tuple{5, std::string_view(entry.service_), std::string_view("bind audit entry service")},
+      std::tuple{6, std::string_view(entry.method_), std::string_view("bind audit entry method")},
+      std::tuple{9, rpc_audit_authorization_text(entry.authorization_), std::string_view("bind audit entry authorization")},
+      std::tuple{10, std::string_view(entry.peer_json_), std::string_view("bind audit entry peer")},
+      std::tuple{11, std::string_view(entry.status_code_), std::string_view("bind audit entry status")},
+  };
+  for (const auto& [index, value, context] : texts)
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 7, entry.target_kind_, "bind audit entry target kind"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 8, entry.target_id_, "bind audit entry target id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto deadline = entry.deadline_class_.transform([](auto value) { return std::string(rpc_audit_deadline_text(value)); });
+  if (auto bound = bind_optional_text(connection, insert.get(), 12, deadline, "bind audit entry deadline class"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto cancellation =
+      entry.cancellation_class_.transform([](auto value) { return std::string(rpc_audit_cancellation_text(value)); });
+  if (auto bound = bind_optional_text(connection, insert.get(), 13, cancellation, "bind audit entry cancellation class"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto termination =
+      entry.stream_termination_.transform([](auto value) { return std::string(rpc_audit_stream_termination_text(value)); });
+  if (auto bound = bind_optional_text(connection, insert.get(), 14, termination, "bind audit entry stream termination"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (entry.rpc_request_id_) {
+    if (sqlite3_bind_int64(insert.get(), 2, *entry.rpc_request_id_) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind audit entry request id"));
+  } else if (sqlite3_bind_null(insert.get(), 2) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind audit entry request id"));
+  }
+  if (sqlite3_bind_int64(insert.get(), 15, to_milliseconds(entry.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert RPC audit entry"));
+  if (auto committed = transaction.commit("commit RPC audit record"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return {};
+}
+
+auto rpc_audit_repository::entries() const -> std::expected<std::vector<rpc_audit_entry>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read RPC audit entries in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(
+          connection, std::format("SELECT {} FROM rpc_audit_entries ORDER BY created_at ASC, id ASC", rpc_audit_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  std::vector<rpc_audit_entry> records;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read RPC audit entries"));
+    auto record = read_rpc_audit_row(query.get());
+    if (!record)
+      return std::unexpected(std::move(record.error()));
+    records.push_back(std::move(*record));
+  }
+  return records;
+}
+
 } // namespace centurion::store
