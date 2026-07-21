@@ -41,6 +41,24 @@ struct artifact_root_check {
                                          const std::filesystem::path& published_root) -> artifact_root_check;
 
 /**
+ * @brief Create one confined artifact root (and every missing ancestor) owner-only (0700).
+ *
+ * ADR-0032 requires that an unsafe root fails before readiness. Creating the roots
+ * with `std::filesystem::create_directories` honors the process umask, so a first
+ * boot under a permissive umask could mint a group- or world-writable root that
+ * only the *next* boot's `verify_artifact_roots` would catch. This creates each
+ * missing path component with an explicit `mkdir(0700)` instead, so a freshly born
+ * root can never carry group or world bits regardless of the umask. An already
+ * present component is left untouched — its shape and permissions remain the
+ * responsibility of `verify_artifact_roots`, which callers run immediately after
+ * creation so a pre-existing unsafe root still fails closed.
+ * @param root Confined daemon-owned root to create owner-only.
+ * @return `nullopt` on success (created or already present), otherwise a redacted
+ *         human-readable reason the root could not be created owner-only.
+ */
+[[nodiscard]] auto ensure_artifact_root(const std::filesystem::path& root) -> std::optional<std::string>;
+
+/**
  * @brief Advertise one artifact capability's readiness for the daemon-wide capability probe.
  * @param capability Capability key being resolved.
  * @param ready Whether the artifact-root precondition currently holds.

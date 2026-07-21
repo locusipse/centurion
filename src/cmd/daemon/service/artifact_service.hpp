@@ -13,6 +13,7 @@
 namespace centurion::store {
 class artifact_repository;
 class console_repository;
+struct artifact_upload;
 } // namespace centurion::store
 
 namespace centurion::service {
@@ -43,6 +44,17 @@ class artifact_service {
   std::filesystem::path       _staging_root;
   std::filesystem::path       _published_root;
   clock_source                _clock;
+
+  /**
+   * @brief Reconcile one non-terminal upload against its confined filesystem evidence.
+   *
+   * The single-upload core shared by startup `reconcile_pending_uploads` and the
+   * in-session `committing` recovery inside `commit_artifact_upload`, so both drive
+   * byte-identical fail-closed rules (ADR-0032) rather than forking a second
+   * reconciliation implementation. Advances the matching counter in @p summary.
+   */
+  auto reconcile_one_upload(const store::artifact_upload& upload, artifact_reconciliation_summary& summary)
+      -> std::expected<void, error>;
 
 public:
   /**

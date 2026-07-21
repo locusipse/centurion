@@ -2,6 +2,7 @@
 #include "run_service.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/health.pb.h>
 
 import centurion.notify;
@@ -145,14 +146,15 @@ TEST_CASE("ArtifactService operations register their ADR-0032 capability, idempo
 
   // Capability split follows ADR-0032 "Artifact authority and transfer": metadata
   // reads, offset download, and durable upload staging negotiate independently.
-  // Begin/Upload are keyed by a durable request ledger; Commit/Abort converge to a
+  // Begin is keyed by a durable request ledger; Upload is exactly-once by committed
+  // offset (`offset_resume`), not a per-chunk ledger; Commit/Abort converge to a
   // terminal published/aborted state, so a new equivalent request is achieved-state.
   constexpr std::array<expectation, 8> expectations{{
       {rpc_operation::get_artifact, "centurion.artifacts.metadata", rpc_idempotency::read_only, false, false},
       {rpc_operation::list_artifacts, "centurion.artifacts.metadata", rpc_idempotency::read_only, false, false},
       {rpc_operation::download_artifact, "centurion.artifacts.download", rpc_idempotency::stream_cursor, false, true},
       {rpc_operation::begin_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::request_ledger, true, false},
-      {rpc_operation::upload_artifact, "centurion.artifacts.upload", rpc_idempotency::request_ledger, true, false},
+      {rpc_operation::upload_artifact, "centurion.artifacts.upload", rpc_idempotency::offset_resume, true, false},
       {rpc_operation::get_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::read_only, false, false},
       {rpc_operation::commit_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::achieved_state, true, false},
       {rpc_operation::abort_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::achieved_state, true, false},
@@ -230,6 +232,22 @@ TEST_CASE("canonical RPC idempotency and capability contracts are enforced, not 
   centurion::service::get_run_request read;
   read.set_run_id("01990000-0000-7000-8000-000000000002");
   CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::get_run, read).has_value());
+
+  // UploadArtifact is `offset_resume` (ADR-0032): exactly-once by committed offset, not a
+  // per-chunk ledger. The class must still enforce a durable begin-correlated request
+  // identity, so an identity-less chunk is rejected and one carrying it is accepted. This
+  // pins the enforced semantics to the declared class so the label cannot silently drift
+  // back to a request_ledger it does not implement.
+  CHECK(centurion::service::rpc_semantics(rpc_operation::upload_artifact).idempotency_ ==
+        centurion::service::rpc_idempotency::offset_resume);
+  centurion::v1::UploadArtifactRequest chunk;
+  chunk.set_console_session_id("01990000-0000-7000-8000-000000000003");
+  chunk.set_upload_id("01990000-0000-7000-8000-000000000004");
+  auto without_identity = centurion::service::validate_rpc_idempotency(rpc_operation::upload_artifact, chunk);
+  REQUIRE_FALSE(without_identity.has_value());
+  CHECK(without_identity.error().code() == error_code::invalid_argument);
+  chunk.set_request_id("01990000-0000-7000-8000-000000000005");
+  CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::upload_artifact, chunk).has_value());
 
   // An operation whose declared capability the daemon does not advertise fails closed.
   const auto absent =

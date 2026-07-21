@@ -1,6 +1,7 @@
 #include "artifact_readiness.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <sys/stat.h>
 
 import std;
 
@@ -11,7 +12,20 @@ using centurion::service::artifact_capability_probe;
 using centurion::service::artifact_download_capability;
 using centurion::service::artifact_metadata_capability;
 using centurion::service::artifact_upload_capability;
+using centurion::service::ensure_artifact_root;
 using centurion::service::verify_artifact_roots;
+
+// Scoped process umask override so the fixed-mode creation guarantee can be tested
+// under the most permissive umask (0000) that would otherwise mint a 0777 directory.
+class scoped_umask {
+  ::mode_t _previous;
+
+public:
+  explicit scoped_umask(::mode_t mask) : _previous(::umask(mask)) {}
+  ~scoped_umask() {
+    ::umask(_previous);
+  }
+};
 
 class temp_dir {
   std::filesystem::path _root;
@@ -88,6 +102,46 @@ TEST_CASE("verify_artifact_roots fails closed on a group- or world-writable root
   const auto check = verify_artifact_roots(staging, published);
   REQUIRE_FALSE(check.ok_);
   REQUIRE(check.reason_.find("writable") != std::string::npos);
+}
+
+TEST_CASE("ensure_artifact_root creates an owner-only root even under a permissive umask") {
+  namespace fs = std::filesystem;
+  temp_dir       root;
+  scoped_umask   permissive(0);
+  const auto     staging   = root.path() / "nested" / "staging";
+  const auto     published = root.path() / "nested" / "published";
+  REQUIRE(ensure_artifact_root(staging) == std::nullopt);
+  REQUIRE(ensure_artifact_root(published) == std::nullopt);
+
+  // A freshly created root is exactly owner rwx (0700), never the umask-default 0777,
+  // so it carries no group or world bits and passes readiness on the very first boot.
+  const auto staging_perms = fs::status(staging).permissions();
+  CHECK(staging_perms == fs::perms::owner_all);
+  CHECK((staging_perms & (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none);
+  // The created intermediate ancestor is owner-only too.
+  CHECK((fs::status(root.path() / "nested").permissions() & (fs::perms::group_write | fs::perms::others_write)) ==
+        fs::perms::none);
+  CHECK(verify_artifact_roots(staging, published).ok_);
+}
+
+TEST_CASE("ensure_artifact_root leaves a pre-existing unsafe root for verify to fail closed") {
+  namespace fs = std::filesystem;
+  temp_dir       root;
+  const auto     staging   = root.path() / "staging";
+  const auto     published = root.path() / "published";
+  fs::create_directories(staging);
+  fs::create_directories(published);
+  // A pre-existing group/world-writable root must not be silently "fixed" by creation;
+  // create-then-verify must still fail closed on the very first boot under any umask.
+  fs::permissions(staging, fs::perms::others_write, fs::perm_options::add);
+  scoped_umask permissive(0);
+  REQUIRE(ensure_artifact_root(staging) == std::nullopt);
+  REQUIRE(ensure_artifact_root(published) == std::nullopt);
+  // Creation left the unsafe root untouched, so verify catches it.
+  CHECK((fs::status(staging).permissions() & fs::perms::others_write) != fs::perms::none);
+  const auto check = verify_artifact_roots(staging, published);
+  REQUIRE_FALSE(check.ok_);
+  CHECK(check.reason_.find("writable") != std::string::npos);
 }
 
 TEST_CASE("artifact_capability_probe advertises ready roots and fails an unsafe root closed") {

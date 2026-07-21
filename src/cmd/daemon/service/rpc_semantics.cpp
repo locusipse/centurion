@@ -84,8 +84,12 @@ constexpr std::array policies{
                             24h, rpc_idempotency::stream_cursor, false, false},
     rpc_operation_semantics{"centurion.v1.ArtifactService.BeginArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
                             30s, 120s, rpc_idempotency::request_ledger, true, false},
+    // UploadArtifact is exactly-once by durable committed offset (ADR-0032), not by a
+    // per-request-id ledger row, so it is classified `offset_resume` rather than
+    // `request_ledger`: the streamed chunks carry one begin-correlated request identity
+    // whose reuse across chunks is absorbed by the offset resume instead of deduped.
     rpc_operation_semantics{"centurion.v1.ArtifactService.UploadArtifact", "centurion.artifacts.upload", mib, 64 * kib, 60s, 24h,
-                            rpc_idempotency::request_ledger, true, false},
+                            rpc_idempotency::offset_resume, true, false},
     rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifactUpload", "centurion.artifacts.upload", 4 * kib, 64 * kib, 10s,
                             60s, rpc_idempotency::read_only, false, false},
     rpc_operation_semantics{"centurion.v1.ArtifactService.CommitArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
@@ -197,6 +201,11 @@ auto validate_rpc_idempotency(rpc_operation operation, const ::google::protobuf:
                                  !descriptor->is_repeated();
   switch (policy.idempotency_) {
   case rpc_idempotency::request_ledger:
+  case rpc_idempotency::offset_resume:
+    // Both require a non-empty durable request identity on the wire. For
+    // `request_ledger` it keys the durable dedup row; for `offset_resume` it
+    // correlates the chunk stream to its begin-ledger admission and audit record,
+    // while exactly-once itself is enforced by the committed offset (ADR-0032).
     if (!carries_identity || request.GetReflection()->GetString(request, descriptor).empty())
       return std::unexpected(error(error_code::invalid_argument, "request requires a durable request identity"));
     return {};
