@@ -76,6 +76,15 @@ export struct configuration {
   // `running()`. May be invoked more than once (each supervisor commits
   // independently); callers must be idempotent.
   std::function<void()> on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
+  // Phase-observation hook (task phase-ordering-test, tech-spec 524 §2). Invoked
+  // synchronously, on the caller's thread, at the start of each of
+  // `initialize()`'s named phases, with that phase's name (`"open_store"`,
+  // `"seed_registries"`, `"build_repositories"`, `"recover_and_reconcile"`,
+  // `"register_activities"`, `"drain_once"`, `"wire_supervisors"`,
+  // `"start_transport"`). Test-only: unset is a no-op and production behavior is
+  // unchanged.
+  std::function<void(std::string_view phase)>
+      on_phase_enter_{}; /**< Optional test-only phase-entry observer; unset is a no-op. */
 };
 
 /**

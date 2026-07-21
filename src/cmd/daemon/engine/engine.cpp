@@ -1464,6 +1464,9 @@ engine::~engine() {
 }
 
 auto engine::open_store(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("open_store");
+  }
   const auto& configuration = runtime._configuration;
   if (configuration.database_path_.empty() || configuration.max_activity_concurrency_ == 0 ||
       configuration.max_workflow_concurrency_ == 0 || configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
@@ -1489,6 +1492,9 @@ auto engine::open_store(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::seed_registries(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("seed_registries");
+  }
   const auto& configuration           = runtime._configuration;
   runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
   runtime._model_registry             = std::make_unique<store::model_registry_repository>(
@@ -1507,6 +1513,9 @@ auto engine::seed_registries(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("build_repositories");
+  }
   const auto& configuration   = runtime._configuration;
   runtime._notifier           = std::make_unique<notify::run_notifier>();
   runtime._chat_prerequisites = std::make_shared<service::chat_prerequisite_gate>();
@@ -1629,6 +1638,9 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("recover_and_reconcile");
+  }
   const auto& configuration = runtime._configuration;
   if (configuration.start_run_) {
     const auto request_id = configuration.start_request_id_.value_or(runtime._identifiers());
@@ -1662,6 +1674,9 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
 }
 
 auto engine::register_activities(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("register_activities");
+  }
   const auto& configuration = runtime._configuration;
   // Same continuous console-terminal projection hook the repositories were built
   // with in build_repositories; rebuilt here (byte-for-byte identical: it captures
@@ -1933,6 +1948,9 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::drain_once(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("drain_once");
+  }
   auto recovered = runtime._activities->recover_expired(utc_now());
   auto fired     = runtime._activities->fire_due_timers(utc_now());
   if (!recovered || !fired) {
@@ -1963,6 +1981,9 @@ auto engine::drain_once(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::wire_supervisors(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("wire_supervisors");
+  }
   const auto& configuration = runtime._configuration;
   auto        activity_supervisor =
       activity::activity_supervisor::create(*runtime._activities, *runtime._activity_worker,
@@ -2022,6 +2043,9 @@ auto engine::wire_supervisors(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::start_transport(state& runtime) -> std::expected<void, error> {
+  if (runtime._configuration.on_phase_enter_) {
+    runtime._configuration.on_phase_enter_("start_transport");
+  }
   const auto& configuration = runtime._configuration;
   if (configuration.enable_listener_) {
     auto port = resolve_listener_port(configuration);
@@ -2250,6 +2274,7 @@ auto to_engine_configuration(configuration configuration) -> engine_configuratio
       .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
       .on_supervisor_terminal_     = std::move(configuration.on_supervisor_terminal_),
+      .on_phase_enter_             = std::move(configuration.on_phase_enter_),
   };
 }
 

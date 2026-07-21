@@ -52,6 +52,11 @@ export struct engine_configuration {
   // the full contract. Forwarded verbatim by `to_engine_configuration`.
   std::function<void()>
       on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
+  // Phase-observation hook (task phase-ordering-test, tech-spec 524 §2); see
+  // `centurion::daemon::configuration::on_phase_enter_` for the full contract.
+  // Forwarded verbatim by `to_engine_configuration`.
+  std::function<void(std::string_view phase)>
+      on_phase_enter_{}; /**< Optional test-only phase-entry observer; unset is a no-op. */
 };
 
 /** @brief A single agent session tracked by the daemon engine. */

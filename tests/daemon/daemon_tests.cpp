@@ -4310,3 +4310,127 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
     }
   }
 }
+
+// The four tests below lock tech-spec 524 §2's phased initialize(): the fixed
+// phase order, the two early-return points (migrate-only, --once), and the
+// reverse-order teardown a failing phase drives through the unchanged
+// shutdown() (task phase-ordering-test). They observe order through the
+// test-only `configuration::on_phase_enter_` hook, which is unset (a no-op)
+// in every other test and in production.
+
+TEST_CASE("engine initialize() runs its phases in the fixed order for continuous mode and tears down cleanly",
+          "[daemon][lifecycle][phases]") {
+  daemon_workspace           workspace;
+  std::vector<std::string>   observed;
+  centurion::daemon::runtime runtime(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::continuous,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .on_phase_enter_           = [&observed](std::string_view phase) { observed.emplace_back(phase); },
+  });
+  auto                       initialized = runtime.initialize();
+  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+  CHECK(runtime.running());
+
+  // Fixed order (tech-spec 524 §2): open_store -> seed_registries ->
+  // build_repositories -> recover_and_reconcile -> register_activities ->
+  // wire_supervisors -> start_transport. Continuous mode runs every phase and
+  // never enters drain_once.
+  const std::vector<std::string> expected{
+      "open_store",          "seed_registries",  "build_repositories", "recover_and_reconcile",
+      "register_activities", "wire_supervisors", "start_transport",
+  };
+  CHECK(observed == expected);
+
+  auto stopped = runtime.shutdown();
+  INFO((stopped.has_value() ? std::string_view{} : stopped.error()));
+  CHECK(stopped.has_value());
+  CHECK_FALSE(runtime.running());
+}
+
+TEST_CASE("engine initialize() stops after build_repositories for migrate-only mode", "[daemon][lifecycle][phases][migration]") {
+  daemon_workspace           workspace;
+  std::vector<std::string>   observed;
+  centurion::daemon::runtime runtime(centurion::daemon::configuration{
+      .database_path_  = workspace.database_path(),
+      .mode_           = centurion::daemon::run_mode::migrate_only,
+      .on_phase_enter_ = [&observed](std::string_view phase) { observed.emplace_back(phase); },
+  });
+  auto                       initialized = runtime.initialize();
+  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+  CHECK(observed == std::vector<std::string>{"open_store", "seed_registries", "build_repositories"});
+  CHECK(runtime.shutdown().has_value());
+}
+
+TEST_CASE("engine initialize() drains once after register_activities and stops before continuous supervision",
+          "[daemon][lifecycle][phases][once]") {
+  daemon_workspace           workspace;
+  std::vector<std::string>   observed;
+  centurion::daemon::runtime runtime(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .on_phase_enter_           = [&observed](std::string_view phase) { observed.emplace_back(phase); },
+  });
+  auto                       initialized = runtime.initialize();
+  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+  CHECK(observed == std::vector<std::string>{"open_store", "seed_registries", "build_repositories", "recover_and_reconcile",
+                                             "register_activities", "drain_once"});
+  CHECK(runtime.shutdown().has_value());
+}
+
+TEST_CASE("engine initialize() unwinds already-constructed phases in reverse when start_transport fails",
+          "[daemon][lifecycle][phases][shutdown]") {
+  daemon_workspace        workspace;
+  constexpr std::uint16_t occupied_port = 48099;
+
+  // Natural failure trigger (no fault-injection seam needed): pre-bind and
+  // listen on the loopback port the engine is told to use, so uv_tcp_bind()
+  // inside start_transport fails with EADDRINUSE. libuv sets SO_REUSEADDR on
+  // its own socket unconditionally, but that option does not let a second
+  // socket bind to a port another socket is actively listening on.
+  const int blocker = ::socket(AF_INET, SOCK_STREAM, 0);
+  REQUIRE(blocker >= 0);
+  ::sockaddr_in address{};
+  address.sin_family      = AF_INET;
+  address.sin_port        = htons(occupied_port);
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  REQUIRE(::bind(blocker, reinterpret_cast<::sockaddr*>(&address), sizeof(address)) == 0);
+  REQUIRE(::listen(blocker, 1) == 0);
+
+  std::vector<std::string>   observed;
+  centurion::daemon::runtime runtime(centurion::daemon::configuration{
+      .database_path_            = workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::continuous,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .enable_listener_          = true,
+      .listener_port_            = occupied_port,
+      .listener_token_           = std::string("phase-ordering-test-token"),
+      .on_phase_enter_           = [&observed](std::string_view phase) { observed.emplace_back(phase); },
+  });
+
+  auto initialized = runtime.initialize();
+  REQUIRE_FALSE(initialized.has_value());
+  CHECK(initialized.error().contains("listener"));
+
+  // Every phase up to and including the failing one entered exactly once, in
+  // order; no phase after start_transport ran.
+  CHECK(observed == std::vector<std::string>{"open_store", "seed_registries", "build_repositories", "recover_and_reconcile",
+                                             "register_activities", "wire_supervisors", "start_transport"});
+
+  // The reverse-order teardown a failing phase drives through shutdown()
+  // (engine::state's declaration order, unchanged) has already released every
+  // already-constructed subsystem: the engine reports not running, and a
+  // second shutdown() call -- as the destructor would issue -- is a harmless
+  // no-op rather than a second failure.
+  CHECK_FALSE(runtime.running());
+  CHECK(runtime.shutdown().has_value());
+
+  ::close(blocker);
+}
