@@ -238,6 +238,27 @@ class run_service {
   [[nodiscard]] auto authorize_run_watch(const watch_run_request& request, std::string_view principal) const
       -> std::expected<void, error>;
 
+  /**
+   * @brief Follow a run through the bounded replay-to-live adapter (notifier path).
+   *
+   * Selected by follow_run when a notifier is attached (decision 794). Subscribes
+   * for per-run commit hints before the initial durable read, replays committed
+   * events after `after_sequence`, and follows coalesced hints until a terminal
+   * event is delivered, the run is already terminal through the resume cursor, or
+   * the caller cancels. The durable-cursor and old-client semantics are identical
+   * to the poll fallback in follow_run; only the streaming mechanism differs.
+   *
+   * Callers reach this only after follow_run has validated the request, enforced
+   * the console-lineage authorization guard, and confirmed the run exists.
+   *
+   * @param request Versioned Protobuf request; run_id and after_sequence are used.
+   * @param sink    Required callback invoked once per event in sequence order.
+   * @param stop    Cancellation token; a caller stop resolves to a clean success.
+   * @return Success after terminal delivery or cancellation, or a classified failure.
+   */
+  [[nodiscard]] auto follow_run_streamed(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
+      -> std::expected<void, error>;
+
 public:
   /** @brief Stable principal used by the trusted in-process embedded adapter. */
   static constexpr std::string_view embedded_principal = "centurion:embedded:local";

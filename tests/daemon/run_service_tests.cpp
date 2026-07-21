@@ -13,6 +13,7 @@ import centurion.store;
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <latch>
 #include <limits>
 #include <mutex>
@@ -1643,6 +1644,54 @@ TEST_CASE("follow_run at a terminal head returns without waiting or delivery", "
   INFO((result.has_value() ? std::string_view{} : result.error().message()));
   REQUIRE(result.has_value());
   CHECK_FALSE(sink_called);
+}
+
+// ===========================================================================
+// Notifier-path resume-at-terminal: with a notifier attached the follow runs on
+// the bounded_replay_stream adapter (task 5328), whose only route out of an
+// at-or-past-terminal resume is the completion_source terminal shortcut. If that
+// shortcut were dropped the stream would idle to its multi-year horizon; a bound
+// on the wait proves the shortcut fires. The "past terminal" cursor also proves
+// the high-water clamp keeps a resume beyond the durable head off the adapter's
+// invalid_cursor guard, preserving the pre-migration ungated run-surface behavior.
+// ===========================================================================
+TEST_CASE("follow_run on the notifier path resumes at or past a terminal cursor without a deadline hang",
+          "[service][follow][terminal][notifier]") {
+  service_workspace workspace("follow-notifier-terminal-resume");
+  auto              db = open_database(workspace.path() / "centurion.db");
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  centurion::notify::run_notifier       notifier;
+  auto hook = [&notifier](std::string_view run_id, std::uint64_t seq) { notifier.publish(run_id, seq); };
+  centurion::store::workflow_repository writer(db, hook);
+  insert_follow_definition(writer);
+  create_follow_run(writer, follow_run_id, "01981000-0000-7000-8000-00000000c001");
+  // seq 1 (started) + seq 2 (pending→runnable) + seq 3 (runnable→running) + seq 4 (running→completed, terminal).
+  advance_to_terminal(writer, follow_run_id, 1, "01981000-0000-7000-8000-0000000000c");
+
+  // Follower uses its own connection and the notifier, selecting the adapter path.
+  auto                                  follower_db = open_database(workspace.path() / "centurion.db", false);
+  centurion::store::workflow_repository follower_repo(follower_db);
+  centurion::service::run_service       follower_service(follower_repo, fixed_time, &notifier);
+
+  // Resume exactly at the terminal cursor (seq 4) and well past it (seq 99).
+  // Both must return promptly with success and no delivery.
+  for (const std::uint64_t cursor : {std::uint64_t{4}, std::uint64_t{99}}) {
+    CAPTURE(cursor);
+    bool             sink_called = false;
+    std::stop_source stop;
+    auto             pending = std::async(std::launch::async, [&] {
+      return follower_service.follow_run(
+          watch_request(follow_run_id, cursor), [&](const auto&) { sink_called = true; }, stop.get_token());
+    });
+    // A generous bound relative to the multi-year horizon: readiness proves the
+    // completion shortcut fired rather than the stream idling to its deadline.
+    REQUIRE(pending.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    auto result = pending.get();
+    INFO((result.has_value() ? std::string_view{} : result.error().message()));
+    REQUIRE(result.has_value());
+    CHECK_FALSE(sink_called);
+  }
 }
 
 // ===========================================================================
