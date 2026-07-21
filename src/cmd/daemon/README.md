@@ -20,7 +20,7 @@ libraries below.
 |------|----------------|------|
 | `main.cpp` | `centuriond` exe | Process entry: healthcheck, lifecycle loop, signals. |
 | `config.cppm` | (module, owned by the exe) | Command-line schema + effective-configuration assembly. Composition-root policy; nothing else links it. |
-| `engine/` | `centurion::daemon_app` (`centurion.daemon`) | The composition root and lifecycle API (`run`, `configuration`). See [engine/README.md](engine/README.md). |
+| `engine/` | `centurion::daemon_app` (`centurion.daemon`) | The composition root and lifecycle API (`runtime`, `configuration`). See [engine/README.md](engine/README.md). |
 | `model/` | `centurion::daemon_model` (`centurion.daemon.model`) | Model qualification, refresh, adapter profiles, catalog. Clean C++ modules. |
 | `service/` | `centurion::daemon_service` (`centurion::service`) | Protobuf-facing application services + the transport adapter. The modules-first exception. See [service/README.md](service/README.md). |
 

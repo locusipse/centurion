@@ -2147,12 +2147,10 @@ auto to_engine_model_child_fault(model_child_fault fault) -> engine_model_child_
   std::unreachable();
 }
 
-} // namespace
-
-auto run(configuration configuration) -> std::expected<void, std::string> {
+auto to_engine_configuration(configuration configuration) -> engine_configuration {
   const auto migrations_path =
       configuration.migrations_path_.empty() ? std::filesystem::path(CENTURION_MIGRATIONS) : configuration.migrations_path_;
-  engine runtime(engine_configuration{
+  return engine_configuration{
       .database_path_              = configuration.database_path_,
       .migrations_path_            = migrations_path,
       .mode_                       = to_engine_mode(configuration.mode_),
@@ -2174,22 +2172,46 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
       .tool_turn_fault_hook_       = std::move(configuration.tool_turn_fault_hook_),
       .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
-  });
-  if (auto initialized = runtime.initialize(); !initialized) {
+  };
+}
+
+} // namespace
+
+// `runtime::state` is a daemon-private pimpl that owns exactly one `engine`
+// (the `:core` partition's composition root). It exists so `runtime`'s own
+// declaration in engine.cppm can stay free of `engine`/`engine_configuration`
+// (both unexported), matching the same pattern `engine::state` uses one
+// partition down. Process-lifetime concerns (the loop, signals) are the
+// caller's job (src/cmd/daemon/main.cpp) — this facade owns none of them.
+class runtime::state {
+  friend class runtime;
+
+  engine _engine;
+
+public:
+  explicit state(engine_configuration configuration) : _engine(std::move(configuration)) {
+  }
+};
+
+runtime::runtime(configuration configuration)
+    : _state(std::make_unique<state>(to_engine_configuration(std::move(configuration)))) {
+}
+
+runtime::~runtime() = default;
+
+auto runtime::initialize() -> std::expected<void, std::string> {
+  if (auto initialized = _state->_engine.initialize(); !initialized) {
     return std::unexpected(std::string(initialized.error().message()));
   }
+  return {};
+}
 
-  // Process signal handling is edge-owned (src/cmd/daemon/main.cpp, tech-spec
-  // §1 "Edge-owned lifecycle"): this library installs no signal handler and
-  // observes only the `std::stop_token` a caller supplies via
-  // `configuration.shutdown_token_`. Embedded/test callers that never
-  // request a stop rely on `runtime.running()` alone.
-  if (configuration.mode_ == run_mode::continuous) {
-    while (!configuration.shutdown_token_.stop_requested() && runtime.running()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-  }
-  if (auto stopped = runtime.shutdown(); !stopped) {
+auto runtime::running() const -> bool {
+  return _state->_engine.running();
+}
+
+auto runtime::shutdown() -> std::expected<void, std::string> {
+  if (auto stopped = _state->_engine.shutdown(); !stopped) {
     return std::unexpected(std::string(stopped.error().message()));
   }
   return {};

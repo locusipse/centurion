@@ -730,11 +730,39 @@ auto seed_running_fake_run(const std::filesystem::path& path, bool auto_resume, 
   return run->id_;
 }
 
+// Test-only convenience wrapper over the exposed lifecycle facade
+// (`centurion::daemon::runtime`), replacing every call site's former use of
+// the now-retired library free function `centurion::daemon::run` (task
+// retire-library-run). Named `run_daemon` rather than `run` because several
+// test cases already bind a local `workflow_run` to the name `run`. The
+// daemon test harness talks to the daemon exactly the way any embedded
+// caller now must: construct the runtime, `initialize()` it, drive the
+// existing 100ms poll against a caller-supplied `std::stop_token` for
+// continuous mode, and `shutdown()` — the loop lives here, once, in test
+// code, never inside library code (tech-spec 524 §1 "Edge-owned lifecycle").
+auto run_daemon(centurion::daemon::configuration configuration) -> std::expected<void, std::string> {
+  const auto                 mode  = configuration.mode_;
+  const auto                 token = configuration.shutdown_token_;
+  centurion::daemon::runtime runtime(std::move(configuration));
+  if (auto initialized = runtime.initialize(); !initialized) {
+    return std::unexpected(initialized.error());
+  }
+  if (mode == centurion::daemon::run_mode::continuous) {
+    while (!token.stop_requested() && runtime.running()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+  if (auto stopped = runtime.shutdown(); !stopped) {
+    return std::unexpected(stopped.error());
+  }
+  return {};
+}
+
 } // namespace
 
 TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[daemon][migration]") {
   daemon_workspace workspace;
-  auto             result = centurion::daemon::run(centurion::daemon::configuration{
+  auto             result = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::migrate_only,
       .max_activity_concurrency_ = 1,
@@ -762,8 +790,7 @@ TEST_CASE("catalog revision feed crosses replay to post-commit live delivery and
   using namespace std::chrono_literals;
   daemon_workspace workspace;
   REQUIRE(
-      centurion::daemon::run({.database_path_ = workspace.database_path(), .mode_ = centurion::daemon::run_mode::migrate_only})
-          .has_value());
+      run_daemon({.database_path_ = workspace.database_path(), .mode_ = centurion::daemon::run_mode::migrate_only}).has_value());
   centurion::daemon::model_catalog_subscription feed(workspace.database_path(), 1U);
   std::promise<void>                            replay_seen;
   std::promise<void>                            release_replay;
@@ -884,7 +911,7 @@ insert into workflow_runs (
 );
 )sql");
 
-  auto upgraded = centurion::daemon::run(centurion::daemon::configuration{
+  auto upgraded = run_daemon(centurion::daemon::configuration{
       .database_path_ = workspace.database_path(),
       .mode_          = centurion::daemon::run_mode::migrate_only,
   });
@@ -915,7 +942,7 @@ auto verify_retained_v1_recovery(std::string_view base_url, const std::function<
   daemon_workspace                                workspace;
   std::optional<std::expected<void, std::string>> initialization_outcome;
   std::jthread                                    initializer([&](std::stop_token token) {
-    initialization_outcome = centurion::daemon::run(centurion::daemon::configuration{
+    initialization_outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -1021,7 +1048,7 @@ auto verify_retained_v1_recovery(std::string_view base_url, const std::function<
 
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -1057,7 +1084,7 @@ TEST_CASE("daemon loads migrations from an explicit relocated directory", "[daem
   const auto       relocated = workspace.database_path().parent_path() / "packaged-migrations";
   std::filesystem::copy(CENTURION_MIGRATIONS, relocated, std::filesystem::copy_options::recursive);
 
-  auto result = centurion::daemon::run(centurion::daemon::configuration{
+  auto result = run_daemon(centurion::daemon::configuration{
       .database_path_   = workspace.database_path(),
       .migrations_path_ = relocated,
       .mode_            = centurion::daemon::run_mode::migrate_only,
@@ -1073,7 +1100,7 @@ TEST_CASE("continuous daemon honors embedded cancellation and drains cleanly", "
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+    auto             result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -1100,7 +1127,7 @@ TEST_CASE("continuous daemon honors embedded cancellation and drains cleanly", "
 
 TEST_CASE("one-pass daemon executes a durable fake echo activity", "[daemon][activity][once]") {
   daemon_workspace workspace;
-  auto             migrated = centurion::daemon::run(centurion::daemon::configuration{
+  auto             migrated = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::migrate_only,
       .max_activity_concurrency_ = 1,
@@ -1109,7 +1136,7 @@ TEST_CASE("one-pass daemon executes a durable fake echo activity", "[daemon][act
   REQUIRE(migrated.has_value());
   const auto activity_id = seed_fake_echo(workspace.database_path());
 
-  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+  auto executed = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1131,7 +1158,7 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
   daemon_workspace  workspace;
   const std::string request_id = "01990000-0000-7000-8000-0000000000a1";
 
-  auto started = centurion::daemon::run(centurion::daemon::configuration{
+  auto started = run_daemon(centurion::daemon::configuration{
       .database_path_          = workspace.database_path(),
       .mode_                   = centurion::daemon::run_mode::once,
       .activity_poll_interval_ = std::chrono::milliseconds(1),
@@ -1183,7 +1210,7 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
 
   // A repeated start with the same request identifier is idempotent: the run
   // is not recreated and no new history is appended.
-  auto repeated = centurion::daemon::run(centurion::daemon::configuration{
+  auto repeated = run_daemon(centurion::daemon::configuration{
       .database_path_          = workspace.database_path(),
       .mode_                   = centurion::daemon::run_mode::once,
       .activity_poll_interval_ = std::chrono::milliseconds(1),
@@ -1202,14 +1229,14 @@ TEST_CASE("one-pass daemon starts and completes a run through the embedded servi
 
 TEST_CASE("daemon startup durably resumes an eligible interrupted workflow", "[daemon][recovery][auto-resume]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   const auto run_id = seed_recovery_run(workspace.database_path(), true);
 
-  auto recovered = centurion::daemon::run(centurion::daemon::configuration{
+  auto recovered = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1234,14 +1261,14 @@ TEST_CASE("daemon startup durably resumes an eligible interrupted workflow", "[d
 
 TEST_CASE("one-pass daemon evaluates a compatible fake workflow exactly once", "[daemon][workflow][once]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   const auto run_id = seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1");
 
-  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+  auto executed = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1260,10 +1287,10 @@ TEST_CASE("one-pass daemon evaluates a compatible fake workflow exactly once", "
   CHECK((**run).result_json_ == "{}");
   CHECK((**run).last_event_sequence_ == 4U);
 
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::once,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::once,
+                     })
               .has_value());
   auto unchanged = workflows.run(run_id);
   REQUIRE(unchanged.has_value());
@@ -1273,15 +1300,15 @@ TEST_CASE("one-pass daemon evaluates a compatible fake workflow exactly once", "
 
 TEST_CASE("one-pass daemon evaluates a sandboxed Lua definition", "[daemon][workflow][lua]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   const auto run_id = seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "lua-5.5",
                                         R"lua(return workflow.complete([[{"lua":true}]]))lua");
 
-  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+  auto executed = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1304,15 +1331,15 @@ TEST_CASE("one-pass daemon evaluates a sandboxed Lua definition", "[daemon][work
 
 TEST_CASE("fake workflow survives a durable activity boundary and replay", "[daemon][workflow][activity][replay]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   const auto run_id =
       seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1", "fake.echo(input)");
 
-  auto executed = centurion::daemon::run(centurion::daemon::configuration{
+  auto executed = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1346,10 +1373,10 @@ TEST_CASE("fake workflow survives a durable activity boundary and replay", "[dae
   REQUIRE(attempts->size() == 1U);
   CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
 
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::once,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::once,
+                     })
               .has_value());
   auto unchanged = workflows.events(run_id);
   REQUIRE(unchanged.has_value());
@@ -1358,10 +1385,10 @@ TEST_CASE("fake workflow survives a durable activity boundary and replay", "[dae
 
 TEST_CASE("daemon restart continues a fake workflow after its command commit", "[daemon][workflow][restart]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   const auto run_id =
       seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1", "fake.echo(input)");
@@ -1410,7 +1437,7 @@ TEST_CASE("daemon restart continues a fake workflow after its command commit", "
     REQUIRE(scheduled.has_value());
   }
 
-  auto resumed = centurion::daemon::run(centurion::daemon::configuration{
+  auto resumed = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1438,10 +1465,10 @@ TEST_CASE("daemon restart continues a fake workflow after its command commit", "
 
 TEST_CASE("daemon restart replays a durable Lua activity after its command commit", "[daemon][workflow][lua][restart]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   const auto source = R"lua(local result = workflow.activity("echo", "fake.echo", "{}")
 return workflow.complete(result))lua";
@@ -1492,7 +1519,7 @@ return workflow.complete(result))lua";
     REQUIRE(scheduled.has_value());
   }
 
-  auto resumed = centurion::daemon::run(centurion::daemon::configuration{
+  auto resumed = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -1521,16 +1548,16 @@ return workflow.complete(result))lua";
 TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[daemon][recovery][manual]") {
   SECTION("auto resume disabled") {
     daemon_workspace workspace;
-    REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                       .database_path_ = workspace.database_path(),
-                                       .mode_          = centurion::daemon::run_mode::migrate_only,
-                                   })
+    REQUIRE(run_daemon(centurion::daemon::configuration{
+                           .database_path_ = workspace.database_path(),
+                           .mode_          = centurion::daemon::run_mode::migrate_only,
+                       })
                 .has_value());
     const auto run_id = seed_recovery_run(workspace.database_path(), false);
-    REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                       .database_path_ = workspace.database_path(),
-                                       .mode_          = centurion::daemon::run_mode::once,
-                                   })
+    REQUIRE(run_daemon(centurion::daemon::configuration{
+                           .database_path_ = workspace.database_path(),
+                           .mode_          = centurion::daemon::run_mode::once,
+                       })
                 .has_value());
     auto                                  database = open_database(workspace.database_path());
     centurion::store::workflow_repository workflows(database);
@@ -1543,16 +1570,16 @@ TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[
 
   SECTION("waiting for user") {
     daemon_workspace workspace;
-    REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                       .database_path_ = workspace.database_path(),
-                                       .mode_          = centurion::daemon::run_mode::migrate_only,
-                                   })
+    REQUIRE(run_daemon(centurion::daemon::configuration{
+                           .database_path_ = workspace.database_path(),
+                           .mode_          = centurion::daemon::run_mode::migrate_only,
+                       })
                 .has_value());
     const auto run_id = seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::waiting_user);
-    REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                       .database_path_ = workspace.database_path(),
-                                       .mode_          = centurion::daemon::run_mode::once,
-                                   })
+    REQUIRE(run_daemon(centurion::daemon::configuration{
+                           .database_path_ = workspace.database_path(),
+                           .mode_          = centurion::daemon::run_mode::once,
+                       })
                 .has_value());
     auto                                  database = open_database(workspace.database_path());
     centurion::store::workflow_repository workflows(database);
@@ -1567,10 +1594,10 @@ TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[
 TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start needs no manual seeding",
           "[daemon][migration][ingress]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
 
   auto                                  database = open_database(workspace.database_path());
@@ -1605,7 +1632,7 @@ TEST_CASE("one-pass daemon run round-trips every real committed event through wa
   daemon_workspace  workspace;
   const std::string request_id = "01990000-0000-7000-8000-0000000000b1";
 
-  auto started = centurion::daemon::run(centurion::daemon::configuration{
+  auto started = run_daemon(centurion::daemon::configuration{
       .database_path_          = workspace.database_path(),
       .mode_                   = centurion::daemon::run_mode::once,
       .activity_poll_interval_ = std::chrono::milliseconds(1),
@@ -1681,16 +1708,16 @@ TEST_CASE("one-pass daemon run round-trips every real committed event through wa
 TEST_CASE("continuous daemon admits a pending run through the supervisor's admission path and every event round-trips",
           "[daemon][service][follow][continuous]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
 
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+    auto             result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -1812,10 +1839,10 @@ TEST_CASE("continuous daemon admits a pending run through the supervisor's admis
 TEST_CASE("daemon-restart recovery's suspended/resumed events round-trip through watch_run and follow_run",
           "[daemon][service][follow][recovery]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
   // Left `running` (interrupted mid-evaluation) with auto_resume=true and a
   // 'fake-1' engine version (the always-registered evaluator, see
@@ -1826,7 +1853,7 @@ TEST_CASE("daemon-restart recovery's suspended/resumed events round-trip through
   // 'workflow.suspended'/'workflow.resumed' events this task maps.
   const auto run_id = seed_running_fake_run(workspace.database_path(), true);
 
-  auto recovered = centurion::daemon::run(centurion::daemon::configuration{
+  auto recovered = run_daemon(centurion::daemon::configuration{
       .database_path_            = workspace.database_path(),
       .mode_                     = centurion::daemon::run_mode::once,
       .max_activity_concurrency_ = 1,
@@ -2150,7 +2177,7 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+    auto             result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -2279,17 +2306,17 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
   daemon_workspace workspace;
   // A migrate-only pass seeds the schema and the builtin definition so a
   // TCP StartRun against the running daemon finds its workflow.
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
 
   constexpr std::uint16_t                         test_port = 47971;
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+    auto             result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -2391,17 +2418,17 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
 TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower",
           "[daemon][tcp][shutdown][fault-matrix][recovery]") {
   daemon_workspace workspace;
-  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
-                                     .database_path_ = workspace.database_path(),
-                                     .mode_          = centurion::daemon::run_mode::migrate_only,
-                                 })
+  REQUIRE(run_daemon(centurion::daemon::configuration{
+                         .database_path_ = workspace.database_path(),
+                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                     })
               .has_value());
 
   constexpr std::uint16_t                         test_port = 47972;
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+    auto             result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -2508,20 +2535,19 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
       fake_model_server                               provider(test.fixture_);
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome =
-            centurion::daemon::run({.database_path_            = workspace.database_path(),
-                                    .mode_                     = centurion::daemon::run_mode::continuous,
-                                    .max_activity_concurrency_ = 1U,
-                                    .activity_poll_interval_   = std::chrono::milliseconds(1),
-                                    .shutdown_token_           = token,
-                                    .enable_listener_          = true,
-                                    .listener_port_            = port,
-                                    .listener_token_           = std::string(tcp_test_token),
-                                    .model_base_url_           = std::string(provider.base_url()),
-                                    .model_api_key_            = "test-key",
-                                    .model_child_fault_        = test.fault_,
-                                    .model_http_fetch_ = test.pre_effect_transport_ ? pre_effect_transport_once()
-                                                                                    : centurion::daemon::model_http_fetch{}});
+        outcome = run_daemon({.database_path_            = workspace.database_path(),
+                              .mode_                     = centurion::daemon::run_mode::continuous,
+                              .max_activity_concurrency_ = 1U,
+                              .activity_poll_interval_   = std::chrono::milliseconds(1),
+                              .shutdown_token_           = token,
+                              .enable_listener_          = true,
+                              .listener_port_            = port,
+                              .listener_token_           = std::string(tcp_test_token),
+                              .model_base_url_           = std::string(provider.base_url()),
+                              .model_api_key_            = "test-key",
+                              .model_child_fault_        = test.fault_,
+                              .model_http_fetch_         = test.pre_effect_transport_ ? pre_effect_transport_once()
+                                                                                      : centurion::daemon::model_http_fetch{}});
       });
       const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000901");
       static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000902", session, "route me"));
@@ -2547,16 +2573,16 @@ TEST_CASE("pinned interactive route never crosses identity after a long rate lim
   constexpr auto                                  port = std::uint16_t{48093};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
-                                      .mode_                     = centurion::daemon::run_mode::continuous,
-                                      .max_activity_concurrency_ = 1U,
-                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
-                                      .shutdown_token_           = token,
-                                      .enable_listener_          = true,
-                                      .listener_port_            = port,
-                                      .listener_token_           = std::string(tcp_test_token),
-                                      .model_base_url_           = std::string(provider.base_url()),
-                                      .model_api_key_            = "test-key"});
+    outcome = run_daemon({.database_path_            = workspace.database_path(),
+                          .mode_                     = centurion::daemon::run_mode::continuous,
+                          .max_activity_concurrency_ = 1U,
+                          .activity_poll_interval_   = std::chrono::milliseconds(1),
+                          .shutdown_token_           = token,
+                          .enable_listener_          = true,
+                          .listener_port_            = port,
+                          .listener_token_           = std::string(tcp_test_token),
+                          .model_base_url_           = std::string(provider.base_url()),
+                          .model_api_key_            = "test-key"});
   });
   const auto                                      session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000911");
   const auto principal = database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions LIMIT 1");
@@ -2619,7 +2645,7 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
       const auto        child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
-        const auto result = centurion::daemon::run({
+        const auto result = run_daemon({
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1U,
@@ -2649,16 +2675,16 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
       expire_activity_leases(workspace.database_path());
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
-                                          .mode_                     = centurion::daemon::run_mode::continuous,
-                                          .max_activity_concurrency_ = 1U,
-                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
-                                          .shutdown_token_           = token,
-                                          .enable_listener_          = true,
-                                          .listener_port_            = port,
-                                          .listener_token_           = std::string(tcp_test_token),
-                                          .model_base_url_           = std::string(provider.base_url()),
-                                          .model_api_key_            = "test-key"});
+        outcome = run_daemon({.database_path_            = workspace.database_path(),
+                              .mode_                     = centurion::daemon::run_mode::continuous,
+                              .max_activity_concurrency_ = 1U,
+                              .activity_poll_interval_   = std::chrono::milliseconds(1),
+                              .shutdown_token_           = token,
+                              .enable_listener_          = true,
+                              .listener_port_            = port,
+                              .listener_token_           = std::string(tcp_test_token),
+                              .model_base_url_           = std::string(provider.base_url()),
+                              .model_api_key_            = "test-key"});
       });
       wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
       CHECK(database_text(workspace.database_path(),
@@ -2765,20 +2791,20 @@ TEST_CASE("interactive v2 rejects every mutated frozen routing authority before 
     DYNAMIC_SECTION(test.name_) {
       daemon_workspace  workspace;
       fake_model_server provider("chat_multi_success.json");
-      REQUIRE(centurion::daemon::run({.database_path_  = workspace.database_path(),
-                                      .mode_           = centurion::daemon::run_mode::migrate_only,
-                                      .model_base_url_ = std::string(provider.base_url()),
-                                      .model_api_key_  = "test-key"})
+      REQUIRE(run_daemon({.database_path_  = workspace.database_path(),
+                          .mode_           = centurion::daemon::run_mode::migrate_only,
+                          .model_base_url_ = std::string(provider.base_url()),
+                          .model_api_key_  = "test-key"})
                   .has_value());
       std::optional<std::expected<void, std::string>> initializer_outcome;
       std::jthread                                    initializer([&](std::stop_token token) {
-        initializer_outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
-                                                      .mode_                     = centurion::daemon::run_mode::continuous,
-                                                      .max_activity_concurrency_ = 1U,
-                                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
-                                                      .shutdown_token_           = token,
-                                                      .model_base_url_           = std::string(provider.base_url()),
-                                                      .model_api_key_            = "test-key"});
+        initializer_outcome = run_daemon({.database_path_            = workspace.database_path(),
+                                          .mode_                     = centurion::daemon::run_mode::continuous,
+                                          .max_activity_concurrency_ = 1U,
+                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                          .shutdown_token_           = token,
+                                          .model_base_url_           = std::string(provider.base_url()),
+                                          .model_api_key_            = "test-key"});
       });
       wait_for_database_text(workspace.database_path(),
                              "SELECT CAST(count(*) AS TEXT) FROM model_route_generations WHERE active = 1", "1");
@@ -2790,13 +2816,13 @@ TEST_CASE("interactive v2 rejects every mutated frozen routing authority before 
 
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run({.database_path_            = workspace.database_path(),
-                                          .mode_                     = centurion::daemon::run_mode::continuous,
-                                          .max_activity_concurrency_ = 1U,
-                                          .activity_poll_interval_   = std::chrono::milliseconds(1),
-                                          .shutdown_token_           = token,
-                                          .model_base_url_           = std::string(provider.base_url()),
-                                          .model_api_key_            = "test-key"});
+        outcome = run_daemon({.database_path_            = workspace.database_path(),
+                              .mode_                     = centurion::daemon::run_mode::continuous,
+                              .max_activity_concurrency_ = 1U,
+                              .activity_poll_interval_   = std::chrono::milliseconds(1),
+                              .shutdown_token_           = token,
+                              .model_base_url_           = std::string(provider.base_url()),
+                              .model_api_key_            = "test-key"});
       });
       wait_for_database_text(workspace.database_path(),
                              "SELECT status FROM workflow_runs WHERE id = '019c0000-0000-7000-8000-00000000a103'", "failed");
@@ -2822,7 +2848,7 @@ TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays
   const auto        restarted_child = ::fork();
   REQUIRE(restarted_child >= 0);
   if (restarted_child == 0) {
-    const auto result = centurion::daemon::run(centurion::daemon::configuration{
+    const auto result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -2934,7 +2960,7 @@ FROM (SELECT * FROM model_attempts ORDER BY ordinal)
 
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -3020,7 +3046,7 @@ TEST_CASE("agent duration boundary fences provider responses before durable comm
       const auto                                      port = static_cast<std::uint16_t>(48060U + index);
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run(centurion::daemon::configuration{
+        outcome = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -3085,7 +3111,7 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
   constexpr auto                                  port = std::uint16_t{47984};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -3178,7 +3204,7 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
   std::atomic_size_t                              reads{};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -3337,7 +3363,7 @@ TEST_CASE("workflow admission freezes empty tools for each unavailable selected 
   std::atomic_size_t                              reads{};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -3474,7 +3500,7 @@ TEST_CASE("sequential tool budget rejects the excess continuation without anothe
     auto limits                               = centurion::store::workspace_read_tool_limits{};
     limits.maximum_sequential_calls_per_turn_ = 1;
     limits.maximum_continuations_per_turn_    = 1;
-    outcome                                   = centurion::daemon::run(centurion::daemon::configuration{
+    outcome                                   = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -3566,7 +3592,7 @@ TEST_CASE("agent duration boundary fences workspace read results before terminal
       const auto                                      port = static_cast<std::uint16_t>(48066U + index);
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run(centurion::daemon::configuration{
+        outcome = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -3693,7 +3719,7 @@ FROM workspaces;
       const auto child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
-        const auto result = centurion::daemon::run(centurion::daemon::configuration{
+        const auto result = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -3750,7 +3776,7 @@ FROM workspaces;
       std::atomic_size_t                              restart_reads{};
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run(centurion::daemon::configuration{
+        outcome = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -3830,7 +3856,7 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
       const auto child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
-        const auto result = centurion::daemon::run(centurion::daemon::configuration{
+        const auto result = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -3894,7 +3920,7 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
       std::atomic_size_t                              restart_reads{};
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run(centurion::daemon::configuration{
+        outcome = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -3946,7 +3972,7 @@ TEST_CASE("provider failure continuously commits one notice and admits a later t
   constexpr auto                                  port = std::uint16_t{47980};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -3991,7 +4017,7 @@ TEST_CASE("chat rejects an unrelated reported model identity", "[daemon][console
   constexpr auto                                  port = std::uint16_t{47983};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -4028,7 +4054,7 @@ TEST_CASE("terminal run committed before lagging response projection converges o
   constexpr auto                                  port = std::uint16_t{47981};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -4102,7 +4128,7 @@ TEST_CASE("daemon restart closes a terminal child-fault attempt before provider 
   const auto        child = ::fork();
   REQUIRE(child >= 0);
   if (child == 0) {
-    const auto result = centurion::daemon::run(centurion::daemon::configuration{
+    const auto result = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -4166,7 +4192,7 @@ TEST_CASE("daemon restart closes a terminal child-fault attempt before provider 
 
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
-    outcome = centurion::daemon::run(centurion::daemon::configuration{
+    outcome = run_daemon(centurion::daemon::configuration{
         .database_path_            = workspace.database_path(),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
@@ -4218,7 +4244,7 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
       daemon_workspace                                workspace;
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = centurion::daemon::run(centurion::daemon::configuration{
+        outcome = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
@@ -4262,7 +4288,7 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
 
       std::optional<std::expected<void, std::string>> restarted_outcome;
       std::jthread                                    restarted([&](std::stop_token token) {
-        restarted_outcome = centurion::daemon::run(centurion::daemon::configuration{
+        restarted_outcome = run_daemon(centurion::daemon::configuration{
             .database_path_            = workspace.database_path(),
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,

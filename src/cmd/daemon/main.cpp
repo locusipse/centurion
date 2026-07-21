@@ -1,9 +1,11 @@
 // centuriond entry point. Process-level concerns only: the healthcheck probe,
-// startup logging, exit codes, and process signal handling. The command-line
-// surface and effective-configuration assembly live in centurion.daemon.config;
-// the centurion.daemon module exposes only the embeddable runtime lifecycle
-// consumed by this binary and the tests, and installs no signal handler of its
-// own (tech-spec 524 §1 "Edge-owned lifecycle").
+// startup logging, exit codes, process signal handling, and the daemon's
+// lifetime loop. The command-line surface and effective-configuration
+// assembly live in centurion.daemon.config; the centurion.daemon module
+// exposes only the embeddable `runtime` lifecycle facade
+// (`initialize()`/`running()`/`shutdown()`) consumed by this binary and the
+// tests, owns no blocking loop of its own, and installs no signal handler of
+// its own (tech-spec 524 §1 "Edge-owned lifecycle").
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
@@ -165,17 +167,31 @@ auto main(int argc, char** argv) -> int {
   // `std::stop_token`, so the signal bridge is installed only for that mode,
   // exactly mirroring where the library previously installed its own
   // handlers.
-  std::expected<void, std::string> result;
-  if (invocation->configuration_.mode_ == daemon::run_mode::continuous) {
-    std::stop_source    stop_source;
-    const signal_bridge bridge(stop_source);
+  const auto mode = invocation->configuration_.mode_;
+
+  std::stop_source             stop_source;
+  std::optional<signal_bridge> bridge;
+  if (mode == daemon::run_mode::continuous) {
+    bridge.emplace(stop_source);
     invocation->configuration_.shutdown_token_ = stop_source.get_token();
-    result                                     = centurion::daemon::run(std::move(invocation->configuration_));
-  } else {
-    result = centurion::daemon::run(std::move(invocation->configuration_));
   }
-  if (!result) {
-    etc::log::error("centuriond failed: {}", result.error());
+
+  // main.cpp owns the daemon's lifetime loop (tech-spec 524 §1): construct
+  // and initialize the engine through the exposed lifecycle facade, drive the
+  // existing 100ms poll here instead of inside library code, then shut down.
+  // No library free function owns a blocking loop.
+  daemon::runtime runtime(std::move(invocation->configuration_));
+  if (auto initialized = runtime.initialize(); !initialized) {
+    etc::log::error("centuriond failed: {}", initialized.error());
+    return 1;
+  }
+  if (mode == daemon::run_mode::continuous) {
+    while (!stop_source.stop_requested() && runtime.running()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+  if (auto stopped = runtime.shutdown(); !stopped) {
+    etc::log::error("centuriond failed: {}", stopped.error());
     return 1;
   }
   etc::log::info("centuriond stopped cleanly");

@@ -71,10 +71,53 @@ export struct configuration {
 };
 
 /**
- * @brief Run the configured daemon lifecycle.
- * @param configuration Store, mode, and supervisor policies.
- * @return Success or a human-readable startup/runtime failure.
+ * @brief Embeddable daemon lifecycle facade.
+ *
+ * Wraps the daemon-private composition root (the `engine` class in the
+ * `:core` partition) so process-lifetime concerns — driving the loop and
+ * deciding when to stop — belong to the caller (`main.cpp`, or an
+ * embedded/test harness), while the subsystem wiring (store, repositories,
+ * executors, supervisors, transport) stays daemon-private. Nothing on this
+ * facade installs a signal handler or owns a blocking loop; callers drive
+ * `running()` themselves (tech-spec 524 §1 "Edge-owned lifecycle").
  */
-export auto run(configuration configuration) -> std::expected<void, std::string>;
+export class runtime {
+  class state;
+  std::unique_ptr<state> _state;
+
+public:
+  /**
+   * @brief Construct a runtime for the supplied daemon configuration.
+   * @param configuration Store, mode, and supervisor policies.
+   */
+  explicit runtime(configuration configuration);
+
+  /** @brief Release the composition root, shutting it down if still running. */
+  ~runtime();
+
+  runtime(const runtime&)                    = delete;
+  auto operator=(const runtime&) -> runtime& = delete;
+  runtime(runtime&&)                         = delete;
+  auto operator=(runtime&&) -> runtime&      = delete;
+
+  /**
+   * @brief Construct and start the configured durable runtime.
+   * @return Success, or a human-readable initialization failure.
+   * @post On failure, all runtime state acquired by the attempt has been stopped and released.
+   */
+  auto initialize() -> std::expected<void, std::string>;
+
+  /**
+   * @brief Report whether continuous supervisors are still active.
+   * @return `true` while neither supervisor has produced a terminal outcome.
+   */
+  [[nodiscard]] auto running() const -> bool;
+
+  /**
+   * @brief Stop admission, drain owned work, and release runtime state.
+   * @return Success, or a human-readable shutdown failure.
+   */
+  auto shutdown() -> std::expected<void, std::string>;
+};
 
 } // namespace centurion::daemon

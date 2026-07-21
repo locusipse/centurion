@@ -16,20 +16,24 @@ small lifecycle API to `main.cpp`. `../main.cpp` is the only daemon TU that is
 *not* part of this module.
 
 Consumers see just `engine.cppm`: the `configuration` struct, the `run_mode`
-enum, and `run(configuration)`. Everything else is daemon-private by the
-language — see the partition note below.
+enum, and the `runtime` lifecycle facade (`initialize()` / `running()` /
+`shutdown()`). Everything else — including the daemon-private `engine` class
+`runtime` wraps — is daemon-private by the language, see the partition note
+below. `runtime` owns no blocking loop and installs no signal handler; the
+caller (`main.cpp`, or an embedded/test harness) drives `running()` and the
+`std::stop_token` itself (tech-spec 524 §1 "Edge-owned lifecycle").
 
 ## Files
 
 | File | Role |
 |------|------|
-| `engine.cppm` | Public lifecycle API (`run`, `configuration`, `run_mode`). The only exported surface. |
+| `engine.cppm` | Public lifecycle API (`runtime`, `configuration`, `run_mode`). The only exported surface. |
 | `engine-core.cppm` | `:core` partition — `engine`, `engine::state`, `engine_configuration`. |
 | `engine-error.cppm` | `:error` partition — the classified engine error. |
 | `engine-support.cppm` | `:support` partition — shared helpers (e.g. `utc_now`). |
 | `engine-supervision.cppm` | `:supervision` partition — `recover_workflows`, `reconcile_run_controls`, supervisor drivers. |
 | `engine-endpoint.{cppm,cpp}` | `:endpoint` partition — embedded start + endpoint plumbing. |
-| `engine.cpp` | The single implementation unit. `initialize()` / `shutdown()` / `run()` live here — the whole wiring. |
+| `engine.cpp` | The single implementation unit. `engine::initialize()` / `shutdown()` and the `runtime` facade that wraps them live here — the whole wiring. |
 
 Partitions are importable **only from inside `centurion.daemon`**, so `:core`
 and `:error` are unreachable to consumers by the language rules, not by
