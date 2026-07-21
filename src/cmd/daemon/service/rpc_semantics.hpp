@@ -56,8 +56,20 @@ enum class rpc_operation {
   abort_artifact_upload,
 };
 
-/** @brief Idempotency behavior fixed for one public operation. */
-enum class rpc_idempotency { read_only, request_ledger, achieved_state, stream_cursor };
+/**
+ * @brief Idempotency behavior fixed for one public operation.
+ *
+ * `offset_resume` describes a generation-fenced client-streamed upload whose
+ * exactly-once guarantee is realized by the durable committed offset, not by a
+ * per-request-id ledger row (ADR-0032). Such an operation still carries a durable
+ * request identity that correlates the chunk stream to its `BeginArtifactUpload`
+ * ledger admission and to the redacted RPC audit record, but reusing that identity
+ * across chunks is by design: duplicate or replayed chunks are absorbed by the
+ * committed-offset resume, so no per-chunk ledger is persisted. This is distinct
+ * from `request_ledger`, which would (misleadingly, for a stream) imply a durable
+ * per-request-id dedup row.
+ */
+enum class rpc_idempotency { read_only, request_ledger, achieved_state, stream_cursor, offset_resume };
 
 /** @brief Immutable canonical semantics for one public operation. */
 struct rpc_operation_semantics {

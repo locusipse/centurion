@@ -511,10 +511,12 @@ auto artifact_service::upload_artifact(const ::centurion::v1::UploadArtifactRequ
     -> std::expected<::centurion::v1::UploadArtifactResponse, error> {
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
-  // UploadArtifact is registered request_ledger, so a durable request identity is
-  // required at admission. Exactly-once chunk semantics are realized through the
-  // ADR-0032 committed-offset resume below rather than a per-chunk ledger row
-  // (the schema carries only `begin_rpc_request_id`); flagged for the reviewer.
+  // UploadArtifact is classified `offset_resume` (ADR-0032), not `request_ledger`: the
+  // carried request identity correlates the chunk stream to its `BeginArtifactUpload`
+  // ledger admission and the redacted RPC audit record, but exactly-once for the chunks
+  // is realized by the committed-offset resume below, not by a per-chunk ledger row. A
+  // request identity is therefore required for correlation, while a chunk that reuses it
+  // is absorbed by the offset resume rather than deduped against a persisted id.
   if (request.request_id().empty())
     return std::unexpected(error(error_code::invalid_argument, "a durable request identity is required"));
   if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
