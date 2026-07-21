@@ -53,7 +53,9 @@ set(expected_migrations
     0019_adapter_response_schema_snapshot.down.sql
     0019_adapter_response_schema_snapshot.up.sql
     0020_reconstructable_adapter_authority.down.sql
-    0020_reconstructable_adapter_authority.up.sql)
+    0020_reconstructable_adapter_authority.up.sql
+    0021_artifact_upload_commit_object_key.down.sql
+    0021_artifact_upload_commit_object_key.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"

@@ -39,17 +39,20 @@ class fixture {
   std::filesystem::path _root;
 
 public:
-  centurion::store::database             database_;
-  centurion::store::workflow_repository  workflows_;
-  centurion::store::console_repository   consoles_;
-  centurion::store::artifact_repository  artifacts_;
-  centurion::service::artifact_service   service_;
+  // Advanceable clock so TTL-expiry and reconciliation tests can move time forward.
+  std::shared_ptr<centurion::store::timestamp> clock_now_;
+  centurion::store::database                   database_;
+  centurion::store::workflow_repository        workflows_;
+  centurion::store::console_repository         consoles_;
+  centurion::store::artifact_repository        artifacts_;
+  centurion::service::artifact_service         service_;
 
   fixture()
       : _root(std::filesystem::temp_directory_path() /
               std::format("centurion-artifact-{}", std::chrono::steady_clock::now().time_since_epoch().count())),
-        database_(open_database()), workflows_(database_), consoles_(database_), artifacts_(database_),
-        service_(artifacts_, consoles_, _root / "staging", _root / "published", [] { return fixed_time(); }) {
+        clock_now_(std::make_shared<centurion::store::timestamp>(fixed_time())), database_(open_database()),
+        workflows_(database_), consoles_(database_), artifacts_(database_),
+        service_(artifacts_, consoles_, _root / "staging", _root / "published", [now = clock_now_] { return *now; }) {
     auto migrator = centurion::store::migrator::load(CENTURION_MIGRATIONS);
     REQUIRE(migrator.has_value());
     REQUIRE(migrator->run(database_).has_value());
@@ -69,6 +72,22 @@ public:
       if (entry.is_regular_file())
         ++count;
     return count;
+  }
+
+  [[nodiscard]] auto staging_path(std::string_view key) const -> std::filesystem::path {
+    return _root / "staging" / std::string(key);
+  }
+
+  [[nodiscard]] auto published_path(std::string_view key) const -> std::filesystem::path {
+    return _root / "published" / std::string(key);
+  }
+
+  [[nodiscard]] auto database_path() const -> std::filesystem::path {
+    return _root / "centurion.db";
+  }
+
+  void advance_clock(centurion::store::timestamp to) {
+    *clock_now_ = to;
   }
 
 private:
@@ -178,6 +197,39 @@ auto publish(fixture& f, std::string request_id, std::string_view content) -> st
   REQUIRE(committed.has_value());
   CHECK_FALSE(committed->achieved_state());
   return committed->artifact().id();
+}
+
+// Begin an upload and flush every chunk, leaving it fully staged but uncommitted.
+auto stage_full(fixture& f, std::string request_id, std::string_view content) -> std::string {
+  auto begun = f.service_.begin_artifact_upload(begin_request(std::move(request_id), content), owner);
+  REQUIRE(begun.has_value());
+  const auto upload_id = begun->upload().id();
+  for (std::uint64_t offset = 0; offset < content.size();) {
+    const auto length = std::min<std::uint64_t>(chunk_size, content.size() - offset);
+    REQUIRE(f.service_.upload_artifact(upload_request(upload_id, 1, offset, content.substr(offset, length)), owner).has_value());
+    offset += length;
+  }
+  return upload_id;
+}
+
+auto upload_status(fixture& f, std::string_view upload_id) -> centurion::v1::ArtifactUploadStatus {
+  centurion::v1::GetArtifactUploadRequest probe;
+  probe.set_console_session_id(std::string(owner_console));
+  probe.set_upload_id(std::string(upload_id));
+  auto got = f.service_.get_artifact_upload(probe, owner);
+  REQUIRE(got.has_value());
+  return got->upload().status();
+}
+
+void exec_sql(const std::filesystem::path& path, const std::string& sql) {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  char* failure = nullptr;
+  const auto rc = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure);
+  INFO((failure != nullptr ? failure : ""));
+  CHECK(rc == SQLITE_OK);
+  sqlite3_free(failure);
+  sqlite3_close(raw);
 }
 
 } // namespace
@@ -387,4 +439,253 @@ TEST_CASE("download streams bounded chunks and resumes from an aligned offset", 
       f.service_.download_artifact(bad, [](const centurion::v1::DownloadArtifactResponse&) { return true; }, std::stop_token{}, owner);
   REQUIRE_FALSE(rejected.has_value());
   CHECK(rejected.error().code() == error_code::invalid_argument);
+}
+
+TEST_CASE("upload resumes exactly at the committed offset after a reconnect", "[daemon][artifact][upload][resume]") {
+  fixture    f;
+  const auto content = std::string(chunk_size, 'a') + std::string(chunk_size, 'b') + std::string(64, 'c');
+  auto       begun   = f.service_.begin_artifact_upload(begin_request("01990000-0000-7000-8000-0000000000b1", content), owner);
+  REQUIRE(begun.has_value());
+  const auto upload_id = begun->upload().id();
+
+  // Flush the first chunk; the durable committed offset advances to one chunk.
+  REQUIRE(f.service_.upload_artifact(upload_request(upload_id, 1, 0, content.substr(0, chunk_size)), owner).has_value());
+
+  // Simulate a reconnect: the client reads the committed offset and re-declares.
+  centurion::v1::GetArtifactUploadRequest probe;
+  probe.set_console_session_id(std::string(owner_console));
+  probe.set_upload_id(upload_id);
+  auto progress = f.service_.get_artifact_upload(probe, owner);
+  REQUIRE(progress.has_value());
+  REQUIRE(progress->upload().committed_offset() == chunk_size);
+
+  // Re-sending an already-committed chunk is acknowledged as a replay and never
+  // rewrites bytes nor advances the durable offset.
+  auto replay = f.service_.upload_artifact(upload_request(upload_id, 1, 0, content.substr(0, chunk_size)), owner);
+  REQUIRE(replay.has_value());
+  CHECK(replay->replayed());
+  CHECK(replay->upload().committed_offset() == chunk_size);
+
+  // A chunk that would skip past the committed offset (leaving a gap) is rejected.
+  auto gap = f.service_.upload_artifact(upload_request(upload_id, 1, chunk_size * 2, content.substr(chunk_size * 2)), owner);
+  REQUIRE_FALSE(gap.has_value());
+  CHECK(gap.error().code() == error_code::invalid_argument);
+
+  // Resuming exactly at the committed offset continues gap-free to completion.
+  REQUIRE(
+      f.service_.upload_artifact(upload_request(upload_id, 1, chunk_size, content.substr(chunk_size, chunk_size)), owner).has_value());
+  auto tail = f.service_.upload_artifact(upload_request(upload_id, 1, chunk_size * 2, content.substr(chunk_size * 2)), owner);
+  REQUIRE(tail.has_value());
+  CHECK(tail->upload().committed_offset() == content.size());
+
+  // The commit verifies the digest, proving no byte was double-written or skipped.
+  centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_console_session_id(std::string(owner_console));
+  commit.set_upload_id(upload_id);
+  commit.set_generation(1);
+  auto committed = f.service_.commit_artifact_upload(commit, owner);
+  REQUIRE(committed.has_value());
+  CHECK(committed->artifact().digest().value() == digest_bytes(content));
+}
+
+TEST_CASE("reconciliation truncates uncommitted trailing staging bytes", "[daemon][artifact][reconcile][truncate]") {
+  fixture    f;
+  const auto content   = std::string(chunk_size, 'a');
+  const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b2", content);
+
+  // Simulate a crash that flushed extra trailing bytes to disk whose durable
+  // offset advance never committed.
+  {
+    std::ofstream out(f.staging_path(upload_id), std::ios::binary | std::ios::app);
+    out << std::string(128, 'x');
+  }
+  REQUIRE(std::filesystem::file_size(f.staging_path(upload_id)) == content.size() + 128U);
+
+  auto reconciled = f.service_.reconcile_pending_uploads();
+  REQUIRE(reconciled.has_value());
+  CHECK(reconciled->scanned_ == 1U);
+  CHECK(reconciled->truncated_ == 1U);
+  CHECK(reconciled->failed_closed_ == 0U);
+  CHECK(std::filesystem::file_size(f.staging_path(upload_id)) == content.size());
+
+  // The upload remains staging and resumable; a second pass is a consistent no-op.
+  CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_STAGING);
+  auto again = f.service_.reconcile_pending_uploads();
+  REQUIRE(again.has_value());
+  CHECK(again->consistent_ == 1U);
+  CHECK(again->truncated_ == 0U);
+}
+
+TEST_CASE("reconciliation fails closed on missing, short, or symlinked staging", "[daemon][artifact][reconcile][fail-closed]") {
+  const auto content = std::string(chunk_size, 'a');
+
+  SECTION("a missing staging object fails closed") {
+    fixture    f;
+    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b3", content);
+    std::filesystem::remove(f.staging_path(upload_id));
+    auto reconciled = f.service_.reconcile_pending_uploads();
+    REQUIRE(reconciled.has_value());
+    CHECK(reconciled->failed_closed_ == 1U);
+    CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_FAILED);
+  }
+
+  SECTION("a short staging object fails closed") {
+    fixture    f;
+    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b4", content);
+    std::filesystem::resize_file(f.staging_path(upload_id), content.size() - 16U);
+    auto reconciled = f.service_.reconcile_pending_uploads();
+    REQUIRE(reconciled.has_value());
+    CHECK(reconciled->failed_closed_ == 1U);
+    CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_FAILED);
+  }
+
+  SECTION("a symlinked staging object fails closed") {
+    fixture    f;
+    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b5", content);
+    const auto path      = f.staging_path(upload_id);
+    std::filesystem::remove(path);
+    std::filesystem::create_symlink(f.database_path(), path);
+    auto reconciled = f.service_.reconcile_pending_uploads();
+    REQUIRE(reconciled.has_value());
+    CHECK(reconciled->failed_closed_ == 1U);
+    CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_FAILED);
+  }
+}
+
+TEST_CASE("reconciliation completes a publication whose rename already occurred",
+          "[daemon][artifact][reconcile][crash-after-rename]") {
+  fixture    f;
+  const auto content   = std::string(chunk_size, 'a') + std::string(32, 'b');
+  const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b6", content);
+
+  // Reach the committing state exactly as commit does, recording the rename target.
+  centurion::crypto::uuid_v7_source ids;
+  const auto                        artifact_id = ids();
+  REQUIRE(f.artifacts_.begin_committing(upload_id, 1, artifact_id, fixed_time()).has_value());
+
+  // Simulate a crash AFTER the out-of-transaction rename but BEFORE publication.
+  std::filesystem::rename(f.staging_path(upload_id), f.published_path(artifact_id));
+
+  auto reconciled = f.service_.reconcile_pending_uploads();
+  REQUIRE(reconciled.has_value());
+  CHECK(reconciled->published_ == 1U);
+  CHECK(reconciled->failed_closed_ == 0U);
+
+  // The artifact is now published, readable, and digest-verified; staging is clear.
+  centurion::v1::GetArtifactRequest get;
+  get.set_console_session_id(std::string(owner_console));
+  get.set_artifact_id(artifact_id);
+  auto artifact = f.service_.get_artifact(get, owner);
+  REQUIRE(artifact.has_value());
+  CHECK(artifact->artifact().size_bytes() == content.size());
+  CHECK(artifact->artifact().digest().value() == digest_bytes(content));
+  CHECK(f.staging_object_count() == 0U);
+  CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_COMMITTED);
+}
+
+TEST_CASE("reconciliation of a committing upload finishes a rename that had not occurred and fails closed without evidence",
+          "[daemon][artifact][reconcile][committing]") {
+  const auto content = std::string(chunk_size, 'a') + std::string(48, 'b');
+
+  SECTION("the fully staged object still present is renamed and published") {
+    fixture    f;
+    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000c2", content);
+    centurion::crypto::uuid_v7_source ids;
+    const auto                        artifact_id = ids();
+    REQUIRE(f.artifacts_.begin_committing(upload_id, 1, artifact_id, fixed_time()).has_value());
+    // No rename performed: the fully staged temp object is still present.
+    auto reconciled = f.service_.reconcile_pending_uploads();
+    REQUIRE(reconciled.has_value());
+    CHECK(reconciled->published_ == 1U);
+    CHECK(std::filesystem::exists(f.published_path(artifact_id)));
+    CHECK(f.staging_object_count() == 0U);
+    CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_COMMITTED);
+  }
+
+  SECTION("a committing upload with neither object present fails closed") {
+    fixture    f;
+    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000c3", content);
+    centurion::crypto::uuid_v7_source ids;
+    REQUIRE(f.artifacts_.begin_committing(upload_id, 1, ids(), fixed_time()).has_value());
+    std::filesystem::remove(f.staging_path(upload_id)); // no published object exists either
+    auto reconciled = f.service_.reconcile_pending_uploads();
+    REQUIRE(reconciled.has_value());
+    CHECK(reconciled->failed_closed_ == 1U);
+    CHECK(reconciled->published_ == 0U);
+    CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_FAILED);
+  }
+}
+
+TEST_CASE("expiry sweep removes an expired staging temp under a generation fence", "[daemon][artifact][expiry]") {
+  fixture    f;
+  const auto content   = std::string(chunk_size, 'a');
+  const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b7", content);
+  CHECK(f.staging_object_count() == 1U);
+
+  // Before the bounded TTL elapses nothing is swept.
+  auto early = f.service_.sweep_expired_staging();
+  REQUIRE(early.has_value());
+  CHECK(*early == 0U);
+  CHECK(f.staging_object_count() == 1U);
+
+  // Advance past the 24h staging TTL: the upload is fenced expired and cleaned up.
+  f.advance_clock(fixed_time() + std::chrono::hours{25});
+  auto swept = f.service_.sweep_expired_staging();
+  REQUIRE(swept.has_value());
+  CHECK(*swept == 1U);
+  CHECK(f.staging_object_count() == 0U);
+  CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_EXPIRED);
+
+  // A second sweep is idempotent.
+  auto again = f.service_.sweep_expired_staging();
+  REQUIRE(again.has_value());
+  CHECK(*again == 0U);
+}
+
+TEST_CASE("expiry never sweeps a committing upload the generation fence protects", "[daemon][artifact][expiry][fence]") {
+  fixture    f;
+  const auto content   = std::string(chunk_size, 'a');
+  const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000b8", content);
+
+  // A concurrent commit advanced this row to `committing` before the sweep runs.
+  centurion::crypto::uuid_v7_source ids;
+  REQUIRE(f.artifacts_.begin_committing(upload_id, 1, ids(), fixed_time()).has_value());
+
+  // Even past the TTL, the sweep's status/generation fence never touches it, so it
+  // cannot race the live publication.
+  f.advance_clock(fixed_time() + std::chrono::hours{25});
+  auto swept = f.service_.sweep_expired_staging();
+  REQUIRE(swept.has_value());
+  CHECK(*swept == 0U);
+  CHECK(f.staging_object_count() == 1U);
+  CHECK(upload_status(f, upload_id) == centurion::v1::ARTIFACT_UPLOAD_STATUS_COMMITTING);
+}
+
+TEST_CASE("reconciliation and expiry never delete a published or audit-held artifact",
+          "[daemon][artifact][retention][audit-hold]") {
+  fixture    f;
+  const auto content     = std::string(chunk_size, 'p');
+  const auto artifact_id = publish(f, "01990000-0000-7000-8000-0000000000ba", content);
+
+  // Place the published artifact on audit hold with an already-elapsed retention.
+  exec_sql(f.database_path(),
+           std::format("update artifacts set audit_hold = 1, retention_expires_at = 1 where id = '{}';", artifact_id));
+  f.advance_clock(fixed_time() + std::chrono::hours{999});
+
+  // The committed upload is terminal, so it is neither scanned nor swept, and the
+  // published object is never touched by staging cleanup.
+  auto reconciled = f.service_.reconcile_pending_uploads();
+  REQUIRE(reconciled.has_value());
+  CHECK(reconciled->scanned_ == 0U);
+  auto swept = f.service_.sweep_expired_staging();
+  REQUIRE(swept.has_value());
+  CHECK(*swept == 0U);
+
+  centurion::v1::GetArtifactRequest get;
+  get.set_console_session_id(std::string(owner_console));
+  get.set_artifact_id(artifact_id);
+  auto artifact = f.service_.get_artifact(get, owner);
+  REQUIRE(artifact.has_value());
+  CHECK(artifact->artifact().audit_hold());
+  CHECK(std::filesystem::exists(f.published_path(artifact_id)));
 }

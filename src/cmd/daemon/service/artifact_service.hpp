@@ -1,5 +1,6 @@
 #pragma once
 
+#include "artifact_reconcile.hpp"
 #include "run_service.hpp"
 
 #include <centurion/v1/artifact.pb.h>
@@ -29,10 +30,12 @@ using artifact_download_sink = std::function<bool(const ::centurion::v1::Downloa
  * projection. Large or binary bodies stay on disk in a confined, daemon-owned
  * staging object; only offset-addressed metadata and content cross the boundary.
  *
- * Startup reconciliation of the rename/transaction crash window, committed-offset
- * resume across a daemon restart, generation-fenced TTL expiry, and retention /
- * audit-hold policy are deliberately out of scope and owned by task 5286. This
- * service leaves a durable `committing` seam that task 5286's reconciler resolves.
+ * Startup reconciliation of the rename/transaction crash window and generation-fenced
+ * TTL expiry are provided by `reconcile_pending_uploads` and `sweep_expired_staging`.
+ * Committed-offset resume across a daemon restart is realized by `upload_artifact`
+ * accepting a reconnecting client exactly at the durable committed offset. A
+ * published immutable artifact stays governed by committed retention and audit-hold
+ * policy; neither reconciliation nor expiry ever deletes it.
  */
 class artifact_service {
   store::artifact_repository* _artifacts;
@@ -81,6 +84,33 @@ public:
   /** @brief Win a generation fence and idempotently remove the upload's confined temp object. */
   auto abort_artifact_upload(const ::centurion::v1::AbortArtifactUploadRequest& request, std::string_view principal)
       -> std::expected<::centurion::v1::AbortArtifactUploadResponse, error>;
+
+  /**
+   * @brief Reconcile every non-terminal upload against its confined filesystem evidence at startup (ADR-0032).
+   *
+   * For a `staging` upload this compares the durable committed offset with the temp
+   * object: it truncates uncommitted trailing bytes when the object is longer, leaves
+   * a matching object untouched for resume, and fails the upload closed on a missing,
+   * short, symlinked, or replaced object. For a `committing` upload it finishes the
+   * interrupted publication when the recorded rename target already verifies, completes
+   * a rename that had not yet occurred from a still-verifying staged object, and fails
+   * closed when neither object is present and verified. It never guesses past missing
+   * evidence and never touches a published or committed artifact. Idempotent: a second
+   * pass over reconciled state is a no-op.
+   * @return Aggregate reconciliation counts, or a classified error.
+   */
+  auto reconcile_pending_uploads() -> std::expected<artifact_reconciliation_summary, error>;
+
+  /**
+   * @brief Sweep expired `staging` uploads: win a generation fence, then remove the owned temp object.
+   *
+   * Only a still-`staging` upload whose bounded TTL has elapsed is swept, and only
+   * after the conditional generation fence is won, so the sweep can never race a
+   * concurrent commit or delete a published artifact. Removal of the confined temp
+   * object is idempotent.
+   * @return Number of uploads expired and cleaned up, or a classified error.
+   */
+  auto sweep_expired_staging() -> std::expected<std::size_t, error>;
 
   /**
    * @brief Server-stream bounded exact-offset content from an authorized aligned offset to terminal evidence.

@@ -2949,10 +2949,10 @@ export enum class artifact_kind {
 /** @brief Durable staging lifecycle of one artifact upload (mirrors the schema `status` check). */
 export enum class artifact_upload_status {
   staging,    /**< Accepting generation-fenced ordered chunks. */
-  committing, /**< Generation-fenced publication in progress; a crash here is resolved by startup reconciliation (task 5286). */
+  committing, /**< Generation-fenced publication in progress; a crash here is resolved by startup reconciliation. */
   committed,  /**< Terminal: exactly one immutable artifact was published. */
   aborted,    /**< Terminal: staging was cleaned up by an authorized abort. */
-  expired,    /**< Terminal: staging exceeded its bounded TTL (swept by task 5286). */
+  expired,    /**< Terminal: staging exceeded its bounded TTL and was swept. */
   failed,     /**< Terminal: admission or verification failed closed. */
 };
 
@@ -2990,6 +2990,7 @@ export struct artifact_upload {
   std::uint64_t              committed_offset_;   /**< Last flushed durable offset. */
   std::uint32_t              chunk_size_;         /**< Fixed transfer chunk size. */
   std::optional<std::string> artifact_id_;        /**< Published artifact identity, set only when committed. */
+  std::optional<std::string> commit_object_key_;  /**< Pre-allocated published-object identity recorded at `committing`; the durable rename target reconciliation resolves. */
   timestamp                  created_at_;         /**< Admission time. */
   timestamp                  updated_at_;         /**< Latest projection update. */
   timestamp                  expires_at_;         /**< Bounded staging TTL boundary. */
@@ -3042,8 +3043,10 @@ export struct artifact_record {
  * upload or artifact's run through `console_run_links` to a console owned by the
  * caller, so a foreign or absent identifier is indistinguishable to the peer
  * (the same non-leaking projection `console_repository::linked_run` provides).
- * Startup reconciliation, resume across restart, TTL expiry, and retention are
- * deliberately out of scope here and are owned by task 5286.
+ * Startup reconciliation and generation-fenced TTL expiry are realized by
+ * `pending_uploads`, `fail_upload`, and `expire_staging` together with the
+ * `ArtifactService` reconciler; a published artifact stays governed by committed
+ * retention and audit-hold policy and is never deleted by staging cleanup.
  */
 export class artifact_repository {
   database* _database;
@@ -3086,11 +3089,12 @@ public:
    * @brief Move a fully staged upload into the generation-fenced `committing` state.
    * @param upload_id Upload identifier.
    * @param expected_generation Generation the caller verified against.
+   * @param commit_object_key Pre-allocated published-object identity durably recorded as the rename target.
    * @param updated_at Update time.
    * @return Updated projection, or `conflict`/`failed_precondition` when the fence or size does not hold.
    */
-  auto begin_committing(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
-      -> std::expected<artifact_upload, error>;
+  auto begin_committing(std::string_view upload_id, std::uint64_t expected_generation, std::string_view commit_object_key,
+                        timestamp updated_at) -> std::expected<artifact_upload, error>;
 
   /**
    * @brief Publish immutable artifact metadata and the terminal upload outcome in one writer transaction.
@@ -3114,6 +3118,41 @@ public:
    */
   auto abort_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
       -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Enumerate every non-terminal (`staging` or `committing`) upload for startup reconciliation.
+   *
+   * This is a daemon-internal recovery read, not an authorized peer projection: it
+   * returns the full durable staging fields (including `commit_object_key_`) for
+   * every mid-flight upload so the reconciler can compare durable state with the
+   * confined filesystem evidence. Rows are ordered by `id` for a deterministic scan.
+   * @return Ordered non-terminal upload projections, or a classified error.
+   */
+  [[nodiscard]] auto pending_uploads() const -> std::expected<std::vector<artifact_upload>, error>;
+
+  /**
+   * @brief Fail-close one non-terminal upload under a generation fence when its staging evidence is missing or ambiguous.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the reconciler observed.
+   * @param updated_at Update time.
+   * @return Terminal `failed` projection, or `conflict` when the fence or non-terminal state does not hold.
+   */
+  auto fail_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+      -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Win a conditional generation fence and mark one expired `staging` upload terminal.
+   *
+   * The update matches only while the row is still `staging`, its generation is
+   * unchanged, and its bounded TTL boundary is at or before @p now, so it can never
+   * race a concurrent commit that has already advanced the row to `committing`.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the sweep observed.
+   * @param now Sweep time compared against the durable `expires_at` boundary.
+   * @return Terminal `expired` projection, or `conflict` when the fence, state, or TTL predicate does not hold.
+   */
+  auto expire_staging(std::string_view upload_id, std::uint64_t expected_generation, timestamp now)
+      -> std::expected<artifact_upload, error>;
 
   /**
    * @brief Read one authorized published-artifact projection through owned-console and linked-run lineage.

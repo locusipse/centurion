@@ -248,7 +248,9 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto applied = migrations.run(database);
   INFO((applied ? std::string{} : std::string(applied.error().message())));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 20U);
+  CHECK(*applied == 21U);
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from sqlite_schema where type = 'table' and name in "
                                           "('agent_turns','agent_turn_checkpoints','model_attempt_adapter_snapshots',"
                                           "'artifacts','artifact_uploads','rpc_audit_entries')") == 6);
@@ -268,7 +270,14 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   database            = open_database(workspace.database_path());
   const auto verified = migrations.status(database);
   REQUIRE(verified.has_value());
-  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 20);
+  CHECK(std::ranges::count_if(*verified, [](const auto& status) { return status.applied_; }) == 21);
+
+  const auto reverted_commit_object_key = migrations.revert(database);
+  REQUIRE(reverted_commit_object_key.has_value());
+  REQUIRE(reverted_commit_object_key->has_value());
+  CHECK(**reverted_commit_object_key == 21);
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 0);
 
   const auto reverted_adapter_authority = migrations.revert(database);
   REQUIRE(reverted_adapter_authority.has_value());
@@ -307,8 +316,10 @@ TEST_CASE("migration 0016 applies, preserves legacy shape on downgrade, and reap
   const auto reapplied = migrations.run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 5U);
+  CHECK(*reapplied == 6U);
   CHECK(scalar(workspace.database_path(), "select count(*) from _sqlx_migrations where version = 16") == 1);
+  CHECK(scalar(workspace.database_path(),
+               "select count(*) from pragma_table_info('artifact_uploads') where name = 'commit_object_key'") == 1);
 }
 
 TEST_CASE("migration 0016 failure rolls back to the complete migration 0015 schema and history",
@@ -336,6 +347,7 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -393,7 +405,7 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 5);
+  CHECK(*upgraded == 6);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
@@ -440,6 +452,7 @@ COMMIT;
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
+  REQUIRE(migrations.revert(database).has_value());
   const auto refused = migrations.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -455,6 +468,11 @@ TEST_CASE("migration 0016 downgrade failure preserves generalized rows, schema, 
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+
+  const auto reverted_commit_object_key = migrations.revert(database);
+  REQUIRE(reverted_commit_object_key.has_value());
+  REQUIRE(reverted_commit_object_key->has_value());
+  CHECK(**reverted_commit_object_key == 21);
 
   const auto reverted_adapter = migrations.revert(database);
   REQUIRE(reverted_adapter.has_value());

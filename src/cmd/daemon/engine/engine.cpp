@@ -4,6 +4,7 @@ module;
 #include <interaction_console_bridge.hpp>
 #include <run_control_console_bridge.hpp>
 
+#include <artifact_reconcile.hpp>
 #include <chat_prerequisites.hpp>
 #include <csignal>
 #include <ingress.hpp>
@@ -2266,6 +2267,23 @@ auto engine::initialize() -> std::expected<void, error> {
           error(error_code::recovery, std::format("reconcile console projections: {}", reconciled.error().message())));
     }
     etc::log::info("Console projections reconciled before service readiness");
+
+    // Close the artifact-upload rename/transaction crash window and truncate
+    // uncommitted trailing staging bytes before the daemon accepts traffic
+    // (ADR-0032). The confined staging/published roots live beside the durable
+    // database; the upload-serving composition reuses this same layout.
+    {
+      const auto artifact_root = std::filesystem::path(configuration.database_path_).parent_path() / "artifacts";
+      auto       reconciled =
+          service::reconcile_staged_artifacts(*runtime._database, artifact_root / "staging", artifact_root / "published");
+      if (!reconciled) {
+        return std::unexpected(error(error_code::recovery, std::format("reconcile artifact uploads: {}", reconciled.error())));
+      }
+      etc::log::info("Artifact uploads reconciled before service readiness: {} scanned, {} published, {} truncated, "
+                     "{} already-consistent, {} failed-closed",
+                     reconciled->scanned_, reconciled->published_, reconciled->truncated_, reconciled->consistent_,
+                     reconciled->failed_closed_);
+    }
 
     runtime._activities = std::make_unique<store::activity_repository>(*runtime._database, make_hook);
     runtime._evaluators = std::make_unique<workflow::evaluator_registry>();
