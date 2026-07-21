@@ -46,6 +46,14 @@ enum class rpc_operation {
   show_workspace,
   select_workspace,
   get_agent_turn,
+  get_artifact,
+  list_artifacts,
+  download_artifact,
+  begin_artifact_upload,
+  upload_artifact,
+  get_artifact_upload,
+  commit_artifact_upload,
+  abort_artifact_upload,
 };
 
 /** @brief Idempotency behavior fixed for one public operation. */
