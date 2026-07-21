@@ -1973,12 +1973,12 @@ auto engine::initialize() -> std::expected<void, error> {
     runtime._workflow_outcome    = std::make_shared<std::optional<std::expected<void, workflow::error>>>();
     runtime._outcome_mutex       = std::make_shared<std::mutex>();
     runtime._daemon_scope        = std::make_unique<async::task_scope>(*runtime._executor);
-    if (!runtime._daemon_scope->spawn(
-            run_supervisor(*runtime._activity_supervisor, runtime._activity_outcome, runtime._outcome_mutex))) {
+    if (!runtime._daemon_scope->spawn(run_supervisor(*runtime._activity_supervisor, runtime._activity_outcome,
+                                                     runtime._outcome_mutex, configuration.on_supervisor_terminal_))) {
       return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the activity supervisor"));
     }
-    if (!runtime._daemon_scope->spawn(
-            run_supervisor(*runtime._workflow_supervisor, runtime._workflow_outcome, runtime._outcome_mutex))) {
+    if (!runtime._daemon_scope->spawn(run_supervisor(*runtime._workflow_supervisor, runtime._workflow_outcome,
+                                                     runtime._outcome_mutex, configuration.on_supervisor_terminal_))) {
       return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the workflow supervisor"));
     }
     if (!runtime._daemon_scope->spawn(run_console_projection(*runtime._consoles, configuration.poll_interval_))) {
@@ -2172,6 +2172,7 @@ auto to_engine_configuration(configuration configuration) -> engine_configuratio
       .tool_turn_fault_hook_       = std::move(configuration.tool_turn_fault_hook_),
       .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
+      .on_supervisor_terminal_     = std::move(configuration.on_supervisor_terminal_),
   };
 }
 

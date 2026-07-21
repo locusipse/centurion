@@ -157,20 +157,50 @@ export auto reconcile_run_controls(store::run_control_repository& controls, work
   return {};
 }
 
+/**
+ * @brief Drive an activity supervisor to completion and commit its terminal outcome.
+ * @param supervisor Activity supervisor coroutine to run to completion.
+ * @param outcome Shared terminal-outcome slot, `nullopt` until this commits it.
+ * @param outcome_mutex Mutex guarding `outcome` (and its workflow counterpart).
+ * @param on_terminal Optional hook invoked after the outcome commits and the lock releases;
+ *                    `main.cpp` uses it to wake its shutdown condition variable (task
+ *                    condvar-shutdown-wake) instead of polling `running()`.
+ */
 export auto run_supervisor(activity::activity_supervisor&                                       supervisor,
-                    std::shared_ptr<std::optional<std::expected<void, activity::error>>> outcome,
-                    std::shared_ptr<std::mutex>                                          outcome_mutex) -> async::task<void> {
-  auto             result = co_await supervisor.run();
-  std::scoped_lock lock(*outcome_mutex);
-  *outcome = std::move(result);
+                           std::shared_ptr<std::optional<std::expected<void, activity::error>>> outcome,
+                           std::shared_ptr<std::mutex> outcome_mutex, std::function<void()> on_terminal = {})
+    -> async::task<void> {
+  auto result = co_await supervisor.run();
+  {
+    std::scoped_lock lock(*outcome_mutex);
+    *outcome = std::move(result);
+  }
+  if (on_terminal) {
+    on_terminal();
+  }
 }
 
+/**
+ * @brief Drive a workflow supervisor to completion and commit its terminal outcome.
+ * @param supervisor Workflow supervisor coroutine to run to completion.
+ * @param outcome Shared terminal-outcome slot, `nullopt` until this commits it.
+ * @param outcome_mutex Mutex guarding `outcome` (and its activity counterpart).
+ * @param on_terminal Optional hook invoked after the outcome commits and the lock releases;
+ *                    `main.cpp` uses it to wake its shutdown condition variable (task
+ *                    condvar-shutdown-wake) instead of polling `running()`.
+ */
 export auto run_supervisor(workflow::workflow_supervisor&                                       supervisor,
-                    std::shared_ptr<std::optional<std::expected<void, workflow::error>>> outcome,
-                    std::shared_ptr<std::mutex>                                          outcome_mutex) -> async::task<void> {
-  auto             result = co_await supervisor.run();
-  std::scoped_lock lock(*outcome_mutex);
-  *outcome = std::move(result);
+                           std::shared_ptr<std::optional<std::expected<void, workflow::error>>> outcome,
+                           std::shared_ptr<std::mutex> outcome_mutex, std::function<void()> on_terminal = {})
+    -> async::task<void> {
+  auto result = co_await supervisor.run();
+  {
+    std::scoped_lock lock(*outcome_mutex);
+    *outcome = std::move(result);
+  }
+  if (on_terminal) {
+    on_terminal();
+  }
 }
 
 export auto run_console_projection(service::console_engine& consoles, std::chrono::milliseconds poll_interval) -> async::task<void> {

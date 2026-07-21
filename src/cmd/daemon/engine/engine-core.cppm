@@ -47,6 +47,10 @@ export struct engine_configuration {
   tool_turn_fault_hook                 tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */
   agent_turn_clock                     agent_turn_clock_{};     /**< Optional deterministic monotonic turn-budget clock. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
+  // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
+  // §1); see `centurion::daemon::configuration::on_supervisor_terminal_` for
+  // the full contract. Forwarded verbatim by `to_engine_configuration`.
+  std::function<void()> on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
 };
 
 /** @brief A single agent session tracked by the daemon engine. */

@@ -169,26 +169,61 @@ auto main(int argc, char** argv) -> int {
   // handlers.
   const auto mode = invocation->configuration_.mode_;
 
-  std::stop_source             stop_source;
+  std::stop_source stop_source;
+
+  // Lifetime condition variable (task condvar-shutdown-wake, tech-spec 524
+  // §1): replaces the former 100ms poll with an immediate wake. Both wake
+  // sources below — the stop path (SIGINT/SIGTERM via `bridge`'s watcher
+  // thread, or an embedded caller's own stop request) and the
+  // supervisor-terminal path (either continuous supervisor committing a
+  // terminal outcome) — go through this single closure, which takes
+  // `lifecycle_mutex` and notifies. The mutex guards no data of its own here:
+  // `stop_source`'s flag and the engine's outcome state each have their own
+  // synchronization already. What the shared mutex buys is ordering against
+  // the loop's `wait(lock, predicate)` below: because both signalling paths
+  // acquire the *same* mutex the wait blocks on before notifying, a signal
+  // that lands while the loop is mid-way through deciding "predicate false,
+  // about to start waiting" cannot be delivered in that gap — the signaller
+  // either runs its critical section before the loop takes the lock (so the
+  // loop's very first predicate check already observes the update) or after
+  // the loop has atomically released the lock and registered as a waiter (so
+  // the notify reaches it). Either way the wake is never lost.
+  std::mutex              lifecycle_mutex;
+  std::condition_variable lifecycle_condition;
+  const auto              wake_lifecycle_loop = [&] {
+    {
+      std::lock_guard<std::mutex> fence(lifecycle_mutex);
+    }
+    lifecycle_condition.notify_all();
+  };
+  // Registers on the token unconditionally: in `once`/`migrate_only` mode
+  // `stop_source` is never handed to anything (no signal bridge, no
+  // `shutdown_token_`), so the token is never requested and this callback
+  // never fires. `request_stop()` invokes stop-callbacks synchronously in the
+  // calling thread — here that is `bridge`'s watcher thread (normal context),
+  // not the async-signal-safe handler itself, so locking/notifying here is
+  // safe exactly as the existing signal_bridge design already relies on.
+  const std::stop_callback stop_wake(stop_source.get_token(), wake_lifecycle_loop);
+
   std::optional<signal_bridge> bridge;
   if (mode == daemon::run_mode::continuous) {
     bridge.emplace(stop_source);
-    invocation->configuration_.shutdown_token_ = stop_source.get_token();
+    invocation->configuration_.shutdown_token_         = stop_source.get_token();
+    invocation->configuration_.on_supervisor_terminal_ = wake_lifecycle_loop;
   }
 
   // main.cpp owns the daemon's lifetime loop (tech-spec 524 §1): construct
-  // and initialize the engine through the exposed lifecycle facade, drive the
-  // existing 100ms poll here instead of inside library code, then shut down.
-  // No library free function owns a blocking loop.
+  // and initialize the engine through the exposed lifecycle facade, block on
+  // the condition variable above instead of polling, then shut down. No
+  // library free function owns a blocking loop.
   daemon::runtime runtime(std::move(invocation->configuration_));
   if (auto initialized = runtime.initialize(); !initialized) {
     etc::log::error("centuriond failed: {}", initialized.error());
     return 1;
   }
   if (mode == daemon::run_mode::continuous) {
-    while (!stop_source.stop_requested() && runtime.running()) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    std::unique_lock<std::mutex> lock(lifecycle_mutex);
+    lifecycle_condition.wait(lock, [&] { return stop_source.stop_requested() || !runtime.running(); });
   }
   if (auto stopped = runtime.shutdown(); !stopped) {
     etc::log::error("centuriond failed: {}", stopped.error());

@@ -68,6 +68,14 @@ export struct configuration {
   tool_turn_fault_hook              tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */
   agent_turn_clock                  agent_turn_clock_{};     /**< Optional deterministic monotonic turn-budget clock. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
+  // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
+  // §1). Invoked synchronously, from a supervisor's own coroutine, the moment
+  // either continuous supervisor commits a terminal outcome — exactly where
+  // `running()` first begins returning `false`. `main.cpp` sets this to a
+  // closure that notifies its shutdown condition variable instead of polling
+  // `running()`. May be invoked more than once (each supervisor commits
+  // independently); callers must be idempotent.
+  std::function<void()> on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
 };
 
 /**
