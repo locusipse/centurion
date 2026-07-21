@@ -50,7 +50,8 @@ export struct engine_configuration {
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1); see `centurion::daemon::configuration::on_supervisor_terminal_` for
   // the full contract. Forwarded verbatim by `to_engine_configuration`.
-  std::function<void()> on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
+  std::function<void()>
+      on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
 };
 
 /** @brief A single agent session tracked by the daemon engine. */
@@ -116,6 +117,69 @@ public:
    * @post All owned runtime state is released, including when a supervisor reports an error.
    */
   auto shutdown() -> std::expected<void, error>;
+
+private:
+  // Ordered initialization phases (tech-spec 524 §2). `initialize()` runs them in
+  // declaration order over `engine::state`; each acquires the state the next
+  // depends on, and a failing phase unwinds through `shutdown()` in
+  // reverse-construction order. migrate_only stops after `build_repositories`;
+  // once drains via `drain_once` after `register_activities`.
+
+  /**
+   * @brief Open the durable store and apply pending migrations.
+   * @param runtime Engine composition state that receives the opened database.
+   * @return Success, or an invalid-configuration or store error.
+   */
+  auto open_store(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Seed and reconcile the trusted model registry and the compiled tool registry.
+   * @param runtime Engine composition state holding the opened database.
+   * @return Success, or a store reconciliation error.
+   */
+  auto seed_registries(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Build the notifier, console engine, and durable repositories, and ensure builtin workflow definitions.
+   * @param runtime Engine composition state receiving the repositories and console engine.
+   * @return Success, or a store or configuration error.
+   */
+  auto build_repositories(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Start the optional embedded run, recover workflows, and reconcile console projections before supervision.
+   * @param runtime Engine composition state holding the repositories and console engine.
+   * @return Success, or an execution or recovery error.
+   */
+  auto recover_and_reconcile(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Register evaluators, activities, prerequisite probes, and workers, and perform the startup model refresh.
+   * @param runtime Engine composition state receiving the registries, executors, and workers.
+   * @return Success, or a registration or execution error.
+   */
+  auto register_activities(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Drain currently claimable workflow and activity work in a single pass and return.
+   * @param runtime Engine composition state holding the workers and executor.
+   * @return Success, or a recovery or execution error.
+   */
+  auto drain_once(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Construct the activity and workflow supervisors and spawn continuous supervision on the daemon scope.
+   * @param runtime Engine composition state receiving the supervisors and daemon scope.
+   * @return Success, or an execution or scope error.
+   */
+  auto wire_supervisors(state& runtime) -> std::expected<void, error>;
+
+  /**
+   * @brief Construct and start the loopback TCP transport when the listener is enabled.
+   * @param runtime Engine composition state receiving the listener.
+   * @return Success, or an endpoint or listener error.
+   */
+  auto start_transport(state& runtime) -> std::expected<void, error>;
 };
 
 } // namespace centurion::daemon
