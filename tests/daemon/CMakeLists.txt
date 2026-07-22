@@ -255,7 +255,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_tcp_listener_tests
   PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::store
-          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
+          centurion::crypto centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 
 catch_discover_tests(

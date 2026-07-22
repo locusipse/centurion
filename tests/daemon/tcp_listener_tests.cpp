@@ -7,10 +7,12 @@
 import centurion.notify;
 import centurion.store;
 import centurion.async;
+import centurion.crypto;
 
 #include <arpa/inet.h>
 #include <array>
 #include <centurion/v1/agent.pb.h>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -87,6 +89,17 @@ constexpr std::uint8_t method_register_workspace = 19;
 constexpr std::uint8_t method_list_workspaces    = 21;
 constexpr std::uint8_t method_show_workspace     = 22;
 constexpr std::uint8_t method_get_agent_turn     = 29;
+// ArtifactService loopback method bytes (ADR-0032), written from the daemon's
+// wire contract, not read out of the implementation: the `centurion.v1` proto
+// carries no method-byte numbering, so these bytes are the transport's own,
+// contiguous after the run/console/agent block in canonical order.
+constexpr std::uint8_t method_get_artifact            = 30;
+constexpr std::uint8_t method_list_artifacts          = 31;
+constexpr std::uint8_t method_download_artifact       = 32;
+constexpr std::uint8_t method_begin_artifact_upload   = 33;
+constexpr std::uint8_t method_upload_artifact         = 34;
+constexpr std::uint8_t method_get_artifact_upload     = 35;
+constexpr std::uint8_t method_commit_artifact_upload  = 36;
 constexpr std::uint8_t frame_message             = 1;
 constexpr std::uint8_t frame_end                 = 2;
 constexpr std::uint8_t frame_error               = 3;
@@ -410,6 +423,17 @@ auto get_run_payload(std::string_view run_id) -> std::string {
   std::string encoded;
   REQUIRE(request.SerializeToString(&encoded));
   return encoded;
+}
+
+// Raw (non-hex) SHA-256 of `content`, matching the `bytes` shape the artifact
+// digest carries on the wire (mirrors the helper in artifact_service_tests.cpp).
+auto digest_bytes(std::string_view content) -> std::string {
+  const auto  hex    = centurion::crypto::sha256_hex(content);
+  const auto  nibble = [](char c) -> int { return c <= '9' ? c - '0' : c - 'a' + 10; };
+  std::string raw(hex.size() / 2U, '\0');
+  for (std::size_t index = 0; index < raw.size(); ++index)
+    raw[index] = static_cast<char>((nibble(hex[index * 2U]) << 4) | nibble(hex[index * 2U + 1U]));
+  return raw;
 }
 
 auto watch_run_payload(std::string_view run_id, std::uint64_t after_sequence, bool replay_only) -> std::string {
@@ -2169,4 +2193,192 @@ TEST_CASE("loopback listener rejects an empty configured bearer token", "[servic
       .expected_token_ = {},
   });
   REQUIRE_FALSE(created.has_value());
+}
+
+TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/commit/download over a real socket",
+          "[service][tcp][listener][artifact]") {
+  // End-to-end proof that the ArtifactService is wire-reachable over loopback:
+  // begin -> upload (multiple client-sent chunk frames) -> commit -> metadata
+  // reads -> server-streamed download, with the downloaded bytes and digest
+  // matching what was uploaded. The lineage is created over the same wire
+  // (create console + submit a `/workflow run`) so authorization runs against a
+  // console owned by the loopback principal, exactly as a real client would.
+  constexpr std::size_t chunk_size = 256U * 1024U;
+  const std::string     content    = std::string(chunk_size, 'a') + std::string(100U, 'b');
+
+  fixture    harness("artifact-round-trip");
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+  // Read one unary reply: exactly one message frame followed by an end frame.
+  const auto read_unary = [fd](auto& response) {
+    auto message = read_frame(fd);
+    REQUIRE(message.has_value());
+    if (message->kind_ == frame_error) {
+      ::centurion::v1::ErrorDetail detail;
+      REQUIRE(detail.ParseFromString(message->payload_));
+      INFO(detail.message());
+      FAIL("unexpected error frame");
+    }
+    REQUIRE(message->kind_ == frame_message);
+    REQUIRE(response.ParseFromString(message->payload_));
+    auto end = read_frame(fd);
+    REQUIRE(end.has_value());
+    REQUIRE(end->kind_ == frame_end);
+  };
+
+  // Console + run lineage owned by the loopback principal.
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000006010");
+  create.set_title("artifact console");
+  send_message(method_create_console, create);
+  ::centurion::v1::CreateConsoleSessionResponse created;
+  read_unary(created);
+  const auto console_id = created.session().id();
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000006011");
+  submit.set_console_session_id(console_id);
+  submit.set_input(std::format("/workflow run {}", definition_id));
+  send_message(method_submit_console, submit);
+  ::centurion::v1::SubmitConsoleInputResponse submitted;
+  read_unary(submitted);
+  REQUIRE(submitted.result().input_entry().run_links_size() == 1);
+  const auto run_id = submitted.result().input_entry().run_links(0).run_id();
+
+  // Health advertises the artifact-transfer capabilities so the dispatch gate
+  // authorizes artifact calls when the confined roots are ready (task 5287).
+  ::centurion::v1::CheckRequest check;
+  send_message(method_check_health, check);
+  ::centurion::v1::CheckResponse health;
+  read_unary(health);
+  REQUIRE(health.capabilities().contains("centurion.artifacts.metadata"));
+  REQUIRE(health.capabilities().contains("centurion.artifacts.download"));
+  REQUIRE(health.capabilities().contains("centurion.artifacts.upload"));
+  CHECK(health.capabilities().at("centurion.artifacts.upload") == 1U);
+
+  // BeginArtifactUpload.
+  ::centurion::v1::BeginArtifactUploadRequest begin;
+  begin.set_request_id("01990000-0000-7000-8000-000000006012");
+  begin.set_console_session_id(console_id);
+  begin.set_run_id(run_id);
+  begin.set_kind(::centurion::v1::ARTIFACT_KIND_BINARY);
+  begin.set_media_type("application/octet-stream");
+  begin.set_size_bytes(content.size());
+  begin.mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+  begin.mutable_digest()->set_value(digest_bytes(content));
+  send_message(method_begin_artifact_upload, begin);
+  ::centurion::v1::BeginArtifactUploadResponse begun;
+  read_unary(begun);
+  const auto upload_id  = begun.upload().id();
+  const auto generation = begun.upload().generation();
+  CHECK(begun.upload().status() == ::centurion::v1::ARTIFACT_UPLOAD_STATUS_STAGING);
+
+  // UploadArtifact: the client streams the body as a sequence of exact-offset
+  // chunk frames on one connection (unary per chunk — the loopback framing does
+  // not carry a client stream; each frame is an independent call whose durable
+  // committed offset provides exactly-once, ADR-0032). Every non-final chunk is
+  // exactly the fixed chunk size.
+  for (std::uint64_t offset = 0; offset < content.size();) {
+    const auto length = std::min<std::uint64_t>(chunk_size, content.size() - offset);
+    ::centurion::v1::UploadArtifactRequest upload;
+    upload.set_request_id("01990000-0000-7000-8000-000000006012");
+    upload.set_console_session_id(console_id);
+    upload.set_upload_id(upload_id);
+    upload.set_generation(generation);
+    upload.set_offset(offset);
+    upload.set_data(content.substr(offset, length));
+    send_message(method_upload_artifact, upload);
+    ::centurion::v1::UploadArtifactResponse uploaded;
+    read_unary(uploaded);
+    CHECK(uploaded.upload().committed_offset() == offset + length);
+    offset += length;
+  }
+
+  // GetArtifactUpload reports the fully-staged durable offset before commit.
+  ::centurion::v1::GetArtifactUploadRequest get_upload;
+  get_upload.set_console_session_id(console_id);
+  get_upload.set_upload_id(upload_id);
+  send_message(method_get_artifact_upload, get_upload);
+  ::centurion::v1::GetArtifactUploadResponse got_upload;
+  read_unary(got_upload);
+  CHECK(got_upload.upload().committed_offset() == content.size());
+
+  // CommitArtifactUpload publishes the immutable artifact.
+  ::centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01990000-0000-7000-8000-000000006013");
+  commit.set_console_session_id(console_id);
+  commit.set_upload_id(upload_id);
+  commit.set_generation(generation);
+  send_message(method_commit_artifact_upload, commit);
+  ::centurion::v1::CommitArtifactUploadResponse committed;
+  read_unary(committed);
+  CHECK_FALSE(committed.achieved_state());
+  const auto artifact_id = committed.artifact().id();
+  CHECK(committed.artifact().size_bytes() == content.size());
+  CHECK(committed.artifact().digest().value() == digest_bytes(content));
+
+  // GetArtifact metadata read.
+  ::centurion::v1::GetArtifactRequest get_artifact;
+  get_artifact.set_console_session_id(console_id);
+  get_artifact.set_artifact_id(artifact_id);
+  send_message(method_get_artifact, get_artifact);
+  ::centurion::v1::GetArtifactResponse got_artifact;
+  read_unary(got_artifact);
+  CHECK(got_artifact.artifact().id() == artifact_id);
+  CHECK(got_artifact.artifact().size_bytes() == content.size());
+
+  // ListArtifacts includes the published artifact.
+  ::centurion::v1::ListArtifactsRequest list;
+  list.set_console_session_id(console_id);
+  list.mutable_page()->set_page_size(10);
+  list.set_run_id(run_id);
+  send_message(method_list_artifacts, list);
+  ::centurion::v1::ListArtifactsResponse listed;
+  read_unary(listed);
+  REQUIRE(listed.artifacts_size() >= 1);
+  CHECK(std::ranges::any_of(listed.artifacts(),
+                            [&](const auto& artifact) { return artifact.id() == artifact_id; }));
+
+  // DownloadArtifact server-streams the bytes back: message frames carrying
+  // chunks then a terminal completion, closed by an end frame. Reassemble and
+  // verify the bytes and digest match what was uploaded.
+  ::centurion::v1::DownloadArtifactRequest download;
+  download.set_console_session_id(console_id);
+  download.set_artifact_id(artifact_id);
+  download.set_offset(0);
+  send_message(method_download_artifact, download);
+  std::string reassembled;
+  bool        saw_complete = false;
+  while (true) {
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    if (frame->kind_ == frame_end) {
+      break;
+    }
+    if (frame->kind_ == frame_error) {
+      ::centurion::v1::ErrorDetail detail;
+      REQUIRE(detail.ParseFromString(frame->payload_));
+      INFO(detail.message());
+      FAIL("unexpected download error frame");
+    }
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::DownloadArtifactResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    if (response.has_chunk()) {
+      CHECK(response.chunk().offset() == reassembled.size());
+      reassembled += response.chunk().data();
+    } else if (response.has_complete()) {
+      CHECK(response.complete().total_size_bytes() == content.size());
+      CHECK(response.complete().digest().value() == digest_bytes(content));
+      saw_complete = true;
+    }
+  }
+  CHECK(saw_complete);
+  CHECK(reassembled == content);
+
+  ::close(fd);
 }

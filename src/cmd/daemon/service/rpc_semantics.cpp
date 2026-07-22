@@ -147,7 +147,14 @@ auto validate_message(const ::google::protobuf::Message& message) -> std::expect
   for (const auto* field : fields) {
     const auto count = field->is_repeated() ? reflection->FieldSize(message, field) : 1;
     for (auto index = 0; index < count; ++index) {
-      if (field->cpp_type() == ::google::protobuf::FieldDescriptor::CPPTYPE_STRING) {
+      // Protobuf reflection reports both `string` and `bytes` as CPPTYPE_STRING,
+      // but only `string` is UTF-8 on the wire — `bytes` is arbitrary octets
+      // (proto3 enforces UTF-8 on `string` alone). The artifact-transfer surface
+      // is the first to carry binary `bytes` (a raw SHA-256 digest, an upload
+      // chunk's `data`), so restricting the UTF-8 check to TYPE_STRING is required
+      // for those requests to validate at the transport boundary rather than being
+      // rejected as invalid UTF-8; a `bytes` field is left unconstrained here.
+      if (field->type() == ::google::protobuf::FieldDescriptor::TYPE_STRING) {
         const auto& value = field->is_repeated() ? reflection->GetRepeatedStringReference(message, field, index, nullptr)
                                                  : reflection->GetStringReference(message, field, nullptr);
         if (!valid_utf8(value))
