@@ -196,6 +196,32 @@ auto create_run(centurion::store::workflow_repository& repository, std::string_v
   REQUIRE(created.has_value());
 }
 
+// Give an existing run console lineage owned by a *foreign* principal, so the
+// loopback caller neither owns nor is entitled to the run. The wire-facing
+// run_service must then gate the run to a not-found projection (WatchRun task
+// 5301, GetRun task 5319) — which it can do only when the listener composition
+// passes a non-null console_repository (task 5325).
+auto link_run_to_foreign_console(const std::filesystem::path& path, std::string_view run_id) -> void {
+  sqlite3*   raw = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  const auto sql = std::format(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01990000-0000-7000-8000-000000009080', 'principal:operator', 'open', 1, 1);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('01990000-0000-7000-8000-000000009081', '01990000-0000-7000-8000-000000009080', 1,
+        'command_request', '{{}}', 1);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('01990000-0000-7000-8000-000000009080', '{}',
+        '01990000-0000-7000-8000-000000009081', 'workflow_command', 1);
+)sql",
+                               run_id);
+  char*      failure = nullptr;
+  INFO(sql);
+  REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure) == SQLITE_OK);
+  sqlite3_free(failure);
+  sqlite3_close(raw);
+}
+
 auto commit_status_changed(centurion::store::workflow_repository& repository, std::string_view run_id,
                            centurion::store::run_status from, centurion::store::run_status to, std::uint64_t expected_seq,
                            std::string_view event_id) -> void {
@@ -1009,6 +1035,62 @@ TEST_CASE("loopback listener maps a not-found GetRun to a classified error frame
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(frame->payload_));
   CHECK(detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  ::close(fd);
+}
+
+// Task 5325: durable guard on the fail-open console-repository branch. The
+// wire-facing listener composition must construct run_service with a non-null
+// console_repository so a run bearing foreign console lineage is gated to a
+// not-found projection on BOTH GetRun and WatchRun (which share
+// authorize_run_lineage as of task 5319). authorize_run_lineage fails open —
+// returning an ungated {} — only when _console_repository is null, which is
+// legitimate solely for the embedded single-principal and test compositions. A
+// refactor that dropped the production console_repository would silently reopen
+// that authorization bypass; this test catches it, because the gated run would
+// then be served over the wire instead of hidden.
+TEST_CASE("loopback listener gates a foreign-console run on GetRun and WatchRun through a non-null console repository",
+          "[service][tcp][listener][authorization][lineage]") {
+  fixture                    harness("listener-foreign-lineage");
+  constexpr std::string_view gated_run_id    = "01990000-0000-7000-8000-000000009010";
+  constexpr std::string_view baseline_run_id = "01990000-0000-7000-8000-000000009011";
+  create_run(*harness.writer, gated_run_id);
+  create_run(*harness.writer, baseline_run_id);
+  // Only the first run acquires console lineage, and its console is owned by a
+  // principal the loopback caller is not.
+  link_run_to_foreign_console(harness.workspace.database_path(), gated_run_id);
+
+  const int fd = connect_loopback(harness.port());
+
+  // GetRun on the foreign-lineage run is indistinguishable from an absent run.
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(gated_run_id)));
+  auto get_frame = read_frame(fd);
+  REQUIRE(get_frame.has_value());
+  REQUIRE(get_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail get_detail;
+  REQUIRE(get_detail.ParseFromString(get_frame->payload_));
+  CHECK(get_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  // WatchRun (replay-only, no console named) enforces the same gate through the
+  // shared lineage rule and never streams the run's events.
+  REQUIRE(send_request(fd, method_watch_run, watch_run_payload(gated_run_id, 0, true)));
+  auto watch_frame = read_frame(fd);
+  REQUIRE(watch_frame.has_value());
+  REQUIRE(watch_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail watch_detail;
+  REQUIRE(watch_detail.ParseFromString(watch_frame->payload_));
+  CHECK(watch_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  // Positive control: a run with no console lineage stays on the ungated baseline
+  // run surface, so the not-found projections above are the lineage gate at work,
+  // not a run the listener simply cannot serve.
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(baseline_run_id)));
+  auto baseline_frame = read_frame(fd);
+  REQUIRE(baseline_frame.has_value());
+  REQUIRE(baseline_frame->kind_ == frame_message);
+  ::centurion::v1::GetRunResponse baseline_response;
+  REQUIRE(baseline_response.ParseFromString(baseline_frame->payload_));
+  CHECK(baseline_response.run().id() == baseline_run_id);
 
   ::close(fd);
 }

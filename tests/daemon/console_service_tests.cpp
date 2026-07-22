@@ -387,6 +387,40 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(unavailable_command->result().result_entry().content().DebugString().contains("unavailable"));
 }
 
+// Task 5303: the pre-dispatch capability gate consults advertised_capability,
+// which is derived from three probes (model catalog, chat readiness, command
+// catalog) that each open a fresh SQLite connection. The engine must memoize
+// that projection behind a short TTL so the gate does not re-query the store on
+// every gated call — otherwise every mutating RPC (which runs on the serialized
+// writer executor) pays a multi-open_database projection before its own work.
+// Pointer identity across two calls proves the second was served from cache
+// without recomputing; a new pointer after the TTL proves the bound is enforced,
+// so a since-revoked capability is never advertised beyond one TTL window.
+TEST_CASE("capability-gate readiness is memoized within its TTL and re-derived after it",
+          "[daemon][console][capability][cache]") {
+  workspace                          target("capability-cache");
+  prepare(target);
+  centurion::service::console_engine operations(target.database_path(), now);
+
+  const auto first  = operations.advertised_capability_readiness();
+  const auto cached = operations.advertised_capability_readiness();
+  REQUIRE(first != nullptr);
+  // Same instance: the cached call did not re-run the underlying probes, so it
+  // opened no fresh SQLite connection for the gate.
+  CHECK(cached.get() == first.get());
+  // The projection carries the same facts the direct probes would, so serving the
+  // gate from it does not change what is advertised.
+  const auto direct = operations.effective_command_catalog();
+  CHECK(first->command_catalog_.version_ == direct.version_);
+  CHECK(first->models_catalog_ready_ == operations.list_models({.id_ = "capability-probe"}, {}).has_value());
+
+  std::this_thread::sleep_for(centurion::service::console_engine::capability_readiness_ttl + std::chrono::milliseconds(50));
+  const auto refreshed = operations.advertised_capability_readiness();
+  // A distinct instance after the TTL: the projection was re-derived from the
+  // store rather than served stale indefinitely.
+  CHECK(refreshed.get() != first.get());
+}
+
 TEST_CASE("workflow list capability remains unavailable without its migrated repository",
           "[daemon][console][workflow-list][capability]") {
   workspace                           target("workflow-list-unmigrated");
