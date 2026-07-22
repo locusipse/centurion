@@ -944,17 +944,23 @@ auto run_service::authorize_run_watch(const watch_run_request& request, std::str
       return std::unexpected(std::move(authorized.error()));
     return {};
   }
+  return authorize_run_lineage(request.run_id(), principal);
+}
+
+auto run_service::authorize_run_lineage(std::string_view run_id, std::string_view principal) const
+    -> std::expected<void, error> {
   if (_console_repository == nullptr) {
     // Embedded and test compositions attach no console repository, so no
     // console lineage exists to violate; the call stays on the baseline
-    // ungated run surface that get_run already occupies.
+    // ungated run surface that get_run and a console-less watch occupy.
     return {};
   }
-  auto lineage = _console_repository->run_lineage(principal, request.run_id());
+  auto lineage = _console_repository->run_lineage(principal, run_id);
   if (!lineage)
     return std::unexpected(service_error(std::move(lineage.error())));
-  // The message and code are byte-identical to the absent-run rejection below,
-  // so a forbidden run is indistinguishable from one that never existed.
+  // The message and code are byte-identical to the absent-run rejection the
+  // callers apply next, so a forbidden run is indistinguishable from one that
+  // never existed.
   if (lineage->linked_ && !lineage->owned_)
     return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
   return {};
@@ -1041,10 +1047,17 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
   return response;
 }
 
-auto run_service::get_run(const get_run_request& request) const -> std::expected<get_run_response, error> {
+auto run_service::get_run(const get_run_request& request, std::string_view principal) const
+    -> std::expected<get_run_response, error> {
   if (request.run_id().empty()) {
     return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
   }
+  // Gate before the existence read: a run claimed by a console the principal
+  // does not own must project as the byte-identical not-found an absent run
+  // gives, so GetRun cannot become the existence oracle WatchRun already
+  // denies (ADR-0032, decision 820).
+  if (auto authorized = authorize_run_lineage(request.run_id(), principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
   auto stored = _repository->run(request.run_id());
   if (!stored) {
     return std::unexpected(service_error(std::move(stored.error())));

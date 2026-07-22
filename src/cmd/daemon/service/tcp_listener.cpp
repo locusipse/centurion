@@ -580,9 +580,10 @@ struct tcp_listener::impl {
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an
       // empty capability are the baseline run/health surface and stay ungated.
-      // WatchRun declares no capability key but is not ungated: run_service
-      // authorizes it per run against console lineage, including when the
-      // request omits console_session_id (task 5301).
+      // WatchRun and GetRun declare no capability key but are not ungated:
+      // run_service authorizes each per run against console lineage, including
+      // when the request names no console (WatchRun task 5301, GetRun task 5319
+      // closing the same asymmetry per decision 820 / ADR-0032).
       const auto capability = authorize_rpc_capability(
           active_operation, [&consoles](std::string_view key) { return consoles.advertised_capability(key); });
       if (!capability) {
@@ -601,7 +602,7 @@ struct tcp_listener::impl {
         get_run_request request;
         if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
           output.push_back(encode_error(parsed.error()));
-        } else if (auto result = service.get_run(request); !result) {
+        } else if (auto result = service.get_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));
