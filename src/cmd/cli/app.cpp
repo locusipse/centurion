@@ -33,17 +33,57 @@ constexpr std::string_view tui_usage_line  = "usage: centurion tui [--config-dir
 // table rather than hardcoding an exit code locally.
 
 // SIGINT handling for `run watch` (Decision: "SIGINT during watch: request
-// the follow stop source, drain promptly, exit cleanly"). Mirrors the daemon's
-// `handle_shutdown_signal` convention (src/cmd/daemon/app.cpp): the OS handler only
-// sets a signal-safe flag; a short-interval watcher thread observes the flag
-// and requests the follow loop's std::stop_source. `request_watch_stop()`
-// (exported) performs exactly the flag-set the handler performs, so tests can
-// simulate SIGINT without raising a real signal in-process.
+// the follow stop source, drain promptly, exit cleanly"). Two paths reach the
+// same follow-loop stop, and they are deliberately separate:
+//
+//   * Real SIGINT (interactive Ctrl-C). Mirrors the daemon's
+//     `handle_shutdown_signal` convention: the OS handler is async-signal-safe
+//     and may only set a signal-safe flag; a short-interval watcher thread
+//     observes the flag and requests the follow loop's std::stop_source. A
+//     signal handler cannot take a lock, so this path cannot use the mutex
+//     below and must go through the flag. In tests the flag is written solely
+//     by the (unraised) handler and read solely by the watcher, so it is never
+//     touched by two threads at once.
+//   * Test-driven stop (`request_watch_stop()`, exported). Tests simulate
+//     SIGINT without raising a real signal in-process. This path does NOT poke
+//     the signal-safe flag — doing so raced the watcher thread's read of it on
+//     a non-atomic object. Instead it requests the active follow loop's
+//     std::stop_source directly, under `active_watch_mutex`. `dispatch`'s
+//     `run watch` case publishes and then clears that source with ordered
+//     registration/deregistration (see `active_watch_registration`), so a
+//     concurrent `request_watch_stop()` can never dereference freed state.
 volatile std::sig_atomic_t watch_interrupt_requested = 0;
 
 extern "C" auto handle_watch_interrupt(int) -> void {
   watch_interrupt_requested = 1;
 }
+
+// The in-flight `run watch` follow loop's stop source, published for the whole
+// duration of one dispatch and guarded by `active_watch_mutex`. `nullptr` when
+// no `run watch` is following. `request_watch_stop()` requests it under the
+// lock; the ordered registration below clears it before the source is
+// destroyed, so the pointer is never dangling while the lock is held.
+std::mutex        active_watch_mutex;
+std::stop_source* active_watch_stop = nullptr; // guarded by active_watch_mutex
+
+// RAII publisher for the active follow loop's stop source. Constructed after
+// the stop source and before the watcher thread in `dispatch`, so its
+// destructor (which clears the published pointer under the mutex) runs after
+// the watcher thread has joined and before the stop source is destroyed.
+struct active_watch_registration {
+  explicit active_watch_registration(std::stop_source& source) {
+    const std::lock_guard guard(active_watch_mutex);
+    active_watch_stop = &source;
+  }
+  ~active_watch_registration() {
+    const std::lock_guard guard(active_watch_mutex);
+    active_watch_stop = nullptr;
+  }
+  active_watch_registration(const active_watch_registration&)                    = delete;
+  active_watch_registration(active_watch_registration&&)                         = delete;
+  auto operator=(const active_watch_registration&) -> active_watch_registration& = delete;
+  auto operator=(active_watch_registration&&) -> active_watch_registration&      = delete;
+};
 
 namespace acli = etc::argpcli;
 
@@ -189,7 +229,14 @@ auto describe_action_failure(const acli::option_action_error& failure) -> std::s
 } // namespace
 
 auto request_watch_stop() -> void {
-  watch_interrupt_requested = 1;
+  // Request the in-flight follow loop's stop source directly under the mutex
+  // rather than poking the signal-safe flag (which the watcher thread reads
+  // concurrently on a non-atomic object). A call while no `run watch` is in
+  // flight finds a null source and has no observable effect.
+  const std::lock_guard guard(active_watch_mutex);
+  if (active_watch_stop != nullptr) {
+    active_watch_stop->request_stop();
+  }
 }
 
 auto parse_arguments(std::span<const std::string_view> arguments) -> std::expected<parsed_command, std::string> {
@@ -525,8 +572,13 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
 
     // The watcher thread bridges the signal-safe flag into the protocol
     // client's stop token so Ctrl-C stays responsive while a read is pending.
-    std::stop_source follow_stop;
-    std::jthread     interrupt_watcher([&follow_stop](std::stop_token watcher_stop) {
+    // `follow_stop` is declared first, then published via `registration`, then
+    // the watcher thread: reverse-order destruction joins the watcher, then
+    // clears the published pointer, then destroys the source — so neither the
+    // watcher nor a concurrent request_watch_stop() can touch it after it dies.
+    std::stop_source                follow_stop;
+    const active_watch_registration registration(follow_stop);
+    std::jthread                    interrupt_watcher([&follow_stop](std::stop_token watcher_stop) {
       while (!watcher_stop.stop_requested()) {
         if (watch_interrupt_requested != 0) {
           follow_stop.request_stop();
