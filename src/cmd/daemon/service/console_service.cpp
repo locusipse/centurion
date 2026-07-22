@@ -680,34 +680,47 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
 }
 
 auto console_service::advertised_capability(std::string_view capability) const -> std::optional<std::uint32_t> {
-  // Baseline surfaces the daemon always serves once the listener is ready.
+  // Baseline surfaces the daemon always serves once the listener is ready; these
+  // need no store evidence, so they never touch the memoized projection.
   if (capability == "centurion.console" || capability == "centurion.workspace.registry" ||
       capability == "centurion.workspace.selection")
     return 1U;
+  // The remaining console-owned keys are all derived from three probes (model
+  // catalog, chat readiness, command catalog) that each open a fresh SQLite
+  // connection. The engine memoizes them behind a short TTL, so the pre-dispatch
+  // gate pays a bounded projection cost rather than re-querying the store on every
+  // gated call — critically on the serialized writer executor. The projection is
+  // fetched lazily and only for keys that need it, so keys the console does not
+  // own (for example the artifact-transfer capabilities) never build it.
   if (capability == "centurion.console.models_catalog" || capability == "centurion.console.models_watch" ||
       capability == "centurion.console.models_selection")
-    return _engine->list_models({.id_ = "capability-probe"}, {}).has_value() ? 1U : 0U;
+    return _engine->advertised_capability_readiness()->models_catalog_ready_ ? 1U : 0U;
   if (capability == "centurion.agent.generalized_turns" || capability == "centurion.console.chat")
-    return _engine->chat_readiness().ready() ? 1U : 0U;
-  const auto catalog = _engine->effective_command_catalog();
-  if (capability == "centurion.console.command_catalog")
-    return catalog.version_;
-  const auto available = [&catalog](std::string_view key) {
-    const auto entry = std::ranges::find(catalog.commands_, std::string(key), &command_descriptor::key_);
-    return entry != catalog.commands_.end() && entry->available_;
-  };
-  if (capability == "centurion.console.models_refresh")
-    return available("models.refresh") ? 1U : 0U;
-  if (capability == "centurion.console.workflow_list")
-    return available("workflow.list") ? 1U : 0U;
-  if (capability == "centurion.console.run_query")
-    return available("run.list") && available("run.show") && available("run.follow") ? 1U : 0U;
-  if (capability == "centurion.console.run_control")
-    return available("run.pause") && available("run.resume") && available("run.cancel") ? 1U : 0U;
-  if (capability == "centurion.interactions")
-    return available("interaction.list") && available("interaction.answer") ? 1U : 0U;
-  if (capability == "centurion.console.session_close_command")
+    return _engine->advertised_capability_readiness()->chat_ready_ ? 1U : 0U;
+  if (capability == "centurion.console.command_catalog" || capability == "centurion.console.models_refresh" ||
+      capability == "centurion.console.workflow_list" || capability == "centurion.console.run_query" ||
+      capability == "centurion.console.run_control" || capability == "centurion.interactions" ||
+      capability == "centurion.console.session_close_command") {
+    const auto  readiness = _engine->advertised_capability_readiness();
+    const auto& catalog   = readiness->command_catalog_;
+    if (capability == "centurion.console.command_catalog")
+      return catalog.version_;
+    const auto available = [&catalog](std::string_view key) {
+      const auto entry = std::ranges::find(catalog.commands_, std::string(key), &command_descriptor::key_);
+      return entry != catalog.commands_.end() && entry->available_;
+    };
+    if (capability == "centurion.console.models_refresh")
+      return available("models.refresh") ? 1U : 0U;
+    if (capability == "centurion.console.workflow_list")
+      return available("workflow.list") ? 1U : 0U;
+    if (capability == "centurion.console.run_query")
+      return available("run.list") && available("run.show") && available("run.follow") ? 1U : 0U;
+    if (capability == "centurion.console.run_control")
+      return available("run.pause") && available("run.resume") && available("run.cancel") ? 1U : 0U;
+    if (capability == "centurion.interactions")
+      return available("interaction.list") && available("interaction.answer") ? 1U : 0U;
     return available("session.close") ? 1U : 0U;
+  }
   // Keys the console does not own (for example the artifact-transfer capabilities)
   // are resolved by the injected extension probe, which fails closed by returning
   // nullopt for anything it does not advertise.

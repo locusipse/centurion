@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -546,6 +547,34 @@ public:
   /** @brief Project the command catalog against this engine's executable capabilities. */
   [[nodiscard]] auto effective_command_catalog() const -> command_catalog;
   /**
+   * @brief Memoized readiness facts that back the pre-dispatch capability gate.
+   *
+   * Captures exactly the evidence `console_service::advertised_capability`
+   * consults so the gate can resolve any capability key from this projection
+   * instead of re-running the underlying `list_models`, command-catalog, and
+   * chat probes — each of which opens a fresh SQLite connection — on every
+   * gated call.
+   */
+  struct capability_readiness {
+    bool            models_catalog_ready_{}; /**< Whether the model catalog is queryable. */
+    bool            chat_ready_{};           /**< Whether the conversational submission path is executable. */
+    command_catalog command_catalog_;        /**< Projected command availability and catalog version. */
+  };
+
+  /** @brief Bounded lifetime of one memoized capability-gate projection. */
+  static constexpr std::chrono::milliseconds capability_readiness_ttl{250};
+
+  /**
+   * @brief Return the capability-gate readiness projection, recomputed at most once per @ref capability_readiness_ttl.
+   * @return Immutable snapshot shared safely across concurrent gate probes.
+   * @note The TTL bounds staleness in both directions: a since-revoked capability
+   *       stops being advertised, and a newly ready one begins being advertised,
+   *       within one TTL rather than persisting indefinitely. The per-run
+   *       authorization that actually protects run data (console lineage) is
+   *       evaluated separately and is never served from this cache.
+   */
+  [[nodiscard]] auto advertised_capability_readiness() const -> std::shared_ptr<const capability_readiness>;
+  /**
    * @brief Prepare or replay the durable prompt-context input for one `agent.run` activity.
    * @param principal Authenticated invocation principal.
    * @param request Authorized turn/activity lineage, model profile, and frozen limits.
@@ -576,6 +605,13 @@ private:
   console_interaction_answer_operation    _answer_interaction;
   std::unique_ptr<notification_state>     _notifications;
   mutable std::atomic_size_t              _active_watchers{};
+  // Short-TTL memoization of the capability-gate readiness projection. The gate
+  // runs on both the serialized writer executor and the concurrent blocking
+  // executor, so the cache is guarded by its own mutex and the recompute is done
+  // under the lock to collapse a concurrent cold-miss stampede into one probe.
+  mutable std::mutex                                  _capability_cache_mutex;
+  mutable std::shared_ptr<const capability_readiness> _capability_cache;
+  mutable std::chrono::steady_clock::time_point       _capability_cache_expiry{};
 };
 
 } // namespace centurion::service

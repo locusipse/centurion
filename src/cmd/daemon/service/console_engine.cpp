@@ -1025,6 +1025,28 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
   return result;
 }
 
+auto console_engine::advertised_capability_readiness() const -> std::shared_ptr<const capability_readiness> {
+  std::lock_guard guard(_capability_cache_mutex);
+  if (_capability_cache && std::chrono::steady_clock::now() < _capability_cache_expiry)
+    return _capability_cache;
+  // Compute the projection under the lock: the three probes each open a fresh
+  // SQLite connection, so serializing a concurrent cold miss trades one blocked
+  // probe for avoiding a redundant fan-out of connections. The result is cached
+  // for a bounded TTL, after which the next call re-derives the current facts —
+  // so a since-revoked capability is never advertised beyond one TTL window.
+  auto projection                   = std::make_shared<capability_readiness>();
+  projection->models_catalog_ready_ = list_models({.id_ = "capability-probe"}, {}).has_value();
+  projection->chat_ready_           = chat_readiness().ready();
+  projection->command_catalog_      = effective_command_catalog();
+  _capability_cache                 = projection;
+  // The freshness window starts when the projection is produced, not when the
+  // call began: the probes can outrun the TTL (notably under sanitizers), and an
+  // expiry measured from before the compute would make the entry born expired and
+  // defeat the memoization.
+  _capability_cache_expiry = std::chrono::steady_clock::now() + capability_readiness_ttl;
+  return _capability_cache;
+}
+
 auto console_engine::refresh_models(const console_principal& principal, std::string_view request_id,
                                     std::string_view semantic_sha256) -> std::expected<model_refresh_value, console_error> {
   if (auto valid = validate_principal(principal); !valid)
