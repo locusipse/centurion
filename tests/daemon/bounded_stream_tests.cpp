@@ -841,22 +841,49 @@ TEST_CASE("a replay-only consumer refusal after completion-source completion dro
   CHECK(delivered == std::vector<stream_cursor>{1U, 2U});
 }
 
-TEST_CASE("an accepted terminal item still completes cleanly and ignores a late producer-side failure",
-          "[daemon][stream][terminal][complete]") {
+TEST_CASE("an accepted terminal item ignores a late producer-side failure after producer completion",
+          "[daemon][stream][terminal][complete][adr-0032]") {
   using namespace std::chrono_literals;
 
-  // The completion guard the consumer-refusal override deliberately does not
-  // remove: when the terminal item is actually accepted the stream completes
-  // successfully, and a producer-side failure that races that genuine completion
-  // must be ignored, not turned into a terminal error. This is the path that
-  // distinguishes a consumer refusal (which overrides `producer_complete_`) from a
-  // late producer/lifecycle failure (which the guard still swallows).
+  // The producer-side guard-preservation half of the task-5373 boundary. The
+  // consumer-refusal override (`cancel_by_consumer_locked`) that the two ADR-0032
+  // refusal cases above cover is deliberately *not* symmetric: once the terminal
+  // item is admitted and `producer_complete_` is set, `fail_locked` must swallow
+  // a late producer-side or lifecycle failure -- a stop, deadline, or teardown
+  // that races the genuine completion -- rather than turn the completed stream
+  // into a terminal error. This case exercises that guard with a real injection:
+  // nothing here refuses a delivery, so the only thing that could corrupt the
+  // clean success is a late failure the guard fails to ignore.
+  //
+  // The race is made deterministic through the post-decision admission observer.
+  // The terminal item (cursor 2) is admitted -- the exact point `producer_complete_`
+  // is set -- on the producer thread before the consumer accepts cursor 1: the
+  // consumer gates its first return on that admission and only then requests a
+  // stop. The run loop's stop branch calls `fail_locked` while `producer_complete_`
+  // is already set, so the guard makes it a no-op, the queued terminal item is
+  // still delivered, and the stream completes successfully. With the guard
+  // removed the stop would publish a `cancelled` failure, drop the queued terminal
+  // item, and both assertions below would fail -- so the assertions, not just the
+  // name, now witness the guard.
   fake_source source;
   source.append({.cursor_ = 1U, .payload_ = "one"});
   source.append({.cursor_ = 2U, .payload_ = "two", .terminal_ = true});
-  auto stream = make_stream(
+
+  // The observer runs on the producer thread; the admission outcome is recorded
+  // into an atomic and asserted on the main thread after the run returns, because
+  // Catch2's assertion macros are not thread-safe against the consumer thread's
+  // own assertions (the same discipline the ADR-0032 refusal cases above use).
+  std::binary_semaphore terminal_admitted(0);
+  std::atomic<bool>     terminal_admitted_flag{false};
+  auto                  stream = make_stream(
       source,
-      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 1s});
+      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 1s},
+      [&](stream_cursor cursor, bool admitted) {
+        if (cursor == 2U) {
+          terminal_admitted_flag.store(admitted, std::memory_order_relaxed);
+          terminal_admitted.release();
+        }
+      });
 
   std::vector<stream_cursor> delivered;
   std::stop_source           stop;
@@ -864,13 +891,22 @@ TEST_CASE("an accepted terminal item still completes cleanly and ignores a late 
       0U,
       [&](const auto& record) {
         REQUIRE(record.kind_ == stream_record_kind::item);
+        if (record.cursor_ == 1U) {
+          // Block until the terminal item is queued and `producer_complete_` is
+          // set, then inject the late producer-side/lifecycle failure. Requesting
+          // the stop here guarantees the run loop's next iteration takes its stop
+          // branch -- `fail_locked` with `producer_complete_` already true.
+          terminal_admitted.acquire();
+          stop.request_stop();
+        }
         delivered.push_back(record.cursor_);
         return true; // accept every item, including the terminal one
       },
       stop.get_token(), std::chrono::steady_clock::now() + 2s);
 
-  REQUIRE(result.has_value()); // clean completion, not a failure
-  CHECK(delivered == std::vector<stream_cursor>{1U, 2U});
+  CHECK(terminal_admitted_flag.load(std::memory_order_relaxed)); // producer_complete_ was set before the stop
+  REQUIRE(result.has_value());                                   // the late failure was ignored, not turned into an error
+  CHECK(delivered == std::vector<stream_cursor>{1U, 2U});        // the terminal item survived the racing stop
 }
 
 TEST_CASE("bounded stream cancellation wakes an idle producer promptly", "[daemon][stream][cancel]") {
