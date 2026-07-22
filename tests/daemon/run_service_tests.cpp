@@ -1645,6 +1645,54 @@ TEST_CASE("WatchRun cannot reach a foreign console's run by omitting console_ses
   CHECK(bare->size() == 1U);
 }
 
+TEST_CASE("GetRun cannot read a foreign console's run and leaks no existence oracle",
+          "[service][run][authorization][lineage]") {
+  service_workspace workspace("get-run-lineage");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              db            = open_database(database_path);
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  insert_follow_definition(repo);
+  create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
+  create_follow_run(repo, follow_run_id_2, "01981000-0000-7000-8000-0000000000b0");
+  // Only the first run is claimed by a console session owned by the operator.
+  link_control_console(database_path, follow_run_id);
+
+  centurion::store::console_repository consoles(db);
+  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  constexpr std::string_view           owner    = "principal:operator";
+  constexpr std::string_view           intruder = "principal:intruder";
+
+  const auto get_request = [](std::string_view run_id) {
+    centurion::service::get_run_request request;
+    request.set_run_id(std::string(run_id));
+    return request;
+  };
+
+  // The intruder is denied the claimed run, and the rejection must be the same
+  // projection an absent run gives — no existence oracle.
+  auto denied = service.get_run(get_request(follow_run_id), intruder);
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+
+  auto missing = service.get_run(get_request("01981000-0000-7000-8000-000000009999"), intruder);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == denied.error().code());
+  CHECK(missing.error().message() == denied.error().message());
+
+  // The owning principal still reads the claimed run.
+  auto allowed = service.get_run(get_request(follow_run_id), owner);
+  INFO((allowed.has_value() ? std::string_view{} : allowed.error().message()));
+  REQUIRE(allowed.has_value());
+  CHECK(allowed->run().id() == follow_run_id);
+
+  // A run no console claims stays on the ungated baseline run surface.
+  auto bare = service.get_run(get_request(follow_run_id_2), intruder);
+  INFO((bare.has_value() ? std::string_view{} : bare.error().message()));
+  REQUIRE(bare.has_value());
+  CHECK(bare->run().id() == follow_run_id_2);
+}
+
 TEST_CASE("follow_run on unknown run id returns not_found before any sink delivery", "[service][follow][error]") {
   service_workspace workspace("follow-not-found");
   auto              db = open_database(workspace.path() / "centurion.db");

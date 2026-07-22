@@ -239,6 +239,24 @@ class run_service {
       -> std::expected<void, error>;
 
   /**
+   * @brief Enforce the console-lineage rule for a run named by identifier alone.
+   *
+   * The single source of truth for the run-as-authorization-target check shared
+   * by WatchRun (when it omits its console) and GetRun. A run claimed by any
+   * console the principal does not own projects as the same non-leaking
+   * not-found an absent run produces; a run no console claims stays on the
+   * ungated baseline run surface, as do embedded and test compositions that
+   * attach no console repository. This is the ADR-0032 rule that an identifier
+   * is never bearer authority (decision 820).
+   *
+   * @param run_id Durable run identifier.
+   * @param principal Authenticated caller principal.
+   * @return Empty on success, or the non-leaking not-found projection.
+   */
+  [[nodiscard]] auto authorize_run_lineage(std::string_view run_id, std::string_view principal) const
+      -> std::expected<void, error>;
+
+  /**
    * @brief Follow a run through the bounded replay-to-live adapter (notifier path).
    *
    * Selected by follow_run when a notifier is attached (decision 794). Subscribes
@@ -311,9 +329,11 @@ public:
   /**
    * @brief Retrieve the current durable projection of one workflow run.
    * @param request Versioned Protobuf run lookup request.
+   * @param principal Authenticated caller principal used for selected-console authorization.
    * @return Run response or a classified service failure.
    */
-  [[nodiscard]] auto get_run(const get_run_request& request) const -> std::expected<get_run_response, error>;
+  [[nodiscard]] auto get_run(const get_run_request& request, std::string_view principal = embedded_principal) const
+      -> std::expected<get_run_response, error>;
 
   /**
    * @brief Replay committed events after a cursor, or follow until terminal.
