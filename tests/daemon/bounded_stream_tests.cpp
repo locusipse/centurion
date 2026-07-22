@@ -55,6 +55,7 @@ class fake_source {
   std::function<void(stream_cursor)>                   before_replay_;
   std::vector<std::pair<stream_cursor, stream_cursor>> served_ranges_;
   std::size_t                                          completion_queries_{};
+  bool                                                 replay_only_{};
 
 public:
   auto append(test_item item) -> void {
@@ -96,6 +97,19 @@ public:
   auto set_before_replay(std::function<void(stream_cursor)> hook) -> void {
     std::scoped_lock lock(mutex_);
     before_replay_ = std::move(hook);
+  }
+
+  /**
+   * Mark this source as replay-only: once the producer has drained through the
+   * captured high-water it is complete, exactly as WatchConsole's replay-only
+   * follow intent reports (console_engine.cpp ~:2463-2471). The transcript has
+   * no terminal item, so `complete` reports completion from this flag rather than
+   * from a terminal record — the mechanism by which a Console replay-only stream
+   * sets `producer_complete_`.
+   */
+  auto set_replay_only(bool replay_only) -> void {
+    std::scoped_lock lock(mutex_);
+    replay_only_ = replay_only;
   }
 
   /**
@@ -172,6 +186,9 @@ public:
     std::scoped_lock lock(mutex_);
     ++completion_queries_;
     progress_condition_.notify_all();
+    if (replay_only_) {
+      return true;
+    }
     return std::ranges::any_of(items_, [&](const test_item& item) { return item.terminal_ && item.cursor_ <= delivered; });
   }
 
@@ -656,6 +673,204 @@ TEST_CASE("a byte-ceiling overflow of queued items stays resumable", "[daemon][s
 
   REQUIRE(second_result.has_value());
   CHECK(replayed == std::vector<stream_cursor>{2U, 3U});
+}
+
+TEST_CASE("a consumer refusal after producer completion drops no queued cursor past the refused one",
+          "[daemon][stream][cancel][resume][adr-0032]") {
+  using namespace std::chrono_literals;
+
+  // The committed-event-loss regression (ADR-0032). The terminal item is admitted
+  // and `producer_complete_` set *before* the consumer has accepted it; a consumer
+  // that then refuses an earlier, still-queued cursor must terminate the stream at
+  // that cursor rather than let the loop keep delivering the queued cursors past
+  // it. Before the fix, the completion guard swallowed the refusal and the loop
+  // shipped the remaining queue, skipping the refused event permanently. WatchRun
+  // is the production repro; this is the isolated adapter proof.
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "one"});
+  source.append({.cursor_ = 2U, .payload_ = "two"});
+  source.append({.cursor_ = 3U, .payload_ = "three", .terminal_ = true});
+
+  // Gate the consumer's first delivery until the terminal item (cursor 3) has been
+  // admitted -- the exact point `producer_complete_` is set. Releasing from the
+  // post-decision admission observer, not a wall-clock pause, makes the "producer
+  // already complete when the consumer refuses" ordering deterministic: the
+  // consumer physically cannot pop cursor 2 until cursor 3 is queued and the
+  // completion flag is set.
+  // The observation is recorded into an atomic rather than asserted here: the
+  // admission observer runs on the producer thread, and Catch2's assertion macros
+  // are not thread-safe against the consumer thread's own assertions. The flag is
+  // read back on the main thread after the join, where the assertion is safe.
+  std::binary_semaphore release_first_delivery(0);
+  std::atomic<bool>     terminal_admitted{false};
+  auto                  constrained = make_stream(
+      source, {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 1s},
+      [&](stream_cursor cursor, bool admitted) {
+        if (cursor == 3U) {
+          terminal_admitted.store(admitted, std::memory_order_relaxed);
+          release_first_delivery.release();
+        }
+      });
+
+  std::vector<stream_cursor>                       delivered;
+  std::optional<std::expected<void, stream_error>> result;
+  std::jthread                                     worker([&](std::stop_token) {
+    std::stop_source stop;
+    result = constrained.run(
+        0U,
+        [&](const auto& record) {
+          if (record.kind_ != stream_record_kind::item) {
+            return true; // ignore keepalives; only item deliveries are under test
+          }
+          delivered.push_back(record.cursor_);
+          if (record.cursor_ == 1U) {
+            release_first_delivery.acquire(); // wait until the terminal item is queued
+            return true;                      // accept cursor 1
+          }
+          // Refuse cursor 2. Cursor 3 is queued behind it; post-fix it must be
+          // dropped, never delivered around the refusal. A delivery of cursor 3
+          // here is the regression, recorded in `delivered`.
+          return record.cursor_ != 2U;
+        },
+        stop.get_token(), std::chrono::steady_clock::now() + 2s);
+  });
+
+  worker.join();
+
+  CHECK(terminal_admitted.load(std::memory_order_relaxed)); // the terminal item was queued, setting producer_complete_
+  REQUIRE(result.has_value());
+  REQUIRE_FALSE(result->has_value());
+  const auto& failure = result->error();
+  CHECK(failure.code() == stream_error_code::cancelled);
+  // The resume cursor is the last cursor the sink accepted (1), never past the
+  // refused cursor 2, so a durable re-read re-delivers 2 and 3 gap-free.
+  CHECK(failure.last_committed_cursor_ == 1U);
+  // Cursor 3 was queued (producer_complete_ was set) but must be dropped, not
+  // delivered around the refusal.
+  CHECK(delivered == std::vector<stream_cursor>{1U, 2U});
+
+  // Resume from the reported cursor and prove the durable re-read is gap-free:
+  // the refused cursor 2 and everything after it are re-delivered exactly once.
+  auto                       resumed = make_stream(source);
+  std::vector<stream_cursor> replayed;
+  std::stop_source           stop;
+  auto                       second = resumed.run(
+      failure.last_committed_cursor_,
+      [&](const auto& record) {
+        replayed.push_back(record.cursor_);
+        return true;
+      },
+      stop.get_token(), std::chrono::steady_clock::now() + 2s);
+  REQUIRE(second.has_value());
+  CHECK(replayed == std::vector<stream_cursor>{2U, 3U});
+}
+
+TEST_CASE("a replay-only consumer refusal after completion-source completion drops no queued cursor",
+          "[daemon][stream][cancel][resume][console][adr-0032]") {
+  using namespace std::chrono_literals;
+
+  // The WatchConsole replay-only exposure (console_engine.cpp ~:2463-2471). A
+  // console transcript has no terminal item; a replay-only follow instead sets
+  // `producer_complete_` through the completion source once the producer drains
+  // the captured tail. The consumer-refusal override must engage for that path
+  // exactly as it does for a terminal item -- the mechanism is identical, only the
+  // way `producer_complete_` is set differs.
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "one"});
+  source.append({.cursor_ = 2U, .payload_ = "two"});
+  source.append({.cursor_ = 3U, .payload_ = "three"}); // no terminal item, as a transcript has none
+
+  // Deterministic ordering without a terminal admission to observe. The producer
+  // begins with completion reporting false, so it drains cursors 1-3 into the
+  // queue and then parks in its wait (observed as the first completion query).
+  // Only then does the driver flip the source to replay-only and wake the
+  // producer, which re-queries completion, this time true, and sets
+  // `producer_complete_`. The consumer's first delivery is held until that second
+  // query has been issued, so the refusal of cursor 2 happens strictly after the
+  // completion-source path has set the flag -- the state the override must handle.
+  std::binary_semaphore release_first_delivery(0);
+  auto                  constrained = make_stream(source, {.maximum_queued_items_ = 8U,
+                                                           .maximum_queued_bytes_ = 1024U,
+                                                           .replay_batch_items_   = 8U,
+                                                           .keepalive_interval_   = 1s});
+
+  std::jthread driver([&](std::stop_token) {
+    source.wait_until_subscribed();
+    // The producer parks only after draining cursors 1-3 and querying completion
+    // once (false). Waiting for that query proves the queue is fully populated and
+    // the producer is idle before completion is enabled.
+    source.wait_until_completion_queried(1U);
+    source.set_replay_only(true);
+    source.fire_hint(4U); // wake the parked producer so it re-queries completion
+    // The second query returns true and the producer sets producer_complete_ and
+    // exits. Releasing the consumer only after that query orders the refusal after
+    // the completion-source flag is set.
+    source.wait_until_completion_queried(2U);
+    release_first_delivery.release();
+  });
+
+  std::vector<stream_cursor>                       delivered;
+  std::optional<std::expected<void, stream_error>> result;
+  std::jthread                                     worker([&](std::stop_token) {
+    std::stop_source stop;
+    result = constrained.run(
+        0U,
+        [&](const auto& record) {
+          if (record.kind_ != stream_record_kind::item) {
+            return true;
+          }
+          delivered.push_back(record.cursor_);
+          if (record.cursor_ == 1U) {
+            release_first_delivery.acquire(); // wait until producer_complete_ is set
+            return true;                      // accept cursor 1
+          }
+          // Refuse cursor 2; cursor 3 is queued behind it and must be dropped.
+          return record.cursor_ != 2U;
+        },
+        stop.get_token(), std::chrono::steady_clock::now() + 2s);
+  });
+
+  worker.join();
+  driver.join();
+
+  REQUIRE(result.has_value());
+  REQUIRE_FALSE(result->has_value());
+  const auto& failure = result->error();
+  CHECK(failure.code() == stream_error_code::cancelled);
+  CHECK(failure.last_committed_cursor_ == 1U);
+  CHECK(delivered == std::vector<stream_cursor>{1U, 2U});
+}
+
+TEST_CASE("an accepted terminal item still completes cleanly and ignores a late producer-side failure",
+          "[daemon][stream][terminal][complete]") {
+  using namespace std::chrono_literals;
+
+  // The completion guard the consumer-refusal override deliberately does not
+  // remove: when the terminal item is actually accepted the stream completes
+  // successfully, and a producer-side failure that races that genuine completion
+  // must be ignored, not turned into a terminal error. This is the path that
+  // distinguishes a consumer refusal (which overrides `producer_complete_`) from a
+  // late producer/lifecycle failure (which the guard still swallows).
+  fake_source source;
+  source.append({.cursor_ = 1U, .payload_ = "one"});
+  source.append({.cursor_ = 2U, .payload_ = "two", .terminal_ = true});
+  auto stream = make_stream(
+      source,
+      {.maximum_queued_items_ = 8U, .maximum_queued_bytes_ = 1024U, .replay_batch_items_ = 8U, .keepalive_interval_ = 1s});
+
+  std::vector<stream_cursor> delivered;
+  std::stop_source           stop;
+  auto                       result = stream.run(
+      0U,
+      [&](const auto& record) {
+        REQUIRE(record.kind_ == stream_record_kind::item);
+        delivered.push_back(record.cursor_);
+        return true; // accept every item, including the terminal one
+      },
+      stop.get_token(), std::chrono::steady_clock::now() + 2s);
+
+  REQUIRE(result.has_value()); // clean completion, not a failure
+  CHECK(delivered == std::vector<stream_cursor>{1U, 2U});
 }
 
 TEST_CASE("bounded stream cancellation wakes an idle producer promptly", "[daemon][stream][cancel]") {

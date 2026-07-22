@@ -1129,9 +1129,27 @@ TEST_CASE("loopback listener follows a live WatchRun to its terminal event", "[s
 
 TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committed event",
           "[service][tcp][listener][watch][backpressure][resume][security-gate]") {
+  // End-to-end guard for the committed-event-loss regression (ADR-0032). The run
+  // is durably terminal before the follow starts, so the producer reads all four
+  // events in one page; the consumer refuses a non-terminal frame while later
+  // frames are queued -- the shape that used to drop the refused event.
+  //
+  // The refusal is forced by an observable gate (`stream_output_refuse_nth_frame_`)
+  // instead of racing a large frame against a shrunken socket buffer. The old
+  // timing coincidence sometimes drained fully and never exercised the refusal, so
+  // the guard was probabilistic; forcing the second stream frame to be refused
+  // makes the refuse-then-resume path run on every invocation and the outcome
+  // deterministic. Post-fix the client sees event 1, a resumable exhaustion pinned
+  // at cursor 1, and a gap-free re-read of 2-4.
+  //
+  // Whether the producer has already set `producer_complete_` at the instant of
+  // the refusal is a server-side thread race this end-to-end test does not pin;
+  // the deterministic proof that the completion guard is overridden without losing
+  // the refused cursor lives in the bounded_stream unit tests (the
+  // "[cancel][resume][adr-0032]" cases), which gate that ordering exactly.
   fixture                    harness("watch-slow-consumer");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000401";
-  create_run(*harness.writer, run_id, std::format("{{\"padding\":\"{}\"}}", std::string(900U * 1024U, 'x')));
+  create_run(*harness.writer, run_id);
   commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
                         "01990000-0000-7000-8000-0000000004a1");
   commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
@@ -1139,22 +1157,24 @@ TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committe
   commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000004a3");
 
   auto bounded = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
-      .database_path_            = harness.workspace.database_path(),
-      .port_                     = 0,
-      .notifier_                 = &harness.notifier,
-      .poll_interval_            = std::chrono::milliseconds(50),
-      .max_stream_output_frames_ = 1,
-      .expected_token_           = std::string(valid_token),
-      .io_executor_              = &harness.io_executor,
-      .blocking_executor_        = &harness.blocking_executor,
-      .writer_executor_          = &harness.writer_executor,
-      .console_engine_           = harness.console_engine.get(),
+      .database_path_                = harness.workspace.database_path(),
+      .port_                         = 0,
+      .notifier_                     = &harness.notifier,
+      .poll_interval_                = std::chrono::milliseconds(50),
+      .max_stream_output_frames_     = 1,
+      // Force the second stream frame (event sequence 2) to be refused. Event 1 is
+      // accepted, so the sink's last accepted cursor is 1 and the refused event 2
+      // is still queued behind the terminal event 4.
+      .stream_output_refuse_nth_frame_ = 2,
+      .expected_token_               = std::string(valid_token),
+      .io_executor_                  = &harness.io_executor,
+      .blocking_executor_            = &harness.blocking_executor,
+      .writer_executor_              = &harness.writer_executor,
+      .console_engine_               = harness.console_engine.get(),
   });
   REQUIRE(bounded.has_value());
 
-  const int fd             = connect_loopback((*bounded)->port());
-  int       receive_buffer = 4096;
-  REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)) == 0);
+  const int fd = connect_loopback((*bounded)->port());
   REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, 0, false)));
 
   std::uint64_t last_accepted = 0;
