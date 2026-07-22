@@ -82,6 +82,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0032 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted; supersedes ADR-0027's gRPC daemon-transport proposal)
 - [0033 — Model-attempt pre-dispatch state boundary](0033-model-attempt-predispatch-state-boundary.md) (accepted)
 - [0034 — Non-resumable oversized-item stream termination and canonical status mapping](0034-non-resumable-oversized-item-stream-termination.md) (accepted; extends ADR-0032 with the non-resumable oversized-item carve-out)
+- [0035 — WatchRun/WatchConsole post-migration client-contract deltas](0035-watch-migration-client-contract-deltas.md) (proposed; extends ADR-0032 with two client-observable watch-migration deltas)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
