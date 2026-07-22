@@ -104,6 +104,7 @@ public:
     std::chrono::milliseconds poll_interval_{250}; /**< Follow poll interval used only when no notifier is attached. */
     std::size_t max_frame_bytes_{8U * 1024U * 1024U}; /**< Largest accepted frame payload; larger is a classified rejection. */
     std::size_t max_stream_output_frames_{32};        /**< Maximum live responses admitted per connection but not yet written. */
+    std::size_t stream_output_refuse_nth_frame_{0}; /**< Test-only: force the Nth stream frame on a connection to be refused (0 disables). */
     std::string expected_token_; /**< Required 64-character lowercase hex bearer token every request frame must present. */
     async::io_executor*       io_executor_{};       /**< Daemon-owned readiness executor; must outlive the listener. */
     async::blocking_executor* blocking_executor_{}; /**< Bounded synchronous service/store executor. */

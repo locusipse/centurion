@@ -399,15 +399,48 @@ private:
            static_cast<bool>(_serialized_size) && static_cast<bool>(_terminal) && static_cast<bool>(_complete);
   }
 
-  static auto fail_locked(shared_state& state, stream_error failure) -> void {
-    if (state.producer_complete_ || state.failure_) {
-      return;
-    }
+  // Record `failure` as the terminal outcome and drop every undelivered item.
+  // The caller has already decided that this failure wins; this only stamps the
+  // last-safe cursor, publishes the failure, and wakes waiters. The undelivered
+  // queue is cleared so no cursor past the failure point can still be delivered.
+  // Callers hold `state.mutex_`.
+  static auto publish_failure_locked(shared_state& state, stream_error failure) -> void {
     failure.stamp_last_committed_cursor(state.delivered_cursor_);
     state.failure_ = std::move(failure);
     state.queue_.clear();
     state.queued_bytes_ = 0U;
     state.condition_.notify_all();
+  }
+
+  // Producer-side and lifecycle failure. A genuine completion wins: once the
+  // producer has observed the terminal item or an already-complete source
+  // (`producer_complete_`), a late producer stop, deadline, or teardown must not
+  // overwrite that clean close with a failure. The first failure also wins.
+  // Callers hold `state.mutex_`.
+  static auto fail_locked(shared_state& state, stream_error failure) -> void {
+    if (state.producer_complete_ || state.failure_) {
+      return;
+    }
+    publish_failure_locked(state, std::move(failure));
+  }
+
+  // Consumer-side cancellation: the consumer refused or threw on a delivery, so
+  // it will accept nothing more and no later cursor may ship. This is
+  // authoritative even after `producer_complete_`. The terminal item is queued
+  // and the completion flag set (see `produce`, line ~564) *before* the consumer
+  // has accepted it, so the plain completion guard would swallow the refusal and
+  // let the consumer loop keep delivering the queued cursors past the refused
+  // one -- the silent committed-event loss ADR-0032 forbids. Overriding the
+  // guard clears the queue and stops delivery at the refused cursor; because a
+  // refused item never advanced `delivered_cursor_`, the stamped last-safe cursor
+  // is the last cursor the sink actually accepted, so the durable re-read is
+  // gap-free. The first failure still wins, so a producer failure already
+  // recorded keeps its own cursor. Callers hold `state.mutex_`.
+  static auto cancel_by_consumer_locked(shared_state& state, stream_error failure) -> void {
+    if (state.failure_) {
+      return;
+    }
+    publish_failure_locked(state, std::move(failure));
   }
 
   auto produce(const std::shared_ptr<shared_state>& state, stream_cursor start_cursor,
@@ -743,7 +776,7 @@ public:
               .kind_ = stream_record_kind::item, .cursor_ = delivery->cursor_, .item_ = std::move(delivery->item_)});
         } catch (...) {
           std::scoped_lock lock(state->mutex_);
-          fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
+          cancel_by_consumer_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
           continue;
         }
         {
@@ -754,7 +787,7 @@ public:
               state->failure_->stamp_last_committed_cursor(delivery->cursor_);
             }
           } else {
-            fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
+            cancel_by_consumer_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
           }
         }
         continue;
@@ -771,12 +804,12 @@ public:
               consumer(stream_record<Item>{.kind_ = stream_record_kind::keepalive, .cursor_ = cursor, .item_ = std::nullopt});
         } catch (...) {
           std::scoped_lock lock(state->mutex_);
-          fail_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
+          cancel_by_consumer_locked(*state, make_stream_error(stream_error_code::internal, "stream consumer callback threw"));
           continue;
         }
         if (!accepted) {
           std::scoped_lock lock(state->mutex_);
-          fail_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
+          cancel_by_consumer_locked(*state, make_stream_error(stream_error_code::cancelled, "stream consumer cancelled delivery"));
         }
       }
     }

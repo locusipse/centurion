@@ -299,6 +299,7 @@ struct tcp_listener::impl {
     std::deque<bool>        pending_output_counted_;
     std::stop_source        stop_;
     std::atomic_size_t      pending_stream_frames_{};
+    std::size_t             stream_frames_seen_{}; // Test-only: counts stream frames offered to post_output on this connection.
     bool                    busy_{};
     bool                    writing_{};
     bool                    closing_{};
@@ -1017,6 +1018,17 @@ struct tcp_listener::impl {
   }
 
   auto post_output(connection& entry, std::string bytes, bool close_after) -> bool {
+    // Test-only deterministic backpressure. A stream's committed-event-loss
+    // regression (ADR-0032) only reproduces when a specific stream frame is
+    // refused; forcing that refusal by frame ordinal replaces the socket-buffer
+    // timing coincidence the loss test previously relied on with an observable
+    // gate, so the refuse-then-resume path is exercised on every run rather than
+    // probabilistically. Unset in production, this branch never fires.
+    ++entry.stream_frames_seen_;
+    if (configuration_.stream_output_refuse_nth_frame_ != 0U &&
+        entry.stream_frames_seen_ == configuration_.stream_output_refuse_nth_frame_) {
+      return false;
+    }
     auto pending = entry.pending_stream_frames_.load(std::memory_order_acquire);
     while (true) {
       if (pending >= configuration_.max_stream_output_frames_) {
