@@ -123,6 +123,30 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
                 "every enumerator must be bound to its canonical method name");
 
+  // A size check alone is satisfied by a duplicated entry paired with an
+  // omission: the count stays 37 while one enumerator is bound twice and another
+  // never appears, silently leaving that row's canonical name unchecked below.
+  // This asserts, at compile time, that every enumerator in [start_run,
+  // abort_artifact_upload] appears in the binding list exactly once, so a
+  // duplicate-plus-omission fails to compile instead of passing vacuously.
+  static_assert(
+      [](const auto& table) constexpr {
+        for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+          const auto probed     = static_cast<rpc_operation>(value);
+          std::size_t occurrences = 0U;
+          for (const auto& entry : table) {
+            if (entry.first == probed) {
+              ++occurrences;
+            }
+          }
+          if (occurrences != 1U) {
+            return false;
+          }
+        }
+        return true;
+      }(bindings),
+      "each rpc_operation enumerator must appear in the binding list exactly once");
+
   for (const auto& [operation, name] : bindings) {
     INFO(name);
     CHECK(centurion::service::rpc_semantics(operation).name_ == name);

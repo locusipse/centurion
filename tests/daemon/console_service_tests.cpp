@@ -1645,6 +1645,108 @@ TEST_CASE("console watch validates authorization and cursors and classifies slow
   CHECK(accepted == 1U);
 }
 
+// Caveat 5306 asked for direct overflow coverage of the WatchConsole and
+// WatchModels stream sinks, which were previously exercised only through WatchRun.
+// The M4 watch migrations changed where each overflow now lives: WatchConsole was
+// migrated onto the bounded replay adapter, whose typed resource_exhausted carries
+// the last durably delivered cursor; WatchModels still polls, refusing a slow
+// consumer with the same resource_exhausted classification and cursor. Neither
+// durable item can trip the oversized-item (item_too_large) path the WatchRun test
+// covers — console entries are capped at 128 KiB by the hydrate guard and catalog
+// revisions are schema-bounded — so the reachable overflow for both is the
+// consumer-refusal case, asserted here at the service boundary where it is
+// deterministic. Both pin that the resume cursor names the last delivered item,
+// never the rejected one, and that the stream terminates rather than continuing.
+TEST_CASE("console watch resumable overflow names the last delivered entry, not the rejected one",
+          "[daemon][console][watch][overflow][backpressure][security-gate]") {
+  workspace target("watch-console-overflow");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000053a1");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+
+  // Two `/workflow run` submissions append four transcript entries (sequences 1-4),
+  // enough to accept more than one before refusing a later delivery.
+  for (const auto* request_id : {"01990000-0000-7000-8000-0000000053a2", "01990000-0000-7000-8000-0000000053a3"}) {
+    ::centurion::v1::SubmitConsoleInputRequest submit;
+    submit.set_request_id(request_id);
+    submit.set_console_session_id(created->session().id());
+    submit.set_input(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id));
+    REQUIRE(adapter.submit(submit, alice).has_value());
+  }
+
+  ::centurion::v1::WatchConsoleRequest watch;
+  watch.set_console_session_id(created->session().id());
+  watch.set_replay_only(true);
+  std::vector<std::uint64_t> accepted;
+  auto overflow = adapter.watch(watch, alice, [&](const ::centurion::v1::WatchConsoleResponse& response) {
+    // Accept the first two transcript entries, then refuse the third. Refusing by
+    // sequence (not by call count) keeps the assertion stable regardless of how
+    // many entries each submission appends.
+    if (response.entry().sequence() >= 3U) {
+      return false;
+    }
+    accepted.push_back(response.entry().sequence());
+    return true;
+  });
+  REQUIRE_FALSE(overflow.has_value());
+  CHECK(overflow.error().code() == centurion::service::error_code::resource_exhausted);
+  CHECK(accepted == std::vector<std::uint64_t>{1U, 2U});
+  // The resume cursor is the last accepted entry (2), not the rejected one (3): a
+  // reconnect must not skip entry 3, so the cursor must not be off by one.
+  CHECK(overflow.error().message().find("resume after_sequence=2") != std::string_view::npos);
+}
+
+TEST_CASE("console model catalog watch resumable overflow names the last delivered revision, not the rejected one",
+          "[daemon][console][watch][models][overflow][backpressure][security-gate]") {
+  workspace target("watch-models-overflow");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  // prepare() activates one catalog revision; append a second so the replay has
+  // more than one revision and can refuse a delivery between them.
+  {
+    auto database = centurion::store::database::open({.path_ = target.database_path()});
+    REQUIRE(database.has_value());
+    centurion::store::model_registry_repository models(*database);
+    REQUIRE(models
+                .record_failed_refresh({.id_                = "019c0000-0000-7000-8000-0000000053b1",
+                                        .source_            = centurion::store::model_discovery_source::manual,
+                                        .principal_         = std::string{"watch-models-test"},
+                                        .request_id_        = std::string{"019c0000-0000-7000-8000-0000000053b2"},
+                                        .status_            = centurion::store::model_discovery_status::failed,
+                                        .failure_class_     = "transport_failure",
+                                        .catalog_digest_    = std::nullopt,
+                                        .discovered_count_  = 0U,
+                                        .qualified_count_   = 0U,
+                                        .unqualified_count_ = 0U,
+                                        .started_at_        = now(),
+                                        .completed_at_      = now()})
+                .has_value());
+  }
+
+  ::centurion::v1::WatchModelsRequest watch;
+  watch.set_after_revision(0);
+  watch.set_replay_only(true);
+  std::vector<std::uint64_t> delivered;
+  auto overflow = adapter.watch_models(watch, alice, [&](const ::centurion::v1::WatchModelsResponse& response) {
+    delivered.push_back(response.revision().sequence());
+    return delivered.size() < 2U; // accept the first revision, refuse the second
+  });
+  REQUIRE_FALSE(overflow.has_value());
+  CHECK(overflow.error().code() == centurion::service::error_code::resource_exhausted);
+  REQUIRE(delivered.size() == 2U);
+  // The resume cursor names the last delivered revision, not the rejected one: the
+  // poll loop must not advance its resume cursor onto the item it failed to deliver.
+  CHECK(delivered[0] < delivered[1]);
+  CHECK(overflow.error().message().find(std::format("resume after_revision={}", delivered[0])) != std::string_view::npos);
+}
+
 TEST_CASE("console watch cancellation ends attachments while session close leaves linked-work following possible",
           "[daemon][console][watch][cancel][close]") {
   using namespace std::chrono_literals;

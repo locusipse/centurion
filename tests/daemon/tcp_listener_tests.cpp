@@ -1307,6 +1307,82 @@ TEST_CASE("loopback WatchRun terminates an oversized item with internal and the 
   assert_oversized_item_termination(3, true);
 }
 
+// WatchConsole (:860) and WatchModels (:979) both close the connection after a
+// replay-only stream overflows (`close_after = !replay_only || serialization_failed`
+// reduces to `serialization_failed` on the replay-only branch). WatchRun's
+// replay-only branch previously never set `close_after`, so an overflowed
+// replay-only WatchRun left the connection open — the lone disposition asymmetry
+// among the three streams. This pins the two halves of the aligned disposition:
+// a clean replay leaves the connection reusable; an overflow termination closes it.
+TEST_CASE("loopback WatchRun replay-only overflow closes the connection while a clean replay keeps it open",
+          "[service][tcp][listener][watch][replay][disposition]") {
+#if defined(__linux__)
+  // The overflow leg sends a follow-up request that races the server-initiated
+  // close; ignore SIGPIPE the way the oversized-frame test does.
+  scoped_sigpipe_ignore ignore_sigpipe;
+#endif
+  fixture harness("watch-replay-disposition");
+
+  // A clean replay-only WatchRun leaves the connection open: a follow-up GetRun on
+  // the same socket is served, proving `close_after` stayed false.
+  constexpr std::string_view clean_run_id = "01990000-0000-7000-8000-000000000801";
+  create_run(*harness.writer, clean_run_id);
+  const int clean_fd = connect_loopback(harness.port());
+  REQUIRE(send_request(clean_fd, method_watch_run, watch_run_payload(clean_run_id, 0, true)));
+  auto replayed = read_frame(clean_fd);
+  REQUIRE(replayed.has_value());
+  REQUIRE(replayed->kind_ == frame_message);
+  auto clean_end = read_frame(clean_fd);
+  REQUIRE(clean_end.has_value());
+  REQUIRE(clean_end->kind_ == frame_end);
+  REQUIRE(send_request(clean_fd, method_get_run, get_run_payload(clean_run_id)));
+  auto reused = read_frame(clean_fd);
+  REQUIRE(reused.has_value());
+  CHECK(reused->kind_ == frame_message); // connection was reused, not closed
+  ::close(clean_fd);
+
+  // An overflowing replay-only WatchRun (oversized terminal event) terminates with
+  // the typed error and then closes the connection: a follow-up GetRun on the same
+  // socket receives no frame because the peer has hung up.
+  constexpr std::string_view overflow_run_id = "01990000-0000-7000-8000-000000000802";
+  create_run(*harness.writer, overflow_run_id);
+  commit_status_changed(*harness.writer, overflow_run_id, centurion::store::run_status::pending,
+                        centurion::store::run_status::runnable, 1, "01990000-0000-7000-8000-0000000008b1");
+  commit_status_changed(*harness.writer, overflow_run_id, centurion::store::run_status::runnable,
+                        centurion::store::run_status::running, 2, "01990000-0000-7000-8000-0000000008b2");
+  commit_completed(*harness.writer, overflow_run_id, 3, "01990000-0000-7000-8000-0000000008b3",
+                   std::format("{{\"padding\":\"{}\"}}", std::string(1024U * 1024U, 'x')));
+  const int overflow_fd = connect_loopback(harness.port());
+#if defined(SO_NOSIGPIPE)
+  const int nosigpipe = 1;
+  ::setsockopt(overflow_fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+#endif
+  REQUIRE(send_request(overflow_fd, method_watch_run, watch_run_payload(overflow_run_id, 0, true)));
+
+  // The non-oversized events replay, then the oversized terminal event trips the
+  // typed termination frame.
+  std::optional<framed_response> rejected;
+  while (true) {
+    auto frame = read_frame(overflow_fd);
+    REQUIRE(frame.has_value());
+    if (frame->kind_ == frame_error) {
+      rejected = std::move(frame);
+      break;
+    }
+    REQUIRE(frame->kind_ == frame_message);
+  }
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(rejected->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+
+  // close_after is now true, so the peer closed: a follow-up request gets EOF, not a
+  // served response. An unaligned (still-open) connection would answer the GetRun.
+  static_cast<void>(send_request(overflow_fd, method_get_run, get_run_payload(overflow_run_id)));
+  auto after_close = read_frame(overflow_fd);
+  CHECK_FALSE(after_close.has_value());
+  ::close(overflow_fd);
+}
+
 TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener][security-gate]") {
 #if defined(__linux__)
   // libuv's Unix test runner ignores SIGPIPE process-wide. Mirror that test

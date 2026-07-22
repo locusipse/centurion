@@ -132,17 +132,42 @@ private:
 
 namespace detail {
 
-/** @brief Detects whether `stream_error::code_` is reachable from outside the class. */
+// The probes below must name the actual classification members `_code` and
+// `_overflow`. An earlier revision probed the pre-rename names `.code_`/
+// `.overflow_`; after the rename those names denoted nothing, so the detection
+// specialization was ill-formed for *every* type and the traits collapsed to an
+// unconditional `false` — the negative asserts passed no matter what the class
+// exposed, and would have kept passing even if `_code` were made public again.
+// Access checking participates in SFINAE, so probing the private member yields
+// `false` for the sealed class and `true` the instant it is made public, which
+// is exactly the invariant these traits are meant to hold.
+
+/** @brief Detects whether the classification member `_code` is reachable (i.e. public) from outside the class. */
 template <class Error, class = void>
 struct exposes_mutable_code : std::false_type {};
 template <class Error>
-struct exposes_mutable_code<Error, std::void_t<decltype(std::declval<Error&>().code_)>> : std::true_type {};
+struct exposes_mutable_code<Error, std::void_t<decltype(std::declval<Error&>()._code)>> : std::true_type {};
 
-/** @brief Detects whether `stream_error::overflow_` is reachable from outside the class. */
+/** @brief Detects whether the evidence member `_overflow` is reachable (i.e. public) from outside the class. */
 template <class Error, class = void>
 struct exposes_mutable_overflow : std::false_type {};
 template <class Error>
-struct exposes_mutable_overflow<Error, std::void_t<decltype(std::declval<Error&>().overflow_)>> : std::true_type {};
+struct exposes_mutable_overflow<Error, std::void_t<decltype(std::declval<Error&>()._overflow)>> : std::true_type {};
+
+/**
+ * @brief Positive control for the reachability idiom above.
+ *
+ * Probes a member that is deliberately public (`message_`). A `true` here proves
+ * the detection idiom actually observes a reachable member rather than reporting
+ * `false` for an unrelated reason (a mistyped name, a compiler that does not
+ * SFINAE on access). Without this control a future rename could quietly send the
+ * negative probes back to an unconditional `false`, re-vacuuming the two
+ * assertions below; the control fails loudly if the idiom stops detecting.
+ */
+template <class Error, class = void>
+struct exposes_public_member : std::false_type {};
+template <class Error>
+struct exposes_public_member<Error, std::void_t<decltype(std::declval<Error&>().message_)>> : std::true_type {};
 
 } // namespace detail
 
@@ -153,10 +178,13 @@ struct exposes_mutable_overflow<Error, std::void_t<decltype(std::declval<Error&>
 // anywhere outside make_stream_error and make_stream_overflow_error.
 static_assert(!std::is_aggregate_v<stream_error>,
               "stream_error must not be an aggregate: aggregate initialization would bypass the factories");
+static_assert(detail::exposes_public_member<stream_error>::value,
+              "reachability probe is broken: it cannot see the public message_ member, so the negative _code/_overflow "
+              "asserts below would pass vacuously and prove nothing");
 static_assert(!detail::exposes_mutable_code<stream_error>::value,
-              "stream_error::code_ must not be publicly writable: it would allow a forged code/kind pair");
+              "stream_error::_code must not be publicly writable: it would allow a forged code/kind pair");
 static_assert(!detail::exposes_mutable_overflow<stream_error>::value,
-              "stream_error::overflow_ must not be publicly writable: it would allow a forged code/kind pair");
+              "stream_error::_overflow must not be publicly writable: it would allow a forged code/kind pair");
 static_assert(std::is_same_v<decltype(std::declval<stream_error&>().code()), stream_error_code>,
               "stream_error::code() must return by value so the classification cannot be written through it");
 static_assert(std::is_same_v<decltype(std::declval<stream_error&>().overflow()), const std::optional<stream_overflow>&>,
