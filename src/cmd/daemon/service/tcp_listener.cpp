@@ -2,6 +2,7 @@
 
 #include "agent_service.hpp"
 #include "artifact_readiness.hpp"
+#include "artifact_service.hpp"
 #include "console_service.hpp"
 #include "interaction_service.hpp"
 #include "rpc_semantics.hpp"
@@ -13,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <centurion/v1/agent.pb.h>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -82,12 +84,27 @@ constexpr std::uint8_t     method_get_console_model_selection = 26;
 constexpr std::uint8_t     method_select_console_model        = 27;
 constexpr std::uint8_t     method_watch_models                = 28;
 constexpr std::uint8_t     method_get_agent_turn              = 29;
+// ArtifactService (ADR-0032) is wired onto the loopback transport contiguously
+// after the existing block, in canonical `rpc_operation` order. The `centurion.v1`
+// wire contract carries no method-byte numbering (gRPC dispatches by method name),
+// and no client-side table assigns these bytes yet — the CLI's `tcp_ingress`
+// method constants cover only the run/follow surface it drives — so this daemon
+// enum is the sole authority for the loopback bytes. UploadArtifact is a unary
+// per-chunk frame (see the routing note in `dispatch`), not a client stream.
+constexpr std::uint8_t     method_get_artifact                = 30;
+constexpr std::uint8_t     method_list_artifacts              = 31;
+constexpr std::uint8_t     method_download_artifact           = 32;
+constexpr std::uint8_t     method_begin_artifact_upload       = 33;
+constexpr std::uint8_t     method_upload_artifact             = 34;
+constexpr std::uint8_t     method_get_artifact_upload         = 35;
+constexpr std::uint8_t     method_commit_artifact_upload      = 36;
+constexpr std::uint8_t     method_abort_artifact_upload       = 37;
 constexpr std::uint8_t     frame_message                      = 1;
 constexpr std::uint8_t     frame_end                          = 2;
 constexpr std::uint8_t     frame_error                        = 3;
 thread_local rpc_operation active_operation                   = rpc_operation::check_health;
 
-auto operation_for_method(std::uint8_t method) -> std::optional<rpc_operation> {
+constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_operation> {
   switch (method) {
   case method_start_run:
     return rpc_operation::start_run;
@@ -147,10 +164,50 @@ auto operation_for_method(std::uint8_t method) -> std::optional<rpc_operation> {
     return rpc_operation::watch_models;
   case method_get_agent_turn:
     return rpc_operation::get_agent_turn;
+  case method_get_artifact:
+    return rpc_operation::get_artifact;
+  case method_list_artifacts:
+    return rpc_operation::list_artifacts;
+  case method_download_artifact:
+    return rpc_operation::download_artifact;
+  case method_begin_artifact_upload:
+    return rpc_operation::begin_artifact_upload;
+  case method_upload_artifact:
+    return rpc_operation::upload_artifact;
+  case method_get_artifact_upload:
+    return rpc_operation::get_artifact_upload;
+  case method_commit_artifact_upload:
+    return rpc_operation::commit_artifact_upload;
+  case method_abort_artifact_upload:
+    return rpc_operation::abort_artifact_upload;
   default:
     return std::nullopt;
   }
 }
+
+// Every canonical `rpc_operation` must resolve to exactly one transport method
+// byte, checked at compile time so a future-added operation left unrouted (the
+// `default: nullopt` the artifact methods themselves lived under until this
+// change) fails the build instead of silently returning "unknown method". This
+// is the transport-routing counterpart to the positional binding uniqueness
+// assertion in run_service_tests.cpp (task 5307): that one proves every
+// enumerator has a canonical semantics row; this one proves every enumerator has
+// a wire method. Exactly-once also rejects two operations aliased onto one byte.
+consteval auto every_operation_routes_to_one_method() -> bool {
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+    const auto  operation   = static_cast<rpc_operation>(value);
+    std::size_t occurrences = 0U;
+    for (auto method = 1U; method <= 255U; ++method)
+      if (operation_for_method(static_cast<std::uint8_t>(method)) == operation)
+        ++occurrences;
+    if (occurrences != 1U)
+      return false;
+  }
+  return true;
+}
+
+static_assert(every_operation_routes_to_one_method(),
+              "every rpc_operation must map to exactly one loopback transport method byte");
 
 auto decode_length(const unsigned char* header) -> std::uint32_t {
   return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
@@ -576,6 +633,14 @@ struct tcp_listener::impl {
       const auto          artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
       console_service     consoles(*console_engine_,
                                artifact_capability_probe(artifact_root / "staging", artifact_root / "published"));
+      // The artifact service is obtained per connection over the same fresh SQLite
+      // handle as the other services, with the confined roots that back both the
+      // capability probe above and the daemon's startup layout. Its handlers keep
+      // their own ADR-0032 console-lineage authorization, confinement, and atomic
+      // publication — the transport only frames requests and streams responses.
+      store::artifact_repository artifact_repository(*database);
+      artifact_service           artifacts(artifact_repository, console_repository, artifact_root / "staging",
+                                           artifact_root / "published");
       const auto          principal = loopback_token_principal(configuration_.expected_token_);
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an
@@ -987,6 +1052,126 @@ struct tcp_listener::impl {
             output.push_back(encode_frame(frame_end, {}));
           }
           close_after = !request.replay_only() || serialization_failed;
+        }
+      } else if (method == method_get_artifact) {
+        ::centurion::v1::GetArtifactRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.get_artifact(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_list_artifacts) {
+        ::centurion::v1::ListArtifactsRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.list_artifacts(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_download_artifact) {
+        // Server-streaming, modeled on the live WatchRun/WatchConsole path: each
+        // bounded frame is posted straight to the socket through `post_output`, and
+        // the terminal boundary is the canonical typed-cursor overflow error or a
+        // clean `frame_end`. The last-safe cursor for a download is the byte offset
+        // just past the last frame the client accepted, which is exactly the aligned
+        // offset a reconnecting client resumes from.
+        ::centurion::v1::DownloadArtifactRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else {
+          auto       accepted_offset      = request.offset();
+          bool       serialization_failed = false;
+          const auto sink = [this, entry_ptr = std::addressof(entry), &accepted_offset,
+                             &serialization_failed](const ::centurion::v1::DownloadArtifactResponse& response) {
+            auto encoded = encode_stream_message(response);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            if (response.has_chunk())
+              accepted_offset = response.chunk().offset() + response.chunk().data().size();
+            return true;
+          };
+          if (auto result = artifacts.download_artifact(request, sink, entry.stop_.get_token(), principal); !result) {
+            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+              output.push_back(serialization_failed
+                                   ? encode_error(stream_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                        stream_error_code::item_too_large))
+                                   : encode_error(result.error()));
+            }
+          } else if (serialization_failed) {
+            output.push_back(encode_error(
+                stream_overflow_error(rpc_operation::download_artifact, accepted_offset, stream_error_code::item_too_large)));
+          } else if (!entry.stop_.stop_requested()) {
+            output.push_back(encode_frame(frame_end, {}));
+          }
+          close_after = true;
+        }
+      } else if (method == method_begin_artifact_upload) {
+        ::centurion::v1::BeginArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.begin_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_upload_artifact) {
+        // UploadArtifact is a *unary per-chunk* frame over loopback, not a client
+        // stream. The service API accepts one generation-fenced exact-offset chunk
+        // per call and returns the flushed durable offset, so a client streams a
+        // body by sending sequential UploadArtifact frames on one connection — the
+        // existing consume/dispatch loop already re-reads the next frame after a
+        // non-close unary completion (ADR-0032 realizes exactly-once by the durable
+        // committed offset, not by a per-chunk transport frame). No new
+        // client-streaming framing layer is introduced.
+        ::centurion::v1::UploadArtifactRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.upload_artifact(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_get_artifact_upload) {
+        ::centurion::v1::GetArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.get_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_commit_artifact_upload) {
+        ::centurion::v1::CommitArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.commit_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_abort_artifact_upload) {
+        ::centurion::v1::AbortArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.abort_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
         }
       } else {
         output.push_back(encode_error(error_code::invalid_argument, "unknown method tag"));
