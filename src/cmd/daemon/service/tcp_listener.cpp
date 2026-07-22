@@ -632,6 +632,14 @@ struct tcp_listener::impl {
             if (!serialization_failed) {
               output.push_back(encode_frame(frame_end, {}));
             }
+            // Align the replay-only overflow disposition with WatchConsole (:860)
+            // and WatchModels (:979), whose `close_after = !replay_only ||
+            // serialization_failed` reduces to exactly this on the replay-only
+            // branch: a clean replay leaves the connection open for reuse, while an
+            // overflow termination closes it. Previously this branch never touched
+            // `close_after`, so an overflowed replay-only WatchRun left the
+            // connection open — the lone asymmetry among the three streams.
+            close_after = serialization_failed;
           }
         } else {
           auto       accepted_cursor      = request.after_sequence();
@@ -988,7 +996,23 @@ struct tcp_listener::impl {
     // written yet. A `stream_cursor` operation is exempt — its frames were either
     // already posted to the socket (live) or accumulated in `output` (replay-only),
     // and discarding them would destroy committed domain events, which ADR-0032
-    // forbids. Streams enforce their deadline through `call_context` while producing.
+    // forbids.
+    //
+    // The declared `maximum_deadline_` a stream requests via `rpc_transport_deadline`
+    // is an *admission* bound: it is checked once, above, by the initial
+    // `validate_rpc_call`, so a stream that is already past its horizon at dispatch
+    // is refused. It is deliberately NOT re-validated against `call_context` during
+    // production — the per-connection sinks capture only a cursor and the
+    // serialization flag, and the producers receive a stop token, not the context.
+    // A live stream's production lifetime is therefore bounded by caller
+    // cancellation (the stop token) and, for the streams migrated onto the bounded
+    // replay adapter (WatchConsole, and WatchRun when a notifier is attached), by
+    // that adapter's own effectively-unbounded horizon (`console_watch_horizon` /
+    // `run_watch_horizon`), which terminates with `deadline_exceeded` if ever
+    // reached. The un-migrated poll paths (WatchModels, and WatchRun without a
+    // notifier) impose no server-side production deadline beyond cancellation. In
+    // no case is the 24h transport maximum the enforced production cap; treating it
+    // as an admission bound is the honest description.
     if (!rpc_semantics(active_operation).mutating_ && !rpc_streams(active_operation) && !entry.stop_.stop_requested()) {
       if (auto final_boundary = validate_rpc_call(active_operation, call_context); !final_boundary) {
         output      = {encode_error(final_boundary.error())};
