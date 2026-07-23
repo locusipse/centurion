@@ -759,82 +759,12 @@ TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[dae
   CHECK((**definition).definition_sha256_ == centurion::store::workspace_read_file_definition_sha256);
 }
 
-TEST_CASE("catalog revision feed crosses replay to post-commit live delivery and resumes by durable cursor",
-          "[daemon][model][catalog][watch][recovery][backpressure]") {
-  using namespace std::chrono_literals;
-  daemon_workspace workspace;
-  REQUIRE(
-      centurion::daemon::run({.database_path_ = workspace.database_path(), .mode_ = centurion::daemon::run_mode::migrate_only})
-          .has_value());
-  centurion::daemon::model_catalog_subscription feed(workspace.database_path(), 1U);
-  std::promise<void>                            replay_seen;
-  std::promise<void>                            release_replay;
-  auto                                          release = release_replay.get_future().share();
-  std::stop_source                              stop;
-  std::vector<std::uint64_t>                    delivered;
-  auto                                          watcher = std::async(std::launch::async, [&] {
-    return feed.follow(
-        0U,
-        [&](const centurion::store::model_catalog_revision& revision) {
-          delivered.push_back(revision.sequence_);
-          if (revision.sequence_ == 1U) {
-            replay_seen.set_value();
-            release.wait();
-          } else {
-            stop.request_stop();
-          }
-          return true;
-        },
-        stop.get_token());
-  });
-  replay_seen.get_future().wait();
-  auto                                        database = open_database(workspace.database_path());
-  centurion::store::model_registry_repository models(database, [&](std::uint64_t sequence) { feed.publish_hint(sequence); });
-  REQUIRE(models
-              .record_failed_refresh({.id_                = "019c0000-0000-7000-8000-0000000000c1",
-                                      .source_            = centurion::store::model_discovery_source::manual,
-                                      .principal_         = std::string{"catalog-test"},
-                                      .request_id_        = std::string{"019c0000-0000-7000-8000-0000000000c2"},
-                                      .status_            = centurion::store::model_discovery_status::failed,
-                                      .failure_class_     = "transport_failure",
-                                      .catalog_digest_    = std::nullopt,
-                                      .discovered_count_  = 0U,
-                                      .qualified_count_   = 0U,
-                                      .unqualified_count_ = 0U,
-                                      .started_at_        = daemon_time(1),
-                                      .completed_at_      = daemon_time(2)})
-              .has_value());
-  release_replay.set_value();
-  REQUIRE(watcher.wait_for(2s) == std::future_status::ready);
-  REQUIRE(watcher.get().has_value());
-  CHECK(delivered == std::vector<std::uint64_t>{1U, 2U});
-
-  std::vector<std::uint64_t> resumed;
-  auto                       replayed = feed.follow(
-      1U,
-      [&](const auto& revision) {
-        resumed.push_back(revision.sequence_);
-        return true;
-      },
-      {}, true);
-  REQUIRE(replayed.has_value());
-  CHECK(*replayed == 2U);
-  CHECK(resumed == std::vector<std::uint64_t>{2U});
-  auto slow = feed.follow(1U, [](const auto&) { return false; }, {}, true);
-  REQUIRE_FALSE(slow.has_value());
-  CHECK(slow.error().find("resume after_sequence=1") != std::string::npos);
-
-  std::stop_source capacity_stop;
-  auto occupied = std::async(std::launch::async,
-                             [&] { return feed.follow(2U, [](const auto&) { return true; }, capacity_stop.get_token()); });
-  std::this_thread::sleep_for(20ms);
-  auto saturated = feed.follow(2U, [](const auto&) { return true; }, {}, true);
-  REQUIRE_FALSE(saturated.has_value());
-  CHECK(saturated.error() == "catalog revision consumer capacity exhausted");
-  capacity_stop.request_stop();
-  REQUIRE(occupied.wait_for(2s) == std::future_status::ready);
-  REQUIRE(occupied.get().has_value());
-}
+// The catalog replay-to-live feed's replay, post-commit live delivery, durable
+// cursor resume, and slow-consumer isolation now ship on WatchModels, migrated
+// onto the shared bounded replay-to-live adapter fed by the in-process
+// catalog-revision notifier (ADR-0037). That path is covered directly at the
+// console_engine/console_service boundary in console_service_tests.cpp; the
+// standalone model_catalog_subscription prototype it replaced has been retired.
 
 TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generalized version 3",
           "[daemon][migration][upgrade][chat][builtin]") {

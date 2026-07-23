@@ -8,7 +8,6 @@ export module centurion.daemon.model;
 // of the compatibility contract, which is expressed in terms of the tool
 // protocol and the reviewed manifest.
 export import :adapter_profiles;
-export import :catalog_subscription;
 export import :compatibility_contract;
 export import :qualification;
 export import :refresh;

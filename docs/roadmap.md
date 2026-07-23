@@ -370,8 +370,12 @@ share the three-attempt ceiling. Cross-identity fallback is Auto-only and
 availability-only, while pins, refusal, authentication, identity/protocol
 failure, and ambiguous dispatch stop without provider shopping. Existing
 response checkpoint recovery remains authoritative, workflow-owned routing
-continues to ignore console selection, and committed catalog revision hints
-remain backed by durable cursor replay. M4 is complete: additive model list,
+continues to ignore console selection, and `WatchModels` now follows the
+committed catalog-revision sequence live on the shared bounded replay-to-live
+adapter — the third and last watch leg to adopt it — woken by an in-process
+catalog-revision notifier the refresh-worker commit path publishes through the
+composition root (ADR-0037) and still backed by durable cursor replay. M4 is
+complete: additive model list,
 explain, current-selection, selection-mutation, and catalog-watch wire/service
 operations have landed alongside catalog-v9 daemon-owned `/models list`,
 `/models explain`, `/models select`, and `/models refresh` commands. The REPL

@@ -10,6 +10,7 @@
 #include <format>
 #include <future>
 #include <google/protobuf/util/json_util.h>
+#include <numeric>
 #include <sqlite3.h>
 #include <stdexcept>
 #include <thread>
@@ -1681,10 +1682,10 @@ TEST_CASE("console watch validates authorization and cursors and classifies slow
 
 // Caveat 5306 asked for direct overflow coverage of the WatchConsole and
 // WatchModels stream sinks, which were previously exercised only through WatchRun.
-// The M4 watch migrations changed where each overflow now lives: WatchConsole was
-// migrated onto the bounded replay adapter, whose typed resource_exhausted carries
-// the last durably delivered cursor; WatchModels still polls, refusing a slow
-// consumer with the same resource_exhausted classification and cursor. Neither
+// The M4 watch migrations changed where each overflow now lives: WatchConsole and
+// WatchModels were both migrated onto the bounded replay adapter (ADR-0032;
+// WatchModels via the in-process catalog-revision notifier of ADR-0037), whose
+// typed resource_exhausted carries the last durably delivered cursor. Neither
 // durable item can trip the oversized-item (item_too_large) path the WatchRun test
 // covers — console entries are capped at 128 KiB by the hydrate guard and catalog
 // revisions are schema-bounded — so the reachable overflow for both is the
@@ -1779,6 +1780,155 @@ TEST_CASE("console model catalog watch resumable overflow names the last deliver
   // poll loop must not advance its resume cursor onto the item it failed to deliver.
   CHECK(delivered[0] < delivered[1]);
   CHECK(overflow.error().message().find(std::format("resume after_revision={}", delivered[0])) != std::string_view::npos);
+}
+
+// Append one durable catalog revision (a failed refresh), returning nothing; the
+// caller reads the resulting high-water separately. Mirrors how prepare() and the
+// overflow test above commit revisions on a short-lived connection. prepare()
+// itself commits more than one revision (a manifest reconciliation and an
+// activation), so tests read the durable high-water rather than assuming a fixed
+// sequence number.
+namespace {
+auto append_catalog_revision(const workspace& target, std::string_view snapshot_id, std::string_view request_id) -> void {
+  auto database = centurion::store::database::open({.path_ = target.database_path()});
+  REQUIRE(database.has_value());
+  centurion::store::model_registry_repository models(*database);
+  REQUIRE(models
+              .record_failed_refresh({.id_                = std::string(snapshot_id),
+                                      .source_            = centurion::store::model_discovery_source::manual,
+                                      .principal_         = std::string{"watch-models-test"},
+                                      .request_id_        = std::string(request_id),
+                                      .status_            = centurion::store::model_discovery_status::failed,
+                                      .failure_class_     = "transport_failure",
+                                      .catalog_digest_    = std::nullopt,
+                                      .discovered_count_  = 0U,
+                                      .qualified_count_   = 0U,
+                                      .unqualified_count_ = 0U,
+                                      .started_at_        = now(),
+                                      .completed_at_      = now()})
+              .has_value());
+}
+
+auto current_catalog_high_water(const workspace& target) -> std::uint64_t {
+  auto database = centurion::store::database::open({.path_ = target.database_path()});
+  REQUIRE(database.has_value());
+  centurion::store::model_registry_repository models(*database);
+  auto high_water = models.latest_catalog_revision_sequence();
+  REQUIRE(high_water.has_value());
+  return *high_water;
+}
+} // namespace
+
+// The completion_source is the open-ended live case (terminal_source is always
+// false; completion_source returns true only for a replay-only caller). This pins
+// that a replay-only resume at or past a cursor drains exactly the tail after that
+// cursor and returns promptly — proving completion_source closes a drained
+// replay-only stream instead of idling to the ten-year follow horizon.
+TEST_CASE("model catalog watch resumes at or past a cursor and completes without a deadline hang",
+          "[daemon][console][watch][models][resume][recovery]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-models-resume");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  const auto tail = current_catalog_high_water(target); // prepare() commits more than one revision.
+  append_catalog_revision(target, "019c0000-0000-7000-8000-0000000053c1", "019c0000-0000-7000-8000-0000000053c2");
+  REQUIRE(current_catalog_high_water(target) == tail + 1U);
+
+  // Resume strictly after the pre-append tail: the replay-only stream delivers
+  // exactly the one appended revision and returns success, and it must not hang
+  // waiting for a further revision that will never commit.
+  ::centurion::v1::WatchModelsRequest resume;
+  resume.set_after_revision(tail);
+  resume.set_replay_only(true);
+  std::vector<std::uint64_t> resumed;
+  auto                       resumed_watch = std::async(std::launch::async, [&] {
+    return adapter.watch_models(resume, alice, [&](const ::centurion::v1::WatchModelsResponse& response) {
+      resumed.push_back(response.revision().sequence());
+      return true;
+    });
+  });
+  REQUIRE(resumed_watch.wait_for(2s) == std::future_status::ready);
+  REQUIRE(resumed_watch.get().has_value());
+  CHECK(resumed == std::vector<std::uint64_t>{tail + 1U});
+
+  // Resume at the durable tail: nothing remains, and completion_source closes the
+  // drained replay-only stream promptly rather than idling to the horizon.
+  ::centurion::v1::WatchModelsRequest at_tail;
+  at_tail.set_after_revision(tail + 1U);
+  at_tail.set_replay_only(true);
+  std::vector<std::uint64_t> none;
+  auto                       drained = std::async(std::launch::async, [&] {
+    return adapter.watch_models(at_tail, alice, [&](const ::centurion::v1::WatchModelsResponse& response) {
+      none.push_back(response.revision().sequence());
+      return true;
+    });
+  });
+  REQUIRE(drained.wait_for(2s) == std::future_status::ready);
+  REQUIRE(drained.get().has_value());
+  CHECK(none.empty());
+}
+
+// A live (non-replay-only) follow delivers a revision committed after the initial
+// replay drained, driven by the in-process catalog-revision notifier
+// (ADR-0037): publish_catalog_revision is exactly what the composition root's
+// refresh-worker commit hook calls. This proves live follow is hint-driven rather
+// than the retired 100 ms poll, and that a committed revision is not lost or
+// reordered across the replay-to-live hand-off.
+TEST_CASE("model catalog watch delivers a committed revision live via the in-process notifier",
+          "[daemon][console][watch][models][live][race][recovery]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-models-live");
+  prepare(target);
+  centurion::service::console_engine  operations(target.database_path(), now);
+  centurion::service::console_service adapter(operations);
+
+  const auto tail = current_catalog_high_water(target); // Durable tail replayed before the live follow.
+  const auto live = tail + 1U;                           // The revision committed after replay drains.
+
+  ::centurion::v1::WatchModelsRequest watch;
+  watch.set_after_revision(0);
+  watch.set_replay_only(false);
+
+  std::promise<void>         tail_replayed;
+  std::promise<void>         live_delivered;
+  std::stop_source           follow_stop;
+  std::vector<std::uint64_t> sequences;
+  auto                       follower = std::async(std::launch::async, [&] {
+    return adapter.watch_models(
+        watch, alice,
+        [&](const ::centurion::v1::WatchModelsResponse& response) {
+          sequences.push_back(response.revision().sequence());
+          if (response.revision().sequence() == tail) {
+            tail_replayed.set_value(); // Durable tail drained; now follow live.
+          }
+          if (response.revision().sequence() == live) {
+            live_delivered.set_value();
+            follow_stop.request_stop();
+          }
+          return true;
+        },
+        follow_stop.get_token());
+  });
+
+  // Let the follower drain the durable tail and begin waiting on hints before a
+  // new revision commits, so the delivery under test crosses the replay-to-live
+  // hand-off rather than arriving during replay.
+  REQUIRE(tail_replayed.get_future().wait_for(2s) == std::future_status::ready);
+
+  append_catalog_revision(target, "019c0000-0000-7000-8000-0000000053d1", "019c0000-0000-7000-8000-0000000053d2");
+  operations.publish_catalog_revision(live); // The refresh-worker commit hook's role, driven directly here.
+
+  REQUIRE(live_delivered.get_future().wait_for(2s) == std::future_status::ready);
+  REQUIRE(follower.wait_for(2s) == std::future_status::ready);
+  auto followed = follower.get();
+  REQUIRE_FALSE(followed.has_value());
+  CHECK(followed.error().code() == centurion::service::error_code::cancelled);
+
+  std::vector<std::uint64_t> expected(live);
+  std::iota(expected.begin(), expected.end(), std::uint64_t{1});
+  CHECK(sequences == expected); // Contiguous 1..tail replayed, then the live revision.
 }
 
 TEST_CASE("console watch cancellation ends attachments while session close leaves linked-work following possible",
