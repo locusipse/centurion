@@ -927,18 +927,6 @@ auto catalog_notification_key() -> std::string {
 }
 
 /**
- * @brief Bounded interval on which the model follower re-reads the durable high-water.
- *
- * Every committed catalog revision publishes an in-process hint through
- * `console_engine::publish_catalog_revision`, so live delivery is hint-driven
- * and immediate. This interval is the defensive fallback: a revision committed
- * by any path that did not publish a hint still advances the durable sequence,
- * so the follower re-reads the high-water on this interval and never strands
- * such a revision until the connection closes.
- */
-constexpr auto model_watch_recheck_interval = std::chrono::milliseconds{250};
-
-/**
  * @brief Effectively unbounded horizon for a model-catalog follow stream.
  *
  * A live catalog follow has no server-imposed deadline: the catalog can always
@@ -1385,45 +1373,28 @@ auto console_engine::watch_models(const console_principal& principal, const watc
   stream watcher_stream(
       limits,
       // Subscribe to the global catalog key before the first durable read so a
-      // revision committing in the handoff window is observed. Immediate
-      // in-process hints from publish_catalog_revision feed the committed
-      // sequence straight through; a private poller additionally re-reads the
-      // durable high-water on a bounded interval so a revision committed without
-      // an in-process hint is still followed. The subscription's destructor stops
-      // the poller and fences in-flight hint callbacks.
+      // revision committing in the handoff window is observed, then follow purely
+      // on in-process hints -- there is no durable poller, and delivery needs
+      // none. The model catalog has a single writer, the refresh worker's
+      // model_registry_repository, whose post-commit hook (ADR-0037) publishes a
+      // hint on every commit once _consoles exists. The only commits that publish
+      // no hint are the init-time seed reconciliation, which runs before _consoles
+      // and before any follower can connect; a follower attaching later observes
+      // those revisions through the subscribe-time high-water read and replay,
+      // never a hint. No live commit advances the durable sequence without a hint,
+      // so the poller's former no-hint window is empty. The capture gap is closed
+      // by ordering: bounded_replay_stream::run registers this subscription before
+      // it captures the high-water, and the store commits durably before it
+      // notifies, so a revision landing between the high-water read and the first
+      // hint raises hinted_high_water_ through the already-live subscription rather
+      // than being stranded. (WatchConsole keeps a poller because console entries
+      // have append paths that commit without publishing a hint; the catalog has
+      // exactly one hinted writer, so WatchModels does not need one.) The
+      // subscription's destructor fences in-flight hint callbacks.
       [this, key](stream::hint_callback hint) -> std::expected<stream::subscription, daemon::stream_error> {
-        struct hint_bridge {
-          notify::registration registration_;
-          std::jthread         poller_;
-        };
-        auto bridge           = std::make_shared<hint_bridge>();
-        bridge->registration_ = _notifications->notifier_.subscribe_key(
-            key, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); });
-        bridge->poller_ = std::jthread([this, hint, key](std::stop_token poll_stop) {
-          auto database = open_database(_database_path);
-          if (!database) {
-            return; // In-process hints still drive delivery; only the no-hint recheck is unavailable.
-          }
-          store::model_registry_repository repository(*database);
-          std::uint64_t                    last = 0U;
-          while (!poll_stop.stop_requested()) {
-            // The wake is only a bounded timer: the durable high-water is re-read
-            // unconditionally below, so the returned mark is deliberately ignored.
-            static_cast<void>(_notifications->notifier_.wait_key_for(key, last, poll_stop, model_watch_recheck_interval));
-            if (poll_stop.stop_requested()) {
-              break;
-            }
-            auto high_water = repository.latest_catalog_revision_sequence();
-            if (!high_water) {
-              continue;
-            }
-            if (*high_water > last) {
-              last = *high_water;
-              hint(*high_water);
-            }
-          }
-        });
-        return std::static_pointer_cast<void>(bridge);
+        auto registration = std::make_shared<notify::registration>(_notifications->notifier_.subscribe_key(
+            key, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); }));
+        return std::static_pointer_cast<void>(std::move(registration));
       },
       // High-water read after subscription over the one global catalog sequence.
       [&]() -> std::expected<daemon::stream_cursor, daemon::stream_error> {
