@@ -15,12 +15,28 @@ import std;
 
 namespace centurion::daemon {
 
+// The factory is the sole core-partition type intentionally exposed at the
+// lifecycle boundary; the private engine remains unreachable to consumers.
+export using centurion::daemon::database_connection_factory;
+
 /** @brief Operational mode selected for one daemon invocation. */
 export enum class run_mode {
   continuous,   /**< Poll and execute until a process shutdown signal arrives. */
   once,         /**< Drain currently claimable workflow and activity work, then exit. */
-  migrate_only, /**< Apply checked migrations and exit without starting workers. */
+  migrate_only, /**< Apply checked migrations at the invocation edge and exit without constructing an engine. */
 };
+
+/**
+ * @brief Open and migrate a daemon database at the invocation edge.
+ * @param database_path SQLite database path to open.
+ * @param migrations_path SQL migration directory; empty selects the build default.
+ * @return Success, or a human-readable database or migration failure.
+ *
+ * This is the complete `run_mode::migrate_only` path. It deliberately does
+ * not construct `runtime` or the daemon-private engine.
+ */
+export auto migrate_database(std::filesystem::path database_path, std::filesystem::path migrations_path = {})
+    -> std::expected<void, std::string>;
 
 /** @brief Deterministic model-child fault used to verify durable dispatch recovery. */
 export enum class model_child_fault {
@@ -54,13 +70,15 @@ export struct engine_test_config {
  * edge mapping has completed.
  */
 export struct runtime_configuration {
-  std::filesystem::path     database_path_;               /**< SQLite database path. */
-  std::filesystem::path     migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
-  run_mode                  mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
-  std::size_t               max_activity_concurrency_{4}; /**< Logical activity admission bound. */
-  std::size_t               max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
-  std::chrono::milliseconds workflow_poll_interval_{250}; /**< Durable workflow-supervisor polling interval. */
+  std::filesystem::path database_path_;     /**< SQLite database path. */
+  std::filesystem::path migrations_path_{}; /**< SQL migration directory; empty selects the build default. */
+  std::shared_ptr<database_connection_factory>
+      database_factory_{}; /**< Optional edge-prepared factory; when absent the lifecycle facade prepares the default factory. */
+  run_mode                  mode_{run_mode::continuous};            /**< Invocation lifecycle mode. */
+  std::size_t               max_activity_concurrency_{4};           /**< Logical activity admission bound. */
+  std::size_t               max_workflow_concurrency_{1};           /**< Workflow evaluation admission bound. */
+  std::chrono::milliseconds activity_poll_interval_{250};           /**< Durable supervisor polling interval. */
+  std::chrono::milliseconds workflow_poll_interval_{250};           /**< Durable workflow-supervisor polling interval. */
   std::chrono::milliseconds console_projection_poll_interval_{250}; /**< Console projection polling interval. */
   std::chrono::milliseconds transport_poll_interval_{250};          /**< Transport fallback follow polling interval. */
   std::stop_token           shutdown_token_{};        /**< Cancellation token; the process edge (main.cpp) supplies one

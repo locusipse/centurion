@@ -82,6 +82,18 @@ auto row_count(const workspace& target, std::string_view table) -> std::int64_t 
 constexpr std::string_view alice = "principal:alice";
 constexpr std::string_view bob   = "principal:bob";
 
+TEST_CASE("checked console store factory erasure rejects an incompatible payload", "[daemon][console][store-injection]") {
+  centurion::service::console_engine operations(centurion::service::database_factory_handle{std::make_shared<int>(7)},
+                                                std::make_shared<centurion::service::chat_prerequisite_gate>(),
+                                                centurion::service::model_refresh_operation{},
+                                                centurion::service::model_refresh_authorizer{}, now);
+
+  auto ready = operations.prompt_compilation_ready();
+  REQUIRE_FALSE(ready.has_value());
+  CHECK(ready.error().code() == centurion::service::console_error_code::internal);
+  CHECK(ready.error().message() == "console store factory is unavailable");
+}
+
 constexpr auto chat_prerequisites = std::array{
     centurion::service::chat_prerequisite::deterministic_lua_activities,
     centurion::service::chat_prerequisite::durable_model_routing,

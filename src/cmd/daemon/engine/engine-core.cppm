@@ -11,11 +11,19 @@ import std;
 
 namespace centurion::daemon {
 
+/**
+ * @brief Edge-owned recipe for minting daemon SQLite connections.
+ *
+ * The invocation edge migrates with a local connection, closes it when that
+ * operation returns, then injects this factory into the runtime. The engine
+ * mints only connections it owns from this factory and never runs migrations.
+ */
+export using database_connection_factory = store::database_connection_factory;
+
 /** @brief Runtime mode owned by one daemon engine lifecycle. */
 export enum class engine_mode {
-  continuous,   /**< Run supervisors until shutdown is requested. */
-  once,         /**< Drain currently claimable workflow and activity work. */
-  migrate_only, /**< Initialize the durable store without constructing workers. */
+  continuous, /**< Run supervisors until shutdown is requested. */
+  once,       /**< Drain currently claimable workflow and activity work. */
 };
 
 /** @brief Internal model-child fault disposition forwarded by embedded daemon tests. */
@@ -37,9 +45,8 @@ export struct engine_test_configuration {
 
 /** @brief Daemon-private configuration consumed by the engine composition root. */
 export struct engine_configuration {
-  std::filesystem::path       database_path_;                                          /**< SQLite database path. */
-  std::filesystem::path       migrations_path_;                                        /**< SQL migration directory. */
-  engine_mode                 mode_{engine_mode::continuous};                          /**< Engine lifecycle mode. */
+  std::shared_ptr<database_connection_factory> database_factory_{};            /**< Edge-injected SQLite connection factory. */
+  engine_mode                                  mode_{engine_mode::continuous}; /**< Engine lifecycle mode. */
   activity::supervisor_config activity_supervisor_{4, std::chrono::milliseconds(250)}; /**< Activity admission policy. */
   workflow::supervisor_config workflow_supervisor_{
       1, std::chrono::milliseconds(250), nullptr, {}};                      /**< Workflow admission policy. */
@@ -129,13 +136,16 @@ private:
   // Ordered initialization phases (tech-spec 524 §2). `initialize()` runs them in
   // declaration order over `engine::state`; each acquires the state the next
   // depends on, and a failing phase unwinds through `shutdown()` in
-  // reverse-construction order. migrate_only stops after `build_repositories`;
-  // once drains via `drain_once` after `register_activities`.
+  // reverse-construction order. Once mode drains via `drain_once` after
+  // `register_activities`; migrate-only is handled at the invocation edge.
 
   /**
-   * @brief Open the durable store and apply pending migrations.
-   * @param runtime Engine composition state that receives the opened database.
+   * @brief Mint the engine-owned durable connection from the injected factory.
+   * @param runtime Engine composition state that receives the minted database.
    * @return Success, or an invalid-configuration or store error.
+   *
+   * @note The edge has already migrated and closed its local connection. This
+   * phase never runs migrations and owns only the connection it mints.
    */
   auto open_store(state& runtime) -> std::expected<void, error>;
 

@@ -72,55 +72,68 @@ auto control_value(const ::centurion::v1::RunControlResult& result) -> console_r
 auto make_console_run_control_operation(std::filesystem::path database_path, std::chrono::milliseconds poll_interval,
                                         console_event_signal publish, console_control_signal signal)
     -> console_run_control_operation {
-  return [database_path = std::move(database_path), poll_interval, publish = std::move(publish), signal = std::move(signal)](
-             const console_run_control_call& call) -> std::expected<console_run_control_value, console_error> {
-    auto database = store::database::open({.path_ = database_path, .create_ = false});
-    if (!database)
-      return std::unexpected(console_error(console_error_code::internal, "run control store is unavailable"));
-    const auto hook = [publish](std::string_view run_id, std::uint64_t sequence) {
-      if (publish)
-        publish(run_id, sequence);
-    };
-    store::workflow_repository    workflows(*database, hook);
-    store::console_repository     consoles(*database);
-    store::run_control_repository controls(*database, hook);
-    run_service                   runs(workflows, {}, nullptr, poll_interval, &consoles, &controls,
-                                       [signal](std::string_view run_id, run_control_action action) {
-                       if (signal && action != run_control_action::resume)
-                         signal(run_id, action == run_control_action::cancel);
-                                       });
-    if (call.action_ == console_run_control_action::pause) {
-      pause_run_request request;
-      request.set_request_id(call.request_id_);
-      request.set_console_session_id(call.console_session_id_);
-      request.set_run_id(call.run_id_);
-      request.set_expected_event_sequence(call.expected_event_sequence_);
-      auto response = runs.pause_run(request, call.principal_);
-      if (!response)
-        return std::unexpected(bridge_error(std::move(response.error())));
-      return control_value(response->result());
-    }
-    if (call.action_ == console_run_control_action::resume) {
-      resume_run_request request;
-      request.set_request_id(call.request_id_);
-      request.set_console_session_id(call.console_session_id_);
-      request.set_run_id(call.run_id_);
-      request.set_expected_event_sequence(call.expected_event_sequence_);
-      auto response = runs.resume_run(request, call.principal_);
-      if (!response)
-        return std::unexpected(bridge_error(std::move(response.error())));
-      return control_value(response->result());
-    }
-    cancel_run_request request;
-    request.set_request_id(call.request_id_);
-    request.set_console_session_id(call.console_session_id_);
-    request.set_run_id(call.run_id_);
-    request.set_expected_event_sequence(call.expected_event_sequence_);
-    auto response = runs.cancel_run(request, call.principal_);
-    if (!response)
-      return std::unexpected(bridge_error(std::move(response.error())));
-    return control_value(response->result());
-  };
+  const auto options = store::options{.path_ = std::move(database_path), .create_ = false};
+  return make_console_run_control_operation(
+      std::make_shared<store::database_connection_factory>(options.path_, [options] { return store::database::open(options); }),
+      poll_interval, std::move(publish), std::move(signal));
+}
+
+auto make_console_run_control_operation(database_factory_handle database_factory, std::chrono::milliseconds poll_interval,
+                                        console_event_signal publish, console_control_signal signal)
+    -> console_run_control_operation {
+  return
+      [database_factory = std::move(database_factory), poll_interval, publish = std::move(publish), signal = std::move(signal)](
+          const console_run_control_call& call) -> std::expected<console_run_control_value, console_error> {
+        const auto typed_factory = database_factory.get<store::database_connection_factory>();
+        if (!typed_factory)
+          return std::unexpected(console_error(console_error_code::internal, "run control store factory is unavailable"));
+        auto database = typed_factory->open();
+        if (!database)
+          return std::unexpected(console_error(console_error_code::internal, "run control store is unavailable"));
+        const auto hook = [publish](std::string_view run_id, std::uint64_t sequence) {
+          if (publish)
+            publish(run_id, sequence);
+        };
+        store::workflow_repository    workflows(*database, hook);
+        store::console_repository     consoles(*database);
+        store::run_control_repository controls(*database, hook);
+        run_service                   runs(workflows, {}, nullptr, poll_interval, &consoles, &controls,
+                                           [signal](std::string_view run_id, run_control_action action) {
+                           if (signal && action != run_control_action::resume)
+                             signal(run_id, action == run_control_action::cancel);
+                                           });
+        if (call.action_ == console_run_control_action::pause) {
+          pause_run_request request;
+          request.set_request_id(call.request_id_);
+          request.set_console_session_id(call.console_session_id_);
+          request.set_run_id(call.run_id_);
+          request.set_expected_event_sequence(call.expected_event_sequence_);
+          auto response = runs.pause_run(request, call.principal_);
+          if (!response)
+            return std::unexpected(bridge_error(std::move(response.error())));
+          return control_value(response->result());
+        }
+        if (call.action_ == console_run_control_action::resume) {
+          resume_run_request request;
+          request.set_request_id(call.request_id_);
+          request.set_console_session_id(call.console_session_id_);
+          request.set_run_id(call.run_id_);
+          request.set_expected_event_sequence(call.expected_event_sequence_);
+          auto response = runs.resume_run(request, call.principal_);
+          if (!response)
+            return std::unexpected(bridge_error(std::move(response.error())));
+          return control_value(response->result());
+        }
+        cancel_run_request request;
+        request.set_request_id(call.request_id_);
+        request.set_console_session_id(call.console_session_id_);
+        request.set_run_id(call.run_id_);
+        request.set_expected_event_sequence(call.expected_event_sequence_);
+        auto response = runs.cancel_run(request, call.principal_);
+        if (!response)
+          return std::unexpected(bridge_error(std::move(response.error())));
+        return control_value(response->result());
+      };
 }
 
 } // namespace centurion::service

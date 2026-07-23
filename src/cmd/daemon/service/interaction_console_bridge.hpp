@@ -15,8 +15,22 @@ struct console_interaction_operations {
   console_interaction_answer_operation answer_;
 };
 
-/** @brief Build short-lived-store adapters for console interaction commands. */
-auto make_console_interaction_operations(std::filesystem::path database_path,
+/**
+ * @brief Build short-lived-store adapters for console interaction commands.
+ * @param database_path Migrated daemon database opened independently per call.
+ * @param release_signal Optional post-commit event publication adapter.
+ * @return Protobuf-free operations for listing and answering console interactions.
+ */
+auto make_console_interaction_operations(std::filesystem::path                                database_path,
+                                         std::function<void(std::string_view, std::uint64_t)> release_signal = {})
+    -> console_interaction_operations;
+/**
+ * @brief Build factory-minted adapters for console interaction commands.
+ * @param database_factory Checked source for independently opened daemon connections.
+ * @param release_signal Optional post-commit event publication adapter.
+ * @return Protobuf-free operations for listing and answering console interactions.
+ */
+auto make_console_interaction_operations(database_factory_handle                              database_factory,
                                          std::function<void(std::string_view, std::uint64_t)> release_signal = {})
     -> console_interaction_operations;
 

@@ -2,6 +2,7 @@
 
 #include "chat_prerequisites.hpp"
 #include "console_command.hpp"
+#include "database_factory_handle.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -511,6 +512,22 @@ public:
                           clock_source clock = {}, console_run_control_operation control_run = {},
                           console_interaction_list_operation   list_interactions  = {},
                           console_interaction_answer_operation answer_interaction = {});
+  /**
+   * @brief Construct operations whose every scoped connection is minted by the injected factory.
+   * @param database_factory Checked source for scoped SQLite connections.
+   * @param chat_gate Shared daemon-owned readiness probes; null selects a fail-closed empty gate.
+   * @param refresh_models Shared operation for refreshing the model catalog.
+   * @param authorize_model_admin Authorization check for model-catalog refresh requests.
+   * @param clock Durable timestamp source.
+   * @param control_run Adapter for durable workflow control requests.
+   * @param list_interactions Adapter for listing pending interactions.
+   * @param answer_interaction Adapter for answering a pending interaction.
+   */
+  explicit console_engine(database_factory_handle database_factory, std::shared_ptr<chat_prerequisite_gate> chat_gate,
+                          model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
+                          clock_source clock = {}, console_run_control_operation control_run = {},
+                          console_interaction_list_operation   list_interactions  = {},
+                          console_interaction_answer_operation answer_interaction = {});
   ~console_engine();
 
   auto create(const console_principal& principal, const create_console_request& request)
@@ -563,7 +580,7 @@ public:
                            const console_entry_sink& sink, std::stop_token stop) const -> std::expected<void, console_error>;
 
 private:
-  std::filesystem::path                   _database_path;
+  database_factory_handle                 _database_factory;
   clock_source                            _clock;
   std::shared_ptr<chat_prerequisite_gate> _chat_gate;
   model_refresh_operation                 _refresh_models;

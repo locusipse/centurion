@@ -17,12 +17,13 @@ small lifecycle API to `main.cpp`. `../main.cpp` is the only daemon TU that is
 
 Production consumers see `engine.cppm`'s `runtime_configuration` struct, the
 `run_mode` enum, and the `runtime` lifecycle facade (`initialize()` /
-`running()` / `shutdown()`). The separately exported `engine_test_config` is a
-test-only injection seam; it is deliberately not part of production invocation
-configuration or command policy. Everything else — including the daemon-private
-`engine` class `runtime` wraps — is daemon-private by the language, see the
-partition note below. `runtime` owns no blocking loop and installs no signal handler; the
-caller (`main.cpp`, or an embedded/test harness) drives `running()` and the
+`running()` / `shutdown()`), plus the edge-only `migrate_database()` operation.
+The separately exported `engine_test_config` is a test-only injection seam; it
+is deliberately not part of production invocation configuration or command
+policy. Everything else — including the daemon-private `engine` class `runtime`
+wraps — is daemon-private by the language, see the partition note below.
+`runtime` owns no blocking loop and installs no signal handler; the caller
+(`main.cpp`, or an embedded/test harness) drives `running()` and the
 `std::stop_token` itself (tech-spec 524 §1 "Edge-owned lifecycle").
 
 ## Files
@@ -44,10 +45,19 @@ build-system convention (see `CMakeLists.txt`).
 ## The load-bearing part
 
 `engine::initialize()` in `engine.cpp` is where ordering *is* the architecture:
-store → migrations → registry seeds → repositories → recovery → evaluators →
-activities → executors → supervisors → transport. Failure at any step unwinds
+injected store connection → registry seeds → repositories → recovery →
+evaluators → activities → executors → supervisors → transport. The outer
+invocation edge opens and migrates the database, then closes that migration
+connection before injecting a connection factory. The engine owns only the
+connection minted for its own work. Repository wiring uses that minted writer
+connection. Read-side service operations receive that same factory and mint
+their own scoped connections, so they remain separate from the serialized
+writer as required by ADR-0002. Failure at any step unwinds
 via `shutdown()`. `engine::state` is the flat bag of owned subsystems; its
 declaration order is the reverse of the shutdown teardown order.
+
+`migrate_database()` is the complete migrate-only edge path: it opens,
+migrates, and returns without constructing `runtime` or the private engine.
 
 The runtime work does not happen on the caller's thread — the two supervisors
 (`workflow`, `activity`) and the console projector run as coroutines on the

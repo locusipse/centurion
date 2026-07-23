@@ -27,5 +27,16 @@ using console_control_signal = std::function<void(std::string_view run_id, bool 
 auto make_console_run_control_operation(std::filesystem::path database_path, std::chrono::milliseconds poll_interval,
                                         console_event_signal publish, console_control_signal signal)
     -> console_run_control_operation;
+/**
+ * @brief Build the console adapter from a factory-minted store connection.
+ * @param database_factory Checked source for independently opened daemon connections.
+ * @param poll_interval RunService fallback polling interval.
+ * @param publish Post-commit event publication adapter.
+ * @param signal Non-blocking cooperative stop adapter for live runtime work.
+ * @return Executable Protobuf-free operation for console command injection.
+ */
+auto make_console_run_control_operation(database_factory_handle database_factory, std::chrono::milliseconds poll_interval,
+                                        console_event_signal publish, console_control_signal signal)
+    -> console_run_control_operation;
 
 } // namespace centurion::service

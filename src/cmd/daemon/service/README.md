@@ -44,9 +44,10 @@ because of the exception.
 - **Threading (ADR-0002):** all libuv socket handles are confined to the daemon
   I/O loop; each authenticated call is posted off-loop to the **writer executor**
   (mutations — serialized) or the **blocking pool** (reads — concurrent), then
-  the completion is posted back to the loop to write. Each dispatch opens its
-  **own** SQLite connection (WAL), which is why the transport needs only a
-  database path + notifier + executors, never the engine's store handle.
+  the completion is posted back to the loop to write. Each dispatch mints its
+  **own** SQLite connection (WAL) from the edge-injected database factory; the
+  transport never reopens the advertised database path or shares the engine's
+  writer handle.
 - **Wire frame:** `[1-byte method tag][4-byte length][payload]`, where
   `payload = [64-hex bearer token][serialized centurion.v1 request]`. Response
   frame kinds are `message` / `end` / `error`.

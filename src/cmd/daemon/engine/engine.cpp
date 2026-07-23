@@ -555,7 +555,7 @@ auto omit_model_child_outcome() -> async::task<void> {
   co_return;
 }
 
-auto execute_agent_run(activity::activity_context context, const std::filesystem::path& database_path,
+auto execute_agent_run(activity::activity_context context, const std::shared_ptr<database_connection_factory>& database_factory,
                        service::console_engine& consoles, http::client* client, async::io_executor* io_executor,
                        workspace_read_runtime* workspace_reads, std::optional<std::string> base_url,
                        std::optional<std::string> api_key, engine_model_child_fault fault, const model_http_fetch& scripted_fetch,
@@ -564,7 +564,9 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
     -> async::task<activity::execution_result> {
   co_await async::reschedule();
   const auto cancellation = context.cancellation_;
-  auto       database     = store::database::open({.path_ = database_path});
+  if (!database_factory)
+    co_return agent_failure("store_unavailable", "agent store factory is unavailable");
+  auto database = database_factory->open();
   if (!database)
     co_return agent_failure("store_unavailable", std::string(database.error().message()));
   store::console_repository       repository(*database);
@@ -1467,8 +1469,8 @@ auto engine::open_store(state& runtime) -> std::expected<void, error> {
     runtime._configuration.test_.on_phase_enter_("open_store");
   }
   const auto& configuration = runtime._configuration;
-  if (configuration.database_path_.empty() || configuration.activity_supervisor_.max_concurrency_ == 0 ||
-      configuration.workflow_supervisor_.max_concurrency_ == 0 ||
+  if (!configuration.database_factory_ || configuration.database_factory_->database_path().empty() ||
+      configuration.activity_supervisor_.max_concurrency_ == 0 || configuration.workflow_supervisor_.max_concurrency_ == 0 ||
       configuration.activity_supervisor_.poll_interval_ <= std::chrono::milliseconds::zero() ||
       configuration.workflow_supervisor_.poll_interval_ <= std::chrono::milliseconds::zero() ||
       configuration.console_projection_poll_interval_ <= std::chrono::milliseconds::zero() ||
@@ -1477,20 +1479,12 @@ auto engine::open_store(state& runtime) -> std::expected<void, error> {
         error(error_code::invalid_configuration, "daemon configuration has an invalid database path or supervisor policy"));
   }
 
-  auto database = store::database::open(store::options{.path_ = configuration.database_path_});
+  auto database = configuration.database_factory_->open();
   if (!database) {
     return std::unexpected(error(error_code::store, std::string(database.error().message())));
   }
   runtime._database = std::make_unique<store::database>(std::move(*database));
-  auto migrations   = store::migrator::load(configuration.migrations_path_);
-  if (!migrations) {
-    return std::unexpected(error(error_code::store, std::string(migrations.error().message())));
-  }
-  auto migrated = migrations->run(*runtime._database);
-  if (!migrated) {
-    return std::unexpected(error(error_code::store, std::string(migrated.error().message())));
-  }
-  etc::log::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
+  etc::log::info("SQLite connection ready at {}", configuration.database_factory_->database_path().string());
   return {};
 }
 
@@ -1499,7 +1493,7 @@ auto engine::seed_registries(state& runtime) -> std::expected<void, error> {
     runtime._configuration.test_.on_phase_enter_("seed_registries");
   }
   const auto& configuration           = runtime._configuration;
-  runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
+  runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_factory_);
   runtime._model_registry             = std::make_unique<store::model_registry_repository>(
       *runtime._database, [&runtime](std::uint64_t sequence) { runtime._model_catalog_subscription->publish_hint(sequence); });
   if (auto reconciled = reconcile_interactive_chat_seeds(*runtime._model_registry, utc_now()); !reconciled) {
@@ -1596,7 +1590,7 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
     };
   }
   auto control_run = service::make_console_run_control_operation(
-      configuration.database_path_, configuration.activity_supervisor_.poll_interval_,
+      configuration.database_factory_, configuration.activity_supervisor_.poll_interval_,
       [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
         notifier->publish(run_id, sequence);
       },
@@ -1607,11 +1601,11 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
           runtime._activity_worker->request_stop_run(run_id);
       });
   auto interaction_operations = service::make_console_interaction_operations(
-      configuration.database_path_, [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
+      configuration.database_factory_, [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
         notifier->publish(run_id, sequence);
       });
   runtime._consoles = std::make_unique<service::console_engine>(
-      configuration.database_path_, runtime._chat_prerequisites, std::move(refresh_models),
+      configuration.database_factory_, runtime._chat_prerequisites, std::move(refresh_models),
       [](std::string_view principal) { return !principal.empty(); }, service::console_engine::clock_source{},
       std::move(control_run), std::move(interaction_operations.list_), std::move(interaction_operations.answer_));
   auto make_hook = [notifier = runtime._notifier.get(), consoles = runtime._consoles.get()](std::string_view run_id,
@@ -1648,11 +1642,11 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
   if (configuration.start_run_) {
     const auto request_id = configuration.start_request_id_.value_or(runtime._identifiers());
     auto       started    = start_run_embedded(start_run_input{
-        .database_path = configuration.database_path_,
-        .request_id    = request_id,
-        .definition_id = std::string(store::builtin_workflow_definition_id),
-        .input_json    = configuration.start_input_json_,
-        .auto_resume   = true,
+        .database_factory = service::database_factory_handle{configuration.database_factory_},
+        .request_id       = request_id,
+        .definition_id    = std::string(store::builtin_workflow_definition_id),
+        .input_json       = configuration.start_input_json_,
+        .auto_resume      = true,
     });
     if (!started) {
       return std::unexpected(error(error_code::execution, std::format("embedded start request failed: {}", started.error())));
@@ -1871,7 +1865,7 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
           co_return agent_failure("console_engine_unavailable");
         }
         co_return co_await execute_agent_run(
-            std::move(context), runtime._configuration.database_path_, *runtime._consoles, runtime._model_client.get(),
+            std::move(context), runtime._configuration.database_factory_, *runtime._consoles, runtime._model_client.get(),
             runtime._io_executor.get(), runtime._workspace_reads.get(), runtime._configuration.model_.model_base_url_,
             runtime._configuration.model_.model_api_key_, runtime._configuration.test_.model_child_fault_,
             runtime._configuration.test_.model_http_fetch_, runtime._configuration.test_.tool_turn_fault_hook_,
@@ -2048,7 +2042,8 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           error(error_code::invalid_configuration, "enabled listener requires a resolved port and bearer token"));
     }
     auto listener = service::tcp_listener::create(service::tcp_listener::config{
-        .database_path_     = configuration.database_path_,
+        .database_path_     = configuration.database_factory_->database_path(),
+        .database_factory_  = service::database_factory_handle{configuration.database_factory_},
         .port_              = configuration.listener_port_,
         .notifier_          = runtime._notifier.get(),
         .poll_interval_     = configuration.transport_poll_interval_,
@@ -2086,8 +2081,8 @@ auto engine::initialize() -> std::expected<void, error> {
   // Ordered phases (tech-spec 524 §2). Each acquires state in engine::state's
   // declaration order; on any phase failure the composed shutdown() below
   // releases exactly the state acquired so far, in reverse-construction order.
-  // migrate_only stops after build_repositories; once drains and stops after
-  // register_activities — both before continuous supervision, exactly as before.
+  // Once mode drains and stops after register_activities, before continuous
+  // supervision. Migrate-only is a process-edge path and never reaches engine.
   const auto initialized = [this, &runtime]() -> std::expected<void, error> {
     if (auto phase = open_store(runtime); !phase) {
       return std::unexpected(std::move(phase.error()));
@@ -2097,9 +2092,6 @@ auto engine::initialize() -> std::expected<void, error> {
     }
     if (auto phase = build_repositories(runtime); !phase) {
       return std::unexpected(std::move(phase.error()));
-    }
-    if (runtime._configuration.mode_ == engine_mode::migrate_only) {
-      return {};
     }
     if (auto phase = recover_and_reconcile(runtime); !phase) {
       return std::unexpected(std::move(phase.error()));
@@ -2220,7 +2212,7 @@ auto to_engine_mode(run_mode mode) -> engine_mode {
   case run_mode::once:
     return engine_mode::once;
   case run_mode::migrate_only:
-    return engine_mode::migrate_only;
+    std::unreachable();
   }
   std::unreachable();
 }
@@ -2240,11 +2232,8 @@ auto to_engine_model_child_fault(model_child_fault fault) -> engine_model_child_
 }
 
 auto to_engine_configuration(runtime_configuration configuration, engine_test_config test_configuration) -> engine_configuration {
-  const auto migrations_path =
-      configuration.migrations_path_.empty() ? std::filesystem::path(CENTURION_MIGRATIONS) : configuration.migrations_path_;
   return engine_configuration{
-      .database_path_                    = configuration.database_path_,
-      .migrations_path_                  = migrations_path,
+      .database_factory_                 = std::move(configuration.database_factory_),
       .mode_                             = to_engine_mode(configuration.mode_),
       .activity_supervisor_              = {.max_concurrency_ = configuration.max_activity_concurrency_,
                                             .poll_interval_   = configuration.activity_poll_interval_},
@@ -2275,6 +2264,30 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
 
 } // namespace
 
+auto migrate_database(std::filesystem::path database_path, std::filesystem::path migrations_path)
+    -> std::expected<void, std::string> {
+  if (database_path.empty()) {
+    return std::unexpected("daemon configuration has an invalid database path");
+  }
+  if (migrations_path.empty()) {
+    migrations_path = CENTURION_MIGRATIONS;
+  }
+  auto migration_connection = store::database::open(store::options{.path_ = database_path});
+  if (!migration_connection) {
+    return std::unexpected(std::string(migration_connection.error().message()));
+  }
+  auto migrations = store::migrator::load(migrations_path);
+  if (!migrations) {
+    return std::unexpected(std::string(migrations.error().message()));
+  }
+  auto migrated = migrations->run(*migration_connection);
+  if (!migrated) {
+    return std::unexpected(std::string(migrated.error().message()));
+  }
+  etc::log::info("SQLite ready at {} ({} migration(s) applied)", database_path.string(), *migrated);
+  return {};
+}
+
 // `runtime::state` is a daemon-private pimpl that owns exactly one `engine`
 // (the `:core` partition's composition root). It exists so `runtime`'s own
 // declaration in engine.cppm can stay free of `engine`/`engine_configuration`
@@ -2284,32 +2297,54 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
 class runtime::state {
   friend class runtime;
 
-  engine _engine;
+  runtime_configuration   _configuration;
+  engine_test_config      _test_configuration;
+  std::unique_ptr<engine> _engine;
 
 public:
-  explicit state(engine_configuration configuration) : _engine(std::move(configuration)) {
+  state(runtime_configuration configuration, engine_test_config test_configuration)
+      : _configuration(std::move(configuration)), _test_configuration(std::move(test_configuration)) {
   }
 };
 
 runtime::runtime(runtime_configuration configuration, engine_test_config test_configuration)
-    : _state(std::make_unique<state>(to_engine_configuration(std::move(configuration), std::move(test_configuration)))) {
+    : _state(std::make_unique<state>(std::move(configuration), std::move(test_configuration))) {
 }
 
 runtime::~runtime() = default;
 
 auto runtime::initialize() -> std::expected<void, std::string> {
-  if (auto initialized = _state->_engine.initialize(); !initialized) {
+  if (_state->_configuration.mode_ == run_mode::migrate_only) {
+    return std::unexpected("migrate-only must run through migrate_database at the invocation edge");
+  }
+  if (!_state->_engine) {
+    auto& configuration = _state->_configuration;
+    if (!configuration.database_factory_) {
+      if (auto migrated = migrate_database(configuration.database_path_, configuration.migrations_path_); !migrated) {
+        return std::unexpected(std::move(migrated.error()));
+      }
+      const auto options              = store::options{.path_ = configuration.database_path_};
+      configuration.database_factory_ = std::make_shared<database_connection_factory>(
+          configuration.database_path_, [options] { return store::database::open(options); });
+    }
+    _state->_engine =
+        std::make_unique<engine>(to_engine_configuration(std::move(configuration), std::move(_state->_test_configuration)));
+  }
+  if (auto initialized = _state->_engine->initialize(); !initialized) {
     return std::unexpected(std::string(initialized.error().message()));
   }
   return {};
 }
 
 auto runtime::running() const -> bool {
-  return _state->_engine.running();
+  return _state->_engine && _state->_engine->running();
 }
 
 auto runtime::shutdown() -> std::expected<void, std::string> {
-  if (auto stopped = _state->_engine.shutdown(); !stopped) {
+  if (!_state->_engine) {
+    return {};
+  }
+  if (auto stopped = _state->_engine->shutdown(); !stopped) {
     return std::unexpected(std::string(stopped.error().message()));
   }
   return {};

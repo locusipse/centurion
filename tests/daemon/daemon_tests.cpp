@@ -62,6 +62,35 @@ auto open_database(const std::filesystem::path& path) -> centurion::store::datab
   return std::move(*database);
 }
 
+// The engine's store boundary consumes this factory, not a pre-wired
+// repository set. The edge owns the migration connection; each factory call
+// mints a separate engine-owned connection against that already-migrated file.
+auto migrated_database(const std::filesystem::path& path) -> centurion::store::database {
+  auto database = centurion::store::database::open(centurion::store::options{.path_ = path});
+  INFO((database.has_value() ? std::string_view{} : database.error().message()));
+  REQUIRE(database.has_value());
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  INFO((migrations.has_value() ? std::string_view{} : migrations.error().message()));
+  REQUIRE(migrations.has_value());
+  auto migrated = migrations->run(*database);
+  INFO((migrated.has_value() ? std::string_view{} : migrated.error().message()));
+  REQUIRE(migrated.has_value());
+  return std::move(*database);
+}
+
+auto injected_database_factory(const std::filesystem::path& advertised_path, const std::filesystem::path& open_path,
+                               std::atomic_size_t& opens) -> std::shared_ptr<centurion::daemon::database_connection_factory> {
+  return std::make_shared<centurion::daemon::database_connection_factory>(advertised_path, [open_path, &opens] {
+    opens.fetch_add(1U, std::memory_order_relaxed);
+    return centurion::store::database::open(centurion::store::options{.path_ = open_path, .create_ = false});
+  });
+}
+
+auto injected_database_factory(const std::filesystem::path& path, std::atomic_size_t& opens)
+    -> std::shared_ptr<centurion::daemon::database_connection_factory> {
+  return injected_database_factory(path, path, opens);
+}
+
 auto active_routing_snapshot_json(centurion::store::database& database) -> std::string {
   centurion::store::model_registry_repository models(database);
   auto                                        generation = models.active_generation();
@@ -742,8 +771,12 @@ auto seed_running_fake_run(const std::filesystem::path& path, bool auto_resume, 
 // code, never inside library code (tech-spec 524 §1 "Edge-owned lifecycle").
 auto run_daemon(centurion::daemon::runtime_configuration configuration,
                 centurion::daemon::engine_test_config    test_configuration = {}) -> std::expected<void, std::string> {
-  const auto                 mode  = configuration.mode_;
-  const auto                 token = configuration.shutdown_token_;
+  const auto mode  = configuration.mode_;
+  const auto token = configuration.shutdown_token_;
+  if (mode == centurion::daemon::run_mode::migrate_only) {
+    return centurion::daemon::migrate_database(std::move(configuration.database_path_),
+                                               std::move(configuration.migrations_path_));
+  }
   centurion::daemon::runtime runtime(std::move(configuration), std::move(test_configuration));
   if (auto initialized = runtime.initialize(); !initialized) {
     return std::unexpected(initialized.error());
@@ -835,13 +868,6 @@ TEST_CASE("migrate-only daemon startup creates a fully migrated database", "[dae
   auto status = migrations->status(database);
   REQUIRE(status.has_value());
   CHECK(std::ranges::all_of(*status, &centurion::store::migration_status::applied_));
-  centurion::store::tool_registry_repository tools(database);
-  auto                                       definition = tools.definition(centurion::store::workspace_read_file_definition_id);
-  REQUIRE(definition.has_value());
-  REQUIRE(definition->has_value());
-  CHECK((**definition).name_ == centurion::store::workspace_read_file_tool_name);
-  CHECK((**definition).capability_ == centurion::store::workspace_read_file_capability);
-  CHECK((**definition).definition_sha256_ == centurion::store::workspace_read_file_definition_sha256);
 }
 
 TEST_CASE("catalog revision feed crosses replay to post-commit live delivery and resumes by durable cursor",
@@ -920,7 +946,7 @@ TEST_CASE("catalog revision feed crosses replay to post-commit live delivery and
   REQUIRE(occupied.get().has_value());
 }
 
-TEST_CASE("daemon upgrades a version-13 database while preserving builtin chat version 1 and seeding version 2",
+TEST_CASE("daemon startup upgrades a version-13 database while preserving builtin chat version 1 and seeding version 2",
           "[daemon][migration][upgrade][chat][builtin]") {
   daemon_workspace workspace;
   {
@@ -972,7 +998,7 @@ insert into workflow_runs (
 
   auto upgraded = run_daemon(centurion::daemon::runtime_configuration{
       .database_path_ = workspace.database_path(),
-      .mode_          = centurion::daemon::run_mode::migrate_only,
+      .mode_          = centurion::daemon::run_mode::once,
   });
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error()));
   REQUIRE(upgraded.has_value());
@@ -1650,12 +1676,11 @@ TEST_CASE("daemon startup preserves manual and user-waiting workflow policy", "[
   }
 }
 
-TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start needs no manual seeding",
-          "[daemon][migration][ingress]") {
+TEST_CASE("daemon startup seeds the builtin definition so run start needs no manual seeding", "[daemon][migration][ingress]") {
   daemon_workspace workspace;
   REQUIRE(run_daemon(centurion::daemon::runtime_configuration{
                          .database_path_ = workspace.database_path(),
-                         .mode_          = centurion::daemon::run_mode::migrate_only,
+                         .mode_          = centurion::daemon::run_mode::once,
                      })
               .has_value());
 
@@ -1671,10 +1696,8 @@ TEST_CASE("centuriond --migrate-only seeds the builtin definition so run start n
   CHECK((**chat_definition).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
   CHECK((**chat_definition).default_policy_json_ == centurion::store::interactive_chat_workflow_default_policy);
 
-  // The documented CLI precondition (product spec artifact 455, decision
-  // 661): a daemon-initialized database via `--migrate-only` alone -- no
-  // additional daemon run, no manual fixture seeding -- must let `run start`
-  // resolve the builtin default definition.
+  // The daemon's normal initialization path owns builtin definition seeding,
+  // so the command service can resolve its default definition afterwards.
   centurion::service::run_service       service(workflows);
   centurion::service::start_run_request request;
   request.set_request_id("019c0000-0000-7000-8000-0000000000c1");
@@ -2413,8 +2436,9 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
 
 TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a terminal event", "[daemon][tcp][integration]") {
   daemon_workspace workspace;
-  // A migrate-only pass seeds the schema and the builtin definition so a
-  // TCP StartRun against the running daemon finds its workflow.
+  // The migrate-only edge pass prepares only the schema; the subsequent
+  // continuous engine initialization seeds the builtin workflow before it
+  // serves this TCP StartRun.
   REQUIRE(run_daemon(centurion::daemon::runtime_configuration{
                          .database_path_ = workspace.database_path(),
                          .mode_          = centurion::daemon::run_mode::migrate_only,
@@ -3209,10 +3233,14 @@ TEST_CASE("agent duration boundary fences provider responses before durable comm
 }
 
 TEST_CASE("bounded daemon model loop durably executes one workspace read and continues the same turn",
-          "[daemon][console][chat][model][tool][workspace][integration]") {
-  daemon_workspace  workspace;
-  fake_model_server provider("chat_workspace_tool.json");
-  const auto        project_root = workspace.database_path().parent_path() / "tool-project";
+          "[daemon][console][chat][model][tool][workspace][integration][store-injection]") {
+  daemon_workspace   workspace;
+  auto               edge_database = migrated_database(workspace.database_path());
+  std::atomic_size_t factory_opens{};
+  const auto         stale_path      = workspace.database_path().parent_path() / "stale-agent-invocation.db";
+  const auto         advertised_path = workspace.database_path().parent_path() / "unusable-agent-factory-path.db";
+  fake_model_server  provider("chat_workspace_tool.json");
+  const auto         project_root = workspace.database_path().parent_path() / "tool-project";
   std::filesystem::create_directories(project_root);
   {
     std::ofstream note(project_root / "note.txt");
@@ -3222,7 +3250,8 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon(centurion::daemon::runtime_configuration{
-        .database_path_            = workspace.database_path(),
+        .database_path_            = stale_path,
+        .database_factory_         = injected_database_factory(advertised_path, workspace.database_path(), factory_opens),
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
@@ -3292,6 +3321,10 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
   CHECK(database_text(workspace.database_path(),
                       "SELECT CAST(count(*) AS TEXT) FROM model_attempts "
                       "WHERE turn_routing_snapshot_id IS NOT NULL AND turn_route_candidate_ordinal IS NOT NULL") == "2");
+  CHECK(factory_opens.load(std::memory_order_relaxed) > 1U);
+  CHECK(edge_database.is_open());
+  CHECK_FALSE(std::filesystem::exists(stale_path));
+  CHECK_FALSE(std::filesystem::exists(advertised_path));
 
   daemon.request_stop();
   daemon.join();
@@ -4422,7 +4455,7 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
 }
 
 // The four tests below lock tech-spec 524 §2's phased initialize(): the fixed
-// phase order, the two early-return points (migrate-only, --once), and the
+// phase order, the one engine-owned early-return point (`--once`), and the
 // reverse-order teardown a failing phase drives through the unchanged
 // shutdown() (task phase-ordering-test). They observe order through the
 // test-only `on_phase_enter_` hook in `engine_test_config`, which is unset (a no-op)
@@ -4462,30 +4495,32 @@ TEST_CASE("engine initialize() runs its phases in the fixed order for continuous
   CHECK_FALSE(runtime.running());
 }
 
-TEST_CASE("engine initialize() stops after build_repositories for migrate-only mode", "[daemon][lifecycle][phases][migration]") {
-  daemon_workspace           workspace;
-  std::vector<std::string>   observed;
-  centurion::daemon::runtime runtime(
-      centurion::daemon::runtime_configuration{
-          .database_path_ = workspace.database_path(),
-          .mode_          = centurion::daemon::run_mode::migrate_only,
-      },
-      centurion::daemon::engine_test_config{
-          .on_phase_enter_ = [&observed](std::string_view phase) { observed.emplace_back(phase); }});
-  auto initialized = runtime.initialize();
-  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
-  REQUIRE(initialized.has_value());
-  CHECK(observed == std::vector<std::string>{"open_store", "seed_registries", "build_repositories"});
-  CHECK(runtime.shutdown().has_value());
+TEST_CASE("migrate-only runs at the edge without constructing an engine", "[daemon][lifecycle][migration]") {
+  daemon_workspace workspace;
+  auto             migrated = centurion::daemon::migrate_database(workspace.database_path());
+  INFO((migrated.has_value() ? std::string_view{} : migrated.error()));
+  REQUIRE(migrated.has_value());
+
+  // `migrate_database` is the process-edge API: it neither accepts a runtime
+  // nor a test configuration, so no engine can be constructed on this path.
+  auto database   = open_database(workspace.database_path());
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  auto status = migrations->status(database);
+  REQUIRE(status.has_value());
+  CHECK(std::ranges::all_of(*status, &centurion::store::migration_status::applied_));
 }
 
 TEST_CASE("engine initialize() drains once after register_activities and stops before continuous supervision",
-          "[daemon][lifecycle][phases][once]") {
+          "[daemon][lifecycle][phases][once][store-injection]") {
   daemon_workspace           workspace;
+  auto                       edge_database = migrated_database(workspace.database_path());
+  std::atomic_size_t         factory_opens{};
   std::vector<std::string>   observed;
   centurion::daemon::runtime runtime(
       centurion::daemon::runtime_configuration{
           .database_path_            = workspace.database_path(),
+          .database_factory_         = injected_database_factory(workspace.database_path(), factory_opens),
           .mode_                     = centurion::daemon::run_mode::once,
           .max_activity_concurrency_ = 1,
           .activity_poll_interval_   = std::chrono::milliseconds(1),
@@ -4495,9 +4530,154 @@ TEST_CASE("engine initialize() drains once after register_activities and stops b
   auto initialized = runtime.initialize();
   INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
   REQUIRE(initialized.has_value());
+  CHECK(factory_opens.load(std::memory_order_relaxed) > 1U);
+  CHECK(edge_database.is_open());
   CHECK(observed == std::vector<std::string>{"open_store", "seed_registries", "build_repositories", "recover_and_reconcile",
                                              "register_activities", "drain_once"});
   CHECK(runtime.shutdown().has_value());
+}
+
+TEST_CASE("injected once-mode factory drains a workflow and its durable activity before supervision",
+          "[daemon][lifecycle][once][store-injection][workflow][activity]") {
+  daemon_workspace workspace;
+  auto             edge_database = migrated_database(workspace.database_path());
+  const auto       run_id =
+      seed_recovery_run(workspace.database_path(), true, centurion::store::run_status::runnable, "fake-1", "fake.echo(input)");
+  std::atomic_size_t         factory_opens{};
+  std::vector<std::string>   observed;
+  centurion::daemon::runtime runtime(
+      centurion::daemon::runtime_configuration{
+          .database_path_            = workspace.database_path(),
+          .database_factory_         = injected_database_factory(workspace.database_path(), factory_opens),
+          .mode_                     = centurion::daemon::run_mode::once,
+          .max_activity_concurrency_ = 1,
+          .max_workflow_concurrency_ = 1,
+          .activity_poll_interval_   = std::chrono::milliseconds(1),
+      },
+      centurion::daemon::engine_test_config{
+          .on_phase_enter_ = [&observed](std::string_view phase) { observed.emplace_back(phase); }});
+
+  auto initialized = runtime.initialize();
+  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+
+  // Tech-spec 524 §2 requires the injected connection factory to carry the
+  // bounded drain through both claimable workflow and activity work, then
+  // return before continuous supervisors are wired.
+  CHECK(factory_opens.load(std::memory_order_relaxed) > 1U);
+  CHECK(edge_database.is_open());
+  CHECK_FALSE(runtime.running());
+  CHECK(observed == std::vector<std::string>{"open_store", "seed_registries", "build_repositories", "recover_and_reconcile",
+                                             "register_activities", "drain_once"});
+
+  auto                                  database = open_database(workspace.database_path());
+  centurion::store::workflow_repository workflows(database);
+  centurion::store::activity_repository activities(database);
+  auto                                  run = workflows.run(run_id);
+  REQUIRE(run.has_value());
+  REQUIRE(run->has_value());
+  CHECK((**run).status_ == centurion::store::run_status::completed);
+  auto history = workflows.events(run_id);
+  REQUIRE(history.has_value());
+  const auto scheduled = std::ranges::find_if(
+      *history, [](const centurion::store::workflow_event& event) { return event.event_type_ == "activity.scheduled"; });
+  REQUIRE(scheduled != history->end());
+  REQUIRE(scheduled->activity_id_.has_value());
+  CHECK(std::ranges::count(*history, "activity.completed", &centurion::store::workflow_event::event_type_) == 1);
+  auto attempts = activities.attempts(*scheduled->activity_id_);
+  REQUIRE(attempts.has_value());
+  REQUIRE(attempts->size() == 1U);
+  CHECK(attempts->front().status_ == centurion::store::attempt_status::completed);
+  CHECK(runtime.shutdown().has_value());
+}
+
+TEST_CASE("engine mints its connection from an edge-migrated injected factory", "[daemon][lifecycle][store-injection]") {
+  daemon_workspace           workspace;
+  auto                       edge_database = migrated_database(workspace.database_path());
+  std::atomic_size_t         factory_opens{};
+  centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .database_factory_         = injected_database_factory(workspace.database_path(), factory_opens),
+      .max_activity_concurrency_ = 1,
+  });
+
+  auto initialized = runtime.initialize();
+  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+  CHECK(factory_opens.load(std::memory_order_relaxed) > 1U);
+  CHECK(edge_database.is_open());
+  CHECK(runtime.running());
+  CHECK(runtime.shutdown().has_value());
+}
+
+TEST_CASE("engine wires repositories and scoped reads to the injected factory database",
+          "[daemon][lifecycle][store-injection][topology]") {
+  daemon_workspace           workspace;
+  const auto                 injected_path   = workspace.database_path();
+  const auto                 stale_path      = injected_path.parent_path() / "stale-invocation.db";
+  const auto                 advertised_path = injected_path.parent_path() / "unusable-factory-path.db";
+  auto                       edge_database   = migrated_database(injected_path);
+  std::atomic_size_t         factory_opens{};
+  centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+      .database_path_            = stale_path,
+      .database_factory_         = injected_database_factory(advertised_path, injected_path, factory_opens),
+      .mode_                     = centurion::daemon::run_mode::once,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .start_run_                = true,
+      .start_request_id_         = "019c0000-0000-7000-8000-00000000f001",
+  });
+
+  auto initialized = runtime.initialize();
+  INFO((initialized.has_value() ? std::string_view{} : initialized.error()));
+  REQUIRE(initialized.has_value());
+
+  // The factory supplies the engine-owned serialized writer, independently
+  // scoped reads, and the embedded startup write. The advertised factory path
+  // and runtime configuration path are both deliberately unmigrated; any
+  // daemon path that directly opens either one bypasses the injected callback.
+  CHECK(factory_opens.load(std::memory_order_relaxed) > 1U);
+  CHECK(edge_database.is_open());
+  CHECK_FALSE(std::filesystem::exists(stale_path));
+  CHECK_FALSE(std::filesystem::exists(advertised_path));
+
+  auto                                  database = open_database(injected_path);
+  centurion::store::workflow_repository workflows(database);
+  auto started = workflows.run(ledger_run_id(injected_path, "019c0000-0000-7000-8000-00000000f001"));
+  REQUIRE(started.has_value());
+  REQUIRE(started->has_value());
+  CHECK((**started).status_ == centurion::store::run_status::completed);
+
+  CHECK(runtime.shutdown().has_value());
+}
+
+TEST_CASE("unmigrated injected store fails closed without closing or migrating the edge connection",
+          "[daemon][lifecycle][store-injection][failure]") {
+  daemon_workspace workspace;
+  auto edge_database = centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path()});
+  INFO((edge_database.has_value() ? std::string_view{} : edge_database.error().message()));
+  REQUIRE(edge_database.has_value());
+  std::atomic_size_t         factory_opens{};
+  centurion::daemon::runtime runtime(centurion::daemon::runtime_configuration{
+      .database_path_            = workspace.database_path(),
+      .database_factory_         = injected_database_factory(workspace.database_path(), factory_opens),
+      .max_activity_concurrency_ = 1,
+  });
+
+  auto initialized = runtime.initialize();
+  REQUIRE_FALSE(initialized.has_value());
+  CHECK(factory_opens.load(std::memory_order_relaxed) == 1U);
+  CHECK(edge_database->is_open());
+  CHECK_FALSE(runtime.running());
+  CHECK(runtime.shutdown().has_value());
+
+  // A migration performed by the engine would make this a zero-migration run.
+  // The edge still owns both the decision and the connection after failure.
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  auto migrated = migrations->run(*edge_database);
+  REQUIRE(migrated.has_value());
+  CHECK(*migrated > 0U);
 }
 
 TEST_CASE("engine initialize() unwinds already-constructed phases in reverse when start_transport fails",

@@ -120,6 +120,46 @@ public:
   auto close() -> std::expected<void, error>;
 };
 
+/**
+ * @brief Edge-owned recipe for minting configured SQLite connections.
+ *
+ * The composition edge owns migration; its migration connection closes when
+ * that operation returns. Daemon consumers use this factory to mint separately
+ * owned writer and read-side connections against the migrated database.
+ */
+export class database_connection_factory {
+  std::filesystem::path                           _database_path;
+  std::function<std::expected<database, error>()> _open;
+
+public:
+  /**
+   * @brief Construct a factory with the canonical database path and mint operation.
+   * @param database_path Canonical path used by every connection the factory mints.
+   * @param open Operation that opens one configured, independently owned connection.
+   */
+  database_connection_factory(std::filesystem::path database_path, std::function<std::expected<database, error>()> open)
+      : _database_path(std::move(database_path)), _open(std::move(open)) {
+  }
+
+  /**
+   * @brief Mint one independently owned configured SQLite connection.
+   * @return The opened connection, or an invalid-configuration or store error.
+   */
+  [[nodiscard]] auto open() const -> std::expected<database, error> {
+    if (!_open)
+      return std::unexpected(error(error_code::invalid_configuration, "database connection factory is empty"));
+    return _open();
+  }
+
+  /**
+   * @brief Return the canonical path shared by every minted connection.
+   * @return Immutable reference to the canonical database path.
+   */
+  [[nodiscard]] auto database_path() const noexcept -> const std::filesystem::path& {
+    return _database_path;
+  }
+};
+
 /** @brief Application state for one migration known to the runner. */
 export struct migration_status {
   std::int64_t version_;     /**< Positive sequential migration version. */

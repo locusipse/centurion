@@ -169,6 +169,18 @@ auto main(int argc, char** argv) -> int {
   // handlers.
   const auto mode = invocation->configuration_.mode_;
 
+  if (mode == daemon::run_mode::migrate_only) {
+    auto runtime_configuration = daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_));
+    if (auto migrated = daemon::migrate_database(std::move(runtime_configuration.database_path_),
+                                                 std::move(runtime_configuration.migrations_path_));
+        !migrated) {
+      etc::log::error("centuriond failed: {}", migrated.error());
+      return 1;
+    }
+    etc::log::info("centuriond stopped cleanly");
+    return 0;
+  }
+
   std::stop_source stop_source;
 
   // Lifetime condition variable (task condvar-shutdown-wake, tech-spec 524
@@ -212,11 +224,16 @@ auto main(int argc, char** argv) -> int {
     invocation->configuration_.on_supervisor_terminal_ = wake_lifecycle_loop;
   }
 
+  // Map only after the continuous-mode hooks are installed. The mapper moves
+  // the invocation's strings and callback, so mutating it afterwards would
+  // leave the runtime with its original, unhooked values.
+  auto runtime_configuration = daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_));
+
   // main.cpp owns the daemon's lifetime loop (tech-spec 524 §1): construct
   // and initialize the engine through the exposed lifecycle facade, block on
   // the condition variable above instead of polling, then shut down. No
   // library free function owns a blocking loop.
-  daemon::runtime runtime(daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_)));
+  daemon::runtime runtime(std::move(runtime_configuration));
   if (auto initialized = runtime.initialize(); !initialized) {
     etc::log::error("centuriond failed: {}", initialized.error());
     return 1;

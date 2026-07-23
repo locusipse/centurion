@@ -375,7 +375,15 @@ struct tcp_listener::impl {
   auto dispatch(connection& entry, std::uint8_t method, std::string request_bytes) -> void {
     std::vector<std::string> output;
     bool                     close_after = false;
-    auto database = store::database::open(store::options{.path_ = configuration_.database_path_, .create_ = false});
+    const auto               factory     = configuration_.database_factory_.get<store::database_connection_factory>();
+    auto                     database    = [&]() -> std::expected<store::database, store::error> {
+      if (configuration_.database_factory_) {
+        if (!factory)
+          return std::unexpected(store::error(store::error_code::invalid_configuration, "loopback store factory is unavailable"));
+        return factory->open();
+      }
+      return store::database::open(store::options{.path_ = configuration_.database_path_, .create_ = false});
+    }();
     if (!database) {
       output.push_back(encode_error(error_code::internal, std::string(database.error().message())));
       close_after = true;
@@ -895,7 +903,7 @@ struct tcp_listener::impl {
 };
 
 auto tcp_listener::create(config configuration) -> std::expected<std::unique_ptr<tcp_listener>, std::string> {
-  if (configuration.database_path_.empty()) {
+  if (configuration.database_path_.empty() && !configuration.database_factory_) {
     return std::unexpected(std::string("loopback listener requires a database path"));
   }
   if (configuration.max_stream_output_frames_ == 0U) {

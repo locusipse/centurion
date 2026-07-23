@@ -7,21 +7,36 @@ namespace centurion::daemon {
 
 /** @brief Daemon-owned durable replay-to-live catalog revision feed. */
 export class model_catalog_subscription {
-  std::filesystem::path   _database_path;
-  mutable std::mutex      _mutex;
-  std::condition_variable _changed;
-  std::uint64_t           _hint_sequence{};
-  std::size_t             _active_consumers{};
-  std::size_t             _maximum_consumers;
+  std::shared_ptr<store::database_connection_factory> _database_factory;
+  mutable std::mutex                                  _mutex;
+  std::condition_variable                             _changed;
+  std::uint64_t                                       _hint_sequence{};
+  std::size_t                                         _active_consumers{};
+  std::size_t                                         _maximum_consumers;
 
 public:
   /**
-   * @brief Construct a feed over one daemon database.
-   * @param database_path Durable SQLite authority read by every subscriber.
+   * @brief Construct a path-backed feed for direct model-layer tests.
+   * @param database_path SQLite database file used by direct model-layer tests.
    * @param maximum_consumers Maximum simultaneous live consumers.
    */
   explicit model_catalog_subscription(std::filesystem::path database_path, std::size_t maximum_consumers = 8U)
-      : _database_path(std::move(database_path)), _maximum_consumers(maximum_consumers) {
+      : model_catalog_subscription(std::make_shared<store::database_connection_factory>(
+                                       database_path,
+                                       [options = store::options{.path_ = std::move(database_path), .create_ = false}] {
+                                         return store::database::open(options);
+                                       }),
+                                   maximum_consumers) {
+  }
+
+  /**
+   * @brief Construct a feed over one daemon database.
+   * @param database_factory Durable SQLite authority that mints each subscriber connection.
+   * @param maximum_consumers Maximum simultaneous live consumers.
+   */
+  explicit model_catalog_subscription(std::shared_ptr<store::database_connection_factory> database_factory,
+                                      std::size_t                                         maximum_consumers = 8U)
+      : _database_factory(std::move(database_factory)), _maximum_consumers(maximum_consumers) {
   }
 
   /**
@@ -60,7 +75,9 @@ public:
     });
     auto                                                    cursor = after_sequence;
     for (;;) {
-      auto database = store::database::open({.path_ = _database_path, .create_ = false});
+      if (!_database_factory)
+        return std::unexpected("catalog database factory is unavailable");
+      auto database = _database_factory->open();
       if (!database)
         return std::unexpected(std::string(database.error().message()));
       store::model_registry_repository repository(*database);
