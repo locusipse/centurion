@@ -19,8 +19,8 @@ libraries below.
 | Path | Library / unit | Owns |
 |------|----------------|------|
 | `main.cpp` | `centuriond` exe | Process entry: healthcheck, lifecycle loop, signals. |
-| `config.cppm` | (module, owned by the exe) | Command-line schema + effective-configuration assembly. Composition-root policy; nothing else links it. |
-| `engine/` | `centurion::daemon_app` (`centurion.daemon`) | The composition root and lifecycle API (`runtime`, `configuration`). See [engine/README.md](engine/README.md). |
+| `config.cppm` | (module, owned by the exe) | Command-line schema + effective invocation resolution. Composition-root policy; nothing else links it. |
+| `engine/` | `centurion::daemon_app` (`centurion.daemon`) | The composition root and lifecycle API. Production injects `runtime_configuration`; tests alone inject exported `engine_test_config`. See [engine/README.md](engine/README.md). |
 | `model/` | `centurion::daemon_model` (`centurion.daemon.model`) | Model qualification, refresh, adapter profiles, catalog. Clean C++ modules. |
 | `service/` | `centurion::daemon_service` (`centurion::service`) | Protobuf-facing application services + the transport adapter. The modules-first exception. See [service/README.md](service/README.md). |
 
@@ -35,7 +35,9 @@ main.cpp ──▶ engine (daemon_app) ──▶ model (daemon_model) ──▶ 
 ```
 
 `main.cpp` links **only** `centurion::daemon_app`, so it sees just the engine's
-lifecycle API — never a store, service, or transport type. The terminal CLI
+lifecycle API — never a store, service, or transport type. Its production
+boundary is `runtime_configuration`; `engine_test_config` is an exported,
+test-only injection seam and is not command policy. The terminal CLI
 (`src/cmd/cli/`) does not link any of these; it reaches the daemon only through
 the `centurion.v1` Protobuf contract (ADR-0010).
 

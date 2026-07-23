@@ -8,6 +8,13 @@ import std;
 
 namespace centurion::daemon {
 
+/** @brief Production model-client settings supplied by the daemon composition root. */
+export struct model_client_config {
+  std::optional<std::string> model_base_url_{};         /**< CLIProxyAPI base URL, when model discovery is enabled. */
+  std::vector<std::string>   trusted_http_hostnames_{}; /**< Explicit DNS names allowed by the model transport. */
+  std::optional<std::string> model_api_key_{};          /**< CLIProxyAPI bearer credential, when required. */
+};
+
 /** @brief Test-only durable model/tool boundary observed by an inert-by-default fault hook. */
 export enum class tool_turn_fault_point {
   after_provider_response_received,   /**< Provider response received before any durable terminal interpretation. */

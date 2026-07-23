@@ -18,7 +18,7 @@ namespace centurion::daemon {
 /** @brief Operational mode selected for one daemon invocation. */
 export enum class run_mode {
   continuous,   /**< Poll and execute until a process shutdown signal arrives. */
-  once,         /**< Drain currently claimable activities and then exit. */
+  once,         /**< Drain currently claimable workflow and activity work, then exit. */
   migrate_only, /**< Apply checked migrations and exit without starting workers. */
 };
 
@@ -30,43 +30,58 @@ export enum class model_child_fault {
   no_outcome, /**< Complete the admitted child without publishing an outcome. */
 };
 
-/** @brief Minimal daemon configuration used before the full configuration layer. */
-export struct configuration {
+/**
+ * @brief Deterministic seams injected only by daemon tests.
+ *
+ * Production invocation configuration intentionally carries none of these
+ * hooks.  They cross the runtime boundary explicitly so tests retain the same
+ * fault and clock control without making those controls production policy.
+ */
+export struct engine_test_config {
+  model_child_fault                     model_child_fault_{model_child_fault::none}; /**< Model-child dispatch fault to inject. */
+  model_http_fetch                      model_http_fetch_{};                         /**< Deterministic model HTTP fetch seam. */
+  tool_turn_fault_hook                  tool_turn_fault_hook_{};                     /**< Deterministic tool-turn fault seam. */
+  agent_turn_clock                      agent_turn_clock_{};                         /**< Deterministic agent-turn clock seam. */
+  std::function<void(std::string_view)> on_phase_enter_{}; /**< Optional callback invoked as each initialization phase begins. */
+};
+
+/**
+ * @brief Resolved daemon-private application settings injected by the composition root.
+ *
+ * This is deliberately not the command invocation: command-line policy,
+ * directory discovery, and listener credential resolution live in
+ * `centurion.daemon.config`.  The runtime receives values only after that
+ * edge mapping has completed.
+ */
+export struct runtime_configuration {
   std::filesystem::path     database_path_;               /**< SQLite database path. */
   std::filesystem::path     migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
   run_mode                  mode_{run_mode::continuous};  /**< Invocation lifecycle mode. */
   std::size_t               max_activity_concurrency_{4}; /**< Logical activity admission bound. */
   std::size_t               max_workflow_concurrency_{1}; /**< Workflow evaluation admission bound. */
   std::chrono::milliseconds activity_poll_interval_{250}; /**< Durable supervisor polling interval. */
-  std::stop_token           shutdown_token_{};            /**< Cancellation token; the process edge (main.cpp) supplies one
-                                                                derived from its `std::stop_source` in continuous mode, embedded
-                                                                and test callers may supply their own, and this library never
-                                                                installs a signal handler of its own. */
-  bool                       start_run_{false};           /**< Start the builtin workflow through the embedded service. */
-  std::string                start_input_json_{"{}"};     /**< Canonical JSON input for the embedded start. */
-  std::optional<std::string> start_request_id_{};         /**< Optional UUIDv7 idempotency key for the embedded start. */
+  std::chrono::milliseconds workflow_poll_interval_{250}; /**< Durable workflow-supervisor polling interval. */
+  std::chrono::milliseconds console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::chrono::milliseconds transport_poll_interval_{250};          /**< Transport fallback follow polling interval. */
+  std::stop_token           shutdown_token_{};        /**< Cancellation token; the process edge (main.cpp) supplies one
+                                                            derived from its `std::stop_source` in continuous mode, embedded
+                                                            and test callers may supply their own, and this library never
+                                                            installs a signal handler of its own. */
+  bool                       start_run_{false};       /**< Start the builtin workflow through the embedded service. */
+  std::string                start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string> start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
   // Loopback TCP transport (ADR-0003, tech-spec 468). The `centuriond` binary
   // turns the listener on for continuous mode (the containerized operator
   // surface a compose socket-accept healthcheck depends on); the library
-  // default is off so embedded/library `run()` callers and existing tests are
-  // unaffected unless they opt in.
-  bool                         enable_listener_{false}; /**< Start the loopback TCP listener in continuous mode. */
-  std::optional<std::uint16_t> listener_port_{};        /**< Explicit loopback port; empty resolves it via `centurion::config`. */
-  std::optional<std::filesystem::path> config_directory_override_{}; /**< Overrides `~/.centurion` for endpoint/port/token
-                                                                        discovery; primarily tests and the container mount. */
-  // Loopback bearer-token auth (task 4992). `listener_token_` is an explicit
-  // override (tests, so they never touch a real `~/.centurion/token`); empty
-  // resolves the token via `config::ensure_bearer_token`, generating one if
-  // absent, exactly as `listener_port_`/`resolve_endpoint_port` do for the
-  // port.
-  std::optional<std::string>        listener_token_{}; /**< Explicit bearer token; empty resolves it via `centurion::config`. */
-  std::optional<std::string>        model_base_url_{}; /**< Optional CLIProxyAPI base URL probed during startup. */
+  // default is off so embedded callers and existing tests remain unaffected
+  // unless they opt in; embedded callers drive the lifecycle through
+  // `initialize()`, `running()`, and `shutdown()`.
+  bool                              enable_listener_{false};   /**< Start the loopback TCP listener in continuous mode. */
+  std::uint16_t                     listener_port_{};          /**< Resolved loopback TCP port supplied by the invocation edge. */
+  std::string                       listener_token_{};         /**< Resolved bearer token supplied by the invocation edge. */
+  std::optional<std::string>        model_base_url_{};         /**< Optional CLIProxyAPI base URL probed during startup. */
   std::vector<std::string>          trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
   std::optional<std::string>        model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
-  model_child_fault                 model_child_fault_{model_child_fault::none}; /**< Optional deterministic recovery fault. */
-  model_http_fetch                  model_http_fetch_{};                         /**< Optional effect-aware scripted HTTP seam. */
-  tool_turn_fault_hook              tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */
-  agent_turn_clock                  agent_turn_clock_{};     /**< Optional deterministic monotonic turn-budget clock. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1). Invoked synchronously, from a supervisor's own coroutine, the moment
@@ -75,16 +90,8 @@ export struct configuration {
   // closure that notifies its shutdown condition variable instead of polling
   // `running()`. May be invoked more than once (each supervisor commits
   // independently); callers must be idempotent.
-  std::function<void()> on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
-  // Phase-observation hook (task phase-ordering-test, tech-spec 524 §2). Invoked
-  // synchronously, on the caller's thread, at the start of each of
-  // `initialize()`'s named phases, with that phase's name (`"open_store"`,
-  // `"seed_registries"`, `"build_repositories"`, `"recover_and_reconcile"`,
-  // `"register_activities"`, `"drain_once"`, `"wire_supervisors"`,
-  // `"start_transport"`). Test-only: unset is a no-op and production behavior is
-  // unchanged.
-  std::function<void(std::string_view phase)>
-      on_phase_enter_{}; /**< Optional test-only phase-entry observer; unset is a no-op. */
+  std::function<void()>
+      on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
 };
 
 /**
@@ -106,8 +113,9 @@ public:
   /**
    * @brief Construct a runtime for the supplied daemon configuration.
    * @param configuration Store, mode, and supervisor policies.
+   * @param test_configuration Deterministic seams injected only by test callers.
    */
-  explicit runtime(configuration configuration);
+  explicit runtime(runtime_configuration configuration, engine_test_config test_configuration = {});
 
   /** @brief Release the composition root, shutting it down if still running. */
   ~runtime();

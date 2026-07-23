@@ -17,7 +17,6 @@ import :supervision;
 
 import centurion.activity;
 import centurion.async;
-import centurion.config;
 import centurion.daemon.model;
 import centurion.daemon.workspace_read;
 import centurion.http;
@@ -1464,12 +1463,16 @@ engine::~engine() {
 }
 
 auto engine::open_store(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("open_store");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("open_store");
   }
   const auto& configuration = runtime._configuration;
-  if (configuration.database_path_.empty() || configuration.max_activity_concurrency_ == 0 ||
-      configuration.max_workflow_concurrency_ == 0 || configuration.poll_interval_ <= std::chrono::milliseconds::zero()) {
+  if (configuration.database_path_.empty() || configuration.activity_supervisor_.max_concurrency_ == 0 ||
+      configuration.workflow_supervisor_.max_concurrency_ == 0 ||
+      configuration.activity_supervisor_.poll_interval_ <= std::chrono::milliseconds::zero() ||
+      configuration.workflow_supervisor_.poll_interval_ <= std::chrono::milliseconds::zero() ||
+      configuration.console_projection_poll_interval_ <= std::chrono::milliseconds::zero() ||
+      configuration.transport_poll_interval_ <= std::chrono::milliseconds::zero()) {
     return std::unexpected(
         error(error_code::invalid_configuration, "daemon configuration has an invalid database path or supervisor policy"));
   }
@@ -1492,8 +1495,8 @@ auto engine::open_store(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::seed_registries(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("seed_registries");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("seed_registries");
   }
   const auto& configuration           = runtime._configuration;
   runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
@@ -1513,8 +1516,8 @@ auto engine::seed_registries(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("build_repositories");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("build_repositories");
   }
   const auto& configuration   = runtime._configuration;
   runtime._notifier           = std::make_unique<notify::run_notifier>();
@@ -1522,7 +1525,7 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
   runtime._model_refresh      = std::make_unique<model_refresh_service>(
       *runtime._model_registry, *runtime._chat_prerequisites, [&runtime] { return runtime._identifiers(); }, utc_now);
   service::model_refresh_operation refresh_models;
-  if (configuration.model_base_url_) {
+  if (configuration.model_.model_base_url_) {
     refresh_models =
         [&runtime](
             const service::model_refresh_call& call) -> std::expected<service::model_refresh_value, service::console_error> {
@@ -1539,12 +1542,12 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
           [&runtime, &config]() -> std::expected<std::string, model_discovery_failure> {
             if (!runtime._model_client) {
               runtime._model_client = std::make_unique<http::client>(
-                  *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = config.trusted_http_hostnames_});
+                  *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = config.model_.trusted_http_hostnames_});
             }
             async::task_scope                                         model_scope(*runtime._io_executor);
             std::optional<std::expected<http::response, http::error>> discovery;
-            if (!model_scope.spawn(
-                    discover_models(*runtime._model_client, *config.model_base_url_, config.model_api_key_, discovery))) {
+            if (!model_scope.spawn(discover_models(*runtime._model_client, *config.model_.model_base_url_,
+                                                   config.model_.model_api_key_, discovery))) {
               return std::unexpected(model_discovery_failure{.failure_class_ = "transport_failure",
                                                              .detail_ = "model discovery was rejected by the I/O executor"});
             }
@@ -1593,7 +1596,7 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
     };
   }
   auto control_run = service::make_console_run_control_operation(
-      configuration.database_path_, configuration.poll_interval_,
+      configuration.database_path_, configuration.activity_supervisor_.poll_interval_,
       [notifier = runtime._notifier.get()](std::string_view run_id, std::uint64_t sequence) {
         notifier->publish(run_id, sequence);
       },
@@ -1638,8 +1641,8 @@ auto engine::build_repositories(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("recover_and_reconcile");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("recover_and_reconcile");
   }
   const auto& configuration = runtime._configuration;
   if (configuration.start_run_) {
@@ -1674,8 +1677,8 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
 }
 
 auto engine::register_activities(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("register_activities");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("register_activities");
   }
   const auto& configuration = runtime._configuration;
   // Same continuous console-terminal projection hook the repositories were built
@@ -1827,18 +1830,18 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
        .request_id_     = std::nullopt,
        .request_sha256_ = std::nullopt},
       [&runtime, &configuration]() -> std::expected<std::string, model_discovery_failure> {
-        if (!configuration.model_base_url_) {
+        if (!configuration.model_.model_base_url_) {
           return std::unexpected(model_discovery_failure{.failure_class_ = "transport_unconfigured",
                                                          .detail_        = "model discovery transport is not configured"});
         }
         if (!runtime._model_client) {
           runtime._model_client = std::make_unique<http::client>(
-              *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.trusted_http_hostnames_});
+              *runtime._io_executor, http::trusted_hostname_profile{.hostnames_ = configuration.model_.trusted_http_hostnames_});
         }
         async::task_scope                                         model_scope(*runtime._io_executor);
         std::optional<std::expected<http::response, http::error>> discovery;
-        if (!model_scope.spawn(
-                discover_models(*runtime._model_client, *configuration.model_base_url_, configuration.model_api_key_, discovery)))
+        if (!model_scope.spawn(discover_models(*runtime._model_client, *configuration.model_.model_base_url_,
+                                               configuration.model_.model_api_key_, discovery)))
           return std::unexpected(model_discovery_failure{.failure_class_ = "transport_failure",
                                                          .detail_        = "model discovery was rejected by the I/O executor"});
         const auto joined = model_scope.join();
@@ -1869,10 +1872,11 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
         }
         co_return co_await execute_agent_run(
             std::move(context), runtime._configuration.database_path_, *runtime._consoles, runtime._model_client.get(),
-            runtime._io_executor.get(), runtime._workspace_reads.get(), runtime._configuration.model_base_url_,
-            runtime._configuration.model_api_key_, runtime._configuration.model_child_fault_,
-            runtime._configuration.model_http_fetch_, runtime._configuration.tool_turn_fault_hook_,
-            runtime._configuration.agent_turn_clock_, runtime._configuration.workspace_read_tool_limits_, runtime._identifiers);
+            runtime._io_executor.get(), runtime._workspace_reads.get(), runtime._configuration.model_.model_base_url_,
+            runtime._configuration.model_.model_api_key_, runtime._configuration.test_.model_child_fault_,
+            runtime._configuration.test_.model_http_fetch_, runtime._configuration.test_.tool_turn_fault_hook_,
+            runtime._configuration.test_.agent_turn_clock_, runtime._configuration.workspace_read_tool_limits_,
+            runtime._identifiers);
       },
   });
   if (!activity_registered) {
@@ -1914,8 +1918,8 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
     return std::unexpected(
         error(error_code::registration, std::format("register model loop prerequisite: {}", loop_probe.error())));
   runtime._blocking_executor = std::make_unique<async::blocking_executor>(async::blocking_executor_config{
-      .worker_count_   = std::max<std::size_t>(2U, configuration.max_activity_concurrency_),
-      .queue_capacity_ = std::max<std::size_t>(8U, configuration.max_activity_concurrency_ * 4U),
+      .worker_count_   = std::max<std::size_t>(2U, configuration.activity_supervisor_.max_concurrency_),
+      .queue_capacity_ = std::max<std::size_t>(8U, configuration.activity_supervisor_.max_concurrency_ * 4U),
   });
   runtime._workspace_reads =
       std::make_unique<workspace_read_runtime>(*runtime._blocking_executor, [](const workspace_read_telemetry& event) {
@@ -1948,8 +1952,8 @@ auto engine::register_activities(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::drain_once(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("drain_once");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("drain_once");
   }
   auto recovered = runtime._activities->recover_expired(utc_now());
   auto fired     = runtime._activities->fire_due_timers(utc_now());
@@ -1981,45 +1985,35 @@ auto engine::drain_once(state& runtime) -> std::expected<void, error> {
 }
 
 auto engine::wire_supervisors(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("wire_supervisors");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("wire_supervisors");
   }
-  const auto& configuration = runtime._configuration;
-  auto        activity_supervisor =
-      activity::activity_supervisor::create(*runtime._activities, *runtime._activity_worker,
-                                            activity::supervisor_config{
-                                                .max_concurrency_ = configuration.max_activity_concurrency_,
-                                                .poll_interval_   = configuration.poll_interval_,
-                                            },
-                                            utc_now, *runtime._executor);
+  const auto& configuration       = runtime._configuration;
+  auto        activity_supervisor = activity::activity_supervisor::create(
+      *runtime._activities, *runtime._activity_worker, configuration.activity_supervisor_, utc_now, *runtime._executor);
   if (!activity_supervisor) {
     return std::unexpected(error(error_code::execution, std::string(activity_supervisor.error().message())));
   }
-  runtime._activity_supervisor = std::make_unique<activity::activity_supervisor>(std::move(*activity_supervisor));
-  auto workflow_supervisor     = workflow::workflow_supervisor::create(
-      *runtime._workflow_worker,
-      workflow::supervisor_config{
-          .max_concurrency_   = configuration.max_workflow_concurrency_,
-          .poll_interval_     = configuration.poll_interval_,
-          .notifier_          = runtime._notifier.get(),
-          .control_reconcile_ = [&runtime]() -> std::expected<void, std::string> {
-            auto controlled = reconcile_run_controls(*runtime._run_controls, *runtime._workflow_worker, *runtime._activity_worker,
-                                                     runtime._identifiers);
-            if (!controlled)
-              return controlled;
-            auto recovered = runtime._interactions->pending_for_recovery(100);
-            if (!recovered)
-              return std::unexpected(std::string(recovered.error().message()));
-            auto expired =
-                runtime._interactions->expire_due(utc_now(), 100, [&runtime](const store::interaction&, std::string_view) {
-                  return std::expected<std::string, store::error>{runtime._identifiers()};
-                });
-            if (!expired)
-              return std::unexpected(std::string(expired.error().message()));
-            return {};
-          },
-      },
-      *runtime._executor);
+  runtime._activity_supervisor              = std::make_unique<activity::activity_supervisor>(std::move(*activity_supervisor));
+  auto workflow_configuration               = configuration.workflow_supervisor_;
+  workflow_configuration.notifier_          = runtime._notifier.get();
+  workflow_configuration.control_reconcile_ = [&runtime]() -> std::expected<void, std::string> {
+    auto controlled = reconcile_run_controls(*runtime._run_controls, *runtime._workflow_worker, *runtime._activity_worker,
+                                             runtime._identifiers);
+    if (!controlled)
+      return controlled;
+    auto recovered = runtime._interactions->pending_for_recovery(100);
+    if (!recovered)
+      return std::unexpected(std::string(recovered.error().message()));
+    auto expired = runtime._interactions->expire_due(utc_now(), 100, [&runtime](const store::interaction&, std::string_view) {
+      return std::expected<std::string, store::error>{runtime._identifiers()};
+    });
+    if (!expired)
+      return std::unexpected(std::string(expired.error().message()));
+    return {};
+  };
+  auto workflow_supervisor =
+      workflow::workflow_supervisor::create(*runtime._workflow_worker, std::move(workflow_configuration), *runtime._executor);
   if (!workflow_supervisor) {
     return std::unexpected(error(error_code::execution, std::string(workflow_supervisor.error().message())));
   }
@@ -2036,32 +2030,29 @@ auto engine::wire_supervisors(state& runtime) -> std::expected<void, error> {
                                                    runtime._outcome_mutex, configuration.on_supervisor_terminal_))) {
     return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the workflow supervisor"));
   }
-  if (!runtime._daemon_scope->spawn(run_console_projection(*runtime._consoles, configuration.poll_interval_))) {
+  if (!runtime._daemon_scope->spawn(
+          run_console_projection(*runtime._consoles, configuration.console_projection_poll_interval_))) {
     return std::unexpected(error(error_code::scope_stopped, "daemon scope rejected the continuous console terminal projector"));
   }
   return {};
 }
 
 auto engine::start_transport(state& runtime) -> std::expected<void, error> {
-  if (runtime._configuration.on_phase_enter_) {
-    runtime._configuration.on_phase_enter_("start_transport");
+  if (runtime._configuration.test_.on_phase_enter_) {
+    runtime._configuration.test_.on_phase_enter_("start_transport");
   }
   const auto& configuration = runtime._configuration;
   if (configuration.enable_listener_) {
-    auto port = resolve_listener_port(configuration);
-    if (!port) {
-      return std::unexpected(std::move(port.error()));
-    }
-    auto token = resolve_listener_token(configuration);
-    if (!token) {
-      return std::unexpected(std::move(token.error()));
+    if (configuration.listener_port_ == 0 || configuration.listener_token_.empty()) {
+      return std::unexpected(
+          error(error_code::invalid_configuration, "enabled listener requires a resolved port and bearer token"));
     }
     auto listener = service::tcp_listener::create(service::tcp_listener::config{
         .database_path_     = configuration.database_path_,
-        .port_              = *port,
+        .port_              = configuration.listener_port_,
         .notifier_          = runtime._notifier.get(),
-        .poll_interval_     = configuration.poll_interval_,
-        .expected_token_    = std::move(*token),
+        .poll_interval_     = configuration.transport_poll_interval_,
+        .expected_token_    = configuration.listener_token_,
         .io_executor_       = runtime._io_executor.get(),
         .blocking_executor_ = runtime._blocking_executor.get(),
         .writer_executor_   = runtime._executor.get(),
@@ -2248,33 +2239,37 @@ auto to_engine_model_child_fault(model_child_fault fault) -> engine_model_child_
   std::unreachable();
 }
 
-auto to_engine_configuration(configuration configuration) -> engine_configuration {
+auto to_engine_configuration(runtime_configuration configuration, engine_test_config test_configuration) -> engine_configuration {
   const auto migrations_path =
       configuration.migrations_path_.empty() ? std::filesystem::path(CENTURION_MIGRATIONS) : configuration.migrations_path_;
   return engine_configuration{
-      .database_path_              = configuration.database_path_,
-      .migrations_path_            = migrations_path,
-      .mode_                       = to_engine_mode(configuration.mode_),
-      .max_activity_concurrency_   = configuration.max_activity_concurrency_,
-      .max_workflow_concurrency_   = configuration.max_workflow_concurrency_,
-      .poll_interval_              = configuration.activity_poll_interval_,
-      .start_run_                  = configuration.start_run_,
-      .start_input_json_           = std::move(configuration.start_input_json_),
-      .start_request_id_           = std::move(configuration.start_request_id_),
-      .enable_listener_            = configuration.enable_listener_,
-      .listener_port_              = configuration.listener_port_,
-      .config_directory_override_  = std::move(configuration.config_directory_override_),
-      .listener_token_             = std::move(configuration.listener_token_),
-      .model_base_url_             = std::move(configuration.model_base_url_),
-      .trusted_http_hostnames_     = std::move(configuration.trusted_http_hostnames_),
-      .model_api_key_              = std::move(configuration.model_api_key_),
-      .model_child_fault_          = to_engine_model_child_fault(configuration.model_child_fault_),
-      .model_http_fetch_           = std::move(configuration.model_http_fetch_),
-      .tool_turn_fault_hook_       = std::move(configuration.tool_turn_fault_hook_),
-      .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
+      .database_path_                    = configuration.database_path_,
+      .migrations_path_                  = migrations_path,
+      .mode_                             = to_engine_mode(configuration.mode_),
+      .activity_supervisor_              = {.max_concurrency_ = configuration.max_activity_concurrency_,
+                                            .poll_interval_   = configuration.activity_poll_interval_},
+      .workflow_supervisor_              = {.max_concurrency_   = configuration.max_workflow_concurrency_,
+                                            .poll_interval_     = configuration.workflow_poll_interval_,
+                                            .notifier_          = nullptr,
+                                            .control_reconcile_ = {}},
+      .console_projection_poll_interval_ = configuration.console_projection_poll_interval_,
+      .transport_poll_interval_          = configuration.transport_poll_interval_,
+      .start_run_                        = configuration.start_run_,
+      .start_input_json_                 = std::move(configuration.start_input_json_),
+      .start_request_id_                 = std::move(configuration.start_request_id_),
+      .enable_listener_                  = configuration.enable_listener_,
+      .listener_port_                    = configuration.listener_port_,
+      .listener_token_                   = std::move(configuration.listener_token_),
+      .model_                            = {.model_base_url_         = std::move(configuration.model_base_url_),
+                                            .trusted_http_hostnames_ = std::move(configuration.trusted_http_hostnames_),
+                                            .model_api_key_          = std::move(configuration.model_api_key_)},
+      .test_                       = {.model_child_fault_    = to_engine_model_child_fault(test_configuration.model_child_fault_),
+                                      .model_http_fetch_     = std::move(test_configuration.model_http_fetch_),
+                                      .tool_turn_fault_hook_ = std::move(test_configuration.tool_turn_fault_hook_),
+                                      .agent_turn_clock_     = std::move(test_configuration.agent_turn_clock_),
+                                      .on_phase_enter_       = std::move(test_configuration.on_phase_enter_)},
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
       .on_supervisor_terminal_     = std::move(configuration.on_supervisor_terminal_),
-      .on_phase_enter_             = std::move(configuration.on_phase_enter_),
   };
 }
 
@@ -2296,8 +2291,8 @@ public:
   }
 };
 
-runtime::runtime(configuration configuration)
-    : _state(std::make_unique<state>(to_engine_configuration(std::move(configuration)))) {
+runtime::runtime(runtime_configuration configuration, engine_test_config test_configuration)
+    : _state(std::make_unique<state>(to_engine_configuration(std::move(configuration), std::move(test_configuration)))) {
 }
 
 runtime::~runtime() = default;

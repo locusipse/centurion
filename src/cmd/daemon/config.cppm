@@ -2,6 +2,7 @@ export module centurion.daemon.config;
 
 import centurion.config;
 import centurion.daemon;
+import centurion.store;
 import etc.argpcli;
 import etc.config;
 import std;
@@ -21,8 +22,8 @@ namespace cfg  = centurion::config; // ~/.centurion layout half
 namespace ecfg = etc::config;       // schema/loader half (ADR-0028)
 namespace acli = etc::argpcli;
 
-using centurion::daemon::configuration;
 using centurion::daemon::run_mode;
+using centurion::daemon::runtime_configuration;
 
 // Validators shared by the schema entries below.
 constexpr auto positive = [](const ecfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
@@ -151,12 +152,79 @@ export struct parse_exit {
   std::string message_;
 };
 
+/**
+ * @brief Fully resolved command invocation owned exclusively by the daemon edge.
+ *
+ * It retains command-policy names while the schema is assembled.  Continuous
+ * listener invocations resolve filesystem and credential state before mapping;
+ * bounded modes intentionally map without listener credential material because
+ * they do not enter the transport phase.
+ */
+export struct invocation_configuration {
+  std::filesystem::path             database_path_;              /**< SQLite database path selected by the invocation. */
+  std::filesystem::path             migrations_path_{};          /**< SQL migration directory; empty selects the build default. */
+  run_mode                          mode_{run_mode::continuous}; /**< Requested daemon lifecycle mode. */
+  std::size_t                       max_activity_concurrency_{4};           /**< Logical activity admission limit. */
+  std::size_t                       max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
+  std::chrono::milliseconds         activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
+  std::chrono::milliseconds         workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
+  std::chrono::milliseconds         console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::chrono::milliseconds         transport_poll_interval_{250};          /**< Transport fallback follow polling interval. */
+  std::stop_token                   shutdown_token_{};                      /**< Edge-provided cancellation token. */
+  bool                              start_run_{false}; /**< Whether to begin the builtin workflow through the embedded service. */
+  std::string                       start_input_json_{"{}"};       /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string>        start_request_id_{};           /**< Optional UUIDv7 idempotency key for the embedded start. */
+  bool                              enable_listener_{false};       /**< Whether continuous mode starts the loopback listener. */
+  std::uint16_t                     listener_port_{};              /**< Resolved loopback listener port. */
+  std::string                       listener_token_{};             /**< Resolved loopback listener bearer token. */
+  std::optional<std::string>        model_base_url_{};             /**< Optional CLIProxyAPI base URL. */
+  std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names permitted for model transport. */
+  std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
+  store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
+  std::function<void()>             on_supervisor_terminal_{}; /**< Optional edge wake hook for a supervisor terminal outcome. */
+};
+
 // One parsed invocation: the daemon configuration plus the healthcheck
 // request, which is a process-level probe rather than a runtime mode.
 export struct invocation {
-  configuration configuration_;
-  bool          healthcheck_{false};
+  invocation_configuration configuration_;
+  bool                     healthcheck_{false};
 };
+
+/**
+ * @brief Map one resolved edge invocation into the runtime's injected settings.
+ * @param configuration Fully resolved daemon-edge invocation to map.
+ * @return Runtime settings populated from the resolved invocation.
+ *
+ * @pre A continuous invocation with `enable_listener_` true has concrete
+ * listener port and token values. `once` and `migrate_only` intentionally map
+ * before token materialization because neither starts transport.
+ */
+export auto to_runtime_configuration(invocation_configuration configuration) -> runtime_configuration {
+  return runtime_configuration{
+      .database_path_                    = std::move(configuration.database_path_),
+      .migrations_path_                  = std::move(configuration.migrations_path_),
+      .mode_                             = configuration.mode_,
+      .max_activity_concurrency_         = configuration.max_activity_concurrency_,
+      .max_workflow_concurrency_         = configuration.max_workflow_concurrency_,
+      .activity_poll_interval_           = configuration.activity_poll_interval_,
+      .workflow_poll_interval_           = configuration.workflow_poll_interval_,
+      .console_projection_poll_interval_ = configuration.console_projection_poll_interval_,
+      .transport_poll_interval_          = configuration.transport_poll_interval_,
+      .shutdown_token_                   = configuration.shutdown_token_,
+      .start_run_                        = configuration.start_run_,
+      .start_input_json_                 = std::move(configuration.start_input_json_),
+      .start_request_id_                 = std::move(configuration.start_request_id_),
+      .enable_listener_                  = configuration.enable_listener_,
+      .listener_port_                    = configuration.listener_port_,
+      .listener_token_                   = std::move(configuration.listener_token_),
+      .model_base_url_                   = std::move(configuration.model_base_url_),
+      .trusted_http_hostnames_           = std::move(configuration.trusted_http_hostnames_),
+      .model_api_key_                    = std::move(configuration.model_api_key_),
+      .workspace_read_tool_limits_       = configuration.workspace_read_tool_limits_,
+      .on_supervisor_terminal_           = std::move(configuration.on_supervisor_terminal_),
+  };
+}
 
 // Parse the command line, then assemble the effective configuration by
 // layering the GAP-011 override tiers over the schema defaults, each level
@@ -257,7 +325,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   }
 
   // Tiered configuration assembly over the schema defaults.
-  const auto layout = cfg::resolve_paths(configuration.config_directory_override_);
+  const auto layout = cfg::resolve_paths();
   if (!layout) {
     return std::unexpected(parse_exit{
         .help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
@@ -314,6 +382,21 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   configuration.listener_port_            = static_cast<std::uint16_t>(effective.get<"port">());
   configuration.max_activity_concurrency_ = static_cast<std::size_t>(effective.get<"max_activities">());
   configuration.max_workflow_concurrency_ = static_cast<std::size_t>(effective.get<"max_workflows">());
+  // Only a continuous invocation can reach the engine's transport phase.
+  // Probes and bounded modes still resolve their read-only effective settings,
+  // but neither create nor require the listener credential.
+  if (!result.healthcheck_ && configuration.mode_ == run_mode::continuous && configuration.enable_listener_) {
+    if (auto ensured = cfg::ensure_directory(*layout); !ensured) {
+      return std::unexpected(
+          parse_exit{.help_ = false, .message_ = std::format("ensure ~/.centurion directory: {}", ensured.error().message())});
+    }
+    auto token = cfg::ensure_bearer_token(*layout);
+    if (!token) {
+      return std::unexpected(
+          parse_exit{.help_ = false, .message_ = std::format("resolve loopback bearer token: {}", token.error().message())});
+    }
+    configuration.listener_token_ = std::move(*token);
+  }
   return result;
 }
 

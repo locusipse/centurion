@@ -24,7 +24,7 @@ namespace {
 
 namespace cfg = centurion::config;
 
-using centurion::daemon::configuration;
+using centurion::daemon::config_policy::invocation_configuration;
 
 // SIGINT/SIGTERM -> std::stop_token bridge (task signals-to-edge). The
 // signal handler itself performs only async-signal-safe work: writing one
@@ -133,8 +133,8 @@ auto probe_listener(std::uint16_t port) -> bool {
 // daemon-healthcheck): the compose healthcheck depends on this exit code.
 // `load_invocation` resolves the port through the same tiers the daemon
 // itself uses, so the probe targets the port the daemon actually bound.
-auto run_healthcheck(const configuration& configuration) -> int {
-  const std::uint16_t port = configuration.listener_port_.value_or(cfg::default_endpoint_port);
+auto run_healthcheck(const invocation_configuration& configuration) -> int {
+  const std::uint16_t port = configuration.listener_port_;
   if (!probe_listener(port)) {
     etc::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", port);
     return 1;
@@ -216,7 +216,7 @@ auto main(int argc, char** argv) -> int {
   // and initialize the engine through the exposed lifecycle facade, block on
   // the condition variable above instead of polling, then shut down. No
   // library free function owns a blocking loop.
-  daemon::runtime runtime(std::move(invocation->configuration_));
+  daemon::runtime runtime(daemon::config_policy::to_runtime_configuration(std::move(invocation->configuration_)));
   if (auto initialized = runtime.initialize(); !initialized) {
     etc::log::error("centuriond failed: {}", initialized.error());
     return 1;

@@ -15,11 +15,13 @@ repositories, executors, workers, supervisors, transport), and exposes only a
 small lifecycle API to `main.cpp`. `../main.cpp` is the only daemon TU that is
 *not* part of this module.
 
-Consumers see just `engine.cppm`: the `configuration` struct, the `run_mode`
-enum, and the `runtime` lifecycle facade (`initialize()` / `running()` /
-`shutdown()`). Everything else — including the daemon-private `engine` class
-`runtime` wraps — is daemon-private by the language, see the partition note
-below. `runtime` owns no blocking loop and installs no signal handler; the
+Production consumers see `engine.cppm`'s `runtime_configuration` struct, the
+`run_mode` enum, and the `runtime` lifecycle facade (`initialize()` /
+`running()` / `shutdown()`). The separately exported `engine_test_config` is a
+test-only injection seam; it is deliberately not part of production invocation
+configuration or command policy. Everything else — including the daemon-private
+`engine` class `runtime` wraps — is daemon-private by the language, see the
+partition note below. `runtime` owns no blocking loop and installs no signal handler; the
 caller (`main.cpp`, or an embedded/test harness) drives `running()` and the
 `std::stop_token` itself (tech-spec 524 §1 "Edge-owned lifecycle").
 
@@ -27,7 +29,7 @@ caller (`main.cpp`, or an embedded/test harness) drives `running()` and the
 
 | File | Role |
 |------|------|
-| `engine.cppm` | Public lifecycle API (`runtime`, `configuration`, `run_mode`). The only exported surface. |
+| `engine.cppm` | Public lifecycle API (`runtime`, `runtime_configuration`, `run_mode`) plus the exported test-only `engine_test_config` injection seam. |
 | `engine-core.cppm` | `:core` partition — `engine`, `engine::state`, `engine_configuration`. |
 | `engine-error.cppm` | `:error` partition — the classified engine error. |
 | `engine-support.cppm` | `:support` partition — shared helpers (e.g. `utc_now`). |

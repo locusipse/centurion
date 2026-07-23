@@ -14,7 +14,6 @@ export enum class error_code {
   registration,          /**< A builtin evaluator, activity, or prerequisite failed to register. */
   execution,             /**< A worker or supervisor failed to construct, dispatch, or drain work. */
   scope_stopped,         /**< The daemon scope rejected a supervisor or projector. */
-  endpoint,              /**< `~/.centurion` layout, loopback port, or bearer-token resolution failed. */
   listener,              /**< The loopback TCP listener failed to start. */
   shutdown,              /**< Engine teardown left failures behind. */
 };

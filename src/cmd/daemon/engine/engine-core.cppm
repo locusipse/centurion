@@ -3,7 +3,9 @@ export module centurion.daemon:core;
 import :error;
 
 import centurion.daemon.model;
+import centurion.activity;
 import centurion.store;
+import centurion.workflow;
 
 import std;
 
@@ -24,39 +26,39 @@ export enum class engine_model_child_fault {
   no_outcome, /**< Complete the admitted child without publishing an outcome. */
 };
 
+/** @brief Daemon-private deterministic seams, populated only by the public test boundary. */
+export struct engine_test_configuration {
+  engine_model_child_fault model_child_fault_{engine_model_child_fault::none}; /**< Model-child dispatch fault to inject. */
+  model_http_fetch         model_http_fetch_{};                                /**< Deterministic model HTTP fetch seam. */
+  tool_turn_fault_hook     tool_turn_fault_hook_{};                            /**< Deterministic tool-turn fault seam. */
+  agent_turn_clock         agent_turn_clock_{};                                /**< Deterministic agent-turn clock seam. */
+  std::function<void(std::string_view)> on_phase_enter_{}; /**< Optional callback invoked as each initialization phase begins. */
+};
+
 /** @brief Daemon-private configuration consumed by the engine composition root. */
 export struct engine_configuration {
-  std::filesystem::path                database_path_;                 /**< SQLite database path. */
-  std::filesystem::path                migrations_path_;               /**< SQL migration directory. */
-  engine_mode                          mode_{engine_mode::continuous}; /**< Engine lifecycle mode. */
-  std::size_t                          max_activity_concurrency_{4};   /**< Logical activity admission bound. */
-  std::size_t                          max_workflow_concurrency_{1};   /**< Workflow evaluation admission bound. */
-  std::chrono::milliseconds            poll_interval_{250};            /**< Durable supervisor polling interval. */
-  bool                                 start_run_{false};              /**< Start the builtin workflow during initialization. */
-  std::string                          start_input_json_{"{}"};        /**< Input for the optional builtin workflow run. */
-  std::optional<std::string>           start_request_id_;              /**< Optional UUIDv7 idempotency key. */
-  bool                                 enable_listener_{false};        /**< Start the daemon TCP service adapter. */
-  std::optional<std::uint16_t>         listener_port_;                 /**< Explicit listener port override. */
-  std::optional<std::filesystem::path> config_directory_override_;     /**< Configuration directory override. */
-  std::optional<std::string>           listener_token_;                /**< Explicit listener bearer token. */
-  std::optional<std::string>           model_base_url_;                /**< Optional CLIProxyAPI base URL. */
-  std::vector<std::string>             trusted_http_hostnames_;        /**< DNS names allowed by the model transport. */
-  std::optional<std::string>           model_api_key_;                 /**< Optional CLIProxyAPI bearer credential. */
-  engine_model_child_fault             model_child_fault_{engine_model_child_fault::none}; /**< Deterministic recovery fault. */
-  model_http_fetch                     model_http_fetch_{};     /**< Optional effect-aware scripted HTTP seam. */
-  tool_turn_fault_hook                 tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */
-  agent_turn_clock                     agent_turn_clock_{};     /**< Optional deterministic monotonic turn-budget clock. */
+  std::filesystem::path       database_path_;                                          /**< SQLite database path. */
+  std::filesystem::path       migrations_path_;                                        /**< SQL migration directory. */
+  engine_mode                 mode_{engine_mode::continuous};                          /**< Engine lifecycle mode. */
+  activity::supervisor_config activity_supervisor_{4, std::chrono::milliseconds(250)}; /**< Activity admission policy. */
+  workflow::supervisor_config workflow_supervisor_{
+      1, std::chrono::milliseconds(250), nullptr, {}};                      /**< Workflow admission policy. */
+  std::chrono::milliseconds         console_projection_poll_interval_{250}; /**< Console projection refresh policy. */
+  std::chrono::milliseconds         transport_poll_interval_{250};          /**< Transport fallback follow policy. */
+  bool                              start_run_{false};             /**< Start the builtin workflow during initialization. */
+  std::string                       start_input_json_{"{}"};       /**< Input for the optional builtin workflow run. */
+  std::optional<std::string>        start_request_id_;             /**< Optional UUIDv7 idempotency key. */
+  bool                              enable_listener_{false};       /**< Start the daemon TCP service adapter. */
+  std::uint16_t                     listener_port_{};              /**< Resolved listener port. */
+  std::string                       listener_token_;               /**< Resolved listener bearer token. */
+  model_client_config               model_{};                      /**< Model-module production settings. */
+  engine_test_configuration         test_{};                       /**< Test-only deterministic seams. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
-  // §1); see `centurion::daemon::configuration::on_supervisor_terminal_` for
+  // §1); see `centurion::daemon::runtime_configuration::on_supervisor_terminal_` for
   // the full contract. Forwarded verbatim by `to_engine_configuration`.
   std::function<void()>
       on_supervisor_terminal_{}; /**< Optional wake hook for a supervisor's terminal outcome; unset is a no-op. */
-  // Phase-observation hook (task phase-ordering-test, tech-spec 524 §2); see
-  // `centurion::daemon::configuration::on_phase_enter_` for the full contract.
-  // Forwarded verbatim by `to_engine_configuration`.
-  std::function<void(std::string_view phase)>
-      on_phase_enter_{}; /**< Optional test-only phase-entry observer; unset is a no-op. */
 };
 
 /** @brief A single agent session tracked by the daemon engine. */
@@ -182,7 +184,7 @@ private:
   /**
    * @brief Construct and start the loopback TCP transport when the listener is enabled.
    * @param runtime Engine composition state receiving the listener.
-   * @return Success, or an endpoint or listener error.
+   * @return Success, or an invalid-configuration or listener error.
    */
   auto start_transport(state& runtime) -> std::expected<void, error>;
 };
