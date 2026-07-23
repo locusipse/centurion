@@ -35,7 +35,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_daemon_app
-  PUBLIC centurion::activity centurion::async centurion::daemon_model centurion::protocol
+  PUBLIC centurion::activity centurion::async centurion::config centurion::daemon_model centurion::protocol
          centurion::store centurion::workflow centurion::lua
-  PRIVATE centurion::daemon_service centurion::config centurion::crypto etc::error centurion::identity
+  PRIVATE centurion::daemon_service centurion::crypto etc::error centurion::identity
           etc::json etc::log centurion::options centurion::http centurion::model centurion::warnings)

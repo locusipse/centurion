@@ -1,6 +1,7 @@
 export module centurion.config;
 
 export import :error;
+export import :service_plane;
 
 import std;
 
@@ -24,9 +25,11 @@ namespace centurion::config {
  * `resolve_endpoint_port`).
  */
 export struct paths {
-  std::filesystem::path home_;   /**< `~/.centurion` directory. */
-  std::filesystem::path config_; /**< `~/.centurion/config`; JSON settings file. */
-  std::filesystem::path token_;  /**< `~/.centurion/token`; daemon-written loopback bearer token. */
+  std::filesystem::path home_;          /**< `~/.centurion` directory. */
+  std::filesystem::path config_;        /**< `~/.centurion/config`; JSON settings file. */
+  std::filesystem::path token_;         /**< `~/.centurion/token`; daemon-written loopback bearer token. */
+  std::filesystem::path service_plane_; /**< `~/.centurion/service-plane.json`; restart-bound service policy. */
+  std::filesystem::path runtime_;       /**< `~/.centurion/runtime`; owner-only local-socket directory. */
 };
 
 /**

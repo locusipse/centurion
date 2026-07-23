@@ -1,0 +1,222 @@
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.config;
+import std;
+
+namespace {
+
+class temporary_directory {
+  std::filesystem::path _path;
+
+public:
+  explicit temporary_directory(std::string_view name)
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-service-plane-{}-{}", name,
+                          std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::create_directories(_path);
+  }
+
+  ~temporary_directory() {
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  temporary_directory(const temporary_directory&)                    = delete;
+  auto operator=(const temporary_directory&) -> temporary_directory& = delete;
+
+  [[nodiscard]] auto path() const noexcept -> const std::filesystem::path& {
+    return _path;
+  }
+};
+
+auto write_file(const std::filesystem::path& path, std::string_view contents,
+                std::filesystem::perms permissions = std::filesystem::perms::owner_read |
+                                                     std::filesystem::perms::owner_write) -> void {
+  std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+  stream << contents;
+  stream.close();
+  std::filesystem::permissions(path, permissions, std::filesystem::perm_options::replace);
+}
+
+auto remote_document(const std::filesystem::path& runtime, const std::filesystem::path& roots,
+                     const std::filesystem::path& certificate, const std::filesystem::path& key,
+                     std::string_view fingerprint = std::string_view{}) -> std::string {
+  const std::string effective_fingerprint = fingerprint.empty() ? std::string(64U, 'a') : std::string(fingerprint);
+  return std::format(
+      R"json({{
+  "schema": 1,
+  "local": {{
+    "enabled": true,
+    "socket": "{}",
+    "principal": "local-owner",
+    "scopes": ["run.start", "run.observe"]
+  }},
+  "remote": {{
+    "enabled": true,
+    "bind": "127.0.0.1:7443",
+    "trust_roots": "{}",
+    "certificate": "{}",
+    "private_key": "{}",
+    "principals": {{
+      "{}": {{
+        "principal": "automation@example",
+        "scopes": ["run.start", "artifact.read"]
+      }}
+    }}
+  }},
+  "limits": {{
+    "subscriber_items": 16,
+    "subscriber_bytes": 2097152,
+    "keepalive_interval_ms": 5000,
+    "default_deadline_ms": 5000,
+    "maximum_deadline_ms": 6000,
+    "staging_uploads": 4,
+    "handshake_timeout_ms": 4000,
+    "connections": 8,
+    "concurrent_rpcs": 16,
+    "shutdown_drain_ms": 5000
+  }}
+}})json",
+      (runtime / "custom.sock").string(), roots.string(), certificate.string(), key.string(), effective_fingerprint);
+}
+
+} // namespace
+
+TEST_CASE("service plane defaults to one owner-only Unix listener with remote TLS disabled",
+          "[config][service-plane][security]") {
+  const temporary_directory home("defaults");
+  const auto                runtime = home.path() / "runtime";
+  const auto snapshot = centurion::config::load_service_plane_snapshot(home.path() / "absent.json", runtime);
+
+  REQUIRE(snapshot.has_value());
+  CHECK(snapshot->schema_version_ == 1U);
+  CHECK(snapshot->local_.enabled_);
+  CHECK(snapshot->local_.socket_ == runtime / "centuriond-v1.sock");
+  CHECK(snapshot->local_.principal_ == "local-owner");
+  CHECK_FALSE(snapshot->local_.scopes_.empty());
+  CHECK_FALSE(snapshot->remote_.enabled_);
+  CHECK(snapshot->remote_.principals_.empty());
+
+  const auto permissions = std::filesystem::status(runtime).permissions();
+  CHECK((permissions & std::filesystem::perms::owner_all) == std::filesystem::perms::owner_all);
+  CHECK((permissions & std::filesystem::perms::group_all) == std::filesystem::perms::none);
+  CHECK((permissions & std::filesystem::perms::others_all) == std::filesystem::perms::none);
+}
+
+TEST_CASE("service plane freezes complete bounded TLS policy and uses exact certificate fingerprints",
+          "[config][service-plane][tls][authority]") {
+  const temporary_directory home("remote");
+  const auto                runtime = home.path() / "runtime";
+  const auto                roots   = home.path() / "client-ca.pem";
+  const auto                cert    = home.path() / "server.pem";
+  const auto                key     = home.path() / "server-key.pem";
+  const auto                config  = home.path() / "service-plane.json";
+  write_file(roots, "roots");
+  write_file(cert, "certificate");
+  write_file(key, "private key");
+  write_file(config, remote_document(runtime, roots, cert, key));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE(snapshot.has_value());
+  REQUIRE(snapshot->remote_.enabled_);
+  CHECK(snapshot->remote_.bind_ == "127.0.0.1:7443");
+  CHECK(snapshot->limits_.subscriber_items_ == 16U);
+  CHECK(snapshot->limits_.default_deadline_ == std::chrono::seconds(5));
+  CHECK(snapshot->limits_.maximum_deadline_ == std::chrono::seconds(6));
+
+  const std::string exact(64U, 'a');
+  const auto*       authority = centurion::config::find_certificate_principal(*snapshot, exact);
+  REQUIRE(authority != nullptr);
+  CHECK(authority->principal_ == "automation@example");
+  CHECK(authority->scopes_ == std::vector<std::string>{"run.start", "artifact.read"});
+  CHECK(centurion::config::find_certificate_principal(*snapshot, std::string(63U, 'a')) == nullptr);
+  CHECK(centurion::config::find_certificate_principal(*snapshot, std::string(64U, 'A')) == nullptr);
+  CHECK(centurion::config::find_certificate_principal(*snapshot, "subject=automation@example") == nullptr);
+}
+
+TEST_CASE("service plane rejects unknown fields, incomplete remote policy, and inconsistent limits",
+          "[config][service-plane][validation][error]") {
+  const temporary_directory home("reject");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  SECTION("closed grammar rejects unknown keys") {
+    write_file(config, R"json({"schema":1,"remote":{"enabled":false},"surprise":true})json");
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().code() == centurion::config::error_code::invalid_configuration);
+  }
+
+  SECTION("remote enablement requires all mutual-TLS and authority fields") {
+    write_file(config, R"json({"schema":1,"remote":{"enabled":true,"bind":"127.0.0.1:7443"}})json");
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().message().find("must be complete") != std::string_view::npos);
+  }
+
+  SECTION("cross-field resource relationships fail before readiness") {
+    write_file(config,
+               R"json({"schema":1,"limits":{"stream_message_bytes":1048576,"subscriber_bytes":1024}})json");
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().message().find("subscriber_bytes") != std::string_view::npos);
+  }
+}
+
+TEST_CASE("service plane rejects noncanonical fingerprints and symlinked secret references",
+          "[config][service-plane][tls][security][error]") {
+  const temporary_directory home("secret-reject");
+  const auto                runtime = home.path() / "runtime";
+  const auto                roots   = home.path() / "client-ca.pem";
+  const auto                cert    = home.path() / "server.pem";
+  const auto                real_key = home.path() / "real-key.pem";
+  const auto                key      = home.path() / "key-link.pem";
+  const auto                config   = home.path() / "service-plane.json";
+  write_file(roots, "roots");
+  write_file(cert, "certificate");
+  write_file(real_key, "private key");
+  std::filesystem::create_symlink(real_key, key);
+
+  SECTION("fingerprints use one exact canonical representation") {
+    write_file(config, remote_document(runtime, roots, cert, real_key, std::string(64U, 'A')));
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().message().find("lowercase hex") != std::string_view::npos);
+  }
+
+  SECTION("secret references never follow symlinks") {
+    write_file(config, remote_document(runtime, roots, cert, key));
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().message().find("regular file") != std::string_view::npos);
+  }
+}
+
+TEST_CASE("launcher projection preserves hostile path text as literal structured values",
+          "[config][service-plane][launcher][injection]") {
+  const temporary_directory home("launcher");
+  const auto                runtime = home.path() / "runtime";
+  const auto                roots   = home.path() / "client roots ; $(touch nope).pem";
+  const auto                cert    = home.path() / "server cert --flag.pem";
+  const auto                key     = home.path() / "server key $HOME.pem";
+  const auto                config  = home.path() / "service plane ; --config.json";
+  write_file(roots, "roots");
+  write_file(cert, "certificate");
+  write_file(key, "private key");
+  write_file(config, remote_document(runtime, roots, cert, key));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE(snapshot.has_value());
+  const auto projection = centurion::config::project_service_plane_launcher(*snapshot, config);
+
+  REQUIRE(projection.environment_.size() == 1U);
+  CHECK(projection.environment_.front().name_ == "CENTURION_SERVICE_PLANE_CONFIG");
+  CHECK(projection.environment_.front().value_ == config.string());
+  REQUIRE(projection.files_.size() == 4U);
+  CHECK(projection.files_[0].source_ == config);
+  CHECK(projection.files_[1].source_ == roots);
+  CHECK(projection.files_[2].source_ == cert);
+  CHECK(projection.files_[3].source_ == key);
+  CHECK(std::ranges::all_of(projection.files_, &centurion::config::launcher_file_mount::read_only_));
+  CHECK_FALSE(std::filesystem::exists(home.path() / "nope"));
+}

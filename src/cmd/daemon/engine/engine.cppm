@@ -9,6 +9,7 @@ export module centurion.daemon;
 import :core;
 import :error;
 
+import centurion.config;
 import centurion.daemon.model;
 import centurion.store;
 import std;
@@ -60,6 +61,7 @@ export struct configuration {
   std::optional<std::string>        model_base_url_{}; /**< Optional CLIProxyAPI base URL probed during startup. */
   std::vector<std::string>          trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
   std::optional<std::string>        model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
+  config::service_plane_snapshot    service_plane_{};          /**< Restart-bound service listener and resource policy. */
   model_child_fault                 model_child_fault_{model_child_fault::none}; /**< Optional deterministic recovery fault. */
   model_http_fetch                  model_http_fetch_{};                         /**< Optional effect-aware scripted HTTP seam. */
   tool_turn_fault_hook              tool_turn_fault_hook_{}; /**< Optional synchronous test-only transaction-boundary hook. */

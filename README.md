@@ -587,12 +587,14 @@ CLIPROXYAPI_PORT=28317 scripts/compose.sh up -d
 (ADR-0003; GAP-011/GAP-019), implemented by the `centurion::config` module
 (`src/lib/config/`, shared by the daemon and the CLI so both link one definition
 of the layout and the discovery mechanism). It is a public surface that stays
-compatible thereafter, and holds two files:
+compatible thereafter, and holds four entries:
 
 | Path                    | Contents                                                                 | Written by |
 |--------------------------|---------------------------------------------------------------------------|------------|
 | `~/.centurion/config`    | A JSON object of settings. The daemon accepts `port` (1-65535), `database`, `migrations`, `listen`, `max_activities`, and `max_workflows` — the keys of the schema declared in its composition root; each is also overridable by the matching `CENTURION_<KEY>` environment variable and its CLI flag. The CLI reads only `port`. Absent → built-in defaults apply; malformed JSON, an invalid value, or (for the daemon) an unknown key is a hard error, never a silent fallback. | The operator (optional) |
 | `~/.centurion/token`     | The daemon's loopback bearer token: 64 lowercase hex characters, owner-only (`0600`) permissions. | The daemon on native first use; the installed-stack installer seeds the same format before creating its file bind (question 814) |
+| `~/.centurion/service-plane.json` | Optional closed version-1 JSON policy frozen at daemon start. Absence enables only the owner-local Unix listener beneath `~/.centurion/runtime/`; remote TLS stays off. Enabling remote access requires an explicit bind, real readable trust-root/certificate files, an owner-only private key, and exact 64-character lowercase SHA-256 leaf-fingerprint mappings to principal/scopes. Unknown or duplicate fields, unsafe references, and inconsistent or excessive limits fail startup. | The operator (optional) |
+| `~/.centurion/runtime/` | Owner-only (`0700`) runtime directory containing the instance-local Unix socket. | The daemon |
 
 A native `centurion`/`centuriond` run creates `~/.centurion/` itself with
 owner-only (`0700`) permissions the first time it needs it. For the
@@ -602,6 +604,11 @@ the bind mount:
 ```sh
 mkdir -p ~/.centurion && chmod 700 ~/.centurion
 ```
+
+The service-plane file is restart-bound: changes become authoritative only
+after a controlled daemon restart. Launcher integrations consume the validated
+configuration as literal environment and read-only-file records; no API renders
+those values into shell command text.
 
 **Endpoint discovery.** The daemon's loopback TCP port (consumed starting in
 M4's transport slice) resolves in this precedence order, each level
