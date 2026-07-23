@@ -5,31 +5,32 @@
 #include <format>
 #include <sys/stat.h>
 #include <system_error>
+#include <unistd.h>
 #include <utility>
 
 namespace centurion::service {
 namespace {
 
 // Validate one confined root: absent is acceptable (created owner-only on demand),
-// but an existing root must be a real directory that is not group- or world-writable.
-// A symlink, a non-directory, or a writable-by-others root fails closed (ADR-0032).
+// but an existing root must be a real, owner-controlled 0700 directory.
+// A symlink, non-directory, foreign owner, or broader/inadequate mode fails closed.
 auto check_root(const std::filesystem::path& root) -> std::optional<std::string> {
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  const auto      status = fs::symlink_status(root, ec);
-  const auto      type   = status.type();
-  // An absent root is acceptable: the daemon creates it owner-only on demand. Treat
-  // both the standard not_found result and an ENOENT error_code as "absent".
-  if (type == fs::file_type::not_found || ec == std::errc::no_such_file_or_directory)
-    return std::nullopt;
-  if (ec)
+  struct ::stat info{};
+  if (::lstat(root.c_str(), &info) != 0) {
+    if (errno == ENOENT)
+      return std::nullopt;
     return std::format("artifact root {} could not be inspected", root.string());
-  if (type == fs::file_type::symlink)
+  }
+  if (S_ISLNK(info.st_mode))
     return std::format("artifact root {} is a symlink", root.string());
-  if (type != fs::file_type::directory)
+  if (!S_ISDIR(info.st_mode))
     return std::format("artifact root {} is not a directory", root.string());
-  if ((status.permissions() & (fs::perms::group_write | fs::perms::others_write)) != fs::perms::none)
-    return std::format("artifact root {} is group- or world-writable", root.string());
+  if (info.st_uid != ::geteuid())
+    return std::format("artifact root {} is not owned by the daemon user", root.string());
+  if ((info.st_mode & 0777) != 0700)
+    return std::format("artifact root {} does not have owner-only read/write/execute permissions", root.string());
+  if (::access(root.c_str(), R_OK | W_OK | X_OK) != 0)
+    return std::format("artifact root {} is not accessible to the daemon user", root.string());
   return std::nullopt;
 }
 
@@ -81,8 +82,8 @@ auto advertise_artifact_capability(std::string_view capability, bool ready) -> s
 
 auto artifact_capability_probe(std::filesystem::path staging_root, std::filesystem::path published_root)
     -> std::function<std::optional<std::uint32_t>(std::string_view)> {
-  return [staging = std::move(staging_root), published = std::move(published_root)](
-             std::string_view capability) -> std::optional<std::uint32_t> {
+  return [staging   = std::move(staging_root),
+          published = std::move(published_root)](std::string_view capability) -> std::optional<std::uint32_t> {
     if (!is_artifact_capability(capability))
       return std::nullopt;
     return advertise_artifact_capability(capability, verify_artifact_roots(staging, published).ok_);

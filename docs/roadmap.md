@@ -16,10 +16,12 @@ later generalized-turn and complete-service-plane work. The additive common,
 generalized-turn inspection, and artifact-transfer wire schemas plus golden
 descriptor compatibility fixtures have now landed. The bounded M2/M3
 persistence, runtime supervision, capability probes, and owner-authorized
-`GetAgentTurn` consumer described below are also delivered; artifact bytes,
-list/watch streams, listeners, configuration, vendored gRPC source, transport
-readiness, and aggregate release proof remain pending. GAP-009 and GAP-013
-remain open. The canonical service-error runtime seam now maps every declared
+`GetAgentTurn` consumer described below are also delivered. Shared bounded
+streams and owner-authorized artifact bytes are delivered through daemon
+handlers and the loopback listener; generalized-turn list/watch operations,
+gRPC listeners, configuration, vendored gRPC source, transport readiness, and
+aggregate release proof remain pending. GAP-009 and GAP-013 remain open. The
+canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
 reports missing or invalid credentials as unauthenticated through embedded and
@@ -99,8 +101,9 @@ inspection now reconstructs bounded redacted turn, checkpoint, frozen
 attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
 terminal lineage after reopen. The canonical
 `centurion.agent.generalized_turns` capability is advertised only while every
-executable chat-runtime prerequisite probe succeeds; artifact, bounded-stream,
-gRPC transport, packaging, and release readiness remain absent. The declared
+executable chat-runtime prerequisite probe succeeds. Artifact and bounded-stream
+readiness are delivered on the daemon/loopback plane; gRPC transport, packaging,
+and release readiness remain absent. The declared
 `ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
@@ -195,12 +198,14 @@ The accepted decisions are implemented only through later gated slices:
    `GetAgentTurn` inspection and fail-closed generalized-runtime capability
    readiness are also complete; they do not imply `ListAgentTurns`,
    `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
-5. **Canonical errors and shipped unary semantics complete; shared streams and artifacts pending:**
+5. **Canonical errors, shared streams, and artifacts complete on the daemon/loopback plane:**
    the currently implemented embedded/loopback operations have canonical
    field-mask, deadline, cancellation, idempotency, achieved-state, capability,
-   and message-bound semantics. Complete the shared bounded replay-to-live
-   stream adapter plus authorized artifact staging, transfer, publication, and
-   reconciliation.
+   and message-bound semantics. The shared bounded replay-to-live adapter and
+   authorized artifact staging, committed-offset resume, publication,
+   reconciliation, metadata, and resumable download operations are implemented
+   and readiness-gated. Artifact roots fail closed unless owner-controlled and
+   owner-only.
 6. Add restart-bound secure service configuration, vendor the accepted gRPC
    archive, integrate completion ownership, and deliver in-process, Unix, and
    optional mutual-TLS transports and protocol-only clients.
@@ -213,9 +218,10 @@ with generated-schema integration and golden compatibility fixtures,
 migration-0016/0018 substrate, bounded generalized runtime consumer,
 `GetAgentTurn`, executable capability probes, and the bounded canonical
 service-error mapping/validation seam and shipped embedded/loopback operation
-semantics are complete. Shared bounded-stream infrastructure, artifact
-transfer, list/watch stream, gRPC transport, dependency, packaging, and
-aggregate release readiness work remains pending.
+semantics are complete. Shared bounded-stream infrastructure and authorized
+artifact transfer through the daemon/loopback plane are also complete.
+Generalized-turn list/watch operations, gRPC transport, dependency, packaging,
+and aggregate release readiness work remain pending.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

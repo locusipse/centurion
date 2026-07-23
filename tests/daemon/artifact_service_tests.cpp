@@ -13,22 +13,23 @@ namespace {
 using centurion::service::error_code;
 
 // Fixed canonical identities used to seed the console/run lineage.
-constexpr std::string_view definition_id  = "01990000-0000-7000-8000-000000000001";
-constexpr std::string_view run_id         = "01990000-0000-7000-8000-000000000010";
-constexpr std::string_view owner_console  = "01990000-0000-7000-8000-000000000080";
-constexpr std::string_view owner_entry    = "01990000-0000-7000-8000-000000000081";
-constexpr std::string_view owner          = "principal:owner";
-constexpr std::string_view intruder       = "principal:intruder";
+constexpr std::string_view definition_id = "01990000-0000-7000-8000-000000000001";
+constexpr std::string_view run_id        = "01990000-0000-7000-8000-000000000010";
+constexpr std::string_view owner_console = "01990000-0000-7000-8000-000000000080";
+constexpr std::string_view owner_entry   = "01990000-0000-7000-8000-000000000081";
+constexpr std::string_view owner         = "principal:owner";
+constexpr std::string_view intruder      = "principal:intruder";
 // The service's fixed transfer chunk size (mirrors artifact_service.cpp).
-constexpr std::size_t       chunk_size    = 256U * 1024U;
+constexpr std::size_t   chunk_size        = 256U * 1024U;
+constexpr std::uint64_t max_artifact_size = 64U * 1024U * 1024U;
 
 auto fixed_time() -> centurion::store::timestamp {
   return centurion::store::timestamp{std::chrono::milliseconds{1000}};
 }
 
 auto digest_bytes(std::string_view content) -> std::string {
-  const auto hex    = centurion::crypto::sha256_hex(content);
-  const auto nibble = [](char c) -> int { return c <= '9' ? c - '0' : c - 'a' + 10; };
+  const auto  hex    = centurion::crypto::sha256_hex(content);
+  const auto  nibble = [](char c) -> int { return c <= '9' ? c - '0' : c - 'a' + 10; };
   std::string raw(hex.size() / 2U, '\0');
   for (std::size_t index = 0; index < raw.size(); ++index)
     raw[index] = static_cast<char>((nibble(hex[index * 2U]) << 4) | nibble(hex[index * 2U + 1U]));
@@ -90,6 +91,16 @@ public:
     *clock_now_ = to;
   }
 
+  void execute_sql(std::string_view sql) {
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open_v2(database_path().c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+    char* failure = nullptr;
+    INFO(sql);
+    REQUIRE(sqlite3_exec(raw, std::string(sql).c_str(), nullptr, nullptr, &failure) == SQLITE_OK);
+    sqlite3_free(failure);
+    sqlite3_close(raw);
+  }
+
 private:
   auto open_database() -> centurion::store::database {
     std::filesystem::create_directories(_root);
@@ -141,7 +152,7 @@ insert into console_run_links (console_session_id, run_id, source_entry_id, rela
 values ('{}', '{}', '{}', 'workflow_command', 1);
 )sql",
                                  owner_console, owner, owner_entry, owner_console, owner_console, run_id, owner_entry);
-    sqlite3* raw = nullptr;
+    sqlite3*   raw = nullptr;
     REQUIRE(sqlite3_open_v2((_root / "centurion.db").c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
     char* failure = nullptr;
     INFO(sql);
@@ -183,8 +194,8 @@ auto publish(fixture& f, std::string request_id, std::string_view content) -> st
   REQUIRE(begun.has_value());
   const auto upload_id = begun->upload().id();
   for (std::uint64_t offset = 0; offset < content.size();) {
-    const auto length = std::min<std::uint64_t>(chunk_size, content.size() - offset);
-    auto uploaded = f.service_.upload_artifact(upload_request(upload_id, 1, offset, content.substr(offset, length)), owner);
+    const auto length   = std::min<std::uint64_t>(chunk_size, content.size() - offset);
+    auto       uploaded = f.service_.upload_artifact(upload_request(upload_id, 1, offset, content.substr(offset, length)), owner);
     REQUIRE(uploaded.has_value());
     offset += length;
   }
@@ -224,8 +235,8 @@ auto upload_status(fixture& f, std::string_view upload_id) -> centurion::v1::Art
 void exec_sql(const std::filesystem::path& path, const std::string& sql) {
   sqlite3* raw = nullptr;
   REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
-  char* failure = nullptr;
-  const auto rc = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure);
+  char*      failure = nullptr;
+  const auto rc      = sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure);
   INFO((failure != nullptr ? failure : ""));
   CHECK(rc == SQLITE_OK);
   sqlite3_free(failure);
@@ -260,6 +271,56 @@ TEST_CASE("artifact metadata reads are authorized without leaking existence", "[
   CHECK(foreign.error().message() == missing.error().message());
 }
 
+TEST_CASE("upload admission proves exact linked-run or active-console workspace authority",
+          "[daemon][artifact][authorization][workspace]") {
+  fixture                    f;
+  constexpr std::string_view run_workspace      = "01990000-0000-7000-8000-0000000000e1";
+  constexpr std::string_view selected_workspace = "01990000-0000-7000-8000-0000000000e2";
+  constexpr std::string_view foreign_workspace  = "01990000-0000-7000-8000-0000000000e3";
+  constexpr std::string_view selected_grant     = "01990000-0000-7000-8000-0000000000e4";
+  f.execute_sql(std::format(R"sql(
+insert into workspaces
+  (id, run_id, kind, workspace_key, canonical_host_path, canonical_daemon_path, mount_mode, registration_mode,
+   revision, checkout_policy_json, credential_refs_json, artifact_policy_json, status, created_at, updated_at)
+values
+  ('{}', '{}', 'worktree', 'run-workspace', '/run-workspace', '/run-workspace', 'read_write', 'host_native',
+   1, '{{}}', '[]', '{{}}', 'active', 1, 1),
+  ('{}', null, 'registered_root', 'selected-workspace', '/selected-workspace', '/selected-workspace', 'read_write',
+   'host_native', 1, '{{}}', '[]', '{{}}', 'active', 1, 1),
+  ('{}', null, 'registered_root', 'foreign-workspace', '/foreign-workspace', '/foreign-workspace', 'read_write',
+   'host_native', 1, '{{}}', '[]', '{{}}', 'active', 1, 1);
+insert into workspace_grants
+  (id, workspace_id, principal, scopes_json, revision, status, created_at)
+values ('{}', '{}', '{}', '["filesystem.workspace.read"]', 1, 'active', 1);
+insert into console_session_workspaces
+  (console_session_id, workspace_id, workspace_revision, workspace_grant_id, grant_revision, selected_at, updated_at)
+values ('{}', '{}', 1, '{}', 1, 1, 1);
+)sql",
+                            run_workspace, run_id, selected_workspace, foreign_workspace, selected_grant, selected_workspace,
+                            owner, owner_console, selected_workspace, selected_grant));
+
+  const auto admit = [&](std::string request_id, std::string_view workspace_id) {
+    auto request = begin_request(std::move(request_id), "x");
+    request.set_workspace_id(std::string(workspace_id));
+    return f.service_.begin_artifact_upload(request, owner);
+  };
+  CHECK(admit("01990000-0000-7000-8000-0000000000e5", run_workspace).has_value());
+  CHECK(admit("01990000-0000-7000-8000-0000000000e6", selected_workspace).has_value());
+  auto rejected = admit("01990000-0000-7000-8000-0000000000e7", foreign_workspace);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::not_found);
+}
+
+TEST_CASE("upload admission enforces the total artifact-size ceiling", "[daemon][artifact][validation][size]") {
+  fixture f;
+  auto    request = begin_request("01990000-0000-7000-8000-0000000000e8", "");
+  request.set_size_bytes(max_artifact_size + 1U);
+  auto rejected = f.service_.begin_artifact_upload(request, owner);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::invalid_argument);
+  CHECK(f.staging_object_count() == 0U);
+}
+
 TEST_CASE("artifact upload commits with digest verification and reports the committed offset",
           "[daemon][artifact][upload][commit]") {
   fixture    f;
@@ -289,6 +350,7 @@ TEST_CASE("artifact upload commits with digest verification and reports the comm
   CHECK(second->upload().committed_offset() == content.size());
 
   centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01990000-0000-7000-8000-0000000000d2");
   commit.set_console_session_id(std::string(owner_console));
   commit.set_upload_id(upload_id);
   commit.set_generation(1);
@@ -330,14 +392,15 @@ TEST_CASE("commit fails closed on a digest mismatch", "[daemon][artifact][commit
   fixture    f;
   const auto content = std::string(48, 'z');
   // Declare a digest for different content; the staged bytes will not verify.
-  auto begun =
-      f.service_.begin_artifact_upload(begin_request("01990000-0000-7000-8000-0000000000a4", content, digest_bytes("other")), owner);
+  auto begun = f.service_.begin_artifact_upload(
+      begin_request("01990000-0000-7000-8000-0000000000a4", content, digest_bytes("other")), owner);
   REQUIRE(begun.has_value());
   const auto upload_id = begun->upload().id();
   auto       uploaded  = f.service_.upload_artifact(upload_request(upload_id, 1, 0, content), owner);
   REQUIRE(uploaded.has_value());
 
   centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01990000-0000-7000-8000-0000000000d3");
   commit.set_console_session_id(std::string(owner_console));
   commit.set_upload_id(upload_id);
   commit.set_generation(1);
@@ -372,6 +435,46 @@ TEST_CASE("out-of-order and overrunning chunks are rejected", "[daemon][artifact
   CHECK(begun->upload().committed_offset() == 0U);
 }
 
+TEST_CASE("artifact upload rejects offset arithmetic overflow", "[daemon][artifact][upload][validation]") {
+  fixture f;
+  auto    begun = f.service_.begin_artifact_upload(begin_request("01990000-0000-7000-8000-0000000000e9", "x"), owner);
+  REQUIRE(begun.has_value());
+  auto overflow = upload_request(begun->upload().id(), 1, std::numeric_limits<std::uint64_t>::max(), "x");
+  auto rejected = f.service_.upload_artifact(overflow, owner);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::invalid_argument);
+}
+
+TEST_CASE("mutating artifact operations require canonical request identities", "[daemon][artifact][validation][request-id]") {
+  fixture f;
+  auto    begun = f.service_.begin_artifact_upload(begin_request("01990000-0000-7000-8000-0000000000ea", "x"), owner);
+  REQUIRE(begun.has_value());
+
+  auto upload = upload_request(begun->upload().id(), 1, 0, "x");
+  upload.set_request_id("not-a-uuid");
+  auto upload_rejected = f.service_.upload_artifact(upload, owner);
+  REQUIRE_FALSE(upload_rejected.has_value());
+  CHECK(upload_rejected.error().code() == error_code::invalid_argument);
+
+  centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("not-a-uuid");
+  commit.set_console_session_id(std::string(owner_console));
+  commit.set_upload_id(begun->upload().id());
+  commit.set_generation(1);
+  auto commit_rejected = f.service_.commit_artifact_upload(commit, owner);
+  REQUIRE_FALSE(commit_rejected.has_value());
+  CHECK(commit_rejected.error().code() == error_code::invalid_argument);
+
+  centurion::v1::AbortArtifactUploadRequest abort;
+  abort.set_request_id("not-a-uuid");
+  abort.set_console_session_id(std::string(owner_console));
+  abort.set_upload_id(begun->upload().id());
+  abort.set_generation(1);
+  auto abort_rejected = f.service_.abort_artifact_upload(abort, owner);
+  REQUIRE_FALSE(abort_rejected.has_value());
+  CHECK(abort_rejected.error().code() == error_code::invalid_argument);
+}
+
 TEST_CASE("abort removes the temp object and is idempotent", "[daemon][artifact][abort]") {
   fixture    f;
   const auto content = std::string(chunk_size, 'm') + std::string(16, 'n');
@@ -382,6 +485,7 @@ TEST_CASE("abort removes the temp object and is idempotent", "[daemon][artifact]
   CHECK(f.staging_object_count() == 1U);
 
   centurion::v1::AbortArtifactUploadRequest abort;
+  abort.set_request_id("01990000-0000-7000-8000-0000000000d4");
   abort.set_console_session_id(std::string(owner_console));
   abort.set_upload_id(upload_id);
   abort.set_generation(1);
@@ -407,8 +511,12 @@ TEST_CASE("download streams bounded chunks and resumes from an aligned offset", 
     request.set_artifact_id(artifact_id);
     request.set_offset(offset);
     std::vector<centurion::v1::DownloadArtifactResponse> frames;
-    auto result = f.service_.download_artifact(
-        request, [&](const centurion::v1::DownloadArtifactResponse& frame) { frames.push_back(frame); return true; },
+    auto                                                 result = f.service_.download_artifact(
+        request,
+        [&](const centurion::v1::DownloadArtifactResponse& frame) {
+          frames.push_back(frame);
+          return true;
+        },
         std::stop_token{}, owner);
     REQUIRE(result.has_value());
     return frames;
@@ -435,22 +543,39 @@ TEST_CASE("download streams bounded chunks and resumes from an aligned offset", 
   bad.set_console_session_id(std::string(owner_console));
   bad.set_artifact_id(artifact_id);
   bad.set_offset(7);
-  auto rejected =
-      f.service_.download_artifact(bad, [](const centurion::v1::DownloadArtifactResponse&) { return true; }, std::stop_token{}, owner);
+  auto rejected = f.service_.download_artifact(
+      bad, [](const centurion::v1::DownloadArtifactResponse&) { return true; }, std::stop_token{}, owner);
   REQUIRE_FALSE(rejected.has_value());
   CHECK(rejected.error().code() == error_code::invalid_argument);
 }
 
-TEST_CASE("download seeks each chunk instead of slurping the whole object into memory",
-          "[daemon][artifact][download][memory]") {
+TEST_CASE("download sink refusal is a resumable resource exhaustion", "[daemon][artifact][download][backpressure]") {
+  fixture                                f;
+  const auto                             artifact_id = publish(f, "01990000-0000-7000-8000-0000000000eb", "content");
+  centurion::v1::DownloadArtifactRequest request;
+  request.set_console_session_id(std::string(owner_console));
+  request.set_artifact_id(artifact_id);
+
+  auto chunk_refused = f.service_.download_artifact(
+      request, [](const centurion::v1::DownloadArtifactResponse&) { return false; }, std::stop_token{}, owner);
+  REQUIRE_FALSE(chunk_refused.has_value());
+  CHECK(chunk_refused.error().code() == error_code::resource_exhausted);
+
+  auto terminal_refused = f.service_.download_artifact(
+      request, [](const centurion::v1::DownloadArtifactResponse& frame) { return frame.has_chunk(); }, std::stop_token{}, owner);
+  REQUIRE_FALSE(terminal_refused.has_value());
+  CHECK(terminal_refused.error().code() == error_code::resource_exhausted);
+}
+
+TEST_CASE("download seeks each chunk instead of slurping the whole object into memory", "[daemon][artifact][download][memory]") {
   fixture f;
   // A multi-chunk artifact with a partial final chunk: streaming it must never
   // materialize more than one chunk at a time, so resident memory is O(chunk_size)
   // rather than O(total size). We prove the seeked/chunked contract behaviorally --
   // every delivered frame is bounded by the fixed chunk size, the reassembled bytes
   // are identical to the source, and the terminal digest still binds the whole object.
-  const auto content = std::string(chunk_size, 'a') + std::string(chunk_size, 'b') + std::string(chunk_size, 'c') +
-                       std::string(123, 'd');
+  const auto content =
+      std::string(chunk_size, 'a') + std::string(chunk_size, 'b') + std::string(chunk_size, 'c') + std::string(123, 'd');
   const auto artifact_id = publish(f, "01990000-0000-7000-8000-0000000000d2", content);
 
   centurion::v1::DownloadArtifactRequest request;
@@ -458,14 +583,18 @@ TEST_CASE("download seeks each chunk instead of slurping the whole object into m
   request.set_artifact_id(artifact_id);
   request.set_offset(0);
   std::vector<centurion::v1::DownloadArtifactResponse> frames;
-  auto result = f.service_.download_artifact(
-      request, [&](const centurion::v1::DownloadArtifactResponse& frame) { frames.push_back(frame); return true; },
+  auto                                                 result = f.service_.download_artifact(
+      request,
+      [&](const centurion::v1::DownloadArtifactResponse& frame) {
+        frames.push_back(frame);
+        return true;
+      },
       std::stop_token{}, owner);
   REQUIRE(result.has_value());
 
   // Four content chunks (three full + one partial) plus the terminal completion.
   REQUIRE(frames.size() == 5U);
-  std::string reassembled;
+  std::string   reassembled;
   std::uint64_t expected_offset = 0;
   for (std::size_t index = 0; index + 1U < frames.size(); ++index) {
     REQUIRE(frames[index].has_chunk());
@@ -483,9 +612,13 @@ TEST_CASE("download seeks each chunk instead of slurping the whole object into m
   std::vector<centurion::v1::DownloadArtifactResponse> tail;
   request.set_offset(chunk_size * 2U);
   REQUIRE(f.service_
-              .download_artifact(request,
-                                 [&](const centurion::v1::DownloadArtifactResponse& frame) { tail.push_back(frame); return true; },
-                                 std::stop_token{}, owner)
+              .download_artifact(
+                  request,
+                  [&](const centurion::v1::DownloadArtifactResponse& frame) {
+                    tail.push_back(frame);
+                    return true;
+                  },
+                  std::stop_token{}, owner)
               .has_value());
   REQUIRE(tail.size() == 3U); // third full chunk + partial chunk + completion
   CHECK(tail[0].chunk().offset() == chunk_size * 2U);
@@ -499,6 +632,7 @@ TEST_CASE("a commit stranded committing by a rename failure is recovered in-sess
   const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000d3", content);
 
   centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01990000-0000-7000-8000-0000000000d5");
   commit.set_console_session_id(std::string(owner_console));
   commit.set_upload_id(upload_id);
   commit.set_generation(1);
@@ -566,14 +700,15 @@ TEST_CASE("upload resumes exactly at the committed offset after a reconnect", "[
   CHECK(gap.error().code() == error_code::invalid_argument);
 
   // Resuming exactly at the committed offset continues gap-free to completion.
-  REQUIRE(
-      f.service_.upload_artifact(upload_request(upload_id, 1, chunk_size, content.substr(chunk_size, chunk_size)), owner).has_value());
+  REQUIRE(f.service_.upload_artifact(upload_request(upload_id, 1, chunk_size, content.substr(chunk_size, chunk_size)), owner)
+              .has_value());
   auto tail = f.service_.upload_artifact(upload_request(upload_id, 1, chunk_size * 2, content.substr(chunk_size * 2)), owner);
   REQUIRE(tail.has_value());
   CHECK(tail->upload().committed_offset() == content.size());
 
   // The commit verifies the digest, proving no byte was double-written or skipped.
   centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01990000-0000-7000-8000-0000000000d6");
   commit.set_console_session_id(std::string(owner_console));
   commit.set_upload_id(upload_id);
   commit.set_generation(1);
@@ -682,8 +817,8 @@ TEST_CASE("reconciliation of a committing upload finishes a rename that had not 
   const auto content = std::string(chunk_size, 'a') + std::string(48, 'b');
 
   SECTION("the fully staged object still present is renamed and published") {
-    fixture    f;
-    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000c2", content);
+    fixture                           f;
+    const auto                        upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000c2", content);
     centurion::crypto::uuid_v7_source ids;
     const auto                        artifact_id = ids();
     REQUIRE(f.artifacts_.begin_committing(upload_id, 1, artifact_id, fixed_time()).has_value());
@@ -697,8 +832,8 @@ TEST_CASE("reconciliation of a committing upload finishes a rename that had not 
   }
 
   SECTION("a committing upload with neither object present fails closed") {
-    fixture    f;
-    const auto upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000c3", content);
+    fixture                           f;
+    const auto                        upload_id = stage_full(f, "01990000-0000-7000-8000-0000000000c3", content);
     centurion::crypto::uuid_v7_source ids;
     REQUIRE(f.artifacts_.begin_committing(upload_id, 1, ids(), fixed_time()).has_value());
     std::filesystem::remove(f.staging_path(upload_id)); // no published object exists either

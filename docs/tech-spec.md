@@ -11,7 +11,10 @@ authenticated loopback run and console services, a bounded chat agent/model
 path with an optional frozen read-tool snapshot, an exact trusted
 multi-provider registry with durable interactive selection and frozen routing,
 authority-preserving console context snapshots, and CLI-private REPL/TUI
-clients. Paragraphs beginning "The implemented …"
+clients. The daemon application plane also implements the shared bounded stream
+adapter and owner-authorized artifact metadata, upload, publication,
+reconciliation, and download operations through loopback routing. Paragraphs
+beginning "The implemented …"
 describe the current slice of each subsystem. General tools, skills, context
 capsules, broader model/tool behavior, and gRPC/local-socket/remote
 transports remain design or later roadmap work.
@@ -1355,8 +1358,8 @@ health advertisement remain. The generalized interactive and workflow paths
 now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
 console routing authority. Broader tool classes, configuration parsing,
-artifact transfer, list/watch operations, gRPC transports, packaging, and
-release closure remain roadmap work.
+list/watch operations, gRPC transports (including artifact transport),
+packaging, and release closure remain roadmap work.
 
 ## Persistence and concurrency
 
@@ -1423,11 +1426,15 @@ per-operation RPC semantics table with its capability key
 `centurion.artifacts.upload`), request/response byte ceilings, deadlines, and
 idempotency class — metadata and upload-state reads are read-only,
 `DownloadArtifact` resumes from a durable offset cursor, `BeginArtifactUpload`
-and `UploadArtifact` are request-ledger mutations, and `CommitArtifactUpload`
-and `AbortArtifactUpload` converge to a terminal achieved state. No runtime
-handler, transport routing, or advertised capability yet exists; the stream
-adapter, artifact authority, transports, configuration, and dependency remain
-future work.
+is a request-ledger mutation, `UploadArtifact` uses committed-offset resume, and
+`CommitArtifactUpload` and `AbortArtifactUpload` converge to a terminal achieved
+state. The implemented daemon handlers enforce canonical request identities,
+owned-console and linked-run authority, exact run or active-console workspace
+authority, a 64 MiB total-object ceiling, fixed 256 KiB chunks, overflow-safe
+offset arithmetic, digest verification, owner-only roots, and typed resumable
+download backpressure. Loopback routing and artifact capability readiness use
+those same operations. gRPC transports, secure configuration, and the accepted
+future dependency remain roadmap work.
 
 ### Service boundary
 

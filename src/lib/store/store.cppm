@@ -2526,6 +2526,17 @@ public:
       -> std::expected<std::optional<console_linked_run>, error>;
 
   /**
+   * @brief Prove that a workspace is authoritative for a linked run or is the console's active selection.
+   * @param principal Caller principal.
+   * @param session_id Selected console session.
+   * @param run_id Linked run identifier.
+   * @param workspace_id Workspace named by the caller.
+   * @return True only for an owned console, its linked run, and an exact authoritative workspace.
+   */
+  [[nodiscard]] auto authorizes_workspace(std::string_view principal, std::string_view session_id, std::string_view run_id,
+                                          std::string_view workspace_id) const -> std::expected<bool, error>;
+
+  /**
    * @brief Summarize a run's console lineage without requiring the caller to name a session.
    *
    * Supports run-scoped authorization for operations whose request carries no
@@ -3083,31 +3094,32 @@ export struct artifact_upload {
   std::uint64_t              committed_offset_;   /**< Last flushed durable offset. */
   std::uint32_t              chunk_size_;         /**< Fixed transfer chunk size. */
   std::optional<std::string> artifact_id_;        /**< Published artifact identity, set only when committed. */
-  std::optional<std::string> commit_object_key_;  /**< Pre-allocated published-object identity recorded at `committing`; the durable rename target reconciliation resolves. */
-  timestamp                  created_at_;         /**< Admission time. */
-  timestamp                  updated_at_;         /**< Latest projection update. */
-  timestamp                  expires_at_;         /**< Bounded staging TTL boundary. */
+  std::optional<std::string> commit_object_key_;  /**< Pre-allocated published-object identity recorded at `committing`; the
+                                                     durable rename target reconciliation resolves. */
+  timestamp created_at_;                          /**< Admission time. */
+  timestamp updated_at_;                          /**< Latest projection update. */
+  timestamp expires_at_;                          /**< Bounded staging TTL boundary. */
 };
 
 /** @brief Outcome of begin/commit-style upload writes coordinated through the RPC ledger. */
 export struct artifact_upload_admission {
-  artifact_upload upload_;          /**< Current durable upload projection. */
-  bool            replayed_{};      /**< True when a prior identical request was replayed. */
+  artifact_upload upload_;     /**< Current durable upload projection. */
+  bool            replayed_{}; /**< True when a prior identical request was replayed. */
 };
 
 /** @brief Immutable published-artifact authority written atomically at commit. */
 export struct new_published_artifact {
-  std::string                id_;               /**< New artifact identifier (UUIDv7). */
-  std::string                run_id_;           /**< Owning run. */
-  std::optional<std::string> workspace_id_;     /**< Optional related workspace. */
-  artifact_kind              kind_;             /**< Artifact classification. */
-  std::string                title_;            /**< Human-readable title. */
-  std::string                storage_uri_;      /**< Confined daemon-private storage reference. */
-  std::string                content_sha256_;   /**< Verified lowercase-hex content digest. */
-  std::uint64_t              byte_size_;        /**< Verified total size in bytes. */
-  std::string                media_type_;       /**< Media type. */
-  std::uint32_t              chunk_size_;       /**< Fixed transfer chunk size. */
-  timestamp                  created_at_;       /**< Publication time. */
+  std::string                id_;             /**< New artifact identifier (UUIDv7). */
+  std::string                run_id_;         /**< Owning run. */
+  std::optional<std::string> workspace_id_;   /**< Optional related workspace. */
+  artifact_kind              kind_;           /**< Artifact classification. */
+  std::string                title_;          /**< Human-readable title. */
+  std::string                storage_uri_;    /**< Confined daemon-private storage reference. */
+  std::string                content_sha256_; /**< Verified lowercase-hex content digest. */
+  std::uint64_t              byte_size_;      /**< Verified total size in bytes. */
+  std::string                media_type_;     /**< Media type. */
+  std::uint32_t              chunk_size_;     /**< Fixed transfer chunk size. */
+  timestamp                  created_at_;     /**< Publication time. */
 };
 
 /** @brief Bounded immutable projection of one published artifact (no storage path or credential). */
@@ -3270,9 +3282,9 @@ public:
    */
   [[nodiscard]] auto linked_artifacts_page(std::string_view principal, std::string_view console_session_id,
                                            std::optional<std::string_view> run_filter,
-                                           std::optional<std::string_view> workspace_filter,
-                                           std::span<const artifact_kind> kinds, std::optional<std::string_view> after_id,
-                                           std::size_t limit) const -> std::expected<std::vector<artifact_record>, error>;
+                                           std::optional<std::string_view> workspace_filter, std::span<const artifact_kind> kinds,
+                                           std::optional<std::string_view> after_id, std::size_t limit) const
+      -> std::expected<std::vector<artifact_record>, error>;
 };
 
 /** @brief Typed durable scheduler operations for activities and attempts. */

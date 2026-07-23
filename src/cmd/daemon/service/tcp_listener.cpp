@@ -53,37 +53,37 @@ import centurion.store;
 namespace centurion::service {
 namespace {
 
-constexpr std::size_t      frame_header_size                  = 5;
-constexpr std::size_t      token_prefix_size                  = 64;
-constexpr std::uint8_t     method_start_run                   = 1;
-constexpr std::uint8_t     method_get_run                     = 2;
-constexpr std::uint8_t     method_watch_run                   = 3;
-constexpr std::uint8_t     method_create_console              = 4;
-constexpr std::uint8_t     method_get_console                 = 5;
-constexpr std::uint8_t     method_list_consoles               = 6;
-constexpr std::uint8_t     method_close_console               = 7;
-constexpr std::uint8_t     method_check_health                = 8;
-constexpr std::uint8_t     method_submit_console              = 9;
-constexpr std::uint8_t     method_watch_console               = 10;
-constexpr std::uint8_t     method_command_catalog             = 11;
-constexpr std::uint8_t     method_refresh_models              = 12;
-constexpr std::uint8_t     method_prepare_run_follow          = 13;
-constexpr std::uint8_t     method_pause_run                   = 14;
-constexpr std::uint8_t     method_resume_run                  = 15;
-constexpr std::uint8_t     method_cancel_run                  = 16;
-constexpr std::uint8_t     method_list_interactions           = 17;
-constexpr std::uint8_t     method_answer_interaction          = 18;
-constexpr std::uint8_t     method_register_workspace          = 19;
-constexpr std::uint8_t     method_unregister_workspace        = 20;
-constexpr std::uint8_t     method_list_workspaces             = 21;
-constexpr std::uint8_t     method_show_workspace              = 22;
-constexpr std::uint8_t     method_select_workspace            = 23;
-constexpr std::uint8_t     method_list_models                 = 24;
-constexpr std::uint8_t     method_explain_model               = 25;
-constexpr std::uint8_t     method_get_console_model_selection = 26;
-constexpr std::uint8_t     method_select_console_model        = 27;
-constexpr std::uint8_t     method_watch_models                = 28;
-constexpr std::uint8_t     method_get_agent_turn              = 29;
+constexpr std::size_t  frame_header_size                  = 5;
+constexpr std::size_t  token_prefix_size                  = 64;
+constexpr std::uint8_t method_start_run                   = 1;
+constexpr std::uint8_t method_get_run                     = 2;
+constexpr std::uint8_t method_watch_run                   = 3;
+constexpr std::uint8_t method_create_console              = 4;
+constexpr std::uint8_t method_get_console                 = 5;
+constexpr std::uint8_t method_list_consoles               = 6;
+constexpr std::uint8_t method_close_console               = 7;
+constexpr std::uint8_t method_check_health                = 8;
+constexpr std::uint8_t method_submit_console              = 9;
+constexpr std::uint8_t method_watch_console               = 10;
+constexpr std::uint8_t method_command_catalog             = 11;
+constexpr std::uint8_t method_refresh_models              = 12;
+constexpr std::uint8_t method_prepare_run_follow          = 13;
+constexpr std::uint8_t method_pause_run                   = 14;
+constexpr std::uint8_t method_resume_run                  = 15;
+constexpr std::uint8_t method_cancel_run                  = 16;
+constexpr std::uint8_t method_list_interactions           = 17;
+constexpr std::uint8_t method_answer_interaction          = 18;
+constexpr std::uint8_t method_register_workspace          = 19;
+constexpr std::uint8_t method_unregister_workspace        = 20;
+constexpr std::uint8_t method_list_workspaces             = 21;
+constexpr std::uint8_t method_show_workspace              = 22;
+constexpr std::uint8_t method_select_workspace            = 23;
+constexpr std::uint8_t method_list_models                 = 24;
+constexpr std::uint8_t method_explain_model               = 25;
+constexpr std::uint8_t method_get_console_model_selection = 26;
+constexpr std::uint8_t method_select_console_model        = 27;
+constexpr std::uint8_t method_watch_models                = 28;
+constexpr std::uint8_t method_get_agent_turn              = 29;
 // ArtifactService (ADR-0032) is wired onto the loopback transport contiguously
 // after the existing block, in canonical `rpc_operation` order. The `centurion.v1`
 // wire contract carries no method-byte numbering (gRPC dispatches by method name),
@@ -91,18 +91,18 @@ constexpr std::uint8_t     method_get_agent_turn              = 29;
 // method constants cover only the run/follow surface it drives — so this daemon
 // enum is the sole authority for the loopback bytes. UploadArtifact is a unary
 // per-chunk frame (see the routing note in `dispatch`), not a client stream.
-constexpr std::uint8_t     method_get_artifact                = 30;
-constexpr std::uint8_t     method_list_artifacts              = 31;
-constexpr std::uint8_t     method_download_artifact           = 32;
-constexpr std::uint8_t     method_begin_artifact_upload       = 33;
-constexpr std::uint8_t     method_upload_artifact             = 34;
-constexpr std::uint8_t     method_get_artifact_upload         = 35;
-constexpr std::uint8_t     method_commit_artifact_upload      = 36;
-constexpr std::uint8_t     method_abort_artifact_upload       = 37;
-constexpr std::uint8_t     frame_message                      = 1;
-constexpr std::uint8_t     frame_end                          = 2;
-constexpr std::uint8_t     frame_error                        = 3;
-thread_local rpc_operation active_operation                   = rpc_operation::check_health;
+constexpr std::uint8_t     method_get_artifact           = 30;
+constexpr std::uint8_t     method_list_artifacts         = 31;
+constexpr std::uint8_t     method_download_artifact      = 32;
+constexpr std::uint8_t     method_begin_artifact_upload  = 33;
+constexpr std::uint8_t     method_upload_artifact        = 34;
+constexpr std::uint8_t     method_get_artifact_upload    = 35;
+constexpr std::uint8_t     method_commit_artifact_upload = 36;
+constexpr std::uint8_t     method_abort_artifact_upload  = 37;
+constexpr std::uint8_t     frame_message                 = 1;
+constexpr std::uint8_t     frame_end                     = 2;
+constexpr std::uint8_t     frame_error                   = 3;
+thread_local rpc_operation active_operation              = rpc_operation::check_health;
 
 constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_operation> {
   switch (method) {
@@ -299,6 +299,19 @@ auto stream_overflow_error(rpc_operation operation, std::uint64_t last_safe_sequ
   ::centurion::v1::StreamCursorDetail cursor;
   cursor.set_stream(std::string(rpc_semantics(operation).name_));
   cursor.set_last_safe_sequence(last_safe_sequence);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return error(status, message);
+  return error(status, message, std::move(detail));
+}
+
+auto stream_offset_overflow_error(rpc_operation operation, std::uint64_t last_safe_offset, stream_error_code code) -> error {
+  const auto status  = canonical_stream_status(code);
+  const auto message = status == error_code::internal ? "stream item exceeds the serialization bound on its own"
+                                                      : "stream item exceeds the serialization bound";
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(rpc_semantics(operation).name_));
+  cursor.set_last_safe_offset(last_safe_offset);
   ::google::protobuf::Any detail;
   if (!detail.PackFrom(cursor))
     return error(status, message);
@@ -630,8 +643,8 @@ struct tcp_listener::impl {
       // Advertise the artifact-transfer capabilities' readiness through the same
       // capability probe the dispatch gate consults; the confined roots mirror the
       // startup layout (parent of the database / "artifacts").
-      const auto          artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
-      console_service     consoles(*console_engine_,
+      const auto      artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
+      console_service consoles(*console_engine_,
                                artifact_capability_probe(artifact_root / "staging", artifact_root / "published"));
       // The artifact service is obtained per connection over the same fresh SQLite
       // handle as the other services, with the confined roots that back both the
@@ -639,9 +652,8 @@ struct tcp_listener::impl {
       // their own ADR-0032 console-lineage authorization, confinement, and atomic
       // publication — the transport only frames requests and streams responses.
       store::artifact_repository artifact_repository(*database);
-      artifact_service           artifacts(artifact_repository, console_repository, artifact_root / "staging",
-                                           artifact_root / "published");
-      const auto          principal = loopback_token_principal(configuration_.expected_token_);
+      artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published");
+      const auto       principal = loopback_token_principal(configuration_.expected_token_);
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an
       // empty capability are the baseline run/health surface and stay ungated.
@@ -1086,8 +1098,8 @@ struct tcp_listener::impl {
         } else {
           auto       accepted_offset      = request.offset();
           bool       serialization_failed = false;
-          const auto sink = [this, entry_ptr = std::addressof(entry), &accepted_offset,
-                             &serialization_failed](const ::centurion::v1::DownloadArtifactResponse& response) {
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_offset,
+                                             &serialization_failed](const ::centurion::v1::DownloadArtifactResponse& response) {
             auto encoded = encode_stream_message(response);
             if (!encoded) {
               serialization_failed = true;
@@ -1102,14 +1114,17 @@ struct tcp_listener::impl {
           };
           if (auto result = artifacts.download_artifact(request, sink, entry.stop_.get_token(), principal); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
-              output.push_back(serialization_failed
-                                   ? encode_error(stream_overflow_error(rpc_operation::download_artifact, accepted_offset,
-                                                                        stream_error_code::item_too_large))
-                                   : encode_error(result.error()));
+              output.push_back(encode_error(serialization_failed
+                                                ? stream_offset_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                               stream_error_code::item_too_large)
+                                            : result.error().code() == error_code::resource_exhausted
+                                                ? stream_offset_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                               stream_error_code::resource_exhausted)
+                                                : result.error()));
             }
           } else if (serialization_failed) {
-            output.push_back(encode_error(
-                stream_overflow_error(rpc_operation::download_artifact, accepted_offset, stream_error_code::item_too_large)));
+            output.push_back(encode_error(stream_offset_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                       stream_error_code::item_too_large)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }

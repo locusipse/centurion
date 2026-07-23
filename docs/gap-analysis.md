@@ -297,10 +297,11 @@ canonical-error validation and embedded/loopback adapter mapping are now
 implemented. The shipped 29-operation surface also enforces one canonical
 semantic table for capability, request/response, input-shape, field-mask,
 deadline, pre-commit cancellation, and durable replay/achieved-state behavior.
-Shared bounded replay-to-live streams, artifact transfer and staging,
-authenticated gRPC listeners and secure configuration, the vendored gRPC
-runtime, and capability/readiness evidence remain pending; GAP-013 remains
-open) and GAP-011/GAP-019
+Shared bounded replay-to-live streams and authorized artifact transfer/staging
+are implemented through daemon handlers and the loopback listener.
+Authenticated gRPC listeners, secure configuration, the vendored gRPC runtime,
+and aggregate transport/release evidence remain pending; GAP-013 remains open)
+and GAP-011/GAP-019
 (partial, pulled forward by ADR-0003's containerized dev-stack slice: the
 `~/.centurion/` configuration/credential-directory layout, its
 loopback-endpoint-port precedence resolver — built-in default < config file <
@@ -667,8 +668,9 @@ mapping; restart-bound validated service configuration; bounded gRPC completion
 ownership; and the future pinned gRPC C++ 1.82.1 archive. The dependent additive
 canonical errors, typed details, bounded stream keepalive/cursor records,
 generalized-turn inspection, and `ArtifactService` descriptors plus golden
-compatibility fixtures now exist. They add no runtime artifact transfer,
-listener, dependency, capability, or readiness evidence.
+compatibility fixtures now exist. Runtime artifact transfer, loopback routing,
+and artifact capability/readiness evidence are implemented; authenticated gRPC
+listeners, the dependency, and aggregate transport/release evidence are not.
 
 ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client
@@ -680,9 +682,10 @@ also landed. Canonical authorization error codes, typed details, field-mask
 projection, keepalive/cursor, and artifact wire records are frozen. Their
 canonical-error validation and embedded/loopback mapping semantics are
 implemented. Shipped embedded/loopback field-mask, deadline, cancellation,
-idempotency, and achieved-state semantics are implemented. Bounded general
-streams, artifact transfer, and the fuller gRPC socket transport remain unimplemented, so
-GAP-013 remains open.
+idempotency, and achieved-state semantics are implemented. Bounded shared
+streams and artifact transfer are implemented on that plane; the fuller gRPC
+socket transport and its secure configuration remain unimplemented, so GAP-013
+remains open.
 
 The additive `model.proto` catalog, explanation, current-selection,
 revision-fenced mutation, and durable catalog-watch messages are also
@@ -698,13 +701,13 @@ field-mask/deadline/cancellation/idempotency behavior is also implemented:
 each operation's declared capability key is bound to the advertised health
 surface at the dispatch boundary, its declared idempotency class is enforced
 against the parsed request, durable server streams carry their declared
-long-lived deadline rather than the unary default, and all three server
-streams terminate an over-bound item with canonical `resource_exhausted` plus
-a typed `StreamCursorDetail` resume cursor.
-Shared bounded replay-to-live behavior,
-artifact transfer and staging, authenticated gRPC
-listeners, secure configuration, the vendored gRPC runtime, and
-capability/readiness evidence remain pending, so GAP-013 remains open.
+long-lived deadline rather than the unary default, and all four loopback server
+streams terminate queue backpressure with canonical `resource_exhausted` plus
+a typed `StreamCursorDetail` last-safe cursor. Shared bounded replay-to-live
+behavior and authorized artifact transfer/staging are implemented on the
+daemon/loopback plane. Authenticated gRPC listeners, secure configuration, the
+vendored gRPC runtime, and aggregate transport/release evidence remain pending,
+so GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 

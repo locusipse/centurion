@@ -31,10 +31,11 @@ namespace {
 // snapshotted at daemon start; this task fixes the fixed chunk contract the
 // upload/download directions share. A chunk stays well under both the
 // UploadArtifact request ceiling and the DownloadArtifact response ceiling.
-constexpr auto kChunkSizeBytes = std::uint32_t{256U * 1024U};
-constexpr auto kMaxMediaTypeBytes = std::size_t{255};
-constexpr auto kDefaultPageSize   = std::uint32_t{50};
-constexpr auto kMaxPageSize       = std::uint32_t{100};
+constexpr auto kChunkSizeBytes       = std::uint32_t{256U * 1024U};
+constexpr auto kMaxArtifactSizeBytes = std::uint64_t{64U * 1024U * 1024U};
+constexpr auto kMaxMediaTypeBytes    = std::size_t{255};
+constexpr auto kDefaultPageSize      = std::uint32_t{50};
+constexpr auto kMaxPageSize          = std::uint32_t{100};
 // Bounded staging TTL boundary recorded on admission and enforced by
 // `sweep_expired_staging`; the durable `expires_at` column carries it.
 constexpr auto kStagingTtl = std::chrono::hours{24};
@@ -236,7 +237,7 @@ artifact_service::artifact_service(store::artifact_repository& artifacts, store:
   // runs `verify_artifact_roots` after this so an unsafe pre-existing root fails closed.
   static_cast<void>(ensure_artifact_root(staging_root));
   static_cast<void>(ensure_artifact_root(published_root));
-  _staging_root   = std::filesystem::weakly_canonical(staging_root, ignored);
+  _staging_root = std::filesystem::weakly_canonical(staging_root, ignored);
   if (_staging_root.empty())
     _staging_root = staging_root.lexically_normal();
   _published_root = std::filesystem::weakly_canonical(published_root, ignored);
@@ -279,8 +280,7 @@ auto write_at(const std::filesystem::path& path, std::uint64_t offset, std::stri
     return std::unexpected(error(error_code::internal, "could not open the confined staging object"));
   std::size_t written = 0;
   while (written < data.size()) {
-    const auto count =
-        ::pwrite(fd, data.data() + written, data.size() - written, static_cast<off_t>(offset + written));
+    const auto count = ::pwrite(fd, data.data() + written, data.size() - written, static_cast<off_t>(offset + written));
     if (count <= 0) {
       ::close(fd);
       return std::unexpected(error(error_code::internal, "could not write the confined staging object"));
@@ -417,14 +417,14 @@ auto artifact_service::list_artifacts(const ::centurion::v1::ListArtifactsReques
     kinds.push_back(*mapped);
   }
   auto page = _artifacts->linked_artifacts_page(
-      principal, request.console_session_id(), request.has_run_id() ? std::optional<std::string_view>{request.run_id()}
-                                                                    : std::nullopt,
+      principal, request.console_session_id(),
+      request.has_run_id() ? std::optional<std::string_view>{request.run_id()} : std::nullopt,
       request.has_workspace_id() ? std::optional<std::string_view>{request.workspace_id()} : std::nullopt, kinds, after,
       static_cast<std::size_t>(page_size) + 1U);
   if (!page)
     return std::unexpected(store_error(page.error()));
   ::centurion::v1::ListArtifactsResponse response;
-  const bool                             more = page->size() > page_size;
+  const bool                             more  = page->size() > page_size;
   const auto                             count = more ? static_cast<std::size_t>(page_size) : page->size();
   for (std::size_t index = 0; index < count; ++index)
     fill_artifact(*response.add_artifacts(), (*page)[index]);
@@ -434,7 +434,7 @@ auto artifact_service::list_artifacts(const ::centurion::v1::ListArtifactsReques
 }
 
 auto artifact_service::begin_artifact_upload(const ::centurion::v1::BeginArtifactUploadRequest& request,
-                                             std::string_view                                    principal)
+                                             std::string_view                                   principal)
     -> std::expected<::centurion::v1::BeginArtifactUploadResponse, error> {
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
@@ -447,6 +447,8 @@ auto artifact_service::begin_artifact_upload(const ::centurion::v1::BeginArtifac
     return std::unexpected(error(error_code::invalid_argument, "artifact kind is unspecified or unknown"));
   if (request.media_type().empty() || request.media_type().size() > kMaxMediaTypeBytes)
     return std::unexpected(error(error_code::invalid_argument, "artifact media type is required and bounded"));
+  if (request.size_bytes() > kMaxArtifactSizeBytes)
+    return std::unexpected(error(error_code::invalid_argument, "artifact size exceeds the service limit"));
   auto digest = declared_digest_hex(request.digest());
   if (!digest)
     return std::unexpected(std::move(digest.error()));
@@ -459,6 +461,14 @@ auto artifact_service::begin_artifact_upload(const ::centurion::v1::BeginArtifac
     return std::unexpected(store_error(linked.error()));
   if (!*linked)
     return std::unexpected(not_found());
+  if (request.has_workspace_id()) {
+    auto authorized =
+        _consoles->authorizes_workspace(principal, request.console_session_id(), request.run_id(), request.workspace_id());
+    if (!authorized)
+      return std::unexpected(store_error(authorized.error()));
+    if (!*authorized)
+      return std::unexpected(not_found());
+  }
 
   static crypto::uuid_v7_source identifiers;
   const auto                    upload_id = identifiers();
@@ -517,10 +527,9 @@ auto artifact_service::upload_artifact(const ::centurion::v1::UploadArtifactRequ
   // is realized by the committed-offset resume below, not by a per-chunk ledger row. A
   // request identity is therefore required for correlation, while a chunk that reuses it
   // is absorbed by the offset resume rather than deduped against a persisted id.
-  if (request.request_id().empty())
-    return std::unexpected(error(error_code::invalid_argument, "a durable request identity is required"));
-  if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
-    return std::unexpected(error(error_code::invalid_argument, "console_session_id and upload_id must be canonical UUIDv7"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
+    return std::unexpected(
+        error(error_code::invalid_argument, "request_id, console_session_id, and upload_id must be canonical UUIDv7"));
   auto upload = _artifacts->linked_upload(principal, request.console_session_id(), request.upload_id());
   if (!upload)
     return std::unexpected(store_error(upload.error()));
@@ -533,10 +542,17 @@ auto artifact_service::upload_artifact(const ::centurion::v1::UploadArtifactRequ
     return std::unexpected(error(error_code::failed_precondition, "artifact upload generation is stale"));
   const auto&       data = request.data();
   const std::size_t size = data.size();
+  if (size == 0U)
+    return std::unexpected(error(error_code::invalid_argument, "artifact chunk must carry content"));
+  if (size > record.chunk_size_)
+    return std::unexpected(error(error_code::invalid_argument, "artifact chunk exceeds the fixed chunk size"));
+  if (request.offset() > std::numeric_limits<std::uint64_t>::max() - size)
+    return std::unexpected(error(error_code::invalid_argument, "artifact chunk offset overflows"));
+  const auto end_offset = request.offset() + size;
 
   // Committed-offset replay: a chunk fully below the durable offset is an exact
   // resume of already-flushed bytes and is acknowledged without rewriting.
-  if (request.offset() + size <= record.committed_offset_) {
+  if (end_offset <= record.committed_offset_) {
     ::centurion::v1::UploadArtifactResponse response;
     fill_upload(*response.mutable_upload(), record);
     response.set_replayed(true);
@@ -544,14 +560,10 @@ auto artifact_service::upload_artifact(const ::centurion::v1::UploadArtifactRequ
   }
   if (request.offset() != record.committed_offset_)
     return std::unexpected(error(error_code::invalid_argument, "artifact chunk offset is out of order or misaligned"));
-  if (size == 0U)
-    return std::unexpected(error(error_code::invalid_argument, "artifact chunk must carry content"));
-  if (size > record.chunk_size_)
-    return std::unexpected(error(error_code::invalid_argument, "artifact chunk exceeds the fixed chunk size"));
-  if (request.offset() + size > record.declared_size_)
+  if (end_offset > record.declared_size_)
     return std::unexpected(error(error_code::invalid_argument, "artifact chunk overruns the declared size"));
   // Every non-final chunk must be exactly the fixed chunk size to keep offsets aligned.
-  if (request.offset() + size < record.declared_size_ && size != record.chunk_size_)
+  if (end_offset < record.declared_size_ && size != record.chunk_size_)
     return std::unexpected(error(error_code::invalid_argument, "a non-final artifact chunk must fill the fixed chunk size"));
 
   auto path = confine(_staging_root, record.temp_object_key_);
@@ -559,7 +571,7 @@ auto artifact_service::upload_artifact(const ::centurion::v1::UploadArtifactRequ
     return std::unexpected(std::move(path.error()));
   if (auto written = write_at(*path, request.offset(), data); !written)
     return std::unexpected(std::move(written.error()));
-  auto advanced = _artifacts->advance_offset(request.upload_id(), request.generation(), request.offset() + size, _clock());
+  auto advanced = _artifacts->advance_offset(request.upload_id(), request.generation(), end_offset, _clock());
   if (!advanced)
     return std::unexpected(store_error_precise(advanced.error()));
   ::centurion::v1::UploadArtifactResponse response;
@@ -569,7 +581,7 @@ auto artifact_service::upload_artifact(const ::centurion::v1::UploadArtifactRequ
 }
 
 auto artifact_service::get_artifact_upload(const ::centurion::v1::GetArtifactUploadRequest& request,
-                                           std::string_view                                   principal) const
+                                           std::string_view                                 principal) const
     -> std::expected<::centurion::v1::GetArtifactUploadResponse, error> {
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
@@ -586,12 +598,13 @@ auto artifact_service::get_artifact_upload(const ::centurion::v1::GetArtifactUpl
 }
 
 auto artifact_service::commit_artifact_upload(const ::centurion::v1::CommitArtifactUploadRequest& request,
-                                              std::string_view                                     principal)
+                                              std::string_view                                    principal)
     -> std::expected<::centurion::v1::CommitArtifactUploadResponse, error> {
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
-  if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
-    return std::unexpected(error(error_code::invalid_argument, "console_session_id and upload_id must be canonical UUIDv7"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
+    return std::unexpected(
+        error(error_code::invalid_argument, "request_id, console_session_id, and upload_id must be canonical UUIDv7"));
   auto upload = _artifacts->linked_upload(principal, request.console_session_id(), request.upload_id());
   if (!upload)
     return std::unexpected(store_error(upload.error()));
@@ -689,38 +702,39 @@ auto artifact_service::commit_artifact_upload(const ::centurion::v1::CommitArtif
   if (ec)
     return std::unexpected(error(error_code::internal, "could not publish the staged artifact object"));
 
-  const auto now      = _clock();
-  auto       outcome  = _artifacts->publish(
-      request.upload_id(), request.generation(),
-      store::new_published_artifact{
-          .id_             = artifact_id,
-          .run_id_         = record.run_id_,
-          .workspace_id_   = record.workspace_id_,
-          .kind_           = record.kind_,
-          .title_          = record.media_type_,
-          .storage_uri_    = std::format("managed_file:{}", artifact_id),
-          .content_sha256_ = record.declared_sha256_,
-          .byte_size_      = record.declared_size_,
-          .media_type_     = record.media_type_,
-          .chunk_size_     = record.chunk_size_,
-          .created_at_     = now,
-      },
-      now);
+  const auto now     = _clock();
+  auto       outcome = _artifacts->publish(request.upload_id(), request.generation(),
+                                           store::new_published_artifact{
+                                               .id_             = artifact_id,
+                                               .run_id_         = record.run_id_,
+                                               .workspace_id_   = record.workspace_id_,
+                                               .kind_           = record.kind_,
+                                               .title_          = record.media_type_,
+                                               .storage_uri_    = std::format("managed_file:{}", artifact_id),
+                                               .content_sha256_ = record.declared_sha256_,
+                                               .byte_size_      = record.declared_size_,
+                                               .media_type_     = record.media_type_,
+                                               .chunk_size_     = record.chunk_size_,
+                                               .created_at_     = now,
+                                           },
+                                           now);
   if (!outcome)
     return std::unexpected(store_error_precise(outcome.error()));
   auto artifact = _artifacts->linked_artifact(principal, request.console_session_id(), artifact_id);
   if (!artifact || !*artifact)
-    return std::unexpected(artifact ? error(error_code::internal, "published artifact is missing") : store_error(artifact.error()));
+    return std::unexpected(artifact ? error(error_code::internal, "published artifact is missing")
+                                    : store_error(artifact.error()));
   return respond(**artifact, false);
 }
 
 auto artifact_service::abort_artifact_upload(const ::centurion::v1::AbortArtifactUploadRequest& request,
-                                             std::string_view                                    principal)
+                                             std::string_view                                   principal)
     -> std::expected<::centurion::v1::AbortArtifactUploadResponse, error> {
   if (principal.empty())
     return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
-  if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
-    return std::unexpected(error(error_code::invalid_argument, "console_session_id and upload_id must be canonical UUIDv7"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.upload_id()))
+    return std::unexpected(
+        error(error_code::invalid_argument, "request_id, console_session_id, and upload_id must be canonical UUIDv7"));
   auto upload = _artifacts->linked_upload(principal, request.console_session_id(), request.upload_id());
   if (!upload)
     return std::unexpected(store_error(upload.error()));
@@ -756,22 +770,21 @@ auto artifact_service::reconcile_one_upload(const store::artifact_upload& upload
   // does, so a reconciled artifact is byte-identical to a normally published one.
   const auto finish_publication = [&]() -> std::expected<void, error> {
     const auto now       = _clock();
-    auto       published = _artifacts->publish(
-        upload.id_, upload.generation_,
-        store::new_published_artifact{
-            .id_             = *upload.commit_object_key_,
-            .run_id_         = upload.run_id_,
-            .workspace_id_   = upload.workspace_id_,
-            .kind_           = upload.kind_,
-            .title_          = upload.media_type_,
-            .storage_uri_    = std::format("managed_file:{}", *upload.commit_object_key_),
-            .content_sha256_ = upload.declared_sha256_,
-            .byte_size_      = upload.declared_size_,
-            .media_type_     = upload.media_type_,
-            .chunk_size_     = upload.chunk_size_,
-            .created_at_     = now,
-        },
-        now);
+    auto       published = _artifacts->publish(upload.id_, upload.generation_,
+                                               store::new_published_artifact{
+                                                   .id_             = *upload.commit_object_key_,
+                                                   .run_id_         = upload.run_id_,
+                                                   .workspace_id_   = upload.workspace_id_,
+                                                   .kind_           = upload.kind_,
+                                                   .title_          = upload.media_type_,
+                                                   .storage_uri_    = std::format("managed_file:{}", *upload.commit_object_key_),
+                                                   .content_sha256_ = upload.declared_sha256_,
+                                                   .byte_size_      = upload.declared_size_,
+                                                   .media_type_     = upload.media_type_,
+                                                   .chunk_size_     = upload.chunk_size_,
+                                                   .created_at_     = now,
+                                               },
+                                               now);
     if (!published)
       return std::unexpected(store_error_precise(published.error()));
     ++summary.published_;
@@ -783,7 +796,7 @@ auto artifact_service::reconcile_one_upload(const store::artifact_upload& upload
     // the crash window, and confine fails closed on a symlinked/replaced object.
     auto published = upload.commit_object_key_ ? confine(_published_root, *upload.commit_object_key_)
                                                : std::unexpected(error(error_code::failed_precondition, "no rename target"));
-    auto staging = confine(_staging_root, upload.temp_object_key_);
+    auto staging   = confine(_staging_root, upload.temp_object_key_);
     if (!published || !staging)
       return fail_closed();
     // The rename already completed and the published object verifies.
@@ -905,7 +918,7 @@ auto artifact_service::download_artifact(const ::centurion::v1::DownloadArtifact
   const int fd = ::open(path->c_str(), O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     return std::unexpected(error(error_code::internal, "could not open the published artifact object for reading"));
-  struct ::stat info {};
+  struct ::stat info{};
   if (::fstat(fd, &info) != 0) {
     ::close(fd);
     return std::unexpected(error(error_code::internal, "could not stat the published artifact object"));
@@ -935,7 +948,7 @@ auto artifact_service::download_artifact(const ::centurion::v1::DownloadArtifact
     chunk->set_data(std::move(*bytes));
     if (!sink(frame)) {
       ::close(fd);
-      return {};
+      return std::unexpected(error(error_code::resource_exhausted, "artifact download consumer refused a chunk"));
     }
     pos += length;
   }
@@ -948,7 +961,8 @@ auto artifact_service::download_artifact(const ::centurion::v1::DownloadArtifact
   complete->set_total_size_bytes(record.byte_size_);
   complete->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
   complete->mutable_digest()->set_value(hex_decode(record.content_sha256_));
-  static_cast<void>(sink(terminal));
+  if (!sink(terminal))
+    return std::unexpected(error(error_code::resource_exhausted, "artifact download consumer refused completion"));
   return {};
 }
 

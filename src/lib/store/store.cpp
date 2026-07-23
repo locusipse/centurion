@@ -10017,6 +10017,52 @@ WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND links.run_id = ?3
   return std::optional<console_linked_run>{std::move(*result)};
 }
 
+auto console_repository::authorizes_workspace(std::string_view principal, std::string_view session_id, std::string_view run_id,
+                                              std::string_view workspace_id) const -> std::expected<bool, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot authorize a workspace in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT EXISTS (
+  SELECT 1
+  FROM console_sessions AS sessions
+  JOIN console_run_links AS links ON links.console_session_id = sessions.id
+  WHERE sessions.owner_principal = ?1
+    AND sessions.id = ?2
+    AND links.run_id = ?3
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM workspaces
+        WHERE workspaces.id = ?4 AND workspaces.run_id = links.run_id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM console_session_workspaces AS selection
+        WHERE selection.console_session_id = sessions.id
+          AND selection.workspace_id = ?4
+          AND selection.released_at IS NULL
+      )
+    )
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array bindings{
+      std::tuple{1, principal, std::string_view("bind workspace authority principal")},
+      std::tuple{2, session_id, std::string_view("bind workspace authority console")},
+      std::tuple{3, run_id, std::string_view("bind workspace authority run")},
+      std::tuple{4, workspace_id, std::string_view("bind workspace authority workspace")},
+  };
+  for (const auto& [index, value, context] : bindings)
+    if (auto bound = bind_text(connection, query.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query workspace authority"));
+  return sqlite3_column_int64(query.get(), 0) != 0;
+}
+
 auto console_repository::run_lineage(std::string_view principal, std::string_view run_id) const
     -> std::expected<console_run_lineage, error> {
   if (!_database->is_open()) {
@@ -17090,11 +17136,11 @@ auto read_artifact_upload_row(sqlite3_stmt* row) -> std::expected<artifact_uploa
   };
 }
 
-auto read_artifact_upload_by_id(sqlite3* connection, std::string_view id) -> std::expected<std::optional<artifact_upload>, error> {
+auto read_artifact_upload_by_id(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<artifact_upload>, error> {
   statement query;
-  if (auto prepared =
-          query.prepare(connection, std::format("SELECT {} FROM artifact_uploads AS uploads WHERE uploads.id = ?1",
-                                                artifact_upload_columns));
+  if (auto prepared = query.prepare(
+          connection, std::format("SELECT {} FROM artifact_uploads AS uploads WHERE uploads.id = ?1", artifact_upload_columns));
       !prepared)
     return std::unexpected(std::move(prepared.error()));
   if (auto bound = bind_text(connection, query.get(), 1, id, "bind artifact upload id"); !bound)
@@ -17213,8 +17259,8 @@ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'staging', 1, 0, ?12, NULL
       sqlite3_bind_int64(insert.get(), 14, to_milliseconds(request.expires_at_)) != SQLITE_OK ||
       sqlite3_step(insert.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert artifact upload staging record"));
-  if (auto completed = complete_ledger(connection, admitted->row_id, "centurion.v1.ArtifactUpload", request.id_,
-                                       request.created_at_);
+  if (auto completed =
+          complete_ledger(connection, admitted->row_id, "centurion.v1.ArtifactUpload", request.id_, request.created_at_);
       !completed)
     return std::unexpected(std::move(completed.error()));
   auto stored = read_artifact_upload_by_id(connection, request.id_);
@@ -17297,7 +17343,8 @@ WHERE id = ?3 AND generation = ?4 AND status = 'staging' AND ?1 > committed_offs
     return std::unexpected(error(error_code::conflict, "artifact upload offset or generation fence did not hold"));
   auto stored = read_artifact_upload_by_id(connection, upload_id);
   if (!stored || !*stored)
-    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after flush") : std::move(stored.error()));
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after flush")
+                                  : std::move(stored.error()));
   auto result = std::move(**stored);
   if (auto committed = transaction.commit("commit artifact upload flush"); !committed)
     return std::unexpected(std::move(committed.error()));
@@ -17471,7 +17518,8 @@ WHERE id = ?2 AND generation = ?3 AND status IN ('staging', 'committing')
     return std::unexpected(error(error_code::conflict, "artifact upload abort generation fence did not hold"));
   auto stored = read_artifact_upload_by_id(connection, upload_id);
   if (!stored || !*stored)
-    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after abort") : std::move(stored.error()));
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after abort")
+                                  : std::move(stored.error()));
   auto result = std::move(**stored);
   if (auto committed = transaction.commit("commit artifact upload abort"); !committed)
     return std::unexpected(std::move(committed.error()));
@@ -17483,10 +17531,10 @@ auto artifact_repository::pending_uploads() const -> std::expected<std::vector<a
     return std::unexpected(error(error_code::closed, "cannot enumerate artifact uploads in a closed database"));
   auto*     connection = _database->_impl->connection;
   statement query;
-  if (auto prepared = query.prepare(
-          connection, std::format("SELECT {} FROM artifact_uploads AS uploads WHERE uploads.status IN ('staging', "
-                                  "'committing') ORDER BY uploads.id ASC",
-                                  artifact_upload_columns));
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM artifact_uploads AS uploads WHERE uploads.status IN ('staging', "
+                                                "'committing') ORDER BY uploads.id ASC",
+                                                artifact_upload_columns));
       !prepared)
     return std::unexpected(std::move(prepared.error()));
   std::vector<artifact_upload> records;
@@ -17533,7 +17581,8 @@ WHERE id = ?2 AND generation = ?3 AND status IN ('staging', 'committing')
     return std::unexpected(error(error_code::conflict, "artifact upload fail generation fence did not hold"));
   auto stored = read_artifact_upload_by_id(connection, upload_id);
   if (!stored || !*stored)
-    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after fail") : std::move(stored.error()));
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after fail")
+                                  : std::move(stored.error()));
   auto result = std::move(**stored);
   if (auto committed = transaction.commit("commit artifact upload fail"); !committed)
     return std::unexpected(std::move(committed.error()));
@@ -17634,10 +17683,10 @@ JOIN console_sessions AS sessions ON sessions.id = links.console_session_id
 WHERE sessions.owner_principal = ?1 AND sessions.id = ?2
 )sql",
                                        artifact_columns);
-  int next_index = 3;
-  int run_index{};
-  int workspace_index{};
-  int after_index{};
+  int         next_index = 3;
+  int         run_index{};
+  int         workspace_index{};
+  int         after_index{};
   if (run_filter) {
     run_index = next_index++;
     sql += std::format(" AND artifacts.run_id = ?{}", run_index);
@@ -17824,11 +17873,11 @@ auto read_rpc_audit_row(sqlite3_stmt* row) -> std::expected<rpc_audit_entry, err
   auto transport   = parse_rpc_audit_transport(read_column_text(row, 3));
   if (!transport)
     return std::unexpected(std::move(transport.error()));
-  entry.transport_   = *transport;
-  entry.service_     = read_column_text(row, 4);
-  entry.method_      = read_column_text(row, 5);
-  entry.target_kind_ = read_optional_column_text(row, 6);
-  entry.target_id_   = read_optional_column_text(row, 7);
+  entry.transport_         = *transport;
+  entry.service_           = read_column_text(row, 4);
+  entry.method_            = read_column_text(row, 5);
+  entry.target_kind_       = read_optional_column_text(row, 6);
+  entry.target_id_         = read_optional_column_text(row, 7);
   const auto authorization = read_column_text(row, 8);
   if (authorization == "allowed")
     entry.authorization_ = rpc_audit_authorization::allowed;

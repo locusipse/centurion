@@ -21,7 +21,8 @@ class scoped_umask {
   ::mode_t _previous;
 
 public:
-  explicit scoped_umask(::mode_t mask) : _previous(::umask(mask)) {}
+  explicit scoped_umask(::mode_t mask) : _previous(::umask(mask)) {
+  }
   ~scoped_umask() {
     ::umask(_previous);
   }
@@ -45,6 +46,11 @@ public:
   }
 };
 
+void create_owner_directory(const std::filesystem::path& path) {
+  std::filesystem::create_directories(path);
+  std::filesystem::permissions(path, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+}
+
 TEST_CASE("advertise_artifact_capability answers only the three artifact keys") {
   REQUIRE(advertise_artifact_capability(artifact_metadata_capability, true) == std::optional<std::uint32_t>{1U});
   REQUIRE(advertise_artifact_capability(artifact_download_capability, true) == std::optional<std::uint32_t>{1U});
@@ -56,11 +62,11 @@ TEST_CASE("advertise_artifact_capability answers only the three artifact keys") 
 }
 
 TEST_CASE("verify_artifact_roots accepts real directories and an absent root") {
-  temp_dir      root;
-  const auto    staging   = root.path() / "staging";
-  const auto    published = root.path() / "published";
-  std::filesystem::create_directories(staging);
-  std::filesystem::create_directories(published);
+  temp_dir   root;
+  const auto staging   = root.path() / "staging";
+  const auto published = root.path() / "published";
+  create_owner_directory(staging);
+  create_owner_directory(published);
   REQUIRE(verify_artifact_roots(staging, published).ok_);
   // An absent root is acceptable: the daemon creates it owner-only on demand.
   REQUIRE(verify_artifact_roots(root.path() / "absent-staging", published).ok_);
@@ -70,9 +76,9 @@ TEST_CASE("verify_artifact_roots fails closed on a symlinked root") {
   temp_dir   root;
   const auto real      = root.path() / "elsewhere";
   const auto published = root.path() / "published";
-  std::filesystem::create_directories(real);
-  std::filesystem::create_directories(published);
-  const auto staging = root.path() / "staging";
+  create_owner_directory(real);
+  create_owner_directory(published);
+  const auto      staging = root.path() / "staging";
   std::error_code ec;
   std::filesystem::create_directory_symlink(real, staging, ec);
   REQUIRE_FALSE(ec);
@@ -84,32 +90,47 @@ TEST_CASE("verify_artifact_roots fails closed on a symlinked root") {
 TEST_CASE("verify_artifact_roots fails closed on a non-directory root") {
   temp_dir   root;
   const auto published = root.path() / "published";
-  std::filesystem::create_directories(published);
+  create_owner_directory(published);
   const auto staging = root.path() / "staging";
-  { std::ofstream file(staging); file << "not a directory"; }
+  {
+    std::ofstream file(staging);
+    file << "not a directory";
+  }
   const auto check = verify_artifact_roots(staging, published);
   REQUIRE_FALSE(check.ok_);
   REQUIRE(check.reason_.find("not a directory") != std::string::npos);
 }
 
-TEST_CASE("verify_artifact_roots fails closed on a group- or world-writable root") {
+TEST_CASE("verify_artifact_roots fails closed on any group or world permission") {
   temp_dir   root;
   const auto staging   = root.path() / "staging";
   const auto published = root.path() / "published";
-  std::filesystem::create_directories(staging);
-  std::filesystem::create_directories(published);
-  std::filesystem::permissions(staging, std::filesystem::perms::others_write, std::filesystem::perm_options::add);
+  create_owner_directory(staging);
+  create_owner_directory(published);
+  std::filesystem::permissions(staging, std::filesystem::perms::group_read, std::filesystem::perm_options::add);
   const auto check = verify_artifact_roots(staging, published);
   REQUIRE_FALSE(check.ok_);
-  REQUIRE(check.reason_.find("writable") != std::string::npos);
+  REQUIRE(check.reason_.find("owner-only") != std::string::npos);
+}
+
+TEST_CASE("verify_artifact_roots requires owner read write and execute access") {
+  temp_dir   root;
+  const auto staging   = root.path() / "staging";
+  const auto published = root.path() / "published";
+  create_owner_directory(staging);
+  create_owner_directory(published);
+  std::filesystem::permissions(staging, std::filesystem::perms::owner_write, std::filesystem::perm_options::remove);
+  const auto check = verify_artifact_roots(staging, published);
+  REQUIRE_FALSE(check.ok_);
+  REQUIRE(check.reason_.find("owner-only") != std::string::npos);
 }
 
 TEST_CASE("ensure_artifact_root creates an owner-only root even under a permissive umask") {
   namespace fs = std::filesystem;
-  temp_dir       root;
-  scoped_umask   permissive(0);
-  const auto     staging   = root.path() / "nested" / "staging";
-  const auto     published = root.path() / "nested" / "published";
+  temp_dir     root;
+  scoped_umask permissive(0);
+  const auto   staging   = root.path() / "nested" / "staging";
+  const auto   published = root.path() / "nested" / "published";
   REQUIRE(ensure_artifact_root(staging) == std::nullopt);
   REQUIRE(ensure_artifact_root(published) == std::nullopt);
 
@@ -126,11 +147,11 @@ TEST_CASE("ensure_artifact_root creates an owner-only root even under a permissi
 
 TEST_CASE("ensure_artifact_root leaves a pre-existing unsafe root for verify to fail closed") {
   namespace fs = std::filesystem;
-  temp_dir       root;
-  const auto     staging   = root.path() / "staging";
-  const auto     published = root.path() / "published";
-  fs::create_directories(staging);
-  fs::create_directories(published);
+  temp_dir   root;
+  const auto staging   = root.path() / "staging";
+  const auto published = root.path() / "published";
+  create_owner_directory(staging);
+  create_owner_directory(published);
   // A pre-existing group/world-writable root must not be silently "fixed" by creation;
   // create-then-verify must still fail closed on the very first boot under any umask.
   fs::permissions(staging, fs::perms::others_write, fs::perm_options::add);
@@ -141,15 +162,15 @@ TEST_CASE("ensure_artifact_root leaves a pre-existing unsafe root for verify to 
   CHECK((fs::status(staging).permissions() & fs::perms::others_write) != fs::perms::none);
   const auto check = verify_artifact_roots(staging, published);
   REQUIRE_FALSE(check.ok_);
-  CHECK(check.reason_.find("writable") != std::string::npos);
+  CHECK(check.reason_.find("owner-only") != std::string::npos);
 }
 
 TEST_CASE("artifact_capability_probe advertises ready roots and fails an unsafe root closed") {
   temp_dir   root;
   const auto staging   = root.path() / "staging";
   const auto published = root.path() / "published";
-  std::filesystem::create_directories(staging);
-  std::filesystem::create_directories(published);
+  create_owner_directory(staging);
+  create_owner_directory(published);
 
   const auto ready_probe = artifact_capability_probe(staging, published);
   REQUIRE(ready_probe(artifact_metadata_capability) == std::optional<std::uint32_t>{1U});

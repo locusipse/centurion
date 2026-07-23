@@ -93,16 +93,16 @@ constexpr std::uint8_t method_get_agent_turn     = 29;
 // wire contract, not read out of the implementation: the `centurion.v1` proto
 // carries no method-byte numbering, so these bytes are the transport's own,
 // contiguous after the run/console/agent block in canonical order.
-constexpr std::uint8_t method_get_artifact            = 30;
-constexpr std::uint8_t method_list_artifacts          = 31;
-constexpr std::uint8_t method_download_artifact       = 32;
-constexpr std::uint8_t method_begin_artifact_upload   = 33;
-constexpr std::uint8_t method_upload_artifact         = 34;
-constexpr std::uint8_t method_get_artifact_upload     = 35;
-constexpr std::uint8_t method_commit_artifact_upload  = 36;
-constexpr std::uint8_t frame_message             = 1;
-constexpr std::uint8_t frame_end                 = 2;
-constexpr std::uint8_t frame_error               = 3;
+constexpr std::uint8_t method_get_artifact           = 30;
+constexpr std::uint8_t method_list_artifacts         = 31;
+constexpr std::uint8_t method_download_artifact      = 32;
+constexpr std::uint8_t method_begin_artifact_upload  = 33;
+constexpr std::uint8_t method_upload_artifact        = 34;
+constexpr std::uint8_t method_get_artifact_upload    = 35;
+constexpr std::uint8_t method_commit_artifact_upload = 36;
+constexpr std::uint8_t frame_message                 = 1;
+constexpr std::uint8_t frame_end                     = 2;
+constexpr std::uint8_t frame_error                   = 3;
 
 // Fixed 64-character hex bearer token every fixture listener is configured
 // with (`tcp_listener::config::expected_token_`, task 4992). Every request
@@ -215,9 +215,9 @@ auto create_run(centurion::store::workflow_repository& repository, std::string_v
 // 5301, GetRun task 5319) — which it can do only when the listener composition
 // passes a non-null console_repository (task 5325).
 auto link_run_to_foreign_console(const std::filesystem::path& path, std::string_view run_id) -> void {
-  sqlite3*   raw = nullptr;
+  sqlite3* raw = nullptr;
   REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
-  const auto sql = std::format(R"sql(
+  const auto sql     = std::format(R"sql(
 insert into console_sessions (id, owner_principal, status, created_at, updated_at)
 values ('01990000-0000-7000-8000-000000009080', 'principal:operator', 'open', 1, 1);
 insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
@@ -227,7 +227,7 @@ insert into console_run_links (console_session_id, run_id, source_entry_id, rela
 values ('01990000-0000-7000-8000-000000009080', '{}',
         '01990000-0000-7000-8000-000000009081', 'workflow_command', 1);
 )sql",
-                               run_id);
+                                   run_id);
   char*      failure = nullptr;
   INFO(sql);
   REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure) == SQLITE_OK);
@@ -1263,20 +1263,20 @@ TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committe
   commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000004a3");
 
   auto bounded = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
-      .database_path_                = harness.workspace.database_path(),
-      .port_                         = 0,
-      .notifier_                     = &harness.notifier,
-      .poll_interval_                = std::chrono::milliseconds(50),
-      .max_stream_output_frames_     = 1,
+      .database_path_            = harness.workspace.database_path(),
+      .port_                     = 0,
+      .notifier_                 = &harness.notifier,
+      .poll_interval_            = std::chrono::milliseconds(50),
+      .max_stream_output_frames_ = 1,
       // Force the second stream frame (event sequence 2) to be refused. Event 1 is
       // accepted, so the sink's last accepted cursor is 1 and the refused event 2
       // is still queued behind the terminal event 4.
       .stream_output_refuse_nth_frame_ = 2,
-      .expected_token_               = std::string(valid_token),
-      .io_executor_                  = &harness.io_executor,
-      .blocking_executor_            = &harness.blocking_executor,
-      .writer_executor_              = &harness.writer_executor,
-      .console_engine_               = harness.console_engine.get(),
+      .expected_token_                 = std::string(valid_token),
+      .io_executor_                    = &harness.io_executor,
+      .blocking_executor_              = &harness.blocking_executor,
+      .writer_executor_                = &harness.writer_executor,
+      .console_engine_                 = harness.console_engine.get(),
   });
   REQUIRE(bounded.has_value());
 
@@ -2283,7 +2283,7 @@ TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/com
   // committed offset provides exactly-once, ADR-0032). Every non-final chunk is
   // exactly the fixed chunk size.
   for (std::uint64_t offset = 0; offset < content.size();) {
-    const auto length = std::min<std::uint64_t>(chunk_size, content.size() - offset);
+    const auto                             length = std::min<std::uint64_t>(chunk_size, content.size() - offset);
     ::centurion::v1::UploadArtifactRequest upload;
     upload.set_request_id("01990000-0000-7000-8000-000000006012");
     upload.set_console_session_id(console_id);
@@ -2340,31 +2340,70 @@ TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/com
   ::centurion::v1::ListArtifactsResponse listed;
   read_unary(listed);
   REQUIRE(listed.artifacts_size() >= 1);
-  CHECK(std::ranges::any_of(listed.artifacts(),
-                            [&](const auto& artifact) { return artifact.id() == artifact_id; }));
+  CHECK(std::ranges::any_of(listed.artifacts(), [&](const auto& artifact) { return artifact.id() == artifact_id; }));
 
-  // DownloadArtifact server-streams the bytes back: message frames carrying
-  // chunks then a terminal completion, closed by an end frame. Reassemble and
-  // verify the bytes and digest match what was uploaded.
+  // Force the second download frame to be refused after the first fixed chunk.
+  // The listener must return resource_exhausted with a typed byte-offset cursor,
+  // never a clean truncated end.
+  auto bounded = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
+      .database_path_                  = harness.workspace.database_path(),
+      .port_                           = 0,
+      .notifier_                       = &harness.notifier,
+      .poll_interval_                  = std::chrono::milliseconds(50),
+      .max_stream_output_frames_       = 32,
+      .stream_output_refuse_nth_frame_ = 2,
+      .expected_token_                 = std::string(valid_token),
+      .io_executor_                    = &harness.io_executor,
+      .blocking_executor_              = &harness.blocking_executor,
+      .writer_executor_                = &harness.writer_executor,
+      .console_engine_                 = harness.console_engine.get(),
+  });
+  REQUIRE(bounded.has_value());
+
   ::centurion::v1::DownloadArtifactRequest download;
   download.set_console_session_id(console_id);
   download.set_artifact_id(artifact_id);
   download.set_offset(0);
+  std::string encoded_download;
+  REQUIRE(download.SerializeToString(&encoded_download));
+  const int bounded_fd = connect_loopback((*bounded)->port());
+  REQUIRE(send_request(bounded_fd, method_download_artifact, encoded_download));
+
+  auto first_frame = read_frame(bounded_fd);
+  REQUIRE(first_frame.has_value());
+  REQUIRE(first_frame->kind_ == frame_message);
+  ::centurion::v1::DownloadArtifactResponse first_chunk;
+  REQUIRE(first_chunk.ParseFromString(first_frame->payload_));
+  REQUIRE(first_chunk.has_chunk());
+  CHECK(first_chunk.chunk().offset() == 0U);
+  REQUIRE(first_chunk.chunk().data().size() == chunk_size);
+
+  auto refused = read_frame(bounded_fd);
+  REQUIRE(refused.has_value());
+  REQUIRE(refused->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail refusal;
+  REQUIRE(refusal.ParseFromString(refused->payload_));
+  CHECK(refusal.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+  REQUIRE(refusal.details_size() == 1);
+  ::centurion::v1::StreamCursorDetail resume;
+  REQUIRE(refusal.details(0).UnpackTo(&resume));
+  CHECK(resume.stream() == "centurion.v1.ArtifactService.DownloadArtifact");
+  CHECK(resume.last_safe_sequence() == 0U);
+  CHECK(resume.last_safe_offset() == chunk_size);
+  ::close(bounded_fd);
+
+  // Resume from the typed last-safe offset through the normal listener. The
+  // trailing bytes and terminal digest join the accepted prefix without a gap
+  // or duplicate.
+  download.set_offset(resume.last_safe_offset());
   send_message(method_download_artifact, download);
-  std::string reassembled;
+  std::string reassembled  = first_chunk.chunk().data();
   bool        saw_complete = false;
   while (true) {
     auto frame = read_frame(fd);
     REQUIRE(frame.has_value());
-    if (frame->kind_ == frame_end) {
+    if (frame->kind_ == frame_end)
       break;
-    }
-    if (frame->kind_ == frame_error) {
-      ::centurion::v1::ErrorDetail detail;
-      REQUIRE(detail.ParseFromString(frame->payload_));
-      INFO(detail.message());
-      FAIL("unexpected download error frame");
-    }
     REQUIRE(frame->kind_ == frame_message);
     ::centurion::v1::DownloadArtifactResponse response;
     REQUIRE(response.ParseFromString(frame->payload_));

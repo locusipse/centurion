@@ -86,7 +86,7 @@ public:
 
   /** @brief Report the last committed durable offset for an authorized upload. */
   [[nodiscard]] auto get_artifact_upload(const ::centurion::v1::GetArtifactUploadRequest& request,
-                                         std::string_view principal) const
+                                         std::string_view                                 principal) const
       -> std::expected<::centurion::v1::GetArtifactUploadResponse, error>;
 
   /** @brief Reauthorize, reverify digest/size/generation, and atomically publish one upload. */
@@ -127,14 +127,14 @@ public:
   /**
    * @brief Server-stream bounded exact-offset content from an authorized aligned offset to terminal evidence.
    * @param request Console, artifact, and aligned start offset.
-   * @param sink Required bounded callback invoked once per frame in offset order.
+   * @param sink Required bounded callback invoked once per frame in offset order; refusal is resumable resource exhaustion.
    * @param stop Cancellation token; a caller stop resolves to a clean success.
    * @param principal Authenticated caller principal.
-   * @return Success after terminal completion or cancellation, or a classified failure.
+   * @return Success after accepted terminal completion or cancellation, or a classified failure.
    */
   [[nodiscard]] auto download_artifact(const ::centurion::v1::DownloadArtifactRequest& request,
-                                       const artifact_download_sink& sink, std::stop_token stop,
-                                       std::string_view principal) const -> std::expected<void, error>;
+                                       const artifact_download_sink& sink, std::stop_token stop, std::string_view principal) const
+      -> std::expected<void, error>;
 };
 
 } // namespace centurion::service
