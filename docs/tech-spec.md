@@ -155,11 +155,24 @@ flowchart LR
 
 ### Engine facade
 
-The daemon-private engine is the `centuriond` composition root and application
-facade. It lives under `src/cmd/daemon`, owns initialization and shutdown order,
-and exposes higher-level workflow, console-session, and agent operations to the
+The process entry owns effective invocation resolution, signals, the lifetime
+wait, and the distinct migrate-only path. The public lifecycle boundary
+completes ordinary database migration before constructing the daemon-private
+engine. That engine is the runtime composition root and application facade. It
+owns ordered subsystem initialization, reverse shutdown, and the transport, and
+exposes higher-level workflow, console-session, and agent operations to the
 daemon's service adapters. It does not contain all runtime logic directly; it
 delegates to focused command-neutral substrates under `src/lib`.
+
+The edge maps resolved invocation policy into module-owned configuration,
+including a dedicated `transport_config`, and injects a database connection
+factory. The engine opens only connections it owns from that factory and never
+runs migrations. Its named phases acquire the store connection, seed
+registries, build repositories, recover and reconcile, register activities,
+wire supervisors, and finally start transport. Failure in any phase releases
+exactly the acquired state through the same reverse unwind as normal shutdown.
+Transport-disabled startup leaves the final phase as a no-op while preserving
+embedded service access.
 
 The terminal CLI, REPL, and TUI do not import the engine. They communicate with
 the daemon through the shared Protobuf service contract, and all workflow and
@@ -325,18 +338,24 @@ SQLite connections, and one bounded blocking/CPU pool. The executor backend is
 replaceable, but executor migration is never implicit across `co_await`.
 
 The current daemon slice realizes the logical executor as one dedicated
-`thread_executor`, applies migrations before worker startup, and owns the
-activity supervisor in a daemon-lifetime `task_scope`. `SIGINT` and `SIGTERM`
-or an injected embedded-lifecycle `std::stop_token` request structured
-cancellation and drain that scope before the executor and database are
-destroyed. A bounded `--once` mode performs startup recovery, fires due timers,
-drains currently claimable work, and exits; `--migrate-only` does not construct
-the runtime. The daemon still uses `thread_executor` as a transitional
-timer/work backend. The standalone `io_executor` and first libcurl multi-socket
-adapter are implemented and exercised against the scripted provider fake. The
-daemon owns a fixed-size bounded blocking pool, now also used by the workspace
-read runtime. Wiring the libuv executor into the daemon, network/process
-completion adapters, and the dedicated SQLite writer queue remain later work.
+`thread_executor` and owns the activity supervisor in a daemon-lifetime
+`task_scope`. The process entry owns `SIGINT`/`SIGTERM`, translates them to
+structured cancellation outside signal-handler context, and blocks on a
+condition-variable lifetime wait that also wakes when a supervisor terminates.
+The engine sees only the injected `std::stop_token`; it installs no signal
+handler and owns no blocking lifetime loop.
+
+Before constructing the private engine, the lifecycle boundary opens and
+migrates SQLite, closes that connection, and injects a connection factory. A
+bounded `--once` runtime performs startup recovery, fires due timers, drains
+currently claimable work, and exits. `--migrate-only` is a distinct process-edge
+path that applies migrations and constructs no runtime. The daemon still uses
+`thread_executor` as a transitional timer/work backend. The standalone
+`io_executor` and first libcurl multi-socket adapter are implemented and
+exercised against the scripted provider fake. The daemon owns a fixed-size
+bounded blocking pool, now also used by the workspace read runtime. Wiring the
+libuv executor into the daemon, network/process completion adapters, and the
+dedicated SQLite writer queue remain later work.
 
 The `io_executor` owns one `uv_loop_t` on one dedicated thread. Cross-thread
 posts enter a bounded queue and use `uv_async_send` only as a wakeup; its loop
@@ -1151,8 +1170,8 @@ resume:
   max-resume-attempts: 5
 ```
 
-Startup recovery verifies the SQLx migration state, applies pending migrations
-when the daemon is configured to own that step, scans non-terminal runs,
+The invocation edge verifies migration state and applies pending migrations
+before constructing the runtime. Engine startup then scans non-terminal runs,
 reconciles activity leases, restores timers, leaves user interactions paused,
 and replays eligible runs. Recovery decisions and outcomes are appended to
 history.
@@ -1278,13 +1297,13 @@ daemon owns writes through a controlled store API; Lua, models, and external
 clients never receive a database handle. Read-only connections may serve status
 and log queries concurrently.
 
-The daemon uses the built-in `centurion.store` migration runner at startup. It
-accepts paired sequential SQLx filenames, stores SQLx-compatible SHA-384
-checksums and metadata in `_sqlx_migrations`, and applies or reverts each script
-atomically. Before either direction commits, it requires a clean
-`foreign_key_check` result and only then clears SQLite's transient deferred-drop
-counter, as fixed by ADR-0023. SQLx CLI remains interoperable for deployment-time
-inspection, application, and rollback.
+The invocation edge uses the built-in `centurion.store` migration runner before
+runtime construction. It accepts paired sequential SQLx filenames, stores
+SQLx-compatible SHA-384 checksums and metadata in `_sqlx_migrations`, and
+applies or reverts each script atomically. Before either direction commits, it
+requires a clean `foreign_key_check` result and only then clears SQLite's
+transient deferred-drop counter, as fixed by ADR-0023. SQLx CLI remains
+interoperable for deployment-time inspection, application, and rollback.
 
 The scheduler claims work using atomic conditional updates and expiring leases.
 The first release is single-daemon, but activity records include ownership and

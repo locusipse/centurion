@@ -40,7 +40,7 @@ restated here.
 |---------------------------------------------------------|---------|-----------|
 | Loopback TCP transport, unary + streaming               | Built   | ADR-0003, `tcp_listener.cpp` |
 | Bearer-token auth + one-way principal derivation        | Built   | `authenticate_frame`, `loopback_token_principal` |
-| Per-connection SQLite; writer vs. blocking routing      | Built   | ADR-0002, `dispatch()` |
+| Factory-minted per-call SQLite; writer vs. blocking routing | Built | ADR-0002, `dispatch()` |
 | Bounded framing + stream-frame backpressure             | Built   | `max_frame_bytes_`, `max_stream_output_frames_` |
 | Deterministic shutdown drain                            | Built   | `shutdown()` / `notify_if_drained()` |
 | Container-namespace bind opt-in                         | Built   | ADR-0004, `bind_all_interfaces_` |
@@ -95,15 +95,32 @@ flowchart LR
 - The **completion is posted back to the I/O loop** before any libuv handle is
   touched again.
 
+## Lifecycle ownership
+
+The invocation edge resolves listener policy into a dedicated
+`transport_config`: whether transport is enabled, its concrete port and bearer
+token, follow-poll policy, and the closed container-bind opt-in. The engine
+consumes that policy in its final initialization phase and owns the resulting
+listener. A disabled transport phase is a no-op that binds no socket; embedded
+service access remains available.
+
+Moving policy resolution to the edge does not move the transport boundary. The
+listener still receives daemon-owned executors, notifier, console engine, and
+database connection factory from the engine, and remains the first subsystem
+stopped during reverse unwind. Enablement also does not alter the wire or
+authorization contract: every socket request uses the same framing, bearer
+validation, principal derivation, and application-service boundary described
+below.
+
 ## Per-connection store model
 
-Each dispatch opens its **own** SQLite connection to the same WAL database
-(`store::database::open`, `create_ = false`) and constructs the repositories and
-services over it for that one call. The transport therefore depends only on a
-**database path + notifier + executors** — never the engine's store handle. This
-is not incidental: a live `WatchRun` follow *requires* a database handle separate
-from the concurrent writer, and a per-connection handle satisfies that by
-construction. Notifier hooks installed on those per-connection repositories
+Each dispatch asks the edge-injected database connection factory for its
+**own** connection to the same WAL database and constructs repositories and
+services over it for that call. Production transport never reopens an
+advertised database path and never borrows the engine's writer connection. This
+is not incidental: a live `WatchRun` follow *requires* a database handle
+separate from the concurrent writer, and a factory-minted per-call handle
+satisfies that by construction. Notifier hooks installed on those repositories
 publish committed sequences so follows wake immediately rather than polling.
 
 ## Wire protocol
@@ -232,8 +249,8 @@ are transport-agnostic — they know nothing about TCP — which is exactly what
 lets gRPC become a **sibling adapter** over the same services (ADR-0027,
 proposed). gRPC will *not* ride the libuv I/O loop (it brings its own
 completion-queue threads); the transport-agnostic dependency core is therefore
-`{ writer executor, blocking pool, notifier, services, database path }`, with the
-I/O executor being TCP-specific.
+`{ writer executor, blocking pool, notifier, services, database connection
+factory }`, with the I/O executor being TCP-specific.
 
 A `service_surface` port — an interface the transport dispatches through instead
 of naming `console_engine` and the workers concretely — is the natural
@@ -247,8 +264,8 @@ ADR-0010).
 1. **No generated Protobuf header outside `service/`.**
 2. **All libuv handles are confined to the I/O loop**; nothing blocks on it.
 3. **Mutations serialize on the writer executor; reads run on the blocking pool.**
-4. **Each call gets its own SQLite connection** — no engine store handle crosses
-   the transport.
+4. **Each call gets a factory-minted SQLite connection** — neither the engine's
+   writer connection nor path-based reopening crosses the production transport.
 5. **Auth precedes parse**; the raw token never reaches a service; the principal
    is a one-way derivation.
 6. **Every frame, stream depth, and queue is bounded**; overload is a retryable

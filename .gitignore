@@ -85,3 +85,11 @@ vcpkg_installed/
 # test output & cache
 Testing/
 .cache/
+
+# Daemon runtime database. The `database` option defaults to the relative path
+# `centurion.db`, so running centuriond or a test from the repo root creates it
+# (plus its WAL sidecars) here. Root-anchored: fixture databases under tests/
+# stay visible.
+/centurion.db
+/centurion.db-wal
+/centurion.db-shm

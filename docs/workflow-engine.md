@@ -57,7 +57,7 @@ Timeless prose above; ground truth here. `Built` = implemented and exercised;
 | Activity command seam (`schedule_activity`)            | Built   | `workflow.cppm` `activity_command` |
 | Interaction command seam (`request`/`waiting_interaction`) | Built | ADR-0019, `lua.cpp` |
 | Worker claim / `admit_pending` / `dispatch_one`        | Built   | `workflow.cpp` `workflow_worker` |
-| Continuous supervisor (poll + notifier wake + bound)   | Built   | `workflow.cpp:603` |
+| Continuous supervisor (poll + notifier wake + bound)   | Built   | `workflow_supervisor::run` |
 | Startup recovery & auto-resume                         | Built   | `engine-supervision.cppm` `recover_workflows` |
 | Run control: pause / cancel / quiesce reconcile        | Built   | ADR-0018, `reconcile_run_controls` |
 | Lua sandbox (no stdlib, memory/instruction caps)       | Built   | `lua.cpp` |
@@ -300,7 +300,7 @@ interaction. Each commit increments `replay_count_`.
 
 ## Supervisor
 
-`workflow_supervisor::run()` (`workflow.cpp:603`) is the continuous bounded
+`workflow_supervisor::run()` is the continuous bounded
 dispatcher — one coroutine on the daemon's serialized executor. Each iteration:
 
 1. **Fail fast** on any observed evaluator-child exception (drain, return error).

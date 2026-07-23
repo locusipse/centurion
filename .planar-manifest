@@ -1,20 +1,19 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "a133e2e4d9d864f1",
+  "root": "fa4ddd4378acce5b",
   "generated_at": "",
   "entries": {
     "README.md": {
-      "doc_hash": "ed9d2e1964a6b641",
+      "doc_hash": "9162e59642ba1c7e",
       "sources": {
         "dev/cliproxyapi/": "6f63c491a9479a6f",
         "scripts/check-model-picker-host-e2e.sh": "518c81120ea34a94",
         "scripts/check-release-matrix.sh": "cb20b5ed9f2dc3b4",
-        "scripts/compose.sh": "2f44edce86582e5d",
-        "src/lib/argparse/": "70446d3c67048598"
+        "scripts/compose.sh": "2f44edce86582e5d"
       },
-      "sources_hash": "4d639debde192a5b",
-      "entry_hash": "5f93f3de283cac37"
+      "sources_hash": "241344ff52bd6d2b",
+      "entry_hash": "f5438b59fd0ca873"
     },
     "docs/adr/0003-containerized-dev-stack-topology.md": {
       "doc_hash": "adc3490b1949db7d",
@@ -27,18 +26,18 @@
     "docs/adr/0004-container-namespace-bind.md": {
       "doc_hash": "1b26682d7169c794",
       "sources": {
-        "src/cmd/daemon/tcp_listener.cpp": "9d0012767b590d7a"
+        "src/cmd/daemon/service/tcp_listener.cpp": "6e0beb0b0cf6b1bd"
       },
-      "sources_hash": "bdf7ff4df41ccc2e",
-      "entry_hash": "42417fd248811f1f"
+      "sources_hash": "950e2e9ef7856615",
+      "entry_hash": "46d153c7030cbcdb"
     },
     "docs/adr/0005-durable-authenticated-request-ledger.md": {
       "doc_hash": "89f510ae5cf677b6",
       "sources": {
-        "src/cmd/daemon/run_service.cpp": "4f5468b2158d39e4"
+        "src/cmd/daemon/service/run_service.cpp": "90e65febafd12a51"
       },
-      "sources_hash": "82854ef2e8150289",
-      "entry_hash": "0ba1d8cf903ae875"
+      "sources_hash": "fac0b2fe9d17a7c0",
+      "entry_hash": "0ebdc2a680338069"
     },
     "docs/adr/0006-container-runtime-identity.md": {
       "doc_hash": "d5d21a7579ec0b35",
@@ -83,10 +82,14 @@
       "entry_hash": "7ef08afe8e0293dc"
     },
     "docs/adr/README.md": {
-      "doc_hash": "7e9dd622dc127516",
+      "doc_hash": "b7ca25a3b635d17b",
       "sources": {
         "docs/adr/0001-versioned-lua-activity-host.md": "7b5672a179a7177c",
         "docs/adr/0002-libuv-libcurl-runtime-topology.md": "82f5a05494d4bec9",
+        "docs/adr/0003-containerized-dev-stack-topology.md": "adc3490b1949db7d",
+        "docs/adr/0004-container-namespace-bind.md": "1b26682d7169c794",
+        "docs/adr/0005-durable-authenticated-request-ledger.md": "89f510ae5cf677b6",
+        "docs/adr/0006-container-runtime-identity.md": "d5d21a7579ec0b35",
         "docs/adr/0007-installed-bundle-and-state-layout.md": "87b065387e7bb19b",
         "docs/adr/0008-unified-dot-directory-installation.md": "961d6e3707a19f4a",
         "docs/adr/0009-dedicated-cliproxyapi-host-ports.md": "78d67a3e06148097",
@@ -106,54 +109,64 @@
         "docs/adr/0023-checked-deferred-foreign-key-rebuilds.md": "249550ac567d80bb",
         "docs/adr/0024-vendored-crypto-module.md": "2475bab1ee87378f",
         "docs/adr/0025-exact-multi-provider-model-trust.md": "f1dbbfe93bdc289a",
-        "docs/adr/0026-durable-console-model-selection-and-frozen-routing.md": "e82b31dd4bae20c4"
+        "docs/adr/0026-durable-console-model-selection-and-frozen-routing.md": "e82b31dd4bae20c4",
+        "docs/adr/0027-grpc-daemon-transport.md": "f573c5a390ab7436",
+        "docs/adr/0028-adopt-etc-foundation-modules.md": "733d43c5309be5b7",
+        "docs/adr/0029-upstream-argpcli-declarative-arguments.md": "4d7965e5f494ebf9"
       },
-      "sources_hash": "2a53dd6698d7f5dd",
-      "entry_hash": "8df05e6580947748"
+      "sources_hash": "8e2cb76e5a8981fa",
+      "entry_hash": "bb3608023437c634"
+    },
+    "docs/coding_style_guide.md": {
+      "doc_hash": "3449fc3c13696ca5",
+      "sources": {
+        ".clang-format": "34d3d02548bc4263"
+      },
+      "sources_hash": "f3d457b5227dce67",
+      "entry_hash": "3b0e1d77d1ccd6aa"
     },
     "docs/data-model.md": {
       "doc_hash": "55770fda4b7f6631",
       "sources": {
-        "src/lib/store/": "9529ba149b132c23"
+        "src/lib/store/": "385506cc55c18ef2"
       },
-      "sources_hash": "3ca251f1d9d3b237",
-      "entry_hash": "fdf1bd1a5223c4ed"
+      "sources_hash": "3d8c9b832d2c9809",
+      "entry_hash": "b7817e7e538a5062"
     },
     "docs/roadmap.md": {
-      "doc_hash": "d9db025be221e395",
+      "doc_hash": "9249884055d61d82",
       "sources": {
-        "tests/": "ba00365ec45682ec"
+        "tests/": "5c4f831011fc3c70"
       },
-      "sources_hash": "713da1c9734f451e",
-      "entry_hash": "cdfe6024a8d95404"
+      "sources_hash": "3976157511a965ee",
+      "entry_hash": "1cde85a917b426f9"
     },
     "docs/tech-spec.md": {
-      "doc_hash": "7cf893986da350d7",
+      "doc_hash": "244753d46de9568c",
       "sources": {
         "cmake/architecture.cmake": "679f0ee1f16b7d35",
-        "src/cmd/": "47c3d772dbab603a",
-        "src/lib/CMakeLists.txt": "10cb78bee2438a86",
-        "src/lib/activity/": "6a9ee1e128fe87e3",
+        "src/cmd/": "1ee1302ce2acf5ea",
+        "src/lib/CMakeLists.txt": "f046b49ac62364ba",
+        "src/lib/activity/": "2fc22e5ddb567e46",
         "src/lib/async/": "157370f90ff31789",
-        "src/lib/config/": "ad1897b40d4cb1c2",
+        "src/lib/config/": "daa09a809164b073",
         "src/lib/http/": "c0c77f1b2317d552",
         "src/lib/identity/": "7a9ee512ff8df906",
-        "src/lib/lua/": "ed823ddcfaafbfd9",
-        "src/lib/model/": "d2fcc4cfa09fb00c",
+        "src/lib/lua/": "b6c772cb907d010a",
+        "src/lib/model/": "3a5c4b4c0cf8d261",
         "src/lib/notify/": "4bc6a550e2123f32",
-        "src/lib/protocol/": "2aabfb30d19d94d3",
-        "src/lib/workflow/": "8baebc7ce2614fbd"
+        "src/lib/protocol/": "2aabfb30d19d94d3"
       },
-      "sources_hash": "86333e9154cb0aed",
-      "entry_hash": "bdd20515c011fea8"
+      "sources_hash": "d2674213cbdb2e20",
+      "entry_hash": "aea9f1867fe60d10"
     },
     "docs/toolchain-parity.md": {
-      "doc_hash": "b23fc8b889deb4df",
+      "doc_hash": "e7f91372746d3788",
       "sources": {
-        "CMakeLists.txt": "0210fbd1f0f95b4c",
-        "CMakePresets.json": "a0962a264a844861",
+        "CMakeLists.txt": "6e9c30705ea6af68",
+        "CMakePresets.json": "5fbb9944556ff079",
         "Doxyfile.lint": "83c6cce2f95b600f",
-        "cmake/dependencies.cmake": "20938e153d174e32",
+        "cmake/dependencies.cmake": "8ed8d24b7a895475",
         "docker/centuriond.Dockerfile": "1b6bac436969e568",
         "scripts/check-compose-db-not-bind-mounted.sh": "0225c9a7718b1ff7",
         "scripts/check-compose-platform-identity.sh": "20304d6ef81e091e",
@@ -169,8 +182,24 @@
         "scripts/get_cpm.sh": "a3f2258d52943364",
         "scripts/install-container-cli.sh": "870517c8c7714425"
       },
-      "sources_hash": "c84e8e9cf71bb78d",
-      "entry_hash": "195c106819ba68f0"
+      "sources_hash": "a04fc9d5d194a022",
+      "entry_hash": "9795ac09b5020a26"
+    },
+    "docs/transport.md": {
+      "doc_hash": "15c09f1b1741e174",
+      "sources": {
+        "src/cmd/daemon/service/": "5443269d523607b2"
+      },
+      "sources_hash": "178a07b348e351d4",
+      "entry_hash": "64bc0169fb658836"
+    },
+    "docs/workflow-engine.md": {
+      "doc_hash": "84410ec9f781550c",
+      "sources": {
+        "src/lib/workflow/": "0774bdf691906616"
+      },
+      "sources_hash": "d38890561cc69ee2",
+      "entry_hash": "3b8aaa37995c3825"
     },
     "migrations/README.md": {
       "doc_hash": "aca3fd74ccd8be0c",
@@ -217,15 +246,31 @@
       },
       "sources_hash": "fb810d38f83d23be",
       "entry_hash": "540232cb6b9cb382"
+    },
+    "src/cmd/daemon/README.md": {
+      "doc_hash": "a54d4be6e9a6ec07",
+      "sources": {
+        "src/cmd/daemon/": "3d921ad300c4e46d"
+      },
+      "sources_hash": "2f7ba8727bec461b",
+      "entry_hash": "ada44729878e82e6"
+    },
+    "src/cmd/daemon/engine/README.md": {
+      "doc_hash": "d77b58323c4e77db",
+      "sources": {
+        "src/cmd/daemon/engine/": "9cef33f072492f85"
+      },
+      "sources_hash": "094a0765653f6dc7",
+      "entry_hash": "d401981eca2f17cc"
     }
   },
   "nodoc": {
-    "AGENTS.md": "0bd2dc8a4ce40b4b",
-    "CLAUDE.md": "0bd2dc8a4ce40b4b",
+    "AGENTS.md": "5c92f387c3980e7f",
+    "CLAUDE.md": "5c92f387c3980e7f",
     "cmake/CPM.cmake": "5e01f3854031f37e",
+    "docs/documentation-guide.md": "1c16886e66a1981d",
     "docs/gap-analysis.md": "db825ebe94acefe0",
     "docs/product-spec.md": "62a91150bf52c757",
-    "docs/style_guide.md": "142074ee245dd28b",
-    "vendor/": "adee733ae3276781"
+    "vendor/": "2dd3fe40cb159475"
   }
 }
