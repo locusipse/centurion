@@ -20,6 +20,21 @@ namespace centurion::daemon {
  */
 export using database_connection_factory = store::database_connection_factory;
 
+/**
+ * @brief Settings owned exclusively by the daemon TCP transport.
+ *
+ * The invocation edge resolves these values, while the engine constructs the
+ * transport from them. Keeping the boundary separate prevents listener policy
+ * from leaking into the broader runtime lifecycle configuration.
+ */
+export struct transport_config {
+  bool                      enabled_{false};             /**< Whether to start the loopback TCP listener. */
+  std::uint16_t             port_{};                     /**< Resolved TCP listener port. */
+  std::string               token_{};                    /**< Resolved TCP bearer token. */
+  bool                      bind_all_interfaces_{false}; /**< Container-only bind opt-in (ADR-0004). */
+  std::chrono::milliseconds poll_interval_{250};         /**< Fallback follow polling interval. */
+};
+
 /** @brief Runtime mode owned by one daemon engine lifecycle. */
 export enum class engine_mode {
   continuous, /**< Run supervisors until shutdown is requested. */
@@ -51,13 +66,10 @@ export struct engine_configuration {
   workflow::supervisor_config workflow_supervisor_{
       1, std::chrono::milliseconds(250), nullptr, {}};                      /**< Workflow admission policy. */
   std::chrono::milliseconds         console_projection_poll_interval_{250}; /**< Console projection refresh policy. */
-  std::chrono::milliseconds         transport_poll_interval_{250};          /**< Transport fallback follow policy. */
   bool                              start_run_{false};             /**< Start the builtin workflow during initialization. */
   std::string                       start_input_json_{"{}"};       /**< Input for the optional builtin workflow run. */
   std::optional<std::string>        start_request_id_;             /**< Optional UUIDv7 idempotency key. */
-  bool                              enable_listener_{false};       /**< Start the daemon TCP service adapter. */
-  std::uint16_t                     listener_port_{};              /**< Resolved listener port. */
-  std::string                       listener_token_;               /**< Resolved listener bearer token. */
+  transport_config                  transport_{};                  /**< Daemon TCP service adapter policy. */
   model_client_config               model_{};                      /**< Model-module production settings. */
   engine_test_configuration         test_{};                       /**< Test-only deterministic seams. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */

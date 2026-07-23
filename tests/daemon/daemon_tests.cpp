@@ -805,9 +805,7 @@ struct daemon_test_configuration {
   bool                                         start_run_{false};
   std::string                                  start_input_json_{"{}"};
   std::optional<std::string>                   start_request_id_{};
-  bool                                         enable_listener_{false};
-  std::uint16_t                                listener_port_{};
-  std::string                                  listener_token_{};
+  centurion::daemon::transport_config          transport_{};
   std::optional<std::string>                   model_base_url_{};
   std::vector<std::string>                     trusted_http_hostnames_{};
   std::optional<std::string>                   model_api_key_{};
@@ -839,9 +837,7 @@ auto run_daemon_test(daemon_test_configuration configuration) -> std::expected<v
           .start_run_                  = configuration.start_run_,
           .start_input_json_           = std::move(configuration.start_input_json_),
           .start_request_id_           = std::move(configuration.start_request_id_),
-          .enable_listener_            = configuration.enable_listener_,
-          .listener_port_              = configuration.listener_port_,
-          .listener_token_             = std::move(configuration.listener_token_),
+          .transport_                  = std::move(configuration.transport_),
           .model_base_url_             = std::move(configuration.model_base_url_),
           .trusted_http_hostnames_     = std::move(configuration.trusted_http_hostnames_),
           .model_api_key_              = std::move(configuration.model_api_key_),
@@ -1937,8 +1933,8 @@ TEST_CASE("workflow supervisor consumes its distinct mapped polling interval", "
         .activity_poll_interval_           = std::chrono::seconds(5),
         .workflow_poll_interval_           = std::chrono::milliseconds(1),
         .console_projection_poll_interval_ = std::chrono::milliseconds(7),
-        .transport_poll_interval_          = std::chrono::milliseconds(11),
         .shutdown_token_                   = token,
+        .transport_                        = {.poll_interval_ = std::chrono::milliseconds(11)},
     });
     std::scoped_lock lock(outcome_mutex);
     outcome = std::move(result);
@@ -2062,7 +2058,7 @@ constexpr std::uint8_t tcp_frame_end              = 2;
 constexpr std::uint8_t tcp_frame_error            = 3;
 
 // Fixed 64-character hex bearer token these tests configure the daemon's
-// listener with directly through `runtime_configuration`'s `listener_token_` field, so they never
+// listener with directly through `transport_config::token_`, so they never
 // touch a real `~/.centurion/token` (task 4992). Every request frame's
 // payload is `[64-byte hex token][serialized centurion.v1 request]`.
 constexpr std::string_view tcp_test_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -2315,9 +2311,7 @@ auto verify_degraded_chat_startup(daemon_workspace& workspace, std::optional<std
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::move(model_base_url),
         .model_api_key_            = "test-key",
     });
@@ -2455,9 +2449,7 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = test_port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = test_port, .token_ = std::string(tcp_test_token)},
     });
     std::scoped_lock lock(outcome_mutex);
     outcome = std::move(result);
@@ -2567,9 +2559,7 @@ TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = test_port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = test_port, .token_ = std::string(tcp_test_token)},
     });
     std::scoped_lock lock(outcome_mutex);
     outcome = std::move(result);
@@ -2668,20 +2658,18 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
       fake_model_server                               provider(test.fixture_);
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
-        outcome = run_daemon_test(daemon_test_configuration{.database_path_            = workspace.database_path(),
-                                                            .mode_                     = centurion::daemon::run_mode::continuous,
-                                                            .max_activity_concurrency_ = 1U,
-                                                            .activity_poll_interval_   = std::chrono::milliseconds(1),
-                                                            .shutdown_token_           = token,
-                                                            .enable_listener_          = true,
-                                                            .listener_port_            = port,
-                                                            .listener_token_           = std::string(tcp_test_token),
-                                                            .model_base_url_           = std::string(provider.base_url()),
-                                                            .model_api_key_            = "test-key",
-                                                            .model_child_fault_        = test.fault_,
-                                                            .model_http_fetch_ = test.pre_effect_transport_
-                                                                                     ? pre_effect_transport_once()
-                                                                                     : centurion::daemon::model_http_fetch{}});
+        outcome = run_daemon_test(
+            daemon_test_configuration{.database_path_            = workspace.database_path(),
+                                      .mode_                     = centurion::daemon::run_mode::continuous,
+                                      .max_activity_concurrency_ = 1U,
+                                      .activity_poll_interval_   = std::chrono::milliseconds(1),
+                                      .shutdown_token_           = token,
+                                      .transport_      = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
+                                      .model_base_url_ = std::string(provider.base_url()),
+                                      .model_api_key_  = "test-key",
+                                      .model_child_fault_ = test.fault_,
+                                      .model_http_fetch_  = test.pre_effect_transport_ ? pre_effect_transport_once()
+                                                                                       : centurion::daemon::model_http_fetch{}});
       });
       const auto session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000000901");
       static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000000902", session, "route me"));
@@ -2712,9 +2700,7 @@ TEST_CASE("pinned interactive route never crosses identity after a long rate lim
                           .max_activity_concurrency_ = 1U,
                           .activity_poll_interval_   = std::chrono::milliseconds(1),
                           .shutdown_token_           = token,
-                          .enable_listener_          = true,
-                          .listener_port_            = port,
-                          .listener_token_           = std::string(tcp_test_token),
+                          .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
                           .model_base_url_           = std::string(provider.base_url()),
                           .model_api_key_            = "test-key"});
   });
@@ -2784,9 +2770,7 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1U,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .model_child_fault_        = test.fault_,
@@ -2814,11 +2798,9 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
                               .max_activity_concurrency_ = 1U,
                               .activity_poll_interval_   = std::chrono::milliseconds(1),
                               .shutdown_token_           = token,
-                              .enable_listener_          = true,
-                              .listener_port_            = port,
-                              .listener_token_           = std::string(tcp_test_token),
-                              .model_base_url_           = std::string(provider.base_url()),
-                              .model_api_key_            = "test-key"});
+                              .transport_      = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
+                              .model_base_url_ = std::string(provider.base_url()),
+                              .model_api_key_  = "test-key"});
       });
       wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
       CHECK(database_text(workspace.database_path(),
@@ -2987,9 +2969,7 @@ TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -3100,9 +3080,7 @@ FROM (SELECT * FROM model_attempts ORDER BY ordinal)
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
     });
   });
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "completed");
@@ -3186,9 +3164,7 @@ TEST_CASE("agent duration boundary fences provider responses before durable comm
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
             .shutdown_token_           = token,
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .tool_turn_fault_hook_ =
@@ -3256,9 +3232,7 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -3353,9 +3327,7 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
         .tool_turn_fault_hook_ =
@@ -3512,9 +3484,7 @@ TEST_CASE("workflow admission freezes empty tools for each unavailable selected 
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
         .tool_turn_fault_hook_ =
@@ -3649,9 +3619,7 @@ TEST_CASE("sequential tool budget rejects the excess continuation without anothe
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
         .tool_turn_fault_hook_ =
@@ -3741,9 +3709,7 @@ TEST_CASE("agent duration boundary fences workspace read results before terminal
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
             .shutdown_token_           = token,
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .tool_turn_fault_hook_ =
@@ -3867,9 +3833,7 @@ FROM workspaces;
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .tool_turn_fault_hook_ =
@@ -3925,9 +3889,7 @@ FROM workspaces;
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
             .shutdown_token_           = token,
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .tool_turn_fault_hook_ =
@@ -4004,9 +3966,7 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
             .mode_                     = centurion::daemon::run_mode::continuous,
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .tool_turn_fault_hook_ =
@@ -4069,9 +4029,7 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
             .shutdown_token_           = token,
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .tool_turn_fault_hook_ =
@@ -4121,9 +4079,7 @@ TEST_CASE("provider failure continuously commits one notice and admits a later t
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -4166,9 +4122,7 @@ TEST_CASE("chat rejects an unrelated reported model identity", "[daemon][console
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -4203,9 +4157,7 @@ TEST_CASE("terminal run committed before lagging response projection converges o
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::seconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -4276,9 +4228,7 @@ TEST_CASE("daemon restart closes a terminal child-fault attempt before provider 
         .mode_                     = centurion::daemon::run_mode::continuous,
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -4341,9 +4291,7 @@ TEST_CASE("daemon restart closes a terminal child-fault attempt before provider 
         .max_activity_concurrency_ = 1,
         .activity_poll_interval_   = std::chrono::milliseconds(1),
         .shutdown_token_           = token,
-        .enable_listener_          = true,
-        .listener_port_            = port,
-        .listener_token_           = std::string(tcp_test_token),
+        .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
         .model_base_url_           = std::string(provider.base_url()),
         .model_api_key_            = "test-key",
     });
@@ -4393,9 +4341,7 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
             .max_activity_concurrency_ = 1,
             .activity_poll_interval_   = std::chrono::milliseconds(1),
             .shutdown_token_           = token,
-            .enable_listener_          = true,
-            .listener_port_            = port,
-            .listener_token_           = std::string(tcp_test_token),
+            .transport_                = {.enabled_ = true, .port_ = port, .token_ = std::string(tcp_test_token)},
             .model_base_url_           = std::string(provider.base_url()),
             .model_api_key_            = "test-key",
             .model_child_fault_        = test_case.fault_,
@@ -4493,6 +4439,85 @@ TEST_CASE("engine initialize() runs its phases in the fixed order for continuous
   INFO((stopped.has_value() ? std::string_view{} : stopped.error()));
   CHECK(stopped.has_value());
   CHECK_FALSE(runtime.running());
+}
+
+TEST_CASE("transport configuration controls listener admission independently of runtime lifecycle policy",
+          "[daemon][lifecycle][transport][configuration]") {
+  const int blocker = ::socket(AF_INET, SOCK_STREAM, 0);
+  REQUIRE(blocker >= 0);
+  ::sockaddr_in occupied_address{};
+  occupied_address.sin_family      = AF_INET;
+  occupied_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  occupied_address.sin_port        = 0;
+  REQUIRE(::bind(blocker, reinterpret_cast<::sockaddr*>(&occupied_address), sizeof(occupied_address)) == 0);
+  REQUIRE(::listen(blocker, 1) == 0);
+  ::socklen_t occupied_address_size = sizeof(occupied_address);
+  REQUIRE(::getsockname(blocker, reinterpret_cast<::sockaddr*>(&occupied_address), &occupied_address_size) == 0);
+
+  daemon_workspace           disabled_workspace;
+  std::vector<std::string>   disabled_phases;
+  centurion::daemon::runtime disabled(
+      centurion::daemon::runtime_configuration{
+          .database_path_            = disabled_workspace.database_path(),
+          .mode_                     = centurion::daemon::run_mode::continuous,
+          .max_activity_concurrency_ = 1,
+          .activity_poll_interval_   = std::chrono::milliseconds(1),
+          .transport_                = {.enabled_             = false,
+                                        .port_                = ntohs(occupied_address.sin_port),
+                                        .token_               = {},
+                                        .bind_all_interfaces_ = true,
+                                        .poll_interval_       = std::chrono::milliseconds::zero()},
+      },
+      centurion::daemon::engine_test_config{
+          .on_phase_enter_ = [&disabled_phases](std::string_view phase) { disabled_phases.emplace_back(phase); }});
+  auto disabled_initialized = disabled.initialize();
+  INFO((disabled_initialized.has_value() ? std::string_view{} : disabled_initialized.error()));
+  REQUIRE(disabled_initialized.has_value());
+  CHECK(disabled.running());
+  CHECK(disabled_phases == std::vector<std::string>{"open_store", "seed_registries", "build_repositories",
+                                                    "recover_and_reconcile", "register_activities", "wire_supervisors",
+                                                    "start_transport"});
+  CHECK(disabled.shutdown().has_value());
+  // An enabled transport would fail to bind this occupied port. Successful
+  // initialization proves the disabled phase constructed no listener.
+  ::close(blocker);
+
+  daemon_workspace           enabled_workspace;
+  centurion::daemon::runtime enabled(centurion::daemon::runtime_configuration{
+      .database_path_            = enabled_workspace.database_path(),
+      .mode_                     = centurion::daemon::run_mode::continuous,
+      .max_activity_concurrency_ = 1,
+      .activity_poll_interval_   = std::chrono::milliseconds(1),
+      .transport_                = {.enabled_ = true, .port_ = 0, .token_ = {}, .bind_all_interfaces_ = true},
+  });
+  auto                       enabled_initialized = enabled.initialize();
+  REQUIRE_FALSE(enabled_initialized.has_value());
+  CHECK(enabled_initialized.error().contains("resolved port and bearer token"));
+  CHECK(enabled.shutdown().has_value());
+
+  daemon_workspace           zero_poll_workspace;
+  std::vector<std::string>   zero_poll_phases;
+  centurion::daemon::runtime zero_poll(
+      centurion::daemon::runtime_configuration{
+          .database_path_            = zero_poll_workspace.database_path(),
+          .mode_                     = centurion::daemon::run_mode::continuous,
+          .max_activity_concurrency_ = 1,
+          .activity_poll_interval_   = std::chrono::milliseconds(1),
+          .transport_                = {.enabled_       = true,
+                                        .port_          = 47051,
+                                        .token_         = "transport-zero-poll-test-token",
+                                        .poll_interval_ = std::chrono::milliseconds::zero()},
+      },
+      centurion::daemon::engine_test_config{
+          .on_phase_enter_ = [&zero_poll_phases](std::string_view phase) { zero_poll_phases.emplace_back(phase); }});
+  auto zero_poll_initialized = zero_poll.initialize();
+  REQUIRE_FALSE(zero_poll_initialized.has_value());
+  CHECK(zero_poll_initialized.error().contains("enabled transport requires a positive follow poll interval"));
+  CHECK(zero_poll_phases == std::vector<std::string>{"open_store", "seed_registries", "build_repositories",
+                                                     "recover_and_reconcile", "register_activities", "wire_supervisors",
+                                                     "start_transport"});
+  CHECK_FALSE(zero_poll.running());
+  CHECK(zero_poll.shutdown().has_value());
 }
 
 TEST_CASE("migrate-only runs at the edge without constructing an engine", "[daemon][lifecycle][migration]") {
@@ -4706,9 +4731,7 @@ TEST_CASE("engine initialize() unwinds already-constructed phases in reverse whe
           .mode_                     = centurion::daemon::run_mode::continuous,
           .max_activity_concurrency_ = 1,
           .activity_poll_interval_   = std::chrono::milliseconds(1),
-          .enable_listener_          = true,
-          .listener_port_            = occupied_port,
-          .listener_token_           = std::string("phase-ordering-test-token"),
+          .transport_ = {.enabled_ = true, .port_ = occupied_port, .token_ = std::string("phase-ordering-test-token")},
       },
       centurion::daemon::engine_test_config{
           .on_phase_enter_ = [&observed](std::string_view phase) { observed.emplace_back(phase); }});

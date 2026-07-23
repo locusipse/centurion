@@ -134,7 +134,7 @@ auto probe_listener(std::uint16_t port) -> bool {
 // `load_invocation` resolves the port through the same tiers the daemon
 // itself uses, so the probe targets the port the daemon actually bound.
 auto run_healthcheck(const invocation_configuration& configuration) -> int {
-  const std::uint16_t port = configuration.listener_port_;
+  const std::uint16_t port = configuration.transport_.port_;
   if (!probe_listener(port)) {
     etc::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", port);
     return 1;

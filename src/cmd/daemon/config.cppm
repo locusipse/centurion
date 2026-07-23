@@ -27,6 +27,11 @@ using centurion::daemon::runtime_configuration;
 
 // Validators shared by the schema entries below.
 constexpr auto positive = [](const ecfg::value& candidate) -> bool { return std::get<std::int64_t>(candidate) > 0; };
+
+auto container_bind_opt_in() -> bool {
+  const char* value = std::getenv("CENTURION_CONTAINER_BIND");
+  return value != nullptr && std::string_view(value) == "1";
+}
 constexpr auto tcp_port = [](const ecfg::value& candidate) -> bool {
   const auto port = std::get<std::int64_t>(candidate);
   return port >= 1 && port <= 65535;
@@ -74,7 +79,8 @@ constexpr auto daemon_cli = dcli::cmd({
         dcli::opt({.long_name_   = "--migrations",
                    .description_ = "SQL migration directory (empty selects the build default)",
                    .value_       = acli::value_kind::text}),
-        dcli::opt({.long_name_ = "--once", .description_ = "drain ready work, then exit", .action_ = acli::option_action::set_true}),
+        dcli::opt(
+            {.long_name_ = "--once", .description_ = "drain ready work, then exit", .action_ = acli::option_action::set_true}),
         dcli::opt({.long_name_   = "--migrate-only",
                    .description_ = "apply migrations, then exit",
                    .action_      = acli::option_action::set_true}),
@@ -92,7 +98,9 @@ constexpr auto daemon_cli = dcli::cmd({
         dcli::opt({.long_name_   = "--start",
                    .description_ = "start the builtin workflow through the embedded service",
                    .action_      = acli::option_action::set_true}),
-        dcli::opt({.long_name_ = "--start-input", .description_ = "canonical JSON input for --start", .value_ = acli::value_kind::text}),
+        dcli::opt({.long_name_   = "--start-input",
+                   .description_ = "canonical JSON input for --start",
+                   .value_       = acli::value_kind::text}),
         dcli::opt({.long_name_   = "--start-request-id",
                    .description_ = "UUIDv7 idempotency key for --start",
                    .value_       = acli::value_kind::text}),
@@ -169,14 +177,11 @@ export struct invocation_configuration {
   std::chrono::milliseconds         activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
   std::chrono::milliseconds         workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
   std::chrono::milliseconds         console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::chrono::milliseconds         transport_poll_interval_{250};          /**< Transport fallback follow polling interval. */
   std::stop_token                   shutdown_token_{};                      /**< Edge-provided cancellation token. */
   bool                              start_run_{false}; /**< Whether to begin the builtin workflow through the embedded service. */
   std::string                       start_input_json_{"{}"};       /**< Canonical JSON input for the embedded start. */
   std::optional<std::string>        start_request_id_{};           /**< Optional UUIDv7 idempotency key for the embedded start. */
-  bool                              enable_listener_{false};       /**< Whether continuous mode starts the loopback listener. */
-  std::uint16_t                     listener_port_{};              /**< Resolved loopback listener port. */
-  std::string                       listener_token_{};             /**< Resolved loopback listener bearer token. */
+  transport_config                  transport_{};                  /**< Resolved loopback TCP transport policy. */
   std::optional<std::string>        model_base_url_{};             /**< Optional CLIProxyAPI base URL. */
   std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names permitted for model transport. */
   std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
@@ -196,7 +201,7 @@ export struct invocation {
  * @param configuration Fully resolved daemon-edge invocation to map.
  * @return Runtime settings populated from the resolved invocation.
  *
- * @pre A continuous invocation with `enable_listener_` true has concrete
+ * @pre A continuous invocation with `transport_.enabled_` true has concrete
  * listener port and token values. `once` and `migrate_only` intentionally map
  * before token materialization because neither starts transport.
  */
@@ -210,14 +215,11 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .activity_poll_interval_           = configuration.activity_poll_interval_,
       .workflow_poll_interval_           = configuration.workflow_poll_interval_,
       .console_projection_poll_interval_ = configuration.console_projection_poll_interval_,
-      .transport_poll_interval_          = configuration.transport_poll_interval_,
       .shutdown_token_                   = configuration.shutdown_token_,
       .start_run_                        = configuration.start_run_,
       .start_input_json_                 = std::move(configuration.start_input_json_),
       .start_request_id_                 = std::move(configuration.start_request_id_),
-      .enable_listener_                  = configuration.enable_listener_,
-      .listener_port_                    = configuration.listener_port_,
-      .listener_token_                   = std::move(configuration.listener_token_),
+      .transport_                        = std::move(configuration.transport_),
       .model_base_url_                   = std::move(configuration.model_base_url_),
       .trusted_http_hostnames_           = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_                    = std::move(configuration.model_api_key_),
@@ -239,8 +241,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   const auto arguments = acli::borrowed_arguments::from_process(argc, argv);
   const auto state     = acli::parse<daemon_cli>(arguments);
   if (state.help_requested()) {
-    return std::unexpected(
-        parse_exit{.help_ = true, .message_ = std::string(acli::help_for<daemon_cli>(state.command_index()))});
+    return std::unexpected(parse_exit{.help_ = true, .message_ = std::string(acli::help_for<daemon_cli>(state.command_index()))});
   }
   if (state.failed()) {
     return std::unexpected(parse_exit{.help_ = false, .message_ = acli::describe<daemon_cli>(state.error())});
@@ -270,25 +271,55 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   const auto model_api_key    = extract.template operator()<opt_model_api_key>();
 
   std::array<std::string_view, max_trusted_hostnames> hostname_storage{};
-  const auto trusted_hostnames =
+  const auto                                          trusted_hostnames =
       acli::apply_option_action<daemon_cli, 0, opt_trusted_http_hostname>(occurrences, std::span(hostname_storage));
 
   const auto first_failure = [&]() -> std::optional<acli::option_action_error> {
-    if (!database) { return database.error(); }
-    if (!migrations) { return migrations.error(); }
-    if (!once) { return once.error(); }
-    if (!migrate_only) { return migrate_only.error(); }
-    if (!healthcheck) { return healthcheck.error(); }
-    if (!no_listen) { return no_listen.error(); }
-    if (!listen_port) { return listen_port.error(); }
-    if (!start) { return start.error(); }
-    if (!start_input) { return start_input.error(); }
-    if (!start_request_id) { return start_request_id.error(); }
-    if (!max_activities) { return max_activities.error(); }
-    if (!max_workflows) { return max_workflows.error(); }
-    if (!model_base_url) { return model_base_url.error(); }
-    if (!model_api_key) { return model_api_key.error(); }
-    if (!trusted_hostnames) { return trusted_hostnames.error(); }
+    if (!database) {
+      return database.error();
+    }
+    if (!migrations) {
+      return migrations.error();
+    }
+    if (!once) {
+      return once.error();
+    }
+    if (!migrate_only) {
+      return migrate_only.error();
+    }
+    if (!healthcheck) {
+      return healthcheck.error();
+    }
+    if (!no_listen) {
+      return no_listen.error();
+    }
+    if (!listen_port) {
+      return listen_port.error();
+    }
+    if (!start) {
+      return start.error();
+    }
+    if (!start_input) {
+      return start_input.error();
+    }
+    if (!start_request_id) {
+      return start_request_id.error();
+    }
+    if (!max_activities) {
+      return max_activities.error();
+    }
+    if (!max_workflows) {
+      return max_workflows.error();
+    }
+    if (!model_base_url) {
+      return model_base_url.error();
+    }
+    if (!model_api_key) {
+      return model_api_key.error();
+    }
+    if (!trusted_hostnames) {
+      return trusted_hostnames.error();
+    }
     return std::nullopt;
   }();
   if (first_failure) {
@@ -327,12 +358,12 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   // Tiered configuration assembly over the schema defaults.
   const auto layout = cfg::resolve_paths();
   if (!layout) {
-    return std::unexpected(parse_exit{
-        .help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
+    return std::unexpected(
+        parse_exit{.help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
   }
 
   ecfg::builder<daemon_schema> assembling;
-  const auto apply = [](std::expected<void, ecfg::error> applied) -> std::optional<parse_exit> {
+  const auto                   apply = [](std::expected<void, ecfg::error> applied) -> std::optional<parse_exit> {
     if (applied) {
       return std::nullopt;
     }
@@ -375,17 +406,18 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
     }
   }
 
-  const auto effective                    = std::move(assembling).freeze();
-  configuration.database_path_            = std::string(effective.get<"database">());
-  configuration.migrations_path_          = std::string(effective.get<"migrations">());
-  configuration.enable_listener_          = effective.get<"listen">();
-  configuration.listener_port_            = static_cast<std::uint16_t>(effective.get<"port">());
-  configuration.max_activity_concurrency_ = static_cast<std::size_t>(effective.get<"max_activities">());
-  configuration.max_workflow_concurrency_ = static_cast<std::size_t>(effective.get<"max_workflows">());
+  const auto effective                          = std::move(assembling).freeze();
+  configuration.database_path_                  = std::string(effective.get<"database">());
+  configuration.migrations_path_                = std::string(effective.get<"migrations">());
+  configuration.transport_.enabled_             = effective.get<"listen">();
+  configuration.transport_.port_                = static_cast<std::uint16_t>(effective.get<"port">());
+  configuration.transport_.bind_all_interfaces_ = container_bind_opt_in();
+  configuration.max_activity_concurrency_       = static_cast<std::size_t>(effective.get<"max_activities">());
+  configuration.max_workflow_concurrency_       = static_cast<std::size_t>(effective.get<"max_workflows">());
   // Only a continuous invocation can reach the engine's transport phase.
   // Probes and bounded modes still resolve their read-only effective settings,
   // but neither create nor require the listener credential.
-  if (!result.healthcheck_ && configuration.mode_ == run_mode::continuous && configuration.enable_listener_) {
+  if (!result.healthcheck_ && configuration.mode_ == run_mode::continuous && configuration.transport_.enabled_) {
     if (auto ensured = cfg::ensure_directory(*layout); !ensured) {
       return std::unexpected(
           parse_exit{.help_ = false, .message_ = std::format("ensure ~/.centurion directory: {}", ensured.error().message())});
@@ -395,7 +427,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
       return std::unexpected(
           parse_exit{.help_ = false, .message_ = std::format("resolve loopback bearer token: {}", token.error().message())});
     }
-    configuration.listener_token_ = std::move(*token);
+    configuration.transport_.token_ = std::move(*token);
   }
   return result;
 }

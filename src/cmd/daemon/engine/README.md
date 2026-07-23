@@ -15,8 +15,9 @@ repositories, executors, workers, supervisors, transport), and exposes only a
 small lifecycle API to `main.cpp`. `../main.cpp` is the only daemon TU that is
 *not* part of this module.
 
-Production consumers see `engine.cppm`'s `runtime_configuration` struct, the
-`run_mode` enum, and the `runtime` lifecycle facade (`initialize()` /
+Production consumers see `engine.cppm`'s `transport_config` struct (resolved
+loopback TCP listener policy), `runtime_configuration`, the `run_mode` enum,
+and the `runtime` lifecycle facade (`initialize()` /
 `running()` / `shutdown()`), plus the edge-only `migrate_database()` operation.
 The separately exported `engine_test_config` is a test-only injection seam; it
 is deliberately not part of production invocation configuration or command
@@ -30,12 +31,11 @@ wraps — is daemon-private by the language, see the partition note below.
 
 | File | Role |
 |------|------|
-| `engine.cppm` | Public lifecycle API (`runtime`, `runtime_configuration`, `run_mode`) plus the exported test-only `engine_test_config` injection seam. |
+| `engine.cppm` | Public lifecycle API (`runtime`, `runtime_configuration`, `transport_config` for loopback TCP listener policy, `run_mode`) plus the exported test-only `engine_test_config` injection seam. |
 | `engine-core.cppm` | `:core` partition — `engine`, `engine::state`, `engine_configuration`. |
 | `engine-error.cppm` | `:error` partition — the classified engine error. |
 | `engine-support.cppm` | `:support` partition — shared helpers (e.g. `utc_now`). |
 | `engine-supervision.cppm` | `:supervision` partition — `recover_workflows`, `reconcile_run_controls`, supervisor drivers. |
-| `engine-endpoint.{cppm,cpp}` | `:endpoint` partition — embedded start + endpoint plumbing. |
 | `engine.cpp` | The single implementation unit. `engine::initialize()` / `shutdown()` and the `runtime` facade that wraps them live here — the whole wiring. |
 
 Partitions are importable **only from inside `centurion.daemon`**, so `:core`

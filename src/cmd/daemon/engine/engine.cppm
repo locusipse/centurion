@@ -15,9 +15,10 @@ import std;
 
 namespace centurion::daemon {
 
-// The factory is the sole core-partition type intentionally exposed at the
-// lifecycle boundary; the private engine remains unreachable to consumers.
+// These core-partition types are intentionally exposed at the lifecycle
+// boundary; the private engine remains unreachable to consumers.
 export using centurion::daemon::database_connection_factory;
+export using centurion::daemon::transport_config;
 
 /** @brief Operational mode selected for one daemon invocation. */
 export enum class run_mode {
@@ -80,26 +81,17 @@ export struct runtime_configuration {
   std::chrono::milliseconds activity_poll_interval_{250};           /**< Durable supervisor polling interval. */
   std::chrono::milliseconds workflow_poll_interval_{250};           /**< Durable workflow-supervisor polling interval. */
   std::chrono::milliseconds console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::chrono::milliseconds transport_poll_interval_{250};          /**< Transport fallback follow polling interval. */
-  std::stop_token           shutdown_token_{};        /**< Cancellation token; the process edge (main.cpp) supplies one
-                                                            derived from its `std::stop_source` in continuous mode, embedded
-                                                            and test callers may supply their own, and this library never
-                                                            installs a signal handler of its own. */
-  bool                       start_run_{false};       /**< Start the builtin workflow through the embedded service. */
-  std::string                start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
-  std::optional<std::string> start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
-  // Loopback TCP transport (ADR-0003, tech-spec 468). The `centuriond` binary
-  // turns the listener on for continuous mode (the containerized operator
-  // surface a compose socket-accept healthcheck depends on); the library
-  // default is off so embedded callers and existing tests remain unaffected
-  // unless they opt in; embedded callers drive the lifecycle through
-  // `initialize()`, `running()`, and `shutdown()`.
-  bool                              enable_listener_{false};   /**< Start the loopback TCP listener in continuous mode. */
-  std::uint16_t                     listener_port_{};          /**< Resolved loopback TCP port supplied by the invocation edge. */
-  std::string                       listener_token_{};         /**< Resolved bearer token supplied by the invocation edge. */
-  std::optional<std::string>        model_base_url_{};         /**< Optional CLIProxyAPI base URL probed during startup. */
-  std::vector<std::string>          trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
-  std::optional<std::string>        model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
+  std::stop_token           shutdown_token_{};               /**< Cancellation token; the process edge (main.cpp) supplies one
+                                                                   derived from its `std::stop_source` in continuous mode, embedded
+                                                                   and test callers may supply their own, and this library never
+                                                                   installs a signal handler of its own. */
+  bool                              start_run_{false};       /**< Start the builtin workflow through the embedded service. */
+  std::string                       start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string>        start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
+  transport_config                  transport_{};      /**< Loopback TCP transport policy resolved by the invocation edge. */
+  std::optional<std::string>        model_base_url_{}; /**< Optional CLIProxyAPI base URL probed during startup. */
+  std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names allowed for the model transport. */
+  std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1). Invoked synchronously, from a supervisor's own coroutine, the moment

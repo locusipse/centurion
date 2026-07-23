@@ -10,7 +10,6 @@ module;
 module centurion.daemon;
 
 import :core;
-import :endpoint;
 import :error;
 import :support;
 import :supervision;
@@ -1473,8 +1472,7 @@ auto engine::open_store(state& runtime) -> std::expected<void, error> {
       configuration.activity_supervisor_.max_concurrency_ == 0 || configuration.workflow_supervisor_.max_concurrency_ == 0 ||
       configuration.activity_supervisor_.poll_interval_ <= std::chrono::milliseconds::zero() ||
       configuration.workflow_supervisor_.poll_interval_ <= std::chrono::milliseconds::zero() ||
-      configuration.console_projection_poll_interval_ <= std::chrono::milliseconds::zero() ||
-      configuration.transport_poll_interval_ <= std::chrono::milliseconds::zero()) {
+      configuration.console_projection_poll_interval_ <= std::chrono::milliseconds::zero()) {
     return std::unexpected(
         error(error_code::invalid_configuration, "daemon configuration has an invalid database path or supervisor policy"));
   }
@@ -2036,18 +2034,22 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
     runtime._configuration.test_.on_phase_enter_("start_transport");
   }
   const auto& configuration = runtime._configuration;
-  if (configuration.enable_listener_) {
-    if (configuration.listener_port_ == 0 || configuration.listener_token_.empty()) {
+  if (configuration.transport_.enabled_) {
+    if (configuration.transport_.poll_interval_ <= std::chrono::milliseconds::zero()) {
+      return std::unexpected(
+          error(error_code::invalid_configuration, "enabled transport requires a positive follow poll interval"));
+    }
+    if (configuration.transport_.port_ == 0 || configuration.transport_.token_.empty()) {
       return std::unexpected(
           error(error_code::invalid_configuration, "enabled listener requires a resolved port and bearer token"));
     }
     auto listener = service::tcp_listener::create(service::tcp_listener::config{
         .database_path_     = configuration.database_factory_->database_path(),
         .database_factory_  = service::database_factory_handle{configuration.database_factory_},
-        .port_              = configuration.listener_port_,
+        .port_              = configuration.transport_.port_,
         .notifier_          = runtime._notifier.get(),
-        .poll_interval_     = configuration.transport_poll_interval_,
-        .expected_token_    = configuration.listener_token_,
+        .poll_interval_     = configuration.transport_.poll_interval_,
+        .expected_token_    = configuration.transport_.token_,
         .io_executor_       = runtime._io_executor.get(),
         .blocking_executor_ = runtime._blocking_executor.get(),
         .writer_executor_   = runtime._executor.get(),
@@ -2059,7 +2061,7 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
               if (stop_activities && runtime._activity_worker)
                 runtime._activity_worker->request_stop_run(run_id);
             },
-        .bind_all_interfaces_ = container_bind_opt_in(),
+        .bind_all_interfaces_ = configuration.transport_.bind_all_interfaces_,
     });
     if (!listener) {
       return std::unexpected(error(error_code::listener, std::format("start loopback TCP listener: {}", listener.error())));
@@ -2242,13 +2244,10 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                                             .notifier_          = nullptr,
                                             .control_reconcile_ = {}},
       .console_projection_poll_interval_ = configuration.console_projection_poll_interval_,
-      .transport_poll_interval_          = configuration.transport_poll_interval_,
       .start_run_                        = configuration.start_run_,
       .start_input_json_                 = std::move(configuration.start_input_json_),
       .start_request_id_                 = std::move(configuration.start_request_id_),
-      .enable_listener_                  = configuration.enable_listener_,
-      .listener_port_                    = configuration.listener_port_,
-      .listener_token_                   = std::move(configuration.listener_token_),
+      .transport_                        = std::move(configuration.transport_),
       .model_                            = {.model_base_url_         = std::move(configuration.model_base_url_),
                                             .trusted_http_hostnames_ = std::move(configuration.trusted_http_hostnames_),
                                             .model_api_key_          = std::move(configuration.model_api_key_)},
