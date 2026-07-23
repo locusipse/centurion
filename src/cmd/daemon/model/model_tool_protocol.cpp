@@ -9,49 +9,6 @@ import std;
 namespace centurion::daemon {
 namespace {
 
-auto json_string(std::string_view value) -> std::string {
-  constexpr std::array digits{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
-  std::string          result;
-  result.reserve(value.size() + 2U);
-  result.push_back('"');
-  for (const auto character : value) {
-    const auto byte = static_cast<unsigned char>(character);
-    switch (character) {
-    case '"':
-      result += "\\\"";
-      break;
-    case '\\':
-      result += "\\\\";
-      break;
-    case '\b':
-      result += "\\b";
-      break;
-    case '\f':
-      result += "\\f";
-      break;
-    case '\n':
-      result += "\\n";
-      break;
-    case '\r':
-      result += "\\r";
-      break;
-    case '\t':
-      result += "\\t";
-      break;
-    default:
-      if (byte < 0x20U) {
-        result += "\\u00";
-        result.push_back(digits[byte >> 4U]);
-        result.push_back(digits[byte & 0x0fU]);
-      } else {
-        result.push_back(character);
-      }
-    }
-  }
-  result.push_back('"');
-  return result;
-}
-
 auto valid_limits(const store::workspace_read_tool_limits& limits, const store::workspace_read_tool_limits& ceiling) -> bool {
   return limits.maximum_path_bytes_ > 0U && limits.maximum_path_bytes_ <= ceiling.maximum_path_bytes_ &&
          limits.maximum_read_bytes_ > 0U && limits.maximum_read_bytes_ <= ceiling.maximum_read_bytes_ &&
@@ -129,10 +86,17 @@ auto parse_arguments(std::string_view value, const store::workspace_read_tool_li
       workspace_read_request{.path_ = std::move(*path), .offset_ = offset, .length_ = length}, limits);
   if (!normalized)
     return std::unexpected(model_tool_protocol_error::invalid_arguments);
-  const auto canonical = normalized->length_ ? std::format("{{\"length\":{},\"offset\":{},\"path\":{}}}", *normalized->length_,
-                                                           normalized->offset_, json_string(normalized->normalized_path_))
-                                             : std::format("{{\"offset\":{},\"path\":{}}}", normalized->offset_,
-                                                           json_string(normalized->normalized_path_));
+  // The writer's sticky error is unreachable for this fixed-shape body; the
+  // same holds for every converted body in this file.
+  etc::json::writer out;
+  out.begin_object();
+  if (normalized->length_) {
+    out.key("length").value(*normalized->length_);
+  }
+  out.key("offset").value(normalized->offset_);
+  out.key("path").value(normalized->normalized_path_);
+  out.end_object();
+  const auto canonical = out.finish().value_or(std::string{});
   return std::pair{std::move(*normalized), canonical};
 }
 
@@ -165,7 +129,12 @@ auto append_context(std::string& messages, std::string_view context_json, bool& 
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += std::format("{{\"content\":{},\"role\":{}}}", json_string(*text_sv), json_string(*role_sv));
+    etc::json::writer frag;
+    frag.begin_object();
+    frag.key("content").value(*text_sv);
+    frag.key("role").value(*role_sv);
+    frag.end_object();
+    messages += frag.finish().value_or(std::string{});
   }
   return true;
 }
@@ -203,20 +172,39 @@ auto append_continuation(std::string& messages, std::span<const model_tool_conti
     if (!first)
       messages.push_back(',');
     first = false;
-    messages += "{\"content\":null,\"role\":\"assistant\",\"tool_calls\":[";
+    // Epic batch shape (one assistant message carrying every tool call in the
+    // batch, then a tool-result message per call) ported onto main's etc.json
+    // writer surface. `.value()` string-encodes each already-canonical payload,
+    // matching the prior json_string() output byte-for-byte.
+    etc::json::writer asst;
+    asst.begin_object();
+    asst.key("content").null();
+    asst.key("role").value("assistant");
+    asst.key("tool_calls").begin_array();
     for (auto call_index = begin; call_index < index; call_index += 2U) {
       const auto& assistant = continuation[call_index];
-      if (call_index != begin)
-        messages.push_back(',');
-      messages += std::format("{{\"function\":{{\"arguments\":{},\"name\":{}}},\"id\":{},\"type\":\"function\"}}",
-                              json_string(assistant.canonical_payload_json_), json_string(assistant.tool_name_),
-                              json_string(assistant.call_id_));
+      asst.begin_object();
+      asst.key("function").begin_object();
+      asst.key("arguments").value(assistant.canonical_payload_json_);
+      asst.key("name").value(assistant.tool_name_);
+      asst.end_object();
+      asst.key("id").value(assistant.call_id_);
+      asst.key("type").value("function");
+      asst.end_object();
     }
-    messages += "]}";
+    asst.end_array();
+    asst.end_object();
+    messages += asst.finish().value_or(std::string{});
     for (auto call_index = begin; call_index < index; call_index += 2U) {
       const auto& result = continuation[call_index + 1U];
-      messages += std::format(",{{\"content\":{},\"role\":\"tool\",\"tool_call_id\":{}}}",
-                              json_string(result.canonical_payload_json_), json_string(result.call_id_));
+      messages.push_back(',');
+      etc::json::writer res;
+      res.begin_object();
+      res.key("content").value(result.canonical_payload_json_);
+      res.key("role").value("tool");
+      res.key("tool_call_id").value(result.call_id_);
+      res.end_object();
+      messages += res.finish().value_or(std::string{});
     }
   }
   return true;
@@ -240,12 +228,29 @@ auto render_request(std::string_view model_name, std::string_view context_json, 
   messages.push_back(']');
   std::string tools{"[]"};
   if (snapshot && !snapshot->entries_.empty()) {
-    tools = std::format("[{{\"function\":{{\"name\":{},\"parameters\":{}}},\"type\":\"function\"}}]",
-                        json_string(definition->name_), definition->arguments_schema_json_);
+    // The tool's parameters are a stored JSON Schema document; splice it in as
+    // a fragment rather than re-serializing it.
+    etc::json::writer tools_out;
+    tools_out.begin_array().begin_object();
+    tools_out.key("function").begin_object();
+    tools_out.key("name").value(definition->name_);
+    tools_out.key("parameters").raw_fragment(definition->arguments_schema_json_);
+    tools_out.end_object();
+    tools_out.key("type").value("function");
+    tools_out.end_object().end_array();
+    tools = tools_out.finish().value_or(std::string{});
   }
-  return std::format(
-      "{{\"messages\":{},\"model\":{},\"stream\":true,\"stream_options\":{{\"include_usage\":true}},\"tools\":{}}}", messages,
-      json_string(model_name), tools);
+  // `messages` and `tools` are already-serialized arrays; the writer splices
+  // them verbatim, so this whole request is one owned document.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("messages").raw_fragment(messages);
+  out.key("model").value(model_name);
+  out.key("stream").value(true);
+  out.key("stream_options").begin_object().key("include_usage").value(true).end_object();
+  out.key("tools").raw_fragment(tools);
+  out.end_object();
+  return out.finish().value_or(std::string{});
 }
 
 } // namespace

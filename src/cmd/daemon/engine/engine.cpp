@@ -301,23 +301,35 @@ auto console_error_class(service::console_error_code code) -> std::string_view {
 
 auto response_failure(const service::console_error& failure) -> activity::execution_result {
   const auto error_class = console_error_class(failure.code());
+  // Fixed-shape body; the writer's sticky error is unreachable.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("code").value(error_class);
+  out.key("retryable").value(false);
+  out.end_object();
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
       .result_json_   = std::nullopt,
       .error_class_   = std::string(error_class),
       .error_message_ = std::string(failure.message()),
-      .error_json_    = std::format(R"json({{"code":"{}","retryable":false}})json", error_class),
+      .error_json_    = out.finish().value_or(std::string{}),
       .retry_after_   = std::nullopt,
   };
 }
 
 auto agent_failure(std::string code, std::string message = "agent.run failed") -> activity::execution_result {
+  // Fixed-shape body; the writer's sticky error is unreachable.
+  etc::json::writer out;
+  out.begin_object();
+  out.key("code").value(std::string_view{code});
+  out.key("retryable").value(false);
+  out.end_object();
   return activity::execution_result{
       .status_        = activity::execution_status::failed,
       .result_json_   = std::nullopt,
       .error_class_   = code,
       .error_message_ = std::move(message),
-      .error_json_    = std::format(R"json({{"code":{},"retryable":false}})json", json_string(code)),
+      .error_json_    = out.finish().value_or(std::string{}),
       .retry_after_   = std::nullopt,
   };
 }
@@ -1121,8 +1133,16 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
   if (!loaded_calls)
     co_return fail("tool_history_unavailable", std::string(loaded_calls.error().message()));
   auto       durable_calls   = std::move(*loaded_calls);
+  // Fixed-shape body; the writer's sticky error is unreachable.
   const auto tool_error_json = [](std::string_view classification) {
-    return std::format("{{\"error\":{{\"class\":{}}}}}", json_string(classification));
+    etc::json::writer out;
+    out.begin_object();
+    out.key("error");
+    out.begin_object();
+    out.key("class").value(classification);
+    out.end_object();
+    out.end_object();
+    return out.finish().value_or(std::string{});
   };
   auto dispatch_tool = [&](store::tool_call call) -> async::task<std::expected<store::tool_call, std::string>> {
     if (call.status_ == store::tool_call_status::succeeded || call.status_ == store::tool_call_status::failed)
@@ -1959,21 +1979,41 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         co_return finish_terminal(store::agent_turn_status::response_partial, store::agent_session_status::failed, code);
       co_return fail(code);
     }
-    const auto assistant_content = std::format(R"json({{"text":{}}})json", json_string(normalized->content_));
+    // Fixed-shape bodies; the writer's sticky error is unreachable.
+    etc::json::writer content_out;
+    content_out.begin_object();
+    content_out.key("text").value(normalized->content_);
+    content_out.end_object();
+    const auto        assistant_content = content_out.finish().value_or(std::string{});
     const auto assistant_digest  = crypto::sha256_hex(assistant_content);
-    const auto result_json =
-        input->context_kind_ == store::agent_context_kind::workflow_run
-            ? std::format(
-                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"context_kind":"workflow_run","model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"run_id":{},"schema_version":1}})json",
-                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
-                  json_string(terminal_effect_id), json_string(context.claim_.activity_.run_id_))
-            : std::format(
-                  R"json({{"agent_activity_id":{},"agent_session_id":{},"console_session_id":{},"model_effect":{{"attempt_id":{},"content":{{"text":{}}},"content_sha256":{},"final":true,"record_id":{},"status":"response_complete"}},"response_commit_key":{},"run_id":{},"schema_version":1,"turn_id":{}}})json",
-                  json_string(context.claim_.activity_.id_), json_string(session.id_), json_string(input->console_session_id_),
-                  json_string(attempt_id), json_string(normalized->content_), json_string(assistant_digest),
-                  json_string(terminal_effect_id), json_string(*input->response_commit_key_),
-                  json_string(context.claim_.activity_.run_id_), json_string(*input->turn_id_));
+    const bool        workflow_run      = input->context_kind_ == store::agent_context_kind::workflow_run;
+    etc::json::writer result_out;
+    result_out.begin_object();
+    result_out.key("agent_activity_id").value(context.claim_.activity_.id_);
+    result_out.key("agent_session_id").value(session.id_);
+    result_out.key("console_session_id").value(input->console_session_id_);
+    if (workflow_run)
+      result_out.key("context_kind").value("workflow_run");
+    result_out.key("model_effect");
+    result_out.begin_object();
+    result_out.key("attempt_id").value(attempt_id);
+    result_out.key("content");
+    result_out.begin_object();
+    result_out.key("text").value(normalized->content_);
+    result_out.end_object();
+    result_out.key("content_sha256").value(assistant_digest);
+    result_out.key("final").value(true);
+    result_out.key("record_id").value(terminal_effect_id);
+    result_out.key("status").value("response_complete");
+    result_out.end_object();
+    if (!workflow_run)
+      result_out.key("response_commit_key").value(*input->response_commit_key_);
+    result_out.key("run_id").value(context.claim_.activity_.run_id_);
+    result_out.key("schema_version").value(std::int64_t{1});
+    if (!workflow_run)
+      result_out.key("turn_id").value(*input->turn_id_);
+    result_out.end_object();
+    const auto result_json = result_out.finish().value_or(std::string{});
     if (cancellation.stop_requested()) {
       if (auto reconciled = finish_failure("cancelled", store::model_effect_kind::request_failed, latency); !reconciled)
         co_return agent_failure("model_effect_finish_failed", reconciled.error());

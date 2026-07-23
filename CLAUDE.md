@@ -14,6 +14,7 @@ authoritative for its column.
 |------------------------------------------------------------|----------------------------------------------|
 | Product intent, goals, user journeys, success criteria      | [docs/product-spec.md](docs/product-spec.md) |
 | Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
+| Workflow replay engine (definitions, runs, evaluators, control) | [docs/workflow-engine.md](docs/workflow-engine.md) |
 | SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |
 | Delivery sequence, current implementation status, exit gates| [docs/roadmap.md](docs/roadmap.md)           |
 | Accepted design-gap worklist (GAP-001…019) and closure      | [docs/gap-analysis.md](docs/gap-analysis.md) |
@@ -101,7 +102,7 @@ contracts and C++ generation), **Botan 3.12.0** (cryptographic primitives,
 consumed only via `centurion::crypto`; minimized amalgamation generated at
 configure time by upstream `configure.py` — see ADR-0024), **uuidv7-h
 0.1.6** (UUIDv7 generation, also wrapped by `centurion::crypto`), and
-**etc 0.1.2** (foundation modules `etc.error`, `etc.log`, `etc.config`,
+**etc 0.2.0** (foundation modules `etc.error`, `etc.log`, `etc.config`,
 `etc.json`, `etc.argpcli` — private repo, vendored per ADR-0028; upgrades
 need `GITHUB_TOKEN=$(gh auth token)`).
 

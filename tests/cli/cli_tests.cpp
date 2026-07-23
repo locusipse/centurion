@@ -1532,7 +1532,86 @@ auto exercise_shipped_repl(const std::filesystem::path& config_directory, std::s
   return result;
 }
 
+struct routed_invocation {
+  int         status_{-1};
+  std::string output_;
+};
+
+// `centurion::cli::run` decides between the TUI and an explicit verb by
+// inspecting `isatty`, so its routing contract can only be exercised under a
+// real terminal. The child adopts a pty as its controlling terminal, chdirs
+// into a scratch directory so any layout a route creates stays disposable,
+// and calls the shipped entry point.
+auto run_under_terminal(const std::filesystem::path& working_directory, std::vector<std::string> arguments) -> routed_invocation {
+  routed_invocation     result;
+  int                   master_fd{-1};
+  int                   slave_fd{-1};
+  std::array<char, 128> slave_name{};
+  winsize               dimensions{};
+  dimensions.ws_row = 24;
+  dimensions.ws_col = 100;
+  if (::openpty(&master_fd, &slave_fd, slave_name.data(), nullptr, &dimensions) != 0) {
+    return result;
+  }
+  const auto child = ::fork();
+  if (child == 0) {
+    ::close(master_fd);
+    if (::login_tty(slave_fd) != 0 || ::chdir(working_directory.c_str()) != 0) {
+      ::_exit(90);
+    }
+    std::vector<std::string> storage{"centurion"};
+    storage.insert(storage.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argv;
+    argv.reserve(storage.size() + 1U);
+    for (auto& argument : storage) {
+      argv.push_back(argument.data());
+    }
+    argv.push_back(nullptr);
+    ::_exit(centurion::cli::run(static_cast<int>(storage.size()), argv.data()));
+  }
+  ::close(slave_fd);
+  std::array<char, 4096> buffer{};
+  for (;;) {
+    const auto count = ::read(master_fd, buffer.data(), buffer.size());
+    if (count <= 0) {
+      break;
+    }
+    result.output_.append(buffer.data(), static_cast<std::size_t>(count));
+  }
+  ::close(master_fd);
+  int status{};
+  ::waitpid(child, &status, 0);
+  result.status_ = status;
+  return result;
+}
+
 } // namespace
+
+// A root-declared global option may be written on either side of the verb
+// (ADR-0029), so a leading flag no longer implies a bare TUI launch. The two
+// routes are told apart by their distinct connect diagnostics: the verb route
+// names the resolved endpoint, the TUI route does not.
+TEST_CASE("an interactive terminal routes a leading global option to its verb", "[cli][tui][routing]") {
+  const auto workspace = std::filesystem::temp_directory_path() /
+                         std::format("centurion-routing-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+  std::filesystem::create_directories(workspace);
+
+  const auto verb = run_under_terminal(workspace, {"--config-dir", (workspace / "cfg").string(), "run", "show", "some-run-id"});
+  CHECK(verb.output_.find("is centuriond running") != std::string::npos);
+
+  // The same flag with no verb after it remains a TUI launch.
+  const auto bare = run_under_terminal(workspace, {"--config-dir", (workspace / "cfg").string()});
+  CHECK(bare.output_.find("is centuriond running") == std::string::npos);
+
+  // `run` here is the option's value, not the verb — only the grammar knows
+  // that `--config-dir` consumes the next token, which is why the routing
+  // asks it instead of scanning for a verb-shaped word.
+  const auto value_named_like_a_verb = run_under_terminal(workspace, {"--config-dir", "run"});
+  CHECK(value_named_like_a_verb.output_.find("is centuriond running") == std::string::npos);
+
+  std::error_code ignored;
+  std::filesystem::remove_all(workspace, ignored);
+}
 
 TEST_CASE("workspace CLI parsing requires explicit authority, identity, session, and revision", "[cli][workspace]") {
   using centurion::cli::parse_arguments;

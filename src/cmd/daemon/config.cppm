@@ -151,24 +151,6 @@ export struct parse_exit {
   std::string message_;
 };
 
-// Render one typed-conversion failure with the declaring option's name; the
-// parser's own walk failures are rendered by `describe` instead.
-auto describe_action_failure(const acli::option_action_error& failure) -> std::string {
-  const auto name = daemon_cli.nodes_[failure.command_index_].options_[failure.option_index_].long_name_.view();
-  switch (failure.category_) {
-  case acli::option_action_error_category::out_of_range:
-    if (failure.maximum_.present()) {
-      return std::format("option '{}' value is out of range [{}, {}]", name, failure.minimum_.unsigned_,
-                         failure.maximum_.unsigned_);
-    }
-    return std::format("option '{}' value must be at least {}", name, failure.minimum_.unsigned_);
-  case acli::option_action_error_category::capacity_exceeded:
-    return std::format("option '{}' given too many values (at most {})", name, failure.available_capacity_);
-  default:
-    return std::format("option '{}' has an invalid value", name);
-  }
-}
-
 // One parsed invocation: the daemon configuration plus the healthcheck
 // request, which is a process-level probe rather than a runtime mode.
 export struct invocation {
@@ -242,7 +224,7 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
     return std::nullopt;
   }();
   if (first_failure) {
-    return std::unexpected(parse_exit{.help_ = false, .message_ = describe_action_failure(*first_failure)});
+    return std::unexpected(parse_exit{.help_ = false, .message_ = acli::describe<daemon_cli>(*first_failure)});
   }
 
   result.healthcheck_ = healthcheck->value();

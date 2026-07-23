@@ -153,6 +153,15 @@ centurion repl --session 019f...  # reconnect to that durable session
 centurion tui --session 019f...   # compatibility spelling for the TUI
 ```
 
+A leading flag opens the TUI only when no verb follows it. `--config-dir` is a
+global option, so it may be written on either side of the verb — these are the
+same command:
+
+```sh
+centurion --config-dir ~/.centurion-alt run show 019f...
+centurion run show 019f... --config-dir ~/.centurion-alt
+```
+
 Without `--session`, either client creates a new durable console. Ordinary
 non-blank text starts the builtin `interactive.chat.turn` workflow only when
 health reports a qualified streaming-chat route; an unavailable model provider
@@ -704,7 +713,7 @@ needed once vendored.
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
 | [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
-| [etc](https://github.com/locumipsum/etc)               | 0.1.2      | Foundation modules |
+| [etc](https://github.com/locumipsum/etc)               | 0.2.0      | Foundation modules |
 
 etc is a private repository; vendoring or upgrading it requires an authorized
 GitHub token (`GITHUB_TOKEN=$(gh auth token) cmake --preset debug`). Ordinary

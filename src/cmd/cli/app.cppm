@@ -108,8 +108,12 @@ export auto run_arguments(std::span<const std::string_view> arguments, std::ostr
 /**
  * @brief CLI entry point; a bare interactive-terminal invocation opens the TUI.
  *
- * Root-level `--config-dir` and `--session` flags are interpreted as TUI
- * options. Redirected bare invocations retain the noninteractive usage error.
+ * Root-level flags that select no verb — `--session`, or `--config-dir` with
+ * nothing after it — are interpreted as TUI options. A leading flag followed
+ * by a verb is that verb's invocation, since a root-declared global option may
+ * be written on either side of it: `centurion --config-dir <path> run show
+ * <id>` and `centurion run show <id> --config-dir <path>` are the same
+ * command. Redirected bare invocations retain the noninteractive usage error.
  * @param argc Argument count, as received by `main`.
  * @param argv Argument vector, as received by `main`.
  * @return Process exit code.
