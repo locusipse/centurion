@@ -911,6 +911,129 @@ auto watch_stream_error(daemon::stream_error error, std::optional<console_error>
   std::unreachable();
 }
 
+/**
+ * @brief Process-wide notify key for the global model-catalog revision sequence.
+ *
+ * The model catalog has one durable revision sequence shared by every provider
+ * and every follower, so -- unlike the per-session console key -- there is a
+ * single fixed key. The hint space (this key) and the replay filter
+ * (`catalog_revisions_after`) are congruent: both range over that one global
+ * sequence, so a hint fires only when a revision the follower will replay has
+ * committed and empty replay pages are structurally impossible (ADR-0032's
+ * congruent-caller contract).
+ */
+auto catalog_notification_key() -> std::string {
+  return "model-catalog:revisions";
+}
+
+/**
+ * @brief Bounded interval on which the model follower re-reads the durable high-water.
+ *
+ * Every committed catalog revision publishes an in-process hint through
+ * `console_engine::publish_catalog_revision`, so live delivery is hint-driven
+ * and immediate. This interval is the defensive fallback: a revision committed
+ * by any path that did not publish a hint still advances the durable sequence,
+ * so the follower re-reads the high-water on this interval and never strands
+ * such a revision until the connection closes.
+ */
+constexpr auto model_watch_recheck_interval = std::chrono::milliseconds{250};
+
+/**
+ * @brief Effectively unbounded horizon for a model-catalog follow stream.
+ *
+ * A live catalog follow has no server-imposed deadline: the catalog can always
+ * be refreshed again, so the stream follows until the caller cancels or a
+ * saturated consumer refuses a revision. The bounded adapter requires an
+ * absolute deadline, so this horizon stands in for "no deadline" without
+ * risking the arithmetic edges of `time_point::max()`.
+ */
+constexpr auto model_watch_horizon = std::chrono::hours{24} * 365 * 10;
+
+/**
+ * @brief Notional per-revision serialized-byte bound for the queue accounting.
+ *
+ * Catalog revisions are schema-bounded (short identities, a redacted state, and
+ * a redacted reason), so no single revision approaches this bound. It exists
+ * only to size the subscriber's serialized-byte ceiling generously enough that a
+ * single revision can never trip the non-resumable `item_too_large` gate.
+ */
+constexpr std::size_t maximum_catalog_revision_bytes = 16U * 1024U;
+
+/** @brief Project a durable catalog revision into its domain follow value. */
+auto revision_value_from(const store::model_catalog_revision& revision) -> model_catalog_revision_value {
+  return {.sequence_              = revision.sequence_,
+          .source_                = catalog_source_name(revision.source_),
+          .registry_generation_   = revision.registry_generation_,
+          .discovery_snapshot_id_ = revision.discovery_snapshot_id_,
+          .route_generation_id_   = revision.route_generation_id_,
+          .readiness_state_       = revision.readiness_state_,
+          .reason_                = revision.reason_,
+          .created_at_            = revision.created_at_,
+          .availability_stale_    = revision.source_ == store::model_catalog_revision_source::refresh_failed};
+}
+
+/**
+ * @brief Exact, stable serialized-byte measure of one catalog revision value.
+ *
+ * The adapter measures an item once on admission and subtracts the same figure
+ * on drain, so this must be deterministic for a given value. It sums the
+ * variable-length text the revision carries onto the wire; the fixed scalar
+ * fields contribute a constant that does not affect the ceiling comparison.
+ */
+auto catalog_revision_serialized_size(const model_catalog_revision_value& value) -> std::size_t {
+  return value.source_.size() + value.registry_generation_.size() + value.discovery_snapshot_id_.value_or("").size() +
+         value.route_generation_id_.value_or("").size() + value.readiness_state_.size() + value.reason_.size();
+}
+
+/**
+ * @brief Translate an adapter stream failure into the model-catalog error contract.
+ *
+ * Substituting the streaming mechanism must not change what a client observes,
+ * so each typed adapter failure is mapped back onto the classification the
+ * hand-rolled poll loop produced: a domain read failure surfaces the
+ * classification captured at the failing read; a saturated consumer is
+ * `resource_exhausted` carrying the last durably accepted cursor so the client
+ * resumes without a gap; an oversized item is `internal` (ADR-0034), though it
+ * is unreachable for schema-bounded revisions; caller cancellation is
+ * `cancelled`. A saturated consumer is handled by the caller before this is
+ * reached, so a `resource_exhausted` here is a queue-ceiling overflow and a
+ * `cancelled` here is always caller cancellation.
+ *
+ * A resume cursor ahead of the durable high-water becomes `invalid_argument`.
+ * The pre-migration poll loop read forward from any cursor and silently
+ * returned an empty replay for an out-of-range cursor; adopting the shared
+ * adapter validates the resume cursor against the durable high-water like the
+ * other two migrated watches (see ADR-0037's client-contract consequence).
+ *
+ * @param error Typed adapter failure.
+ * @param captured Domain classification recorded at a failing durable read.
+ * @return The equivalent console error.
+ */
+auto watch_models_stream_error(daemon::stream_error error, std::optional<console_error> captured) -> console_error {
+  switch (error.code()) {
+  case daemon::stream_error_code::source_failure:
+  case daemon::stream_error_code::internal:
+    if (captured) {
+      return std::move(*captured);
+    }
+    return console_error(console_error_code::internal, "model catalog watch stream failed");
+  case daemon::stream_error_code::invalid_argument:
+  case daemon::stream_error_code::invalid_cursor:
+    return console_error(console_error_code::invalid_argument, "model catalog cursor exceeds the committed revision sequence");
+  case daemon::stream_error_code::resource_exhausted:
+    return console_error(console_error_code::resource_exhausted,
+                         std::format("model catalog consumer buffer is exhausted; resume after_revision={}",
+                                     error.last_committed_cursor_));
+  case daemon::stream_error_code::item_too_large:
+    return console_error(console_error_code::internal, "model catalog revision exceeds the stream serialized-byte ceiling");
+  case daemon::stream_error_code::deadline_exceeded:
+    return console_error(console_error_code::internal, "model catalog watch stream exceeded its lifetime horizon");
+  case daemon::stream_error_code::cancelled:
+    return console_error(console_error_code::cancelled, "model catalog watch was cancelled");
+  }
+  std::unreachable();
+}
+
 } // namespace
 
 console_error::console_error(console_error_code code, std::string message) : _code(code), _message(std::move(message)) {
@@ -1217,6 +1340,10 @@ auto console_engine::select_model(const console_principal& principal, const sele
   return selection_value_from(*selection);
 }
 
+auto console_engine::publish_catalog_revision(std::uint64_t sequence) -> void {
+  _notifications->notifier_.publish_key(catalog_notification_key(), sequence);
+}
+
 auto console_engine::watch_models(const console_principal& principal, const watch_models_request& request,
                                   const model_catalog_revision_sink& sink, std::stop_token stop) const
     -> std::expected<void, console_error> {
@@ -1224,40 +1351,150 @@ auto console_engine::watch_models(const console_principal& principal, const watc
     return std::unexpected(std::move(valid.error()));
   if (!sink)
     return std::unexpected(console_error(console_error_code::invalid_argument, "model watch sink is required"));
+
   auto database = open_database(_database_path);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::model_registry_repository repository(*database);
-  std::uint64_t                    cursor = request.after_revision_;
-  while (true) {
-    if (stop.stop_requested())
-      return std::unexpected(console_error(console_error_code::cancelled, "model catalog watch was cancelled"));
-    auto revisions = repository.catalog_revisions_after(cursor, watch_page_size);
-    if (!revisions)
-      return std::unexpected(domain_error(std::move(revisions.error())));
-    for (const auto& revision : *revisions) {
-      model_catalog_revision_value value{.sequence_              = revision.sequence_,
-                                         .source_                = catalog_source_name(revision.source_),
-                                         .registry_generation_   = revision.registry_generation_,
-                                         .discovery_snapshot_id_ = revision.discovery_snapshot_id_,
-                                         .route_generation_id_   = revision.route_generation_id_,
-                                         .readiness_state_       = revision.readiness_state_,
-                                         .reason_                = revision.reason_,
-                                         .created_at_            = revision.created_at_,
-                                         .availability_stale_ =
-                                             revision.source_ == store::model_catalog_revision_source::refresh_failed};
-      if (!sink(value))
-        return std::unexpected(
-            console_error(console_error_code::resource_exhausted,
-                          std::format("model catalog consumer buffer is exhausted; resume after_revision={}", cursor)));
-      cursor = revision.sequence_;
-    }
-    if (!revisions->empty())
-      continue;
-    if (request.replay_only_)
-      return {};
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  const auto key = catalog_notification_key();
+
+  // Bridges the domain classification of a failing durable read out of the
+  // adapter's typed-failure boundary; written on the read that fails and read
+  // only after the producer has joined, so no lock is required.
+  std::optional<console_error> captured_domain_error;
+  // A refused delivery is authoritative and resumable. It is tracked out of band
+  // rather than inferred from the adapter's terminal status: a replay-only stream
+  // can mark itself complete in the same window the sink refuses an item, which
+  // makes the adapter swallow the refusal and report success. The last cursor the
+  // sink accepted is the gap-free resume point reported to the caller.
+  bool          consumer_rejected = false;
+  std::uint64_t accepted_cursor   = request.after_revision_;
+
+  using stream = daemon::bounded_replay_stream<model_catalog_revision_value>;
+
+  const daemon::bounded_stream_limits limits{
+      .maximum_queued_items_ = 256U,
+      .maximum_queued_bytes_ = 4U * maximum_catalog_revision_bytes, // A schema-bounded revision never trips item_too_large.
+      .replay_batch_items_   = watch_page_size,
+      .keepalive_interval_   = std::chrono::milliseconds{15'000},
+  };
+
+  const bool replay_only = request.replay_only_;
+
+  stream watcher_stream(
+      limits,
+      // Subscribe to the global catalog key before the first durable read so a
+      // revision committing in the handoff window is observed. Immediate
+      // in-process hints from publish_catalog_revision feed the committed
+      // sequence straight through; a private poller additionally re-reads the
+      // durable high-water on a bounded interval so a revision committed without
+      // an in-process hint is still followed. The subscription's destructor stops
+      // the poller and fences in-flight hint callbacks.
+      [this, key](stream::hint_callback hint) -> std::expected<stream::subscription, daemon::stream_error> {
+        struct hint_bridge {
+          notify::registration registration_;
+          std::jthread         poller_;
+        };
+        auto bridge           = std::make_shared<hint_bridge>();
+        bridge->registration_ = _notifications->notifier_.subscribe_key(
+            key, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); });
+        bridge->poller_ = std::jthread([this, hint, key](std::stop_token poll_stop) {
+          auto database = open_database(_database_path);
+          if (!database) {
+            return; // In-process hints still drive delivery; only the no-hint recheck is unavailable.
+          }
+          store::model_registry_repository repository(*database);
+          std::uint64_t                    last = 0U;
+          while (!poll_stop.stop_requested()) {
+            // The wake is only a bounded timer: the durable high-water is re-read
+            // unconditionally below, so the returned mark is deliberately ignored.
+            static_cast<void>(_notifications->notifier_.wait_key_for(key, last, poll_stop, model_watch_recheck_interval));
+            if (poll_stop.stop_requested()) {
+              break;
+            }
+            auto high_water = repository.latest_catalog_revision_sequence();
+            if (!high_water) {
+              continue;
+            }
+            if (*high_water > last) {
+              last = *high_water;
+              hint(*high_water);
+            }
+          }
+        });
+        return std::static_pointer_cast<void>(bridge);
+      },
+      // High-water read after subscription over the one global catalog sequence.
+      [&]() -> std::expected<daemon::stream_cursor, daemon::stream_error> {
+        auto high_water = repository.latest_catalog_revision_sequence();
+        if (!high_water) {
+          captured_domain_error = domain_error(std::move(high_water.error()));
+          return std::unexpected(
+              daemon::make_stream_error(daemon::stream_error_code::source_failure, "catalog high-water read failed"));
+        }
+        return *high_water;
+      },
+      // Replay a bounded page of revisions in (after, through]. Reads run here, on
+      // the producer's connection, so the consumer never touches the store and
+      // cannot race the producer's reads.
+      [&](daemon::stream_cursor after, daemon::stream_cursor through,
+          std::size_t maximum) -> std::expected<std::vector<model_catalog_revision_value>, daemon::stream_error> {
+        auto revisions = repository.catalog_revisions_after(after, maximum);
+        if (!revisions) {
+          captured_domain_error = domain_error(std::move(revisions.error()));
+          return std::unexpected(
+              daemon::make_stream_error(daemon::stream_error_code::source_failure, "catalog replay read failed"));
+        }
+        std::vector<model_catalog_revision_value> items;
+        items.reserve(revisions->size());
+        for (const auto& revision : *revisions) {
+          if (revision.sequence_ > through) {
+            break; // Revisions are ascending; the remainder is beyond the requested high-water.
+          }
+          items.push_back(revision_value_from(revision));
+        }
+        return items;
+      },
+      [](const model_catalog_revision_value& value) -> daemon::stream_cursor { return value.sequence_; },
+      [](const model_catalog_revision_value& value) -> std::size_t { return catalog_revision_serialized_size(value); },
+      [](const model_catalog_revision_value&) -> bool { return false; }, // The catalog stream has no terminal revision.
+      [replay_only](daemon::stream_cursor) -> bool {
+        // The global model-catalog stream never reaches a terminal revision: the
+        // catalog can always be refreshed again, so a live follower can never
+        // complete and this returns false -- the deliberate open-ended case the
+        // adapter supports (it idles on hints, never to the deadline). A
+        // replay-only caller wants exactly the durable tail and no live follow, so
+        // once the adapter has drained through the captured high-water it
+        // completes rather than idling to the horizon. The query reads no durable
+        // state; it reports only the caller's follow intent.
+        return replay_only;
+      });
+
+  const auto watched = watcher_stream.run(
+      request.after_revision_,
+      [&](const daemon::stream_record<model_catalog_revision_value>& record) -> bool {
+        if (record.kind_ != daemon::stream_record_kind::item) {
+          return true; // Keepalives carry no revision; the model sink models revisions only.
+        }
+        if (!sink(*record.item_)) {
+          consumer_rejected = true;
+          return false;
+        }
+        accepted_cursor = record.cursor_;
+        return true;
+      },
+      stop, std::chrono::steady_clock::now() + model_watch_horizon);
+
+  if (consumer_rejected) {
+    return std::unexpected(console_error(console_error_code::resource_exhausted,
+                                         std::format("model catalog consumer buffer is exhausted; resume after_revision={}",
+                                                     accepted_cursor)));
   }
+  if (!watched) {
+    return std::unexpected(watch_models_stream_error(std::move(watched.error()), std::move(captured_domain_error)));
+  }
+  return {};
 }
 
 auto console_engine::create(const console_principal& principal, const create_console_request& request)

@@ -541,6 +541,21 @@ public:
   [[nodiscard]] auto watch_models(const console_principal& principal, const watch_models_request& request,
                                   const model_catalog_revision_sink& sink, std::stop_token stop) const
       -> std::expected<void, console_error>;
+  /**
+   * @brief Publish an in-process wake-up hint for a committed catalog revision.
+   *
+   * The daemon composition root routes the model-refresh worker's post-commit
+   * catalog-revision hook here, so a live @ref watch_models follower wakes on the
+   * committing thread instead of waiting out its bounded durable re-read. The
+   * hint is a lossy, best-effort wake, not an authoritative delivery: followers
+   * always re-read the durable catalog, so a dropped or coalesced hint costs at
+   * most one recheck interval of latency and never loses or reorders a revision.
+   * The catalog's single writer is the refresh worker, so this is the process's
+   * one publisher of the shared catalog-revision sequence.
+   *
+   * @param sequence Committed durable catalog-revision sequence.
+   */
+  auto publish_catalog_revision(std::uint64_t sequence) -> void;
   auto reconcile() -> std::expected<void, console_error>;
   /** @brief Execute and return every conversational prerequisite probe. */
   [[nodiscard]] auto chat_readiness() const -> chat_readiness_report;

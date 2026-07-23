@@ -2351,6 +2351,18 @@ public:
       -> std::expected<std::vector<model_catalog_revision>, error>;
 
   /**
+   * @brief Read the highest committed catalog-revision sequence.
+   *
+   * `catalog_revisions_after` only reads strictly forward from a cursor, so a
+   * replay-to-live follower cannot learn the current durable high-water at
+   * subscribe time from it. This returns that high-water directly.
+   *
+   * @return Highest committed catalog-revision sequence, or zero when the
+   *         catalog has no revision yet.
+   */
+  [[nodiscard]] auto latest_catalog_revision_sequence() const -> std::expected<std::uint64_t, error>;
+
+  /**
    * @brief Read the committed catalog revision produced by one refresh snapshot.
    * @param snapshot_id Exact durable discovery snapshot identity.
    * @return Matching refresh revision, empty when absent, or a classified error.

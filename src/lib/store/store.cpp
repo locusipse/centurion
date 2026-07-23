@@ -15491,6 +15491,21 @@ FROM model_catalog_revisions WHERE sequence > ?1 ORDER BY sequence LIMIT ?2
   return result;
 }
 
+auto model_registry_repository::latest_catalog_revision_sequence() const -> std::expected<std::uint64_t, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read the catalog high-water on a closed database"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT COALESCE(MAX(sequence), 0) FROM model_catalog_revisions
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read catalog revision high-water"));
+  return static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 0));
+}
+
 auto model_registry_repository::catalog_revision_for_snapshot(std::string_view snapshot_id) const
     -> std::expected<std::optional<model_catalog_revision>, error> {
   if (!_database->is_open())

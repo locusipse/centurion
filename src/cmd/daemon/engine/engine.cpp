@@ -2049,7 +2049,6 @@ class engine::state {
   std::unique_ptr<workspace_read_runtime>                              _workspace_reads;
   std::unique_ptr<http::client>                                        _model_client;
   std::unique_ptr<store::model_registry_repository>                    _model_registry;
-  std::unique_ptr<model_catalog_subscription>                          _model_catalog_subscription;
   std::unique_ptr<store::tool_registry_repository>                     _tool_registry;
   std::unique_ptr<model_refresh_service>                               _model_refresh;
   std::unique_ptr<workflow::workflow_worker>                           _workflow_worker;
@@ -2106,9 +2105,20 @@ auto engine::initialize() -> std::expected<void, error> {
       return std::unexpected(error(error_code::store, std::string(migrated.error().message())));
     }
     etc::log::info("SQLite ready at {} ({} migration(s) applied)", configuration.database_path_.string(), *migrated);
-    runtime._model_catalog_subscription = std::make_unique<model_catalog_subscription>(configuration.database_path_);
-    runtime._model_registry             = std::make_unique<store::model_registry_repository>(
-        *runtime._database, [&runtime](std::uint64_t sequence) { runtime._model_catalog_subscription->publish_hint(sequence); });
+    // The model catalog's single writer is the refresh worker's repository. Its
+    // post-commit hook is the sole publisher of the process-wide catalog-revision
+    // hint (ADR-0037): it wakes any live WatchModels follower through the console
+    // engine's shared in-process notifier. The console engine is constructed
+    // below, and the seed reconciliation on this same repository can commit a
+    // revision before it exists, so the hook is guarded -- a hint dropped before
+    // any follower can exist is harmless, since a follower re-reads the durable
+    // high-water on subscribe.
+    runtime._model_registry = std::make_unique<store::model_registry_repository>(
+        *runtime._database, [&runtime](std::uint64_t sequence) {
+          if (runtime._consoles) {
+            runtime._consoles->publish_catalog_revision(sequence);
+          }
+        });
     if (auto reconciled = reconcile_interactive_chat_seeds(*runtime._model_registry, utc_now()); !reconciled) {
       return std::unexpected(
           error(error_code::recovery, std::format("reconcile trusted model registry: {}", reconciled.error().message())));

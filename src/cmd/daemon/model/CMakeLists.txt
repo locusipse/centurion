@@ -23,7 +23,6 @@ target_sources(
          FILES
          model.cppm
          model_adapter_profiles.cppm
-         model_catalog_subscription.cppm
          model_compatibility_contract.cppm
          model_qualification.cppm
          model_refresh.cppm
