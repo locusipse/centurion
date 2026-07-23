@@ -1274,6 +1274,22 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   REQUIRE(repository.activate_refresh(succeeded).has_value());
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
+  REQUIRE(**migrations->revert(database) == 21);
+  REQUIRE(**migrations->revert(database) == 20);
+  REQUIRE(**migrations->revert(database) == 19);
+  auto reverted_checkpoint_authority = migrations->revert(database);
+  REQUIRE(reverted_checkpoint_authority.has_value());
+  REQUIRE(reverted_checkpoint_authority->has_value());
+  CHECK(**reverted_checkpoint_authority == 18);
+  auto reverted_admission_lineage = migrations->revert(database);
+  REQUIRE(reverted_admission_lineage.has_value());
+  REQUIRE(reverted_admission_lineage->has_value());
+  CHECK(**reverted_admission_lineage == 17);
+
+  auto reverted_generalized = migrations->revert(database);
+  REQUIRE(reverted_generalized.has_value());
+  REQUIRE(reverted_generalized->has_value());
+  CHECK(**reverted_generalized == 16);
   auto reverted = migrations->revert(database);
   INFO((reverted && reverted->has_value() ? std::string{}
         : reverted                        ? "nothing reverted"
@@ -1297,7 +1313,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   auto reapplied = migrations->run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 7U);
   retained = repository.qualified_routes(succeeded.generation_.id_);
   REQUIRE(retained.has_value());
   CHECK(retained->size() == 1U);
@@ -1326,6 +1342,24 @@ TEST_CASE("migration 0015 checked rebuild rolls back an injected populated-child
   const auto                                  succeeded = refresh();
   REQUIRE(repository.reconcile(std::span{&trusted, 1}).has_value());
   REQUIRE(repository.activate_refresh(succeeded).has_value());
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  REQUIRE(**migrations->revert(database) == 21);
+  REQUIRE(**migrations->revert(database) == 20);
+  REQUIRE(**migrations->revert(database) == 19);
+  const auto reverted_checkpoint_authority = migrations->revert(database);
+  REQUIRE(reverted_checkpoint_authority.has_value());
+  REQUIRE(reverted_checkpoint_authority->has_value());
+  REQUIRE(**reverted_checkpoint_authority == 18);
+  const auto reverted_admission_lineage = migrations->revert(database);
+  REQUIRE(reverted_admission_lineage.has_value());
+  REQUIRE(reverted_admission_lineage->has_value());
+  REQUIRE(**reverted_admission_lineage == 17);
+
+  const auto reverted_generalized = migrations->revert(database);
+  REQUIRE(reverted_generalized.has_value());
+  REQUIRE(reverted_generalized->has_value());
+  REQUIRE(**reverted_generalized == 16);
   execute_raw_sql(workspace.database_path(),
                   R"sql(PRAGMA foreign_keys = OFF;
                         DROP TRIGGER model_qualified_routes_are_not_updated;
@@ -1333,8 +1367,6 @@ TEST_CASE("migration 0015 checked rebuild rolls back an injected populated-child
                         SET registry_entry_id = '019d0000-0000-7000-8000-0000000008ff'
                         WHERE generation_id = '019d0000-0000-7000-8000-000000000821';)sql");
   CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM pragma_foreign_key_check") == 1);
-  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
-  REQUIRE(migrations.has_value());
   const auto reverted = migrations->revert(database);
   REQUIRE_FALSE(reverted.has_value());
   CHECK(reverted.error().code() == centurion::store::error_code::invalid_migration);

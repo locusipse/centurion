@@ -28,10 +28,57 @@ principal to the owner of its immutable context console.
 The 0014 migration distinguishes interactive-turn and console-linked workflow
 agent-context authority. Migration 0015 adds reviewed registry classification,
 durable console model selections, frozen turn-route candidates, catalog
-revision cursors, and interactive-attempt candidate provenance.
-All other domains (signals, generalized model turns, prompts, messages, skills, context,
-integration sagas, RPC audit, configuration, budgets, logs,
+revision cursors, and interactive-attempt candidate provenance. Migration 0016
+adds generalized model turns, checkpoints, attempt adapter snapshots, artifact
+and upload authority, and RPC audit classifications. Migration 0017 advances
+the workflow-context lineage trigger to accept the exact immutable generalized
+workflow-agent version 2 while preserving legacy version-1 admission.
+Migration 0018 strengthens checkpoint reference admission with owning
+console/run, accepted-entry, terminal-tool, and run/session artifact authority.
+Migration 0019 versions immutable attempt-adapter snapshots and persists the
+bounded canonical response-schema JSON required to recompute and verify its
+digest after restart; digest-only existing rows remain explicitly version 1.
+Migration 0020 preserves immutable migration-0016 bytes while adding
+workflow-profile routing authority and the canonical adapter-manifest,
+tool-presentation, and identity-digest sources required for complete restart
+reconstruction.
+The shared store layer now compiles a handoff from an existing checkpoint's
+committed references without adding schema authority: it revalidates context,
+accepted entries, terminal generalized tool results, authorized artifact
+metadata, adapter response-schema provenance, and remaining-budget JSON before
+producing the next canonical checkpoint and both existing digests.
+The turn repository validates exact kind-specific canonical JSON structure and
+forbidden provider-private fields, compares every mutation with the live owning
+run-control and cancellation generations, and resolves `response_complete`
+only from digest-matching accepted assistant entries or accepted checkpointed
+owning activity results. The daemon-private shared supervisor now consumes
+those writers to advance every legal state under live fences, enforce the frozen
+global ceilings, and single-assign terminal authority before publication.
+Generalized ordered tool batches now use atomic admission plus stable
+turn/checkpoint/batch/position lineage and exact terminal-result reuse. Restart
+continuation reconstruction and safe `Auto` provider fallback now apply to both
+interactive and workflow-profile generalized turns. Workflow adapter snapshots
+use an explicit `console_turn` or `workflow_profile` authority kind; the latter
+validates its exact candidate ordinal and route provenance against the immutable
+input checkpoint while leaving console-routing columns null.
+Owner-authorized bounded `GetAgentTurn` inspection and fail-closed
+generalized-runtime capability/readiness publication are implemented;
+list/watch inspection and aggregate GAP-009 closure evidence remain pending.
+All other domains (signals, prompts, messages, skills, context,
+integration sagas, configuration, budgets, logs,
 schedules) are design only.
+
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+fix the generalized-turn, adapter-snapshot, artifact-upload, and RPC-audit
+invariants described below. Migration 0016 provides their reversible schema
+substrate, migration 0018 closes the checkpoint-reference guard defect, and the
+typed turn repository and admission compiler are implemented. Supervisor
+execution, provider fallback, and bounded `GetAgentTurn` inspection/readiness
+are implemented, as are the redacted RPC-audit write surface and the artifact
+health/readiness projections. List/watch inspection, transfer I/O, broader
+service capabilities, and aggregate release proof remain later gated work.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
@@ -925,6 +972,23 @@ admission. Version 1 remains under ID
 and cannot acquire version-2 authority during replay. Startup verifies both
 exact immutable definition rows and fails closed on either mismatch.
 
+Generalized new chat runs select immutable version 3 under definition ID
+`00000000-0000-7000-8000-0000000000c4`; console-bound workflow agents select
+immutable version 2 under ID `00000000-0000-7000-8000-0000000000c5`. Their
+policies and daemon-owned inputs carry `agent_turn_record_version = 2`.
+Admission commits the agent session, exact empty/read-tool snapshot, one
+`agent_turns` row, and its input checkpoint in the same writer transaction.
+The checkpoint cites the context snapshot and accepted entry references and
+binds definition/version plus policy digest, exact frozen route candidates and
+adapter requirements, and tool-snapshot identity/digest. Its remaining budget
+equals the turn's attempt, token, tool-call, wall-time, and fallback budget.
+Workflow-agent version 2 owns the distinct `workflow.agent.default` model
+profile. Its daemon-owned command admission freezes ordered candidates directly
+from that profile and qualified generation, independently of the console's
+current Auto/pinned selection. Legacy chat versions 1/2 and workflow-agent
+version 1 never synthesize these children, including during recovery after
+upgrade.
+
 #### `model_attempts`
 
 | Column | Meaning |
@@ -970,6 +1034,12 @@ both null. Interactive attempts supply both or neither, and the insert trigger
 requires their route and all registry/discovery/qualification provenance to
 equal the frozen candidate.
 
+Migration 0016 adds `record_version` plus nullable `turn_id`, continuation
+ordinal, input-checkpoint ID, and immutable adapter-snapshot ID. Version-1 rows
+retain the legacy shape and leave all four fields null. Version-2 rows supply
+the complete tuple; triggers bind the checkpoint to the same turn and freeze
+every generalized lineage field.
+
 All primary identifiers introduced by migration 0007 (`agent_sessions`,
 `model_attempts`, `model_effects`, and `model_usage`) are canonical lowercase
 UUIDv7 text enforced by SQLite, consistently with the database-wide identifier
@@ -979,24 +1049,88 @@ representation.
 Attempt states include `running`, `completed`, `rate_limited`, `unavailable`,
 `invalid_response`, `failed`, and `cancelled`.
 
-#### `model_turns`
+#### `agent_turns` (migration 0016 schema)
 
 | Column | Meaning |
 |---|---|
-| `id` | Logical turn identifier |
-| `session_id`, `model_attempt_id` | Owning session and concrete attempt |
-| `ordinal` | Turn order within the session |
-| `prompt_snapshot_id` | Exact prompt used for the request |
-| `status` | Turn lifecycle/ambiguity state |
-| `provider_request_id` | Provider correlation for this request |
-| `accepted_content_json` | Only content accepted into logical history |
-| `partial_content_json` | Optional retained diagnostic partial output |
-| `error_json` | Classified turn failure |
-| `started_at`, `completed_at` | Timing |
+| `id`, `session_id`, `ordinal` | Logical turn identity and gap-free order within its session |
+| Owning activity/console lineage | Authoritative input and publication boundary |
+| `status`, `generation` | Generation-fenced lifecycle state |
+| Initial/current checkpoint IDs | Append-only provider-neutral recovery boundary |
+| Frozen budget JSON/hash | One global attempt, token, tool, wall-time, and fallback authority |
+| Accepted response digest/reference | Present only for the authoritative complete response |
+| Failure class and cancellation/deadline evidence | Classified terminal outcome |
+| `created_at`, `updated_at`, `completed_at` | Lifecycle timestamps |
 
-Turn states are `prepared`, `sent`, `streaming`, `tool_calls_pending`,
-`tool_results_recorded`, `response_complete`, `response_partial`, and
-`response_ambiguous`. Unique `(session_id, ordinal)`.
+Unique `(session_id, ordinal)`. States are `prepared`, `model_pending`,
+`model_streaming`, `tool_calls_pending`, `tool_results_recorded`,
+`response_complete`, `response_partial`, `response_ambiguous`, `failed`,
+`cancelled`, and `deadline_exceeded`. Terminal states are immutable; only
+`response_complete` can publish assistant content. Every transition is
+conditional on the current turn, run-control, and cancellation generations.
+
+#### `agent_turn_checkpoints` (migration 0016 schema)
+
+| Column | Meaning |
+|---|---|
+| `id`, `turn_id`, `ordinal` | Immutable checkpoint identity and gap-free per-turn order |
+| `kind` | `input`, `tool_results`, `handoff`, or `response` |
+| Canonical checkpoint JSON | Provider-neutral accepted authority only |
+| Content/source digests | Stable canonical content and cited-authority bindings |
+| Context, entry, tool, and artifact references | Exact accepted source lineage |
+| Remaining-budget JSON | Projection of the same frozen global ceiling |
+| `created_at` | Append time |
+
+Checkpoints are append-only and gap-free. Migration triggers reject malformed
+reference arrays, nonterminal or foreign generalized tool calls, artifacts from
+another run, and context lineage outside the owning session. Canonical digest
+recomputation, accepted-entry classification, and higher-level content
+exclusions remain repository validation rather than SQLite string inference.
+
+Checkpoint JSON uses one closed record-version-2 schema per kind. Every kind
+contains the exact `references` object (`artifacts`, `context`, `entries`, and
+`tool_calls`) and `remaining_budget`; those arrays and their order must equal
+the normalized reference columns, and the budget value must equal
+`remaining_budget_json`. The kind-specific closed members are:
+
+| Kind | Required payload members and bindings |
+|---|---|
+| `input` | Context, immutable definition, routing, and tool-snapshot authority; embedded context identity equals the sole context reference |
+| `tool_results` | Current predecessor plus ordered accepted call identity, batch/position, canonical arguments and digest, exact terminal bytes/status and digest equal to the durable generalized calls; the embedded source-reference digest and remaining global-budget projection equal their normalized columns |
+| `handoff` | Current predecessor, context capsule, ordinal-bound accepted entries/decisions, ordered terminal calls, ordered artifacts, and optional exact response-schema provenance |
+| `response` | Current predecessor plus one accepted owning console-entry or activity-result reference and exact content digest |
+
+Objects defined by these schemas are closed recursively; opaque canonical
+objects such as context payload, routing authority, and remaining-budget values
+retain their separately owned schemas. Append validation binds predecessor ID
+and digest to the turn's current checkpoint before advancing it. Content SHA-256
+covers the complete bound payload, while source-reference SHA-256 covers the
+same canonical reference manifest embedded in that payload. Reopen and handoff
+compilation revalidate these bytes and durable authorities rather than trusting
+either representation independently.
+
+#### `model_attempt_adapter_snapshots` (migrations 0016, 0019, and 0020 schema)
+
+One immutable row per generalized attempt freezes the exact provider/model,
+compiled adapter profile/version plus exact canonical manifest/hash, capability
+JSON/hash, prompt compiler and tokenizer versions, exact canonical
+tool-presentation JSON/hash, exact canonical bounded response-schema JSON/hash,
+identity rules/hash, routing authority kind,
+lineage/candidate ordinal, and input-checkpoint digest. `console_turn` authority
+binds the migration-0015 routing snapshot; `workflow_profile` authority binds
+the owning turn's immutable input-checkpoint candidates and leaves the
+console-routing attempt columns null. Insert validation binds the row to the
+attempt's exact version-2 turn, route candidate, provider/model and complete
+registry/discovery/qualification provenance, adapter-snapshot ID, and
+checkpoint digest; update and delete are rejected. Migration-0019 record
+version 2 is required for every new generalized freeze. Migration 0020 moves
+workflow-profile routing out of immutable migration 0016 and requires every new
+version-2 source representation; the repository recomputes adapter,
+capability, tool-presentation, response-schema, and identity SHA-256 values at
+freeze and reopen. Existing rows preserve their record version, but any row
+without all reconstructable sources cannot be reopened or handed off.
+Provider-native session IDs remain optional same-route hints rather than
+recovery authority.
 
 #### `model_usage`
 
@@ -1011,6 +1145,12 @@ Turn states are `prepared`, `sent`, `streaming`, `tool_calls_pending`,
 | `created_at` | Record time |
 
 Usage is append-only and drives budget consumption.
+
+Authorized `GetAgentTurn` inspection projects each durable usage row under its
+attempt and derives one checked aggregate over those rows. The aggregate uses
+request ordinal zero, carries no provider payload or cost metadata, and is
+available through the allowlisted `aggregate_usage` field-mask path after a
+fresh database open.
 
 Migration 0007 records one usage row for each terminal model effect, including
 non-negative input, output, cached-token, and latency counters. Inspection sums
@@ -1032,7 +1172,10 @@ Effects are append-only and deliberately exclude prompt text, response text,
 reasoning, tool arguments/results, credentials, and raw provider errors.
 Transcript content remains authoritative in `console_entries`; an activity
 result remains authoritative at its activity boundary. These records explain
-ordering and correlation without creating another content authority.
+ordering and correlation without creating another content authority. A frozen
+attempt rejected before dispatch may close with `request_failed` as its first
+and only effect; dispatched attempts retain `request_dispatched` first and one
+terminal effect second.
 
 ADR-0015 permits a completed model-effect transaction to checkpoint the exact
 final `agent.run` result in the owning activity's existing `result_json` before
@@ -1241,6 +1384,19 @@ the immutable update/delete triggers remain the mutation fence afterward.
 
 Unique `(session_id, call_key)`.
 
+Migration 0016 adds `record_version`, `turn_id`, input-checkpoint ID, batch
+ordinal, and stable batch position. Version-1 calls retain their current shape
+with null generalized lineage. Version-2 calls require the complete tuple, the
+same turn as their version-2 model attempt, and a checkpoint owned by that turn;
+the tuple is immutable and `(turn_id, batch_ordinal, batch_position)` is unique.
+The repository atomically admits a non-empty bounded batch only after validating
+one turn/checkpoint/batch lineage, contiguous unique positions and call keys,
+frozen definitions, live grants and run generations, and canonical arguments.
+The runtime dispatches under the frozen bounded concurrency policy, records each
+terminal result under live fences, waits for every member, and reconstructs the
+continuation in stable position order. Exact terminal calls are reused without
+repeating effects; any pre-admission member failure inserts no calls.
+
 The accepted version-1 states are `tool_call_accepted`, `tool_pending`,
 `tool_dispatched`, `tool_succeeded`, and `tool_failed`. Legal-transition
 triggers, generation fencing, and terminal single-assignment prevent a provider
@@ -1336,12 +1492,61 @@ interactive lifecycle cannot permanently fence workspace removal.
 | `uri` | Confined path or external identifier |
 | `git_sha` | Relevant Git revision |
 | `content_sha256` | Integrity hash |
+| `byte_size`, `media_type`, `storage_class`, `chunk_size` | Planned immutable published transfer contract under ADR-0032 |
 | `inline_content` | Optional size-limited textual content |
 | `metadata_json` | Typed metadata |
 | `created_at` | Record time |
 
 Large or binary artifact bodies remain on disk. Inline content has an explicit
-size ceiling.
+size ceiling. Under ADR-0032, sensitive storage URIs remain daemon-private and
+published size, chunk, and verified digest fields are immutable.
+
+#### `artifact_uploads` (migration 0016 schema; `commit_object_key` added in migration 0021)
+
+| Column | Meaning |
+|---|---|
+| `id`, principal, begin-request identity | Upload identity and authenticated replay lineage |
+| Console/run and optional workspace lineage | Complete authorization authority |
+| Declared kind, media type, size, and digest | Immutable admission declaration |
+| Confined opaque temp-object key | Daemon-owned staging object, never a client path |
+| `status`, `generation`, committed offset | Fenced staging and exact resume position |
+| Fixed chunk size, terminal artifact ID | Transfer bounds and published result |
+| `commit_object_key` | Pre-allocated published-object identity recorded at `committing`; the durable rename target reconciliation resolves |
+| `created_at`, `updated_at`, `expires_at` | Staging lifecycle and bounded TTL |
+
+States are `staging`, `committing`, `committed`, `aborted`, `expired`, and
+`failed`. Authority and declaration fields are immutable; offsets advance only
+after bytes are flushed and only under the current generation. Terminal state
+is single-assignment, and only `committed` references exactly one immutable
+artifact. Entering `committing` durably records `commit_object_key`, the
+pre-allocated published-artifact identity the commit path renames the confined
+staging object to outside the writer transaction; it is null in every other
+state and equals `artifact_id` once committed. Startup reconciliation uses it to
+finish an interrupted publication: it completes a rename that already occurred
+(the published object verifies) or a rename that had not yet occurred (the fully
+staged object still verifies), truncates uncommitted trailing bytes on a
+`staging` object longer than its committed offset, and fails closed — never
+guessing past missing evidence — on missing, short, symlinked, or replaced
+staging/published evidence. Abort and expiry win a conditional generation fence
+and then remove only the upload's owned temp object. Staging has no audit-hold
+column and cannot receive one; reconciliation and expiry act only on
+`staging`/`committing` rows and never delete a published (`committed`) artifact,
+which stays governed by the `artifacts` retention and audit-hold policy.
+
+Migration 0016 also creates the immutable published `artifacts` authority with
+version, byte-size, media-type, storage-class, chunk-size, verified digest,
+retention, and audit-hold fields. Upload declaration fields are immutable;
+generation and committed offset cannot move backward, and a terminal upload
+cannot be reassigned. The `artifact_repository` and `ArtifactService` handlers
+implement authorized metadata reads, confined-staging flushing, generation-fenced
+offset advance, digest/size verification, the out-of-transaction rename plus the
+one-transaction metadata-and-terminal-outcome publication, and bounded download.
+Startup reconciliation of the rename/transaction crash window (via
+`artifact_repository::pending_uploads`/`fail_upload` and the service reconciler),
+committed-offset resume across a daemon restart (a reconnecting client continues
+exactly at the durable committed offset), and generation-fenced TTL expiry (via
+`expire_staging`) are implemented; a published artifact stays governed by the
+committed retention and audit-hold policy and is never deleted by staging cleanup.
 
 #### `context_record_artifacts`
 
@@ -1495,12 +1700,23 @@ changed the live run row.
 | `target_kind`, `target_id` | Authorized resource |
 | `authorization` | `allowed` or `denied` |
 | `peer` | Redacted local or remote peer metadata |
+| Canonical status and termination class | Bounded error, deadline/cancellation, or stream outcome |
 | `created_at` | Decision time |
 
 Read-only streaming calls may produce audit entries without `rpc_requests` rows.
 Client event cursors are normally supplied on reconnect rather than persisted as
 server-side session state. An optional named subscription feature can later add
 a durable cursor table without changing event ordering.
+
+ADR-0032 keeps connection-local stream queues and keepalives outside SQLite.
+Run, console, and model sequences plus artifact offsets remain the sole durable
+resume authority. The append-only write surface (`rpc_audit_repository`) and its
+redacting recorder are implemented: the recorder reduces the principal to a
+stable `sha256:`-prefixed reference and records only durable entity references,
+so the persisted entry stores no payload, secret, certificate, credential,
+canonical host path, or artifact bytes. Migration 0016 creates this append-only
+table with a `record_version`, bounded canonical status code,
+deadline/cancellation classes, and stream termination classification.
 
 ### Configuration and runtime ownership
 

@@ -219,3 +219,44 @@ installed scenarios cover refresh, selection, fallback, pin blocking,
 reconnect, and workflow-selection isolation. Those runtime gates do not change
 the downgrade contract and do not close generalized workflow routing or
 multi-tool turn work.
+
+`0016_generalized_agent_turns` adds reversible logical-turn and append-only
+checkpoint authority, immutable per-attempt adapter snapshots, and explicit
+version-1/version-2 compatibility fields on model attempts and tool calls. It
+binds adapter route authority to migration-0015 console snapshot/candidate
+lineage. It also creates immutable artifact metadata, generation-fenced upload staging, and
+append-only redacted RPC audit classifications. Legacy attempt/tool rows are
+not backfilled or reinterpreted. Downgrade is refused while any generalized,
+artifact, upload, or RPC-audit row exists; an empty migration can be reverted
+and reapplied without changing the migration-0015 schema or data.
+
+`0017_generalized_agent_admission_lineage` advances the workflow-context
+insertion guard to accept either the exact legacy workflow-agent version 1 or
+the exact generalized version 2 definition identity while preserving their
+shared immutable source contract. Its downgrade restores the version-1-only
+guard without rewriting existing context rows.
+
+`0018_generalized_checkpoint_authority` replaces the checkpoint-reference
+guard with owning console/run and accepted-entry classification checks, requires
+completed generalized tool results, and restricts artifacts to the owning run
+and optional agent session. Its downgrade restores the exact migration-0016
+reference guard without changing checkpoint data.
+
+`0019_adapter_response_schema_snapshot` versions immutable attempt-adapter
+snapshots and adds bounded response-schema JSON. Existing digest-only rows are
+recorded as legacy snapshot version 1 without invented schema authority; new
+version-2 rows require schema JSON. The repository requires canonical JSON and
+binds its exact SHA-256 at freeze and reopen. Downgrade preserves populated
+version-1 rows but refuses while any version-2 snapshot would lose its
+reconstructable schema state.
+
+`0020_reconstructable_adapter_authority` preserves the published migration-0016
+bytes and evolves adapter authority in a new checked rebuild. It discriminates
+`console_turn` from `workflow_profile` routing and adds exact canonical adapter
+manifest and tool-presentation JSON plus an identity-rules digest. New
+version-2 rows require those sources together with migration-0019's response
+schema, and freeze/reopen recompute every digest. Existing rows preserve their
+record version; rows predating these source columns remain non-reconstructable
+and fail closed on reopen. Downgrade restores the exact migration-0019 schema
+for console-authority rows and refuses when workflow or newly reconstructable
+authority would be lost.

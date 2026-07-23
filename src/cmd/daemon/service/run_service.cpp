@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <centurion/v1/workspace.pb.h>
 #include <cmath>
 #include <cstdint>
 #include <format>
@@ -16,6 +17,7 @@ import centurion.crypto;
 import centurion.notify;
 import centurion.store;
 
+import centurion.daemon.bounded_stream;
 import centurion.daemon.replay_follow;
 
 namespace centurion::service {
@@ -128,6 +130,114 @@ auto canonical_start_run_request(const start_run_request& request, bool auto_res
   return canonical;
 }
 
+constexpr std::array<std::string_view, 8> error_metadata_allowlist{"correlation_id", "limit",       "operation", "request_id",
+                                                                   "resource_type",  "retry_scope", "stream",    "trace_id"};
+
+auto valid_utf8(std::string_view value) noexcept -> bool {
+  std::size_t index{};
+  while (index < value.size()) {
+    const auto    lead = static_cast<unsigned char>(value[index]);
+    std::size_t   width{};
+    std::uint32_t codepoint{};
+    if (lead <= 0x7fU) {
+      width     = 1U;
+      codepoint = lead;
+    } else if (lead >= 0xc2U && lead <= 0xdfU) {
+      width     = 2U;
+      codepoint = lead & 0x1fU;
+    } else if (lead >= 0xe0U && lead <= 0xefU) {
+      width     = 3U;
+      codepoint = lead & 0x0fU;
+    } else if (lead >= 0xf0U && lead <= 0xf4U) {
+      width     = 4U;
+      codepoint = lead & 0x07U;
+    } else {
+      return false;
+    }
+    if (index + width > value.size())
+      return false;
+    for (std::size_t offset = 1U; offset < width; ++offset) {
+      const auto continuation = static_cast<unsigned char>(value[index + offset]);
+      if ((continuation & 0xc0U) != 0x80U)
+        return false;
+      codepoint = (codepoint << 6U) | (continuation & 0x3fU);
+    }
+    if ((width == 2U && codepoint < 0x80U) || (width == 3U && codepoint < 0x800U) || (width == 4U && codepoint < 0x10000U) ||
+        codepoint > 0x10ffffU || (codepoint >= 0xd800U && codepoint <= 0xdfffU))
+      return false;
+    index += width;
+  }
+  return true;
+}
+
+auto default_retryable(error_code code) noexcept -> bool {
+  return code == error_code::aborted || code == error_code::unavailable || code == error_code::deadline_exceeded;
+}
+
+template <typename Message>
+auto has_unknown_fields(const Message& message) -> bool {
+  return !message.GetReflection()->GetUnknownFields(message).empty();
+}
+
+auto valid_typed_detail(const ::google::protobuf::Any& detail) -> bool {
+  if (detail.ByteSizeLong() > error_limits::maximum_typed_detail_bytes)
+    return false;
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.FieldViolationDetail") {
+    ::centurion::v1::FieldViolationDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) && !value.field().empty() && value.field().size() <= 128U &&
+           value.description().size() <= 256U && valid_utf8(value.field()) && valid_utf8(value.description());
+  }
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.ResourceErrorDetail") {
+    ::centurion::v1::ResourceErrorDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) && !value.resource_type().empty() &&
+           value.resource_type().size() <= 64U && value.resource_id().size() <= 128U && valid_utf8(value.resource_type()) &&
+           valid_utf8(value.resource_id());
+  }
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.StreamCursorDetail") {
+    ::centurion::v1::StreamCursorDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) && !value.stream().empty() && value.stream().size() <= 64U &&
+           valid_utf8(value.stream());
+  }
+  if (detail.type_url() == "type.googleapis.com/centurion.v1.WorkspaceErrorDetail") {
+    ::centurion::v1::WorkspaceErrorDetail value;
+    return detail.UnpackTo(&value) && !has_unknown_fields(value) &&
+           value.reason() != ::centurion::v1::WORKSPACE_FAILURE_REASON_UNSPECIFIED && value.workspace_id().size() <= 128U &&
+           value.required_capability().size() <= 128U && valid_utf8(value.workspace_id()) &&
+           valid_utf8(value.required_capability());
+  }
+  return false;
+}
+
+auto valid_error_options(std::string_view message, const error_options& options) -> bool {
+  if (message.empty() || message.size() > error_limits::maximum_message_bytes || !valid_utf8(message) ||
+      options.metadata_.size() > error_limits::maximum_metadata_entries ||
+      options.details_.size() > error_limits::maximum_typed_details || (options.retry_after_ && !options.retryable_))
+    return false;
+  std::size_t typed_bytes{};
+  for (std::size_t index = 0; index < options.metadata_.size(); ++index) {
+    const auto& [key, value] = options.metadata_[index];
+    if (!std::ranges::contains(error_metadata_allowlist, key) || value.size() > error_limits::maximum_metadata_value_bytes ||
+        !valid_utf8(value))
+      return false;
+    for (std::size_t previous = 0; previous < index; ++previous)
+      if (options.metadata_[previous].first == key)
+        return false;
+  }
+  for (const auto& detail : options.details_) {
+    if (!valid_typed_detail(detail))
+      return false;
+    typed_bytes += detail.ByteSizeLong();
+    if (typed_bytes > error_limits::maximum_typed_details_bytes)
+      return false;
+  }
+  if (options.retry_after_) {
+    const auto seconds = std::chrono::floor<std::chrono::seconds>(*options.retry_after_).time_since_epoch().count();
+    if (seconds < -62'135'596'800LL || seconds > 253'402'300'799LL)
+      return false;
+  }
+  return true;
+}
+
 auto service_error(store::error failure) -> error {
   switch (failure.code()) {
   case store::error_code::invalid_configuration:
@@ -156,6 +266,10 @@ auto service_error(store::error failure) -> error {
 
 auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode {
   switch (code) {
+  case error_code::unauthenticated:
+    return ::centurion::v1::ERROR_CODE_UNAUTHENTICATED;
+  case error_code::permission_denied:
+    return ::centurion::v1::ERROR_CODE_PERMISSION_DENIED;
   case error_code::invalid_argument:
     return ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT;
   case error_code::not_found:
@@ -164,12 +278,16 @@ auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode
     return ::centurion::v1::ERROR_CODE_ALREADY_EXISTS;
   case error_code::conflict:
     return ::centurion::v1::ERROR_CODE_CONFLICT;
+  case error_code::aborted:
+    return ::centurion::v1::ERROR_CODE_ABORTED;
   case error_code::failed_precondition:
     return ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION;
   case error_code::resource_exhausted:
     return ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED;
   case error_code::unavailable:
     return ::centurion::v1::ERROR_CODE_UNAVAILABLE;
+  case error_code::deadline_exceeded:
+    return ::centurion::v1::ERROR_CODE_DEADLINE_EXCEEDED;
   case error_code::cancelled:
     return ::centurion::v1::ERROR_CODE_CANCELLED;
   case error_code::internal:
@@ -179,11 +297,18 @@ auto protobuf_error_code(error_code code) noexcept -> ::centurion::v1::ErrorCode
 }
 
 auto service_error(const store::rpc_failure_outcome& failure) -> error {
-  const auto code = failure.error_code_ == "invalid_argument"      ? error_code::invalid_argument
+  const auto code = failure.error_code_ == "unauthenticated"       ? error_code::unauthenticated
+                    : failure.error_code_ == "permission_denied"   ? error_code::permission_denied
+                    : failure.error_code_ == "invalid_argument"    ? error_code::invalid_argument
                     : failure.error_code_ == "not_found"           ? error_code::not_found
                     : failure.error_code_ == "already_exists"      ? error_code::already_exists
                     : failure.error_code_ == "conflict"            ? error_code::conflict
+                    : failure.error_code_ == "aborted"             ? error_code::aborted
                     : failure.error_code_ == "failed_precondition" ? error_code::failed_precondition
+                    : failure.error_code_ == "resource_exhausted"  ? error_code::resource_exhausted
+                    : failure.error_code_ == "unavailable"         ? error_code::unavailable
+                    : failure.error_code_ == "deadline_exceeded"   ? error_code::deadline_exceeded
+                    : failure.error_code_ == "cancelled"           ? error_code::cancelled
                                                                    : error_code::internal;
   return error(code, failure.error_message_);
 }
@@ -499,6 +624,85 @@ constexpr auto is_terminal_status(store::run_status status) noexcept -> bool {
          status == store::run_status::cancelled || status == store::run_status::nondeterministic;
 }
 
+/**
+ * @brief Effectively unbounded horizon for a run follow stream.
+ *
+ * The pre-migration poll and hint loops imposed no server-side deadline: a
+ * follow ran until the run reached a terminal event or the caller cancelled.
+ * The bounded adapter requires an absolute deadline, so this horizon stands in
+ * for "no deadline" without risking the arithmetic edges of `time_point::max()`.
+ * The transport's own WatchRun duration bound remains the real lifetime cap.
+ */
+constexpr auto run_watch_horizon = std::chrono::hours{24} * 365 * 10;
+
+/**
+ * @brief One fully projected run event carried through the bounded adapter.
+ *
+ * The Protobuf projection is performed once, on the producer's connection, so
+ * the consuming sink never touches the store. The terminal flag and serialized
+ * size are captured alongside it so the adapter's cursor, terminal, and
+ * byte-ceiling callbacks are pure reads of this record.
+ */
+struct run_watch_delivery {
+  watch_run_response response_; /**< Projected wire response delivered to the sink. */
+  std::uint64_t      sequence_; /**< Durable event sequence (the stream cursor). */
+  bool               terminal_; /**< True for the final possible run event. */
+  std::size_t        bytes_;    /**< Exact serialized size for the byte ceiling. */
+};
+
+/**
+ * @brief Translate an adapter stream failure into the run-service error contract.
+ *
+ * The substitution of the streaming mechanism must not change what a client
+ * observes, so each typed adapter failure is mapped back onto the exact
+ * classification the hand-rolled follow loop produced:
+ *   - a durable read or projection failure surfaces the domain classification
+ *     captured at the failing read rather than a generic stream error;
+ *   - a saturated consumer is `resource_exhausted` carrying the last durably
+ *     accepted cursor, byte-identical to the pre-migration refusal message, so
+ *     the client resumes without a gap;
+ *   - an item that cannot be serialized within the byte ceiling is `internal`,
+ *     reusing the non-resumable oversized-item classification the listener
+ *     already applies (tcp_listener.cpp `canonical_stream_status`, ADR-0034);
+ *   - caller cancellation is `cancelled`.
+ *
+ * A caller-requested cancellation is resolved to a clean success by follow_run
+ * before this is reached, and a refused delivery is tracked out of band, so
+ * neither the `cancelled` nor the resumable-overflow case here is the common
+ * path.
+ *
+ * @param failure Typed adapter failure.
+ * @param captured Domain classification recorded at a failing durable read.
+ * @return The equivalent run-service error.
+ */
+auto run_watch_stream_error(daemon::stream_error failure, std::optional<error> captured) -> error {
+  switch (failure.code()) {
+  case daemon::stream_error_code::source_failure:
+  case daemon::stream_error_code::internal:
+    if (captured) {
+      return std::move(*captured);
+    }
+    return error(error_code::internal, "run watch stream failed");
+  case daemon::stream_error_code::invalid_argument:
+  case daemon::stream_error_code::invalid_cursor:
+    // Unreachable on the run surface in practice: the resume cursor is clamped
+    // to the durable head so it can never sit ahead of the high-water mark, and
+    // the adapter configuration is fixed. A non-monotonic durable replay is the
+    // only remaining source and is a durable-data defect, not a client fault.
+    return error(error_code::internal, "run watch stream observed an invalid durable cursor");
+  case daemon::stream_error_code::resource_exhausted:
+    return error(error_code::resource_exhausted,
+                 std::format("run consumer buffer is exhausted; resume after_sequence={}", failure.last_committed_cursor_));
+  case daemon::stream_error_code::item_too_large:
+    return error(error_code::internal, "run event exceeds the stream serialized-byte ceiling");
+  case daemon::stream_error_code::deadline_exceeded:
+    return error(error_code::internal, "run watch stream exceeded its lifetime horizon");
+  case daemon::stream_error_code::cancelled:
+    return error(error_code::cancelled, "run watch was cancelled");
+  }
+  std::unreachable();
+}
+
 auto canonical_control_request(std::string_view console_session_id, std::string_view run_id,
                                std::uint64_t expected_event_sequence) -> std::string {
   std::string canonical;
@@ -536,7 +740,7 @@ auto admit_control(store::run_control_repository* repository, store::run_control
   if (repository == nullptr)
     return std::unexpected(error(error_code::unavailable, "run control is unavailable"));
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   if (!is_uuid_v7(request_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(run_id))
     return std::unexpected(
         error(error_code::invalid_argument, "request_id, console_session_id, and run_id must be canonical UUIDv7 values"));
@@ -598,11 +802,28 @@ auto semantic_sha256(std::string_view canonical_bytes) -> std::string {
   return crypto::sha256_hex(canonical_bytes);
 }
 
-error::error(error_code code, std::string message) : _code(code), _message(std::move(message)) {
+error::error(error_code code, std::string message)
+    : error(code, std::move(message), error_options{.retryable_ = default_retryable(code)}) {
 }
 
 error::error(error_code code, std::string message, ::google::protobuf::Any typed_detail)
-    : _code(code), _message(std::move(message)), _typed_detail(std::move(typed_detail)) {
+    : error(code, std::move(message),
+            error_options{.retryable_ = default_retryable(code), .details_ = {std::move(typed_detail)}}) {
+}
+
+error::error(error_code code, std::string message, error_options options)
+    : _code(code), _message(std::move(message)), _retryable(options.retryable_), _retry_after(options.retry_after_),
+      _metadata(std::move(options.metadata_)), _typed_details(std::move(options.details_)) {
+  const error_options candidate{
+      .retryable_ = _retryable, .retry_after_ = _retry_after, .metadata_ = _metadata, .details_ = _typed_details};
+  if (!valid_error_options(_message, candidate)) {
+    _code        = error_code::internal;
+    _message     = "service error violated the canonical error contract";
+    _retryable   = false;
+    _retry_after = std::nullopt;
+    _metadata.clear();
+    _typed_details.clear();
+  }
 }
 
 auto error::code() const noexcept -> error_code {
@@ -617,8 +838,13 @@ auto error::detail() const -> error_detail {
   error_detail result;
   result.set_code(protobuf_error_code(_code));
   result.set_message(_message);
-  if (_typed_detail)
-    *result.add_details() = *_typed_detail;
+  result.set_retryable(_retryable);
+  if (_retry_after)
+    *result.mutable_retry_after() = protobuf_timestamp(*_retry_after);
+  for (const auto& [key, value] : _metadata)
+    (*result.mutable_metadata())[key] = value;
+  for (const auto& detail : _typed_details)
+    *result.add_details() = detail;
   return result;
 }
 
@@ -686,7 +912,7 @@ auto run_service::cancel_run(const cancel_run_request& request, std::string_view
 auto run_service::prepare_run_follow(const prepare_run_follow_request& request, std::string_view principal) const
     -> std::expected<prepare_run_follow_response, error> {
   if (principal.empty())
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   if (!is_uuid_v7(request.console_session_id()) || !is_uuid_v7(request.run_id()))
     return std::unexpected(error(error_code::invalid_argument, "console_session_id and run_id must be canonical UUIDv7 values"));
   if (_console_repository == nullptr)
@@ -707,10 +933,43 @@ auto run_service::prepare_run_follow(const prepare_run_follow_request& request, 
   return response;
 }
 
+auto run_service::authorize_run_watch(const watch_run_request& request, std::string_view principal) const
+    -> std::expected<void, error> {
+  if (request.has_console_session_id()) {
+    prepare_run_follow_request authorization;
+    authorization.set_console_session_id(request.console_session_id());
+    authorization.set_run_id(request.run_id());
+    authorization.set_after_sequence(request.after_sequence());
+    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
+      return std::unexpected(std::move(authorized.error()));
+    return {};
+  }
+  return authorize_run_lineage(request.run_id(), principal);
+}
+
+auto run_service::authorize_run_lineage(std::string_view run_id, std::string_view principal) const
+    -> std::expected<void, error> {
+  if (_console_repository == nullptr) {
+    // Embedded and test compositions attach no console repository, so no
+    // console lineage exists to violate; the call stays on the baseline
+    // ungated run surface that get_run and a console-less watch occupy.
+    return {};
+  }
+  auto lineage = _console_repository->run_lineage(principal, run_id);
+  if (!lineage)
+    return std::unexpected(service_error(std::move(lineage.error())));
+  // The message and code are byte-identical to the absent-run rejection the
+  // callers apply next, so a forbidden run is indistinguishable from one that
+  // never existed.
+  if (lineage->linked_ && !lineage->owned_)
+    return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
+  return {};
+}
+
 auto run_service::start_run(const start_run_request& request, std::string_view principal)
     -> std::expected<start_run_response, error> {
   if (principal.empty()) {
-    return std::unexpected(error(error_code::invalid_argument, "authenticated principal is required"));
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
   }
   const auto auto_resume = request.has_auto_resume() ? request.auto_resume() : true;
 
@@ -788,10 +1047,17 @@ auto run_service::start_run(const start_run_request& request, std::string_view p
   return response;
 }
 
-auto run_service::get_run(const get_run_request& request) const -> std::expected<get_run_response, error> {
+auto run_service::get_run(const get_run_request& request, std::string_view principal) const
+    -> std::expected<get_run_response, error> {
   if (request.run_id().empty()) {
     return std::unexpected(error(error_code::invalid_argument, "run_id is required"));
   }
+  // Gate before the existence read: a run claimed by a console the principal
+  // does not own must project as the byte-identical not-found an absent run
+  // gives, so GetRun cannot become the existence oracle WatchRun already
+  // denies (ADR-0032, decision 820).
+  if (auto authorized = authorize_run_lineage(request.run_id(), principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
   auto stored = _repository->run(request.run_id());
   if (!stored) {
     return std::unexpected(service_error(std::move(stored.error())));
@@ -831,14 +1097,8 @@ auto run_service::watch_run(const watch_run_request& request, std::string_view p
     }
     return collected;
   }
-  if (request.has_console_session_id()) {
-    prepare_run_follow_request authorization;
-    authorization.set_console_session_id(request.console_session_id());
-    authorization.set_run_id(request.run_id());
-    authorization.set_after_sequence(request.after_sequence());
-    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
-      return std::unexpected(std::move(authorized.error()));
-  }
+  if (auto authorized = authorize_run_watch(request, principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
   auto run = _repository->run(request.run_id());
   if (!run) {
     return std::unexpected(service_error(std::move(run.error())));
@@ -875,14 +1135,8 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
   if (_notifier == nullptr && _poll_interval <= std::chrono::milliseconds::zero()) {
     return std::unexpected(error(error_code::invalid_argument, "poll interval must be positive"));
   }
-  if (request.has_console_session_id()) {
-    prepare_run_follow_request authorization;
-    authorization.set_console_session_id(request.console_session_id());
-    authorization.set_run_id(request.run_id());
-    authorization.set_after_sequence(request.after_sequence());
-    if (auto authorized = prepare_run_follow(authorization, principal); !authorized)
-      return std::unexpected(std::move(authorized.error()));
-  }
+  if (auto authorized = authorize_run_watch(request, principal); !authorized)
+    return std::unexpected(std::move(authorized.error()));
   // Validate the run exists BEFORE any sink call (not_found/invalid_argument
   // must be returned without invoking the sink — scenario 1506).
   auto run_check = _repository->run(request.run_id());
@@ -893,6 +1147,17 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
     return std::unexpected(error(error_code::not_found, "workflow run does not exist"));
   }
 
+  // Dual-path (decision 794): when a notifier is attached the follow migrates
+  // onto the bounded replay-to-live adapter that WatchConsole already uses. When
+  // no notifier is present the run stays on the hand-rolled poll loop below,
+  // retained verbatim so the poll callers (run_control_console_bridge, ingress)
+  // observe byte-identical behavior. The two paths coexist; the notifier's
+  // presence — not the request — selects between them.
+  if (_notifier != nullptr) {
+    return follow_run_streamed(request, sink, std::move(stop));
+  }
+
+  // --- Poll fallback (no notifier): hand-rolled replay-to-live loop, verbatim. ---
   // Establish the per-run subscription BEFORE the initial store replay.
   // This is load-bearing: a publish that arrives during or immediately after
   // the initial replay updates the HWM while the subscription is active, so
@@ -960,6 +1225,147 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
 
   if (!consumed_events) {
     return std::unexpected(std::move(consumed_events.error()));
+  }
+  return {};
+}
+
+auto run_service::follow_run_streamed(const watch_run_request& request, const event_sink& sink, std::stop_token stop) const
+    -> std::expected<void, error> {
+  using stream = daemon::bounded_replay_stream<run_watch_delivery>;
+
+  const std::string run_id = request.run_id();
+
+  // Bridges the domain classification of a failing durable read out of the
+  // adapter's typed-failure boundary; written on the read that fails and read
+  // only after the producer has joined, so no lock is required.
+  std::optional<error> captured_domain_error;
+  // A refused delivery is authoritative and resumable. It is tracked out of band
+  // rather than inferred from the adapter's terminal status: the adapter reports
+  // a sink refusal as `cancelled`, indistinguishable there from a caller stop.
+  // The last cursor the sink accepted is the gap-free resume point, matching the
+  // pre-migration "run consumer buffer is exhausted" refusal exactly.
+  bool          consumer_rejected = false;
+  std::uint64_t accepted_cursor   = request.after_sequence();
+
+  const daemon::bounded_stream_limits limits{
+      .maximum_queued_items_ = 256U,
+      // The WatchRun wire bound caps one response at 1 MiB (rpc_semantics); this
+      // ceiling sits well above it so a single valid event never trips the
+      // non-resumable item_too_large gate, mirroring WatchConsole's headroom.
+      .maximum_queued_bytes_ = 8U * 1024U * 1024U,
+      .replay_batch_items_   = 256U,
+      .keepalive_interval_   = std::chrono::milliseconds{15'000},
+  };
+
+  stream watcher_stream(
+      limits,
+      // subscribe_source: wrap run_notifier::subscribe_run, established before the
+      // first durable read so a commit landing in the handoff window is observed.
+      // Unlike WatchConsole no durable-recheck poller is needed: every run commit
+      // publishes an in-process hint through the store's post-commit hook (the
+      // listener wires that hook onto both the workflow and run-control
+      // repositories), so there is no hint-less commit path for a run to strand.
+      // The registration's destructor synchronously fences in-flight hints.
+      [this, run_id](stream::hint_callback hint) -> std::expected<stream::subscription, daemon::stream_error> {
+        auto registration = std::make_shared<notify::registration>(
+            _notifier->subscribe_run(run_id, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); }));
+        return std::static_pointer_cast<void>(registration);
+      },
+      // high_water_source: read the durable run head after subscription, clamped
+      // up to the caller's resume cursor. The pre-migration ungated run surface
+      // treats a resume at or past the durable head as "already caught up" rather
+      // than an error — it completes promptly when the run is terminal (via the
+      // completion_source below) and waits for new commits otherwise. WatchConsole
+      // rejects such a cursor upstream in PrepareRunFollow; the run surface without
+      // a console does not, so the clamp preserves that exact behavior instead of
+      // letting the adapter's cursor-ahead guard surface an invalid_cursor.
+      [&]() -> std::expected<daemon::stream_cursor, daemon::stream_error> {
+        auto current = _repository->run(run_id);
+        if (!current) {
+          captured_domain_error = service_error(std::move(current.error()));
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "run high-water read failed"));
+        }
+        if (!*current) {
+          captured_domain_error = error(error_code::not_found, "workflow run does not exist");
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "workflow run does not exist"));
+        }
+        return std::max<daemon::stream_cursor>((**current).last_event_sequence_, request.after_sequence());
+      },
+      // replay_source: read a bounded, fully projected page in (after, through].
+      // The Protobuf projection runs here, on the producer's connection, so the
+      // consumer never touches the store and cannot race the producer's reads.
+      [&](daemon::stream_cursor after, daemon::stream_cursor through,
+          std::size_t maximum) -> std::expected<std::vector<run_watch_delivery>, daemon::stream_error> {
+        auto stored_events = _repository->events(run_id, after);
+        if (!stored_events) {
+          captured_domain_error = service_error(std::move(stored_events.error()));
+          return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "run event replay read failed"));
+        }
+        std::vector<run_watch_delivery> items;
+        items.reserve(std::min(maximum, stored_events->size()));
+        for (const auto& stored_event : *stored_events) {
+          if (stored_event.sequence_ > through || items.size() >= maximum) {
+            break; // Events are ascending; stop at the requested high-water or the page bound.
+          }
+          auto event_proto = protobuf_event(stored_event);
+          if (!event_proto) {
+            captured_domain_error = std::move(event_proto.error());
+            return std::unexpected(daemon::make_stream_error(daemon::stream_error_code::source_failure, "run event projection failed"));
+          }
+          watch_run_response response;
+          *response.mutable_event() = std::move(*event_proto);
+          const auto bytes    = response.ByteSizeLong();
+          const auto terminal = is_terminal_event(stored_event.event_type_);
+          items.push_back(run_watch_delivery{
+              .response_ = std::move(response), .sequence_ = stored_event.sequence_, .terminal_ = terminal, .bytes_ = bytes});
+        }
+        return items;
+      },
+      [](const run_watch_delivery& delivery) -> daemon::stream_cursor { return delivery.sequence_; },
+      [](const run_watch_delivery& delivery) -> std::size_t { return delivery.bytes_; },
+      [](const run_watch_delivery& delivery) -> bool { return delivery.terminal_; },
+      // completion_source — the load-bearing terminal shortcut, mapped verbatim
+      // from the pre-migration wait callback: the source can never advance past
+      // `delivered` once the run is terminal and its durable head is at or below
+      // the delivered cursor. Without it a resume at or past a terminal run would
+      // idle to the horizon before reporting a clean close. This is one bounded
+      // single-row run read per producer wake, run off the adapter's lock.
+      [this, run_id](daemon::stream_cursor delivered) -> bool {
+        auto current = _repository->run(run_id);
+        if (!current || !*current) {
+          // Indeterminate; the adapter re-asks after the next hint. Run existence
+          // was already gated at stream start and run rows are not deleted mid-follow.
+          return false;
+        }
+        return is_terminal_status((**current).status_) && (**current).last_event_sequence_ <= delivered;
+      });
+
+  const auto watched = watcher_stream.run(
+      request.after_sequence(),
+      [&](const daemon::stream_record<run_watch_delivery>& record) -> bool {
+        if (record.kind_ != daemon::stream_record_kind::item) {
+          return true; // Keepalives carry no run event; the run sink models committed events only.
+        }
+        if (!sink(record.item_->response_)) {
+          consumer_rejected = true;
+          return false;
+        }
+        accepted_cursor = record.cursor_;
+        return true;
+      },
+      stop, std::chrono::steady_clock::now() + run_watch_horizon);
+
+  if (consumer_rejected) {
+    return std::unexpected(error(error_code::resource_exhausted,
+                                 std::format("run consumer buffer is exhausted; resume after_sequence={}", accepted_cursor)));
+  }
+  if (!watched) {
+    // A cancelled stream the caller actually requested is a clean close, matching
+    // the pre-migration poll loop that returned success once its stop was set.
+    if (watched.error().code() == daemon::stream_error_code::cancelled && stop.stop_requested()) {
+      return {};
+    }
+    return std::unexpected(run_watch_stream_error(std::move(watched.error()), std::move(captured_domain_error)));
   }
   return {};
 }

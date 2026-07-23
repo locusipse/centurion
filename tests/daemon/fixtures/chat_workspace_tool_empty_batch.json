@@ -1,0 +1,19 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"}
+  ],
+  "responses": [
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/event-stream"},
+        "stream": [
+          {"id":"provider-empty-tool-batch","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9}},
+          "[DONE]"
+        ]
+      }
+    }
+  ]
+}

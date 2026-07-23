@@ -51,7 +51,10 @@ export class model_registry_repository;
 export class workspace_repository;
 export class tool_registry_repository;
 export class tool_call_repository;
+export class agent_turn_repository;
 export class rpc_request_repository;
+export class rpc_audit_repository;
+export class artifact_repository;
 
 /** @brief Move-only owner of one configured SQLite connection. */
 export class database {
@@ -69,7 +72,10 @@ export class database {
   friend class workspace_repository;
   friend class tool_registry_repository;
   friend class tool_call_repository;
+  friend class agent_turn_repository;
   friend class rpc_request_repository;
+  friend class rpc_audit_repository;
+  friend class artifact_repository;
 
 public:
   /** @brief Destroy the connection, closing it when still open. */
@@ -352,6 +358,85 @@ public:
       -> std::expected<rpc_request_admission, error>;
 };
 
+/** @brief Transport identity recorded on a redacted RPC audit entry (ADR-0032). */
+export enum class rpc_audit_transport { embedded, loopback, grpc_in_process, unix, tls };
+
+/** @brief Whether the recorded authorization decision admitted or refused the call. */
+export enum class rpc_audit_authorization { allowed, denied };
+
+/** @brief Attribution of a recorded deadline outcome. */
+export enum class rpc_audit_deadline_class { none, client, server };
+
+/** @brief Attribution of a recorded cancellation relative to the durable commit boundary. */
+export enum class rpc_audit_cancellation_class { none, pre_commit, post_commit };
+
+/** @brief Canonical terminal classification for a recorded server stream. */
+export enum class rpc_audit_stream_termination {
+  completed,
+  cancelled,
+  deadline_exceeded,
+  resource_exhausted,
+  transport_closed,
+};
+
+/**
+ * @brief One append-only redacted RPC authorization/termination audit entry (ADR-0032).
+ *
+ * Every field is already redacted by the caller before it reaches the store:
+ * `principal_` is a stable reference or digest and never a raw credential or
+ * token, `target_id_` is a durable entity reference and never a filesystem path
+ * or artifact content, and `peer_json_` is bounded redacted metadata. The store
+ * persists the entry verbatim into the append-only `rpc_audit_entries` table and
+ * derives no sensitive value of its own; redaction is the recorder's contract.
+ */
+export struct rpc_audit_entry {
+  std::string                                 id_;                 /**< Caller-supplied canonical UUIDv7 identity. */
+  std::optional<std::int64_t>                 rpc_request_id_;     /**< Related idempotent ledger row, when present. */
+  std::string                                 principal_;          /**< Redacted principal reference; never a raw credential. */
+  rpc_audit_transport                         transport_;          /**< Transport the call arrived on. */
+  std::string                                 service_;            /**< Fully qualified service name. */
+  std::string                                 method_;             /**< Invoked method name. */
+  std::optional<std::string>                  target_kind_;        /**< Authorized resource kind, when scoped to one. */
+  std::optional<std::string>                  target_id_;          /**< Redacted resource reference; never a path. */
+  rpc_audit_authorization                     authorization_;      /**< Allow/deny outcome of the authorization decision. */
+  std::string                                 peer_json_{"{}"};    /**< Bounded redacted peer metadata JSON object. */
+  std::string                                 status_code_;        /**< Canonical lowercase terminal status token. */
+  std::optional<rpc_audit_deadline_class>     deadline_class_;     /**< Deadline attribution, when a deadline governed. */
+  std::optional<rpc_audit_cancellation_class> cancellation_class_; /**< Cancellation attribution, when cancelled. */
+  std::optional<rpc_audit_stream_termination> stream_termination_; /**< Stream terminal classification, for stream calls. */
+  timestamp                                   created_at_;         /**< Decision time. */
+};
+
+/**
+ * @brief Append-only durable writer and reader for redacted RPC audit evidence (ADR-0032).
+ *
+ * The table is immutable and non-deletable by trigger; `record` only ever inserts
+ * one already-redacted entry, and `entries` is a bounded operator/audit read that
+ * returns every recorded entry in decision order. No sensitive value is ever
+ * derived here — the recorder that constructs the entry owns redaction.
+ */
+export class rpc_audit_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that must outlive this repository. */
+  explicit rpc_audit_repository(database& target) noexcept;
+
+  /**
+   * @brief Append one already-redacted audit entry to the immutable audit log.
+   * @param entry Fully redacted authorization/termination evidence.
+   * @return Nothing, or a classified error (including a constraint failure when a
+   *         column bound — a malformed identity or a non-canonical status token — is violated).
+   */
+  auto record(const rpc_audit_entry& entry) -> std::expected<void, error>;
+
+  /**
+   * @brief Read every recorded audit entry in decision order for operator audit.
+   * @return Entries ordered by `created_at` then `id`, or a classified error.
+   */
+  [[nodiscard]] auto entries() const -> std::expected<std::vector<rpc_audit_entry>, error>;
+};
+
 /** @brief Non-suspending builder for the first event payload of an RPC-created run. */
 export using started_payload_factory = std::function<std::expected<std::string, error>(const workflow_definition& definition)>;
 
@@ -418,6 +503,20 @@ export struct console_linked_run {
   std::optional<timestamp>   completed_at_;        /**< Terminal transition time. */
   timestamp                  created_at_;          /**< Run creation time. */
   timestamp                  updated_at_;          /**< Latest projection update time. */
+};
+
+/**
+ * @brief Console-lineage reachability facts for one run, independent of any supplied session identifier.
+ *
+ * Answers the question a run-scoped authorization check must ask when the
+ * caller names no console: is this run owned by *some* console lineage, and is
+ * any of those lineages the caller's? A run with `linked_` false is a bare
+ * run that no console claims; a run with `linked_` true and `owned_` false is
+ * another principal's run and must project as absent.
+ */
+export struct console_run_lineage {
+  bool linked_{}; /**< The run is linked to at least one console session. */
+  bool owned_{};  /**< At least one linking console session is owned by the queried principal. */
 };
 
 /** @brief One immutable event in a workflow run's ordered history. */
@@ -1080,6 +1179,10 @@ export struct new_tool_call {
   std::string                authorization_json_;         /**< Canonical bounded authorization evidence. */
   std::string                reconciliation_policy_json_; /**< Canonical bounded ambiguous-effect policy. */
   timestamp                  started_at_;                 /**< Durable admission time. */
+  std::optional<std::string> turn_id_{};                  /**< Generalized owning turn, absent for legacy calls. */
+  std::optional<std::string> input_checkpoint_id_{};      /**< Generalized accepted input boundary. */
+  std::optional<std::size_t> batch_ordinal_{};            /**< Generalized one-based batch ordinal. */
+  std::optional<std::size_t> batch_position_{};           /**< Stable one-based position within the batch. */
 };
 
 /** @brief Durable provider-neutral logical tool call with exact lineage and terminal authority. */
@@ -1112,6 +1215,11 @@ export struct tool_call {
   bool                       audit_hold_;                 /**< Whether explicit audit retention fences deletion. */
   timestamp                  started_at_;                 /**< Admission time. */
   std::optional<timestamp>   completed_at_;               /**< Terminal commitment time. */
+  std::size_t                record_version_{1U};         /**< Durable shape version; version 2 carries batch lineage. */
+  std::optional<std::string> turn_id_{};                  /**< Generalized owning turn, absent for legacy calls. */
+  std::optional<std::string> input_checkpoint_id_{};      /**< Generalized accepted input boundary. */
+  std::optional<std::size_t> batch_ordinal_{};            /**< Generalized one-based batch ordinal. */
+  std::optional<std::size_t> batch_position_{};           /**< Stable one-based position within the batch. */
 };
 
 /** @brief Request to atomically record one dispatch attempt and advance its logical call. */
@@ -1150,6 +1258,9 @@ public:
 
   /** @brief Admit or exactly replay one normalized logical call. @param request Agent/model/snapshot identity and typed arguments. @return Durable call or classified lineage/replay error. */
   auto admit(const new_tool_call& request) -> std::expected<tool_call, error>;
+
+  /** @brief Atomically admit one non-empty generalized ordered batch. @param requests Calls carrying one turn/checkpoint/batch and contiguous positions. @return Durable calls in batch order, or an error with no partial admission. */
+  auto admit_batch(std::span<const new_tool_call> requests) -> std::expected<std::vector<tool_call>, error>;
 
   /** @brief Read one logical call by identity. @param id Logical-call identity. @return Call, empty when absent, or store error. */
   [[nodiscard]] auto get(std::string_view id) const -> std::expected<std::optional<tool_call>, error>;
@@ -1759,18 +1870,25 @@ export struct new_agent_session {
   timestamp   started_at_;             /**< Lifecycle start. */
 };
 
+/** @brief Daemon-owned generalized-turn identity and provider-neutral routing authority admitted with a session. */
+export struct new_generalized_agent_turn_admission {
+  std::string                turn_id_;                /**< Fresh generalized turn UUIDv7. */
+  std::string                initial_checkpoint_id_;  /**< Fresh authoritative input-checkpoint UUIDv7. */
+  std::optional<std::string> console_turn_id_;        /**< Conversational lineage, absent for workflow agents. */
+  std::string                routing_authority_json_; /**< Canonical exact candidates and adapter requirements. */
+  std::string                budget_json_;            /**< Canonical frozen global budget. */
+  std::string                budget_sha256_;          /**< Digest of exact frozen budget JSON. */
+  std::optional<timestamp>   deadline_at_;            /**< Frozen logical deadline. */
+};
+
 /** @brief Daemon-owned request to atomically admit one agent session and its immutable tool snapshot. */
 export struct new_agent_admission {
   new_agent_session          session_;          /**< Logical session and frozen model budgets. */
   std::string                principal_;        /**< Authorized owner of the context snapshot's console. */
   std::string                tool_snapshot_id_; /**< Fresh immutable tool-snapshot UUIDv7. */
   workspace_read_tool_limits tool_limits_;      /**< Effective tool ceilings, never above compiled defaults. */
-};
-
-/** @brief Atomic logical-agent admission result shared by interactive and workflow-started agents. */
-export struct admitted_agent_session {
-  agent_session       session_;       /**< Created or exactly replayed logical session. */
-  agent_tool_snapshot tool_snapshot_; /**< Empty or exact one-read-tool frozen authority. */
+  std::optional<new_generalized_agent_turn_admission>
+      generalized_turn_; /**< Version-2 turn contract for generalized definitions. */
 };
 
 /** @brief One ordered concrete provider/model attempt. */
@@ -1810,6 +1928,325 @@ export struct start_model_attempt_request {
       turn_routing_snapshot_id_{}; /**< Interactive turn-routing snapshot, absent for workflow-owned routing. */
   std::optional<std::size_t>
       turn_route_candidate_ordinal_{}; /**< Exact frozen candidate ordinal, absent for workflow-owned routing. */
+};
+
+/** @brief Durable lifecycle of one generalized logical agent turn. */
+export enum class agent_turn_status {
+  prepared,
+  model_pending,
+  model_streaming,
+  tool_calls_pending,
+  tool_results_recorded,
+  response_complete,
+  response_partial,
+  response_ambiguous,
+  failed,
+  cancelled,
+  deadline_exceeded,
+};
+
+/** @brief Accepted provider-neutral boundary represented by a turn checkpoint. */
+export enum class agent_turn_checkpoint_kind { input, tool_results, handoff, response };
+
+/** @brief Durable generalized logical turn projection. */
+export struct agent_turn {
+  std::string                id_;                       /**< Turn UUIDv7. */
+  std::string                session_id_;               /**< Owning logical agent session. */
+  std::size_t                ordinal_;                  /**< Gap-free session-local order. */
+  std::string                run_id_;                   /**< Owning workflow run. */
+  std::string                activity_id_;              /**< Owning `agent.run` activity. */
+  std::optional<std::string> console_turn_id_;          /**< Conversational publication lineage when present. */
+  agent_turn_status          status_;                   /**< Current generation-fenced lifecycle. */
+  std::uint64_t              generation_;               /**< Current turn mutation generation. */
+  std::string                initial_checkpoint_id_;    /**< Immutable authoritative input boundary. */
+  std::string                current_checkpoint_id_;    /**< Latest accepted append-only boundary. */
+  std::string                budget_json_;              /**< Canonical frozen global budget. */
+  std::string                budget_sha256_;            /**< Digest of exact frozen budget JSON. */
+  std::optional<std::string> accepted_response_sha256_; /**< Digest only for a complete response. */
+  std::optional<std::string> accepted_response_ref_;    /**< Authoritative publication reference. */
+  std::optional<std::string> failure_class_;            /**< Classified non-complete terminal outcome. */
+  std::uint64_t              run_control_generation_;   /**< Captured owning-run control fence. */
+  std::uint64_t              cancellation_generation_;  /**< Captured cancellation fence. */
+  std::optional<timestamp>   deadline_at_;              /**< Frozen logical deadline. */
+  timestamp                  created_at_;               /**< Admission time. */
+  timestamp                  updated_at_;               /**< Latest committed transition time. */
+  std::optional<timestamp>   completed_at_;             /**< Single terminal commitment time. */
+};
+
+/** @brief Atomic logical-agent admission result shared by interactive and workflow-started agents. */
+export struct admitted_agent_session {
+  agent_session             session_;          /**< Created or exactly replayed logical session. */
+  agent_tool_snapshot       tool_snapshot_;    /**< Empty or exact one-read-tool frozen authority. */
+  std::optional<agent_turn> generalized_turn_; /**< Atomic generalized turn, absent on retained legacy definitions. */
+};
+
+/** @brief Input for one immutable provider-neutral checkpoint. */
+export struct new_agent_turn_checkpoint {
+  std::string                id_;                      /**< Fresh checkpoint UUIDv7. */
+  agent_turn_checkpoint_kind kind_;                    /**< Accepted boundary kind. */
+  std::string                checkpoint_json_;         /**< Canonical provider-neutral content. */
+  std::string                content_sha256_;          /**< Digest of exact checkpoint JSON. */
+  std::string                source_reference_sha256_; /**< Digest of the canonical source-reference manifest. */
+  std::vector<std::string>   context_references_;      /**< Ordered immutable context authorities. */
+  std::vector<std::string>   entry_references_;        /**< Ordered accepted transcript authorities. */
+  std::vector<std::string>   tool_call_references_;    /**< Ordered terminal generalized tool calls. */
+  std::vector<std::string>   artifact_references_;     /**< Ordered authorized published artifacts. */
+  std::string                remaining_budget_json_;   /**< Canonical remaining projection of the frozen budget. */
+  timestamp                  created_at_;              /**< Append time. */
+};
+
+/**
+ * @brief Compute the canonical digest binding all ordered checkpoint source references.
+ * @param context_references Ordered immutable context authorities.
+ * @param entry_references Ordered accepted transcript authorities.
+ * @param tool_call_references Ordered terminal generalized tool calls.
+ * @param artifact_references Ordered authorized published artifacts.
+ * @return Lowercase SHA-256 of the canonical source-reference manifest.
+ */
+export auto agent_turn_checkpoint_source_digest(std::span<const std::string> context_references,
+                                                std::span<const std::string> entry_references,
+                                                std::span<const std::string> tool_call_references,
+                                                std::span<const std::string> artifact_references) -> std::string;
+
+/** @brief Atomic generalized turn and authoritative input-checkpoint admission. */
+export struct new_agent_turn_admission {
+  std::string                id_;                      /**< Fresh turn UUIDv7. */
+  std::string                session_id_;              /**< Running owning agent session. */
+  std::optional<std::string> console_turn_id_;         /**< Conversational lineage when applicable. */
+  std::string                budget_json_;             /**< Canonical frozen global budget. */
+  std::string                budget_sha256_;           /**< Digest of exact budget JSON. */
+  std::uint64_t              run_control_generation_;  /**< Current owning-run control fence. */
+  std::uint64_t              cancellation_generation_; /**< Current cancellation fence. */
+  std::optional<timestamp>   deadline_at_;             /**< Frozen logical deadline. */
+  new_agent_turn_checkpoint  initial_checkpoint_;      /**< Required input checkpoint committed atomically. */
+  timestamp                  created_at_;              /**< Shared turn/checkpoint admission time. */
+};
+
+/** @brief Durable append-only generalized-turn checkpoint. */
+export struct agent_turn_checkpoint {
+  std::string                id_;                      /**< Checkpoint UUIDv7. */
+  std::string                turn_id_;                 /**< Owning logical turn. */
+  std::size_t                ordinal_;                 /**< Gap-free turn-local order. */
+  agent_turn_checkpoint_kind kind_;                    /**< Accepted boundary kind. */
+  std::string                checkpoint_json_;         /**< Canonical provider-neutral content. */
+  std::string                content_sha256_;          /**< Digest of exact checkpoint JSON. */
+  std::string                source_reference_sha256_; /**< Digest of the canonical reference manifest. */
+  std::vector<std::string>   context_references_;      /**< Ordered immutable context authorities. */
+  std::vector<std::string>   entry_references_;        /**< Ordered accepted transcript authorities. */
+  std::vector<std::string>   tool_call_references_;    /**< Ordered terminal generalized tool calls. */
+  std::vector<std::string>   artifact_references_;     /**< Ordered authorized published artifacts. */
+  std::string                remaining_budget_json_;   /**< Canonical remaining budget projection. */
+  timestamp                  created_at_;              /**< Append time. */
+};
+
+/** @brief Generation-fenced request to append one accepted turn checkpoint. */
+export struct append_agent_turn_checkpoint_request {
+  std::string               turn_id_;                          /**< Owning non-terminal logical turn. */
+  std::uint64_t             expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t             expected_run_control_generation_;  /**< Required live owning-run control fence. */
+  std::uint64_t             expected_cancellation_generation_; /**< Required live owning-run cancellation fence. */
+  new_agent_turn_checkpoint checkpoint_;                       /**< Accepted provider-neutral boundary. */
+};
+
+/** @brief Complete immutable executable interpretation frozen for one generalized attempt. */
+export struct model_attempt_adapter_snapshot {
+  std::size_t record_version_;           /**< Snapshot schema version; version 2 carries reconstructable response schema. */
+  std::string id_;                       /**< Snapshot UUIDv7. */
+  std::string attempt_id_;               /**< Unique owning generalized attempt. */
+  std::string turn_id_;                  /**< Owning logical turn. */
+  std::string provider_;                 /**< Exact provider identity. */
+  std::string model_;                    /**< Exact model identity. */
+  std::string adapter_profile_;          /**< Compiled adapter profile. */
+  std::string adapter_version_;          /**< Compiled adapter version. */
+  std::string adapter_manifest_json_;    /**< Canonical compiled adapter authority. */
+  std::string adapter_sha256_;           /**< Compiled adapter digest. */
+  std::string capabilities_json_;        /**< Canonical executable capability set. */
+  std::string capabilities_sha256_;      /**< Digest of exact capability JSON. */
+  std::string prompt_compiler_version_;  /**< Frozen prompt compiler. */
+  std::string tokenizer_version_;        /**< Frozen tokenizer. */
+  std::string tool_presentation_json_;   /**< Canonical rendered tool contract. */
+  std::string tool_presentation_sha256_; /**< Frozen rendered tool-contract digest. */
+  std::string response_schema_json_;     /**< Canonical bounded response schema. */
+  std::string response_schema_sha256_;   /**< Frozen response-schema digest. */
+  std::string identity_rules_json_;      /**< Canonical identity-validation rules. */
+  std::string identity_rules_sha256_;    /**< Digest of exact identity rules. */
+  std::string routing_snapshot_id_;      /**< Frozen route-candidate set. */
+  std::size_t route_candidate_ordinal_;  /**< Exact selected candidate. */
+  std::string input_checkpoint_sha256_;  /**< Exact input checkpoint digest. */
+  timestamp   created_at_;               /**< Freeze time before dispatch. */
+  std::string routing_authority_kind_{"console_turn"}; /**< Frozen authority discriminator. */
+};
+
+/** @brief Input for atomically creating a generalized attempt and its adapter snapshot. */
+export struct freeze_model_attempt_adapter_request {
+  std::string            attempt_id_;                             /**< Fresh generalized attempt UUIDv7. */
+  std::string            snapshot_id_;                            /**< Fresh adapter-snapshot UUIDv7. */
+  std::string            turn_id_;                                /**< Owning non-terminal turn. */
+  std::uint64_t          expected_generation_;                    /**< Required current turn generation. */
+  std::uint64_t          expected_run_control_generation_;        /**< Required owning-run control fence. */
+  std::uint64_t          expected_cancellation_generation_;       /**< Required cancellation fence. */
+  std::size_t            continuation_ordinal_;                   /**< Gap-free turn continuation ordinal. */
+  std::string            provider_;                               /**< Exact frozen provider. */
+  std::string            model_;                                  /**< Exact frozen model. */
+  std::string            endpoint_adapter_;                       /**< Existing endpoint-adapter lineage. */
+  model_routing_reason   routing_reason_;                         /**< Initial/retry/failover/repair reason. */
+  model_route_provenance provenance_;                             /**< Frozen qualified-route evidence. */
+  std::string            routing_snapshot_id_;                    /**< Frozen candidate set. */
+  std::size_t            route_candidate_ordinal_;                /**< Exact selected candidate. */
+  std::string            routing_authority_kind_{"console_turn"}; /**< `console_turn` or `workflow_profile`. */
+  std::string            input_checkpoint_id_;                    /**< Accepted input checkpoint. */
+  std::string            adapter_profile_;                        /**< Compiled adapter profile. */
+  std::string            adapter_version_;                        /**< Compiled adapter version. */
+  std::string            adapter_manifest_json_;                  /**< Canonical compiled adapter authority. */
+  std::string            adapter_sha256_;                         /**< Compiled adapter digest. */
+  std::string            capabilities_json_;                      /**< Canonical executable capability set. */
+  std::string            capabilities_sha256_;                    /**< Digest of exact capability JSON. */
+  std::string            prompt_compiler_version_;                /**< Frozen prompt compiler. */
+  std::string            tokenizer_version_;                      /**< Frozen tokenizer. */
+  std::string            tool_presentation_json_;                 /**< Canonical rendered tool contract. */
+  std::string            tool_presentation_sha256_;               /**< Frozen tool-presentation digest. */
+  std::string            response_schema_json_;                   /**< Canonical bounded response schema. */
+  std::string            response_schema_sha256_;                 /**< Frozen response-schema digest. */
+  std::string            identity_rules_json_;                    /**< Canonical identity-validation rules. */
+  std::string            identity_rules_sha256_;                  /**< Digest of exact identity rules. */
+  std::string            input_checkpoint_sha256_;                /**< Exact input checkpoint digest. */
+  timestamp              created_at_;                             /**< Shared attempt/snapshot freeze time. */
+};
+
+/** @brief Append-only token and latency accounting for one terminal request effect. */
+export struct model_usage {
+  std::string id_;            /**< Usage identity. */
+  std::string attempt_id_;    /**< Owning concrete attempt. */
+  std::string effect_id_;     /**< Terminal effect being accounted. */
+  std::size_t input_tokens_;  /**< Provider-reported or adapter-counted input tokens. */
+  std::size_t output_tokens_; /**< Provider-reported or adapter-counted output tokens. */
+  std::size_t cached_tokens_; /**< Cached subset of input tokens. */
+  std::size_t latency_ms_;    /**< Request latency. */
+  timestamp   created_at_;    /**< Accounting time. */
+};
+
+/** @brief Durable dispatch authority observed for a frozen model attempt. */
+export enum class model_attempt_dispatch_authority {
+  pending,   /**< No request-dispatched effect has committed. */
+  dispatched /**< The unique request-dispatched effect has committed. */
+};
+
+/** @brief Generalized attempt plus immutable adapter interpretation. */
+export struct frozen_model_attempt {
+  model_attempt                    attempt_;              /**< Attempt row paired with its durable dispatch classification. */
+  std::size_t                      continuation_ordinal_; /**< Turn-local continuation order. */
+  std::string                      input_checkpoint_id_;  /**< Accepted dispatch input. */
+  model_attempt_adapter_snapshot   adapter_snapshot_;     /**< Complete executable interpretation. */
+  model_attempt_dispatch_authority dispatch_authority_;   /**< Dispatch classification from the durable effect ledger. */
+  bool                             usage_overflow_;       /**< Whether more than the bounded usage projection can be loaded. */
+  std::vector<model_usage>         usage_;                /**< Durable per-effect usage in request order. */
+};
+
+/** @brief Generation-fenced dispatch fact for an already frozen generalized attempt. */
+export struct dispatch_frozen_model_attempt_request {
+  std::string   attempt_id_;                       /**< Frozen generalized attempt UUIDv7. */
+  std::string   adapter_snapshot_id_;              /**< Exact immutable adapter snapshot UUIDv7. */
+  std::string   dispatch_effect_id_;               /**< Fresh durable request-dispatch effect UUIDv7. */
+  std::string   provider_request_id_;              /**< Provider request identity sent on the wire. */
+  std::uint64_t expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t expected_cancellation_generation_; /**< Required owning-run cancellation fence. */
+  timestamp     dispatched_at_;                    /**< Dispatch-admission time before provider I/O. */
+};
+
+/** @brief Generation-fenced non-terminal turn transition. */
+export struct agent_turn_transition {
+  std::string       turn_id_;                          /**< Target logical turn. */
+  agent_turn_status expected_status_;                  /**< Required current non-terminal state. */
+  agent_turn_status target_status_;                    /**< Legal next non-terminal state. */
+  std::uint64_t     expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t     expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t     expected_cancellation_generation_; /**< Required cancellation fence. */
+  timestamp         transitioned_at_;                  /**< Commit observation time. */
+};
+
+/** @brief Generation-fenced single-assignment terminal turn commitment. */
+export struct agent_turn_terminal_commit {
+  std::string                turn_id_;                          /**< Target logical turn. */
+  agent_turn_status          expected_status_;                  /**< Required current non-terminal state. */
+  agent_turn_status          status_;                           /**< Required terminal state. */
+  std::uint64_t              expected_generation_;              /**< Required current turn generation. */
+  std::uint64_t              expected_run_control_generation_;  /**< Required owning-run control fence. */
+  std::uint64_t              expected_cancellation_generation_; /**< Required cancellation fence. */
+  std::optional<std::string> accepted_response_sha256_;         /**< Complete-response digest only. */
+  std::optional<std::string> accepted_response_ref_;            /**< Complete-response authority only. */
+  std::optional<std::string> failure_class_;                    /**< Non-complete terminal classification only. */
+  timestamp                  completed_at_;                     /**< Single terminal commitment time. */
+};
+
+/** @brief Authorized durable generalized-turn aggregate for later service projection. */
+export struct agent_turn_aggregate {
+  agent_turn                         turn_;        /**< Current logical turn authority. */
+  std::vector<agent_turn_checkpoint> checkpoints_; /**< Accepted checkpoints in ordinal order. */
+  std::vector<frozen_model_attempt>  attempts_;    /**< Attempts and immutable adapter snapshots in continuation order. */
+};
+
+/** @brief Request to compile one provider-neutral handoff from the current committed checkpoint. */
+export struct compile_agent_turn_handoff_request {
+  std::string   principal_;           /**< Authenticated owner of the turn context. */
+  std::string   turn_id_;             /**< Generalized turn to compile. */
+  std::string   input_checkpoint_id_; /**< Required current accepted checkpoint. */
+  std::string   checkpoint_id_;       /**< Fresh handoff-checkpoint UUIDv7. */
+  std::uint64_t expected_generation_; /**< Required current turn generation. */
+  timestamp     created_at_;          /**< Deterministic checkpoint creation time. */
+};
+
+/** @brief Request to compile one terminal ordered tool-batch checkpoint from durable authority. */
+export struct compile_agent_turn_tool_results_request {
+  std::string   principal_;           /**< Authenticated owner of the turn context. */
+  std::string   turn_id_;             /**< Generalized turn whose accepted calls are checkpointed. */
+  std::string   checkpoint_id_;       /**< Fresh tool-results checkpoint UUIDv7. */
+  std::uint64_t expected_generation_; /**< Required current turn generation. */
+  timestamp     created_at_;          /**< Deterministic checkpoint creation time. */
+};
+
+/** @brief Typed repository for generalized turn admission, recovery boundaries, and state fencing. */
+export class agent_turn_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that outlives this repository. */
+  explicit agent_turn_repository(database& target) noexcept;
+
+  /** @brief Atomically admit one turn and its authoritative input checkpoint. @param request Frozen lineage, budget, fences, and input checkpoint. @return Durable admitted turn or classified invariant error. */
+  auto admit(const new_agent_turn_admission& request) -> std::expected<agent_turn, error>;
+
+  /** @brief Append one validated gap-free checkpoint under the turn and live owning-run fences. @param request Turn, run-control, cancellation, and accepted-boundary authority. @return Durable appended checkpoint or stale/invariant error. */
+  auto append_checkpoint(const append_agent_turn_checkpoint_request& request) -> std::expected<agent_turn_checkpoint, error>;
+
+  /** @brief Compile exact terminal generalized calls in batch order from the current checkpoint authority. @param request Owner, turn generation, fresh checkpoint identity, and creation time. @return A canonical tool-results checkpoint ready for fenced append, or a bounded fail-closed error. */
+  [[nodiscard]] auto compile_tool_results(const compile_agent_turn_tool_results_request& request) const
+      -> std::expected<new_agent_turn_checkpoint, error>;
+
+  /**
+   * @brief Compile a portable handoff exclusively from the current committed authority.
+   * @param request Owner, turn/checkpoint fences, fresh identity, and creation time.
+   * @return An independently digest-validated handoff ready for append, or a bounded fail-closed error.
+   */
+  [[nodiscard]] auto compile_handoff(const compile_agent_turn_handoff_request& request) const
+      -> std::expected<new_agent_turn_checkpoint, error>;
+
+  /** @brief Atomically freeze one generalized attempt and complete adapter snapshot before dispatch. @param request Exact turn, route, checkpoint, and executable adapter interpretation. @return Frozen attempt or lineage/invariant error. */
+  auto freeze_model_attempt(const freeze_model_attempt_adapter_request& request) -> std::expected<frozen_model_attempt, error>;
+
+  /** @brief Validate a frozen generalized attempt and commit its dispatch fact before provider I/O. @param request Exact snapshot, request identity, and live generation fences. @return Running attempt with durable dispatch evidence, or an integrity/fence error. */
+  auto dispatch_frozen_model_attempt(const dispatch_frozen_model_attempt_request& request) -> std::expected<model_attempt, error>;
+
+  /** @brief Commit one legal non-terminal transition under all durable generation fences. @param request Expected and target state plus turn/run/cancellation fences. @return Updated turn or stale/illegal-state error. */
+  auto transition(const agent_turn_transition& request) -> std::expected<agent_turn, error>;
+
+  /** @brief Commit exactly one terminal outcome under all durable generation fences. @param request Terminal response or classified failure authority. @return Terminal turn or stale/conflicting replay error. */
+  auto commit_terminal(const agent_turn_terminal_commit& request) -> std::expected<agent_turn, error>;
+
+  /** @brief Read a complete aggregate through its context console owner. @param principal Authenticated owner principal. @param turn_id Logical turn identity. @param console_session_id Optional exact console authority required by a public request. @return Aggregate, empty for absent or unauthorized lineage, or a fail-closed store error. */
+  [[nodiscard]] auto inspect(std::string_view principal, std::string_view turn_id,
+                             std::optional<std::string_view> console_session_id = std::nullopt) const
+      -> std::expected<std::optional<agent_turn_aggregate>, error>;
 };
 
 /** @brief Typed transactional access to trusted model registry and discovery state. */
@@ -1954,6 +2391,18 @@ public:
       -> std::expected<std::vector<model_catalog_revision>, error>;
 
   /**
+   * @brief Read the highest committed catalog-revision sequence.
+   *
+   * `catalog_revisions_after` only reads strictly forward from a cursor, so a
+   * replay-to-live follower cannot learn the current durable high-water at
+   * subscribe time from it. This returns that high-water directly.
+   *
+   * @return Highest committed catalog-revision sequence, or zero when the
+   *         catalog has no revision yet.
+   */
+  [[nodiscard]] auto latest_catalog_revision_sequence() const -> std::expected<std::uint64_t, error>;
+
+  /**
    * @brief Read the committed catalog revision produced by one refresh snapshot.
    * @param snapshot_id Exact durable discovery snapshot identity.
    * @return Matching refresh revision, empty when absent, or a classified error.
@@ -1978,18 +2427,6 @@ export struct model_effect {
   timestamp                  created_at_;          /**< Durable observation time. */
 };
 
-/** @brief Append-only token and latency accounting for one terminal request effect. */
-export struct model_usage {
-  std::string id_;            /**< Usage identity. */
-  std::string attempt_id_;    /**< Owning concrete attempt. */
-  std::string effect_id_;     /**< Terminal effect being accounted. */
-  std::size_t input_tokens_;  /**< Provider-reported or adapter-counted input tokens. */
-  std::size_t output_tokens_; /**< Provider-reported or adapter-counted output tokens. */
-  std::size_t cached_tokens_; /**< Cached subset of input tokens. */
-  std::size_t latency_ms_;    /**< Request latency. */
-  timestamp   created_at_;    /**< Accounting time. */
-};
-
 /** @brief Atomic terminal effect, usage, and attempt transition. */
 export struct finish_model_attempt_request {
   model_effect effect_; /**< Terminal redacted effect to append. */
@@ -2010,8 +2447,9 @@ export struct agent_execution_state {
   std::string                          workflow_policy_json_;        /**< Frozen policy of the owning definition. */
   std::optional<std::string>           activity_result_json_;        /**< Exact terminal activity checkpoint, when present. */
   std::optional<agent_session>         session_;                     /**< Logical model lifecycle, when admitted. */
-  std::vector<inspected_model_attempt> model_attempts_;              /**< Concrete attempts in exact order. */
-  std::size_t                          consumed_model_tokens_{};     /**< Aggregated input plus output tokens. */
+  std::optional<agent_turn>            generalized_turn_;        /**< Current generalized turn, absent for legacy definitions. */
+  std::vector<inspected_model_attempt> model_attempts_;          /**< Concrete attempts in exact order. */
+  std::size_t                          consumed_model_tokens_{}; /**< Aggregated input plus output tokens. */
 };
 
 /** @brief Authorized durable terminal transcript outcome for a chat turn. */
@@ -2126,6 +2564,32 @@ public:
    */
   [[nodiscard]] auto linked_run(std::string_view principal, std::string_view session_id, std::string_view run_id) const
       -> std::expected<std::optional<console_linked_run>, error>;
+
+  /**
+   * @brief Prove that a workspace is authoritative for a linked run or is the console's active selection.
+   * @param principal Caller principal.
+   * @param session_id Selected console session.
+   * @param run_id Linked run identifier.
+   * @param workspace_id Workspace named by the caller.
+   * @return True only for an owned console, its linked run, and an exact authoritative workspace.
+   */
+  [[nodiscard]] auto authorizes_workspace(std::string_view principal, std::string_view session_id, std::string_view run_id,
+                                          std::string_view workspace_id) const -> std::expected<bool, error>;
+
+  /**
+   * @brief Summarize a run's console lineage without requiring the caller to name a session.
+   *
+   * Supports run-scoped authorization for operations whose request carries no
+   * `console_session_id`: an identifier alone is never bearer authority
+   * (ADR-0032), so a caller who names no console may still only reach runs
+   * that no console claims, or runs claimed by a console it owns.
+   *
+   * @param principal Caller principal.
+   * @param run_id Run identifier.
+   * @return Lineage facts; both flags false for an unlinked or absent run.
+   */
+  [[nodiscard]] auto run_lineage(std::string_view principal, std::string_view run_id) const
+      -> std::expected<console_run_lineage, error>;
 
   /**
    * @brief Read a bounded stable page of safe run projections linked to an authorized console.
@@ -2261,7 +2725,7 @@ public:
    * @brief Atomically append a terminal redacted effect and usage then close its running attempt.
    * @param request Terminal effect and accounting.
    * @param activity_result_json Optional exact owning-activity result checkpoint for a completed response effect.
-   * @return Terminal attempt.
+   * @return Terminal attempt. A pre-dispatch request failure may be the first effect; all post-dispatch outcomes are second.
    */
   auto finish_model_attempt(const finish_model_attempt_request& request,
                             std::optional<std::string_view>     activity_result_json = std::nullopt)
@@ -2317,12 +2781,20 @@ export constexpr std::uint64_t interactive_chat_workflow_v1_version = 1;
 /** @brief Frozen zero-tool defaults retained for builtin chat workflow version 1. */
 export constexpr std::string_view interactive_chat_workflow_v1_default_policy =
     R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":0},"model_profile":"interactive.chat.default","tool_capabilities":[]})json";
-/** @brief Stable identity selected for new builtin chat workflow version 2 runs. */
-export constexpr std::string_view interactive_chat_workflow_definition_id = identity::interactive_chat_workflow_v2_definition_id;
+/** @brief Stable identity of retained read-tool builtin chat workflow version 2. */
+export constexpr std::string_view interactive_chat_workflow_v2_definition_id =
+    identity::interactive_chat_workflow_v2_definition_id;
+/** @brief Frozen retained version of the read-tool builtin chat workflow. */
+export constexpr std::uint64_t interactive_chat_workflow_v2_version = 2;
+/** @brief Frozen read-tool defaults retained for builtin chat workflow version 2. */
+export constexpr std::string_view interactive_chat_workflow_v2_default_policy =
+    R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
+/** @brief Stable identity selected for new generalized builtin chat workflow version 3 runs. */
+export constexpr std::string_view interactive_chat_workflow_definition_id = identity::interactive_chat_workflow_v3_definition_id;
 /** @brief Stable workflow lookup key shared by every chat-turn version. */
 export constexpr std::string_view interactive_chat_workflow_name = "interactive.chat.turn";
 /** @brief Frozen version selected for new builtin chat workflow runs. */
-export constexpr std::uint64_t interactive_chat_workflow_version = 2;
+export constexpr std::uint64_t interactive_chat_workflow_version = 3;
 /** @brief Stable command key for the chat workflow's durable agent activity. */
 export constexpr std::string_view interactive_chat_agent_command_key = "interactive.chat.turn.agent";
 /** @brief Registered activity type required for the chat workflow's durable agent step. */
@@ -2350,12 +2822,12 @@ export constexpr std::string_view interactive_chat_workflow_source_sha256 =
 /** @brief Frozen host capabilities used to validate and audit chat workflow versions 1 and 2. */
 export constexpr std::string_view interactive_chat_workflow_capabilities =
     R"json({"activities":[{"activity_type":"agent.run","command_key":"interactive.chat.turn.agent"},{"activity_type":"console.response.commit","command_key":"interactive.chat.turn.response"}],"host_api":"durable_v1"})json";
-/** @brief Version-2 defaults frozen below operator ceilings for each new chat turn. */
+/** @brief Version-3 generalized defaults frozen below operator ceilings for each new chat turn. */
 export constexpr std::string_view interactive_chat_workflow_default_policy =
-    R"json({"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
+    R"json({"agent_turn_record_version":2,"auto_resume":true,"budget":{"max_duration_ms":120000,"max_model_attempts":3,"max_model_tokens":8192,"max_tool_calls":8},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
 
 /**
- * @brief Idempotently register and verify builtin `interactive.chat.turn` versions 1 and 2.
+ * @brief Idempotently register and verify builtin `interactive.chat.turn` versions 1 through 3.
  * @param workflows Repository containing immutable workflow definitions.
  * @param created_at Creation time used only on first registration.
  * @return Success when the exact frozen version exists, or a conflict/store error.
@@ -2363,12 +2835,22 @@ export constexpr std::string_view interactive_chat_workflow_default_policy =
 export auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows, timestamp created_at)
     -> std::expected<void, error>;
 
-/** @brief Stable definition-version identity of builtin console-bound workflow `agent.run` version 1. */
-export constexpr std::string_view workflow_agent_run_definition_id = identity::workflow_agent_run_definition_id;
+/** @brief Stable definition identity of retained console-bound workflow `agent.run` version 1. */
+export constexpr std::string_view workflow_agent_run_v1_definition_id = identity::workflow_agent_run_definition_id;
+/** @brief Frozen retained version of the console-bound generic agent workflow. */
+export constexpr std::uint64_t workflow_agent_run_v1_version = 1;
+/** @brief Frozen retained defaults of console-bound workflow agent version 1. */
+export constexpr std::string_view workflow_agent_run_v1_default_policy =
+    R"json({"auto_resume":true,"budget":{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
+/** @brief Stable definition identity selected for generalized console-bound workflow `agent.run` version 2. */
+export constexpr std::string_view workflow_agent_run_definition_id = identity::workflow_agent_run_v2_definition_id;
 /** @brief Stable workflow lookup key for the console-bound generic agent workflow. */
 export constexpr std::string_view workflow_agent_run_name = "builtin.workflow-agent";
 /** @brief Frozen first version of the console-bound generic agent workflow. */
-export constexpr std::uint64_t workflow_agent_run_version = 1;
+export constexpr std::uint64_t workflow_agent_run_version = 2;
+
+/** @brief Immutable logical routing profile owned by workflow-agent version 2. */
+export constexpr std::string_view workflow_agent_run_model_profile = "workflow.agent.default";
 /** @brief Stable command key for its sole durable agent activity. */
 export constexpr std::string_view workflow_agent_run_command_key = "workflow.agent.run";
 /** @brief Exact deterministic Lua source frozen for the console-bound generic agent workflow. */
@@ -2386,10 +2868,10 @@ export constexpr std::string_view workflow_agent_run_capabilities =
     R"json({"activities":[{"activity_type":"agent.run","command_key":"workflow.agent.run"}],"host_api":"durable_v1"})json";
 /** @brief Definition defaults frozen below the interactive-chat ceilings. */
 export constexpr std::string_view workflow_agent_run_default_policy =
-    R"json({"auto_resume":true,"budget":{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1},"model_profile":"interactive.chat.default","tool_capabilities":["filesystem.workspace.read"]})json";
+    R"json({"agent_turn_record_version":2,"auto_resume":true,"budget":{"max_duration_ms":60000,"max_model_attempts":2,"max_model_tokens":4096,"max_tool_calls":1},"model_profile":"workflow.agent.default","tool_capabilities":["filesystem.workspace.read"]})json";
 
 /**
- * @brief Idempotently register and verify builtin console-bound workflow `agent.run` version 1.
+ * @brief Idempotently register and verify console-bound workflow `agent.run` versions 1 and 2.
  * @param workflows Repository containing immutable workflow definitions.
  * @param created_at Creation time used only on first registration.
  * @return Success when the exact frozen version exists, or a conflict/store error.
@@ -2599,6 +3081,250 @@ export struct durable_timer {
 export struct activity_recovery {
   std::size_t retryable_;               /**< Pure or idempotent activities returned to pending. */
   std::size_t reconciliation_required_; /**< Ambiguous effects stopped for reconciliation. */
+};
+
+/** @brief Immutable published-artifact classification (mirrors the schema `kind` check). */
+export enum class artifact_kind {
+  text,       /**< UTF-8 textual artifact. */
+  binary,     /**< Opaque binary artifact. */
+  structured, /**< Structured (for example JSON) artifact. */
+};
+
+/** @brief Durable staging lifecycle of one artifact upload (mirrors the schema `status` check). */
+export enum class artifact_upload_status {
+  staging,    /**< Accepting generation-fenced ordered chunks. */
+  committing, /**< Generation-fenced publication in progress; a crash here is resolved by startup reconciliation. */
+  committed,  /**< Terminal: exactly one immutable artifact was published. */
+  aborted,    /**< Terminal: staging was cleaned up by an authorized abort. */
+  expired,    /**< Terminal: staging exceeded its bounded TTL and was swept. */
+  failed,     /**< Terminal: admission or verification failed closed. */
+};
+
+/** @brief Immutable declaration admitted when one upload is begun. */
+export struct new_artifact_upload {
+  std::string                id_;                 /**< New upload identifier (UUIDv7). */
+  std::string                principal_;          /**< Authenticated principal that admitted the declaration. */
+  std::string                console_session_id_; /**< Owned console proving lineage. */
+  std::string                run_id_;             /**< Linked run the artifact belongs to. */
+  std::optional<std::string> workspace_id_;       /**< Optional related workspace. */
+  artifact_kind              kind_;               /**< Declared artifact classification. */
+  std::string                media_type_;         /**< Declared media type. */
+  std::uint64_t              declared_size_;      /**< Declared total content size in bytes. */
+  std::string                declared_sha256_;    /**< Declared lowercase-hex content digest. */
+  std::string                temp_object_key_;    /**< Confined daemon-owned opaque staging object key. */
+  std::uint32_t              chunk_size_;         /**< Fixed transfer chunk size in bytes. */
+  timestamp                  created_at_;         /**< Admission time. */
+  timestamp                  expires_at_;         /**< Bounded staging TTL boundary. */
+};
+
+/** @brief Full durable projection of one artifact upload, including daemon-private staging fields. */
+export struct artifact_upload {
+  std::string                id_;                 /**< Upload identifier. */
+  std::string                principal_;          /**< Admitting principal. */
+  std::string                console_session_id_; /**< Console lineage. */
+  std::string                run_id_;             /**< Linked run. */
+  std::optional<std::string> workspace_id_;       /**< Optional related workspace. */
+  artifact_kind              kind_;               /**< Declared classification. */
+  std::string                media_type_;         /**< Declared media type. */
+  std::uint64_t              declared_size_;      /**< Declared total size. */
+  std::string                declared_sha256_;    /**< Declared content digest. */
+  std::string                temp_object_key_;    /**< Confined staging object key (never exposed to peers). */
+  artifact_upload_status     status_;             /**< Current staging state. */
+  std::uint64_t              generation_;         /**< Monotonic fence generation. */
+  std::uint64_t              committed_offset_;   /**< Last flushed durable offset. */
+  std::uint32_t              chunk_size_;         /**< Fixed transfer chunk size. */
+  std::optional<std::string> artifact_id_;        /**< Published artifact identity, set only when committed. */
+  std::optional<std::string> commit_object_key_;  /**< Pre-allocated published-object identity recorded at `committing`; the
+                                                     durable rename target reconciliation resolves. */
+  timestamp created_at_;                          /**< Admission time. */
+  timestamp updated_at_;                          /**< Latest projection update. */
+  timestamp expires_at_;                          /**< Bounded staging TTL boundary. */
+};
+
+/** @brief Outcome of begin/commit-style upload writes coordinated through the RPC ledger. */
+export struct artifact_upload_admission {
+  artifact_upload upload_;     /**< Current durable upload projection. */
+  bool            replayed_{}; /**< True when a prior identical request was replayed. */
+};
+
+/** @brief Immutable published-artifact authority written atomically at commit. */
+export struct new_published_artifact {
+  std::string                id_;             /**< New artifact identifier (UUIDv7). */
+  std::string                run_id_;         /**< Owning run. */
+  std::optional<std::string> workspace_id_;   /**< Optional related workspace. */
+  artifact_kind              kind_;           /**< Artifact classification. */
+  std::string                title_;          /**< Human-readable title. */
+  std::string                storage_uri_;    /**< Confined daemon-private storage reference. */
+  std::string                content_sha256_; /**< Verified lowercase-hex content digest. */
+  std::uint64_t              byte_size_;      /**< Verified total size in bytes. */
+  std::string                media_type_;     /**< Media type. */
+  std::uint32_t              chunk_size_;     /**< Fixed transfer chunk size. */
+  timestamp                  created_at_;     /**< Publication time. */
+};
+
+/** @brief Bounded immutable projection of one published artifact (no storage path or credential). */
+export struct artifact_record {
+  std::string                id_;                   /**< Artifact identifier. */
+  std::string                run_id_;               /**< Owning run. */
+  std::optional<std::string> workspace_id_;         /**< Optional related workspace. */
+  artifact_kind              kind_;                 /**< Artifact classification. */
+  std::string                media_type_;           /**< Media type. */
+  std::uint64_t              byte_size_;            /**< Total size in bytes. */
+  std::string                content_sha256_;       /**< Verified content digest. */
+  std::uint32_t              chunk_size_;           /**< Fixed transfer chunk size. */
+  std::string                storage_uri_;          /**< Confined daemon-private storage reference (never exposed to peers). */
+  std::string                storage_class_;        /**< `inline`, `managed_file`, or `external`. */
+  std::optional<std::string> inline_content_;       /**< Optional inline content for small textual artifacts. */
+  std::optional<timestamp>   retention_expires_at_; /**< Optional retention boundary. */
+  bool                       audit_hold_;           /**< Whether the artifact is on audit hold. */
+  timestamp                  created_at_;           /**< Publication time. */
+};
+
+/**
+ * @brief Durable artifact-transfer authority: confined staging, generation-fenced
+ *        progress, atomic publication, and non-leaking authorized reads (ADR-0032).
+ *
+ * Authorization is proven inside each read/authorize query by joining the
+ * upload or artifact's run through `console_run_links` to a console owned by the
+ * caller, so a foreign or absent identifier is indistinguishable to the peer
+ * (the same non-leaking projection `console_repository::linked_run` provides).
+ * Startup reconciliation and generation-fenced TTL expiry are realized by
+ * `pending_uploads`, `fail_upload`, and `expire_staging` together with the
+ * `ArtifactService` reconciler; a published artifact stays governed by committed
+ * retention and audit-hold policy and is never deleted by staging cleanup.
+ */
+export class artifact_repository {
+  database* _database;
+
+public:
+  /** @brief Attach to an open database. @param target Database that must outlive this repository. */
+  explicit artifact_repository(database& target) noexcept;
+
+  /**
+   * @brief Idempotently admit one immutable upload declaration through the RPC ledger.
+   * @param request Immutable staging declaration.
+   * @param identity Principal-scoped durable request identity.
+   * @return Newly admitted or exactly replayed upload projection, or a classified error.
+   */
+  auto begin_upload(const new_artifact_upload& request, const rpc_request_identity& identity)
+      -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Read one authorized upload projection through owned-console and linked-run lineage.
+   * @param principal Caller principal.
+   * @param console_session_id Console named by the caller.
+   * @param upload_id Upload identifier.
+   * @return Projection, or empty for every absent or unauthorized target.
+   */
+  [[nodiscard]] auto linked_upload(std::string_view principal, std::string_view console_session_id,
+                                   std::string_view upload_id) const -> std::expected<std::optional<artifact_upload>, error>;
+
+  /**
+   * @brief Conditionally advance the durable committed offset under the current generation fence.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the caller flushed against.
+   * @param new_offset New committed offset (must strictly advance and not exceed the declared size).
+   * @param updated_at Update time.
+   * @return Updated projection, or `conflict` when the fence or ordering does not hold.
+   */
+  auto advance_offset(std::string_view upload_id, std::uint64_t expected_generation, std::uint64_t new_offset,
+                      timestamp updated_at) -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Move a fully staged upload into the generation-fenced `committing` state.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the caller verified against.
+   * @param commit_object_key Pre-allocated published-object identity durably recorded as the rename target.
+   * @param updated_at Update time.
+   * @return Updated projection, or `conflict`/`failed_precondition` when the fence or size does not hold.
+   */
+  auto begin_committing(std::string_view upload_id, std::uint64_t expected_generation, std::string_view commit_object_key,
+                        timestamp updated_at) -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Publish immutable artifact metadata and the terminal upload outcome in one writer transaction.
+   * @param upload_id Committing upload identifier.
+   * @param expected_generation Fenced generation.
+   * @param artifact Immutable published artifact authority.
+   * @param published_at Publication time.
+   * @return The published artifact and terminal upload projection, or a classified error.
+   * @note The filesystem atomic rename happens in the service BEFORE this call; this
+   *       transaction never spans that filesystem work (ADR-0032).
+   */
+  auto publish(std::string_view upload_id, std::uint64_t expected_generation, const new_published_artifact& artifact,
+               timestamp published_at) -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Idempotently win a generation fence and mark an upload aborted.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the caller fenced against.
+   * @param updated_at Update time.
+   * @return Terminal projection plus whether the abort was already achieved, or a classified error.
+   */
+  auto abort_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+      -> std::expected<artifact_upload_admission, error>;
+
+  /**
+   * @brief Enumerate every non-terminal (`staging` or `committing`) upload for startup reconciliation.
+   *
+   * This is a daemon-internal recovery read, not an authorized peer projection: it
+   * returns the full durable staging fields (including `commit_object_key_`) for
+   * every mid-flight upload so the reconciler can compare durable state with the
+   * confined filesystem evidence. Rows are ordered by `id` for a deterministic scan.
+   * @return Ordered non-terminal upload projections, or a classified error.
+   */
+  [[nodiscard]] auto pending_uploads() const -> std::expected<std::vector<artifact_upload>, error>;
+
+  /**
+   * @brief Fail-close one non-terminal upload under a generation fence when its staging evidence is missing or ambiguous.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the reconciler observed.
+   * @param updated_at Update time.
+   * @return Terminal `failed` projection, or `conflict` when the fence or non-terminal state does not hold.
+   */
+  auto fail_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+      -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Win a conditional generation fence and mark one expired `staging` upload terminal.
+   *
+   * The update matches only while the row is still `staging`, its generation is
+   * unchanged, and its bounded TTL boundary is at or before @p now, so it can never
+   * race a concurrent commit that has already advanced the row to `committing`.
+   * @param upload_id Upload identifier.
+   * @param expected_generation Generation the sweep observed.
+   * @param now Sweep time compared against the durable `expires_at` boundary.
+   * @return Terminal `expired` projection, or `conflict` when the fence, state, or TTL predicate does not hold.
+   */
+  auto expire_staging(std::string_view upload_id, std::uint64_t expected_generation, timestamp now)
+      -> std::expected<artifact_upload, error>;
+
+  /**
+   * @brief Read one authorized published-artifact projection through owned-console and linked-run lineage.
+   * @param principal Caller principal.
+   * @param console_session_id Console named by the caller.
+   * @param artifact_id Artifact identifier.
+   * @return Projection, or empty for every absent or unauthorized target.
+   */
+  [[nodiscard]] auto linked_artifact(std::string_view principal, std::string_view console_session_id,
+                                     std::string_view artifact_id) const -> std::expected<std::optional<artifact_record>, error>;
+
+  /**
+   * @brief Read one bounded stable page of authorized artifact metadata.
+   * @param principal Caller principal.
+   * @param console_session_id Console named by the caller.
+   * @param run_filter Optional run identifier the artifacts must belong to.
+   * @param workspace_filter Optional workspace identifier the artifacts must reference.
+   * @param kinds Optional classification allowlist; empty accepts every kind.
+   * @param after_id Optional exclusive artifact-id cursor.
+   * @param limit Maximum rows, from one through 101.
+   * @return Ordered projections, or a classified error.
+   */
+  [[nodiscard]] auto linked_artifacts_page(std::string_view principal, std::string_view console_session_id,
+                                           std::optional<std::string_view> run_filter,
+                                           std::optional<std::string_view> workspace_filter, std::span<const artifact_kind> kinds,
+                                           std::optional<std::string_view> after_id, std::size_t limit) const
+      -> std::expected<std::vector<artifact_record>, error>;
 };
 
 /** @brief Typed durable scheduler operations for activities and attempts. */

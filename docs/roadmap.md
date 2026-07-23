@@ -7,6 +7,115 @@ Draft execution sequence for the product described in
 [data-model.md](data-model.md). Milestones are ordered to prove the durability
 model before adding expensive model-driven behavior.
 
+The closing-contract milestone has accepted
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+and indexed both decisions. This satisfies the architecture prerequisite for
+later generalized-turn and complete-service-plane work. The additive common,
+generalized-turn inspection, and artifact-transfer wire schemas plus golden
+descriptor compatibility fixtures have now landed. The bounded M2/M3
+persistence, runtime supervision, capability probes, and owner-authorized
+`GetAgentTurn` consumer described below are also delivered. Shared bounded
+streams and owner-authorized artifact bytes are delivered through daemon
+handlers and the loopback listener; generalized-turn list/watch operations,
+gRPC listeners, configuration, vendored gRPC source, transport readiness, and
+aggregate release proof remain pending. GAP-009 and GAP-013 remain open. The
+canonical service-error runtime seam now maps every declared
+code, supplies deterministic retryability, rejects unbounded or non-allowlisted
+metadata and typed details, preserves non-leaking not-found authorization, and
+reports missing or invalid credentials as unauthenticated through embedded and
+loopback adapters. The shipped embedded/loopback surface now also uses one
+29-operation semantic table for capability gates, request/response ceilings,
+canonical unknown-field/UTF-8/enum validation, field-mask policy, default and
+maximum deadlines, pre-commit cancellation, and durable replay/achieved-state
+classification. Existing mutation repositories remain the authority for exact
+ledger replay and achieved-state results; a post-commit cancellation cannot
+replace their committed outcome. gRPC parity remains part of the later
+transport slice. The
+reversible migration-0016 persistence slice has now landed:
+logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
+versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
+and upload staging, and redacted RPC audit classifications. The typed logical
+turn repository now admits turns with their initial checkpoint atomically,
+appends digest-validated checkpoints, freezes each generalized model attempt
+with its immutable adapter snapshot, enforces generation-fenced transitions
+and single-assignment terminal outcomes, and reconstructs owner-authorized
+aggregates after reopen. Checkpoint admission now enforces closed versioned
+payload schemas and binds embedded predecessor, ordered reference, accepted-row,
+and remaining-budget authority exactly to the normalized durable facts. It now
+also compiles deterministic provider-neutral
+handoffs exclusively from digest-validated committed context, accepted
+transcript entries, terminal generalized tool results, authorized artifact
+references, response-schema provenance, and remaining budgets, while excluding
+provider-private and nonterminal state. Follow-on migration 0019 now persists
+the exact bounded canonical response schema in version-2 adapter snapshots;
+freeze, restart reconstruction, and closed version-2 handoff validation bind
+those bytes to a recomputed SHA-256, while pre-migration digest-only snapshots
+remain explicitly legacy and cannot acquire synthetic generalized authority.
+Migration 0020 preserves the shipped migration-0016 checksum while adding
+workflow-profile routing and exact canonical adapter-manifest,
+tool-presentation, and identity-digest authority. Reopen recomputes every
+adapter, capability, tool, schema, and identity digest before dispatch.
+Shared interactive/workflow generalized execution supervision now advances the durable fenced
+legal states through repeated model and existing sequential read-tool
+continuations, applies frozen global ceilings before dispatch, commits exactly
+one terminal outcome, and permits assistant publication only after
+`response_complete`. The supervisor commits `model_streaming` immediately after
+the frozen attempt and durable dispatch fact, before provider I/O; corrupt
+pre-dispatch adapter state closes the undispatched attempt, turn, and session
+without a provider request. ADR-0033 adds the legal
+`model_streaming -> model_pending` retry/repair/failover boundary, so every new
+attempt is pending before its dispatch fact and streaming only afterward.
+Authorized post-restart inspection includes bounded per-attempt durable usage
+and one checked aggregate projection. Generalized ordered tool-batch admission, fenced
+terminal collection, and stable-order continuation rendering are implemented.
+Restart continuation reconstruction now commits an exact
+provider-neutral tool-results checkpoint for every complete batch and rebuilds
+the next provider request only from the current checkpoint's accepted ordered
+calls and byte-exact terminal results. Admission/pending recovery, committed
+result reuse, and fail-closed ambiguous dispatch have process-loss coverage.
+Interactive and workflow-profile `Auto` execution now commits a provider-neutral handoff before
+crossing to the next compatible frozen route after quota exhaustion, a long
+rate limit, unavailability, or proven pre-effect transport failure. The
+successor request renders only from that accepted checkpoint, while pins and
+unsafe or ambiguous failures remain fail-closed. Same-route retry/repair and
+cross-route execution share the original global ceilings. Workflow-agent
+version 2 freezes exact `workflow.agent.default` candidates and generation
+provenance without reading console selection, then uses the same adapter,
+checkpoint, tool, handoff, cancellation, result-publication, and global-budget
+path; version 1 remains unchanged. Confined artifact filesystem publication and
+startup staging reconciliation — committed-offset resume across a restart,
+uncommitted-trailing-byte truncation, generation-fenced completion of the
+rename/transaction crash window, and generation-fenced TTL expiry, all
+fail-closed on missing or ambiguous evidence and never deleting a published or
+audit-held artifact — are now implemented (ADR-0032). Redacted RPC
+authorization/termination audit-evidence production (the append-only
+`rpc_audit_entries` write surface and its redacting recorder) and the artifact
+health/readiness projections are now implemented: every new artifact capability
+advertises its readiness through the daemon-wide capability probe, and the
+confined artifact roots' permissions/path-shape precondition fails startup closed
+before readiness; wiring the recorder into the per-RPC gRPC dispatch path is
+deferred to the transport task. Owner-authorized `GetAgentTurn`
+inspection now reconstructs bounded redacted turn, checkpoint, frozen
+attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
+terminal lineage after reopen. The canonical
+`centurion.agent.generalized_turns` capability is advertised only while every
+executable chat-runtime prerequisite probe succeeds. Artifact and bounded-stream
+readiness are delivered on the daemon/loopback plane; gRPC transport, packaging,
+and release readiness remain absent. The declared
+`ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
+attempts now compile and freeze the complete executable adapter/capability,
+prompt/tokenizer, tool-presentation, exact response-schema, identity,
+route-candidate, and checkpoint provenance before committing a dispatch fact; the
+daemon revalidates the immutable aggregate and fails closed before provider I/O
+when it is corrupt. The admission slice is now complete: new immutable chat version
+3 and workflow-agent version 2 definitions atomically admit their logical turn
+and authoritative input checkpoint with exact context, empty/read-tool,
+routing, global-budget, deadline, and generation authority before model I/O.
+Legacy chat versions 1/2 and workflow-agent version 1 remain unchanged and
+acquire no generalized children during replay.
+
 Walking skeleton 3's M1-M4 foundations and its provider codec plus bounded
 sequential M5 loop, restart-boundary fault coverage, and isolated host-native
 plus installed end-to-end proof have landed. The credential-free final release
@@ -63,6 +172,56 @@ model authority, retention, and unchanged workflow/run operations. Final
 release validation is complete; configuration parsing remains, and health
 still advertises no filesystem capability.
 Those implementation slices remain ordered below.
+
+### Closing-contract delivery sequence
+
+The accepted decisions are implemented only through later gated slices:
+
+1. **Complete:** freeze additive `centurion.v1` common, generalized-turn, and
+   artifact schema with golden descriptors and compatibility checks before
+   runtime consumers.
+2. **Repository slice complete:** add reversible generalized-turn/checkpoint,
+   attempt-adapter, artifact-upload, and RPC-audit persistence, then expose typed
+   logical-turn admission, checkpoint, adapter-freeze, transition, terminal, and
+   authorized aggregate operations with restart and competing-terminal proof.
+   Broader transaction-fault and runtime invariant proof remain in later tasks.
+3. **Admission slice complete:** add explicit generalized definition versions
+   and atomically freeze turn/checkpoint, context, tool, routing, budget,
+   deadline, and generation authority while preserving legacy replay.
+4. **Interactive supervisor and tool-batch slices complete:** the
+   provider-neutral compiler and daemon-private legal-turn supervisor are
+   implemented and verified for repeated
+   model continuations and atomically admitted ordered read-tool batches under
+   one frozen budget. Batch continuation waits for terminal fenced results and
+   preserves provider order. Generalized restart reuse, safe provider fallback,
+   and workflow-profile routing are complete. Owner-authorized bounded
+   `GetAgentTurn` inspection and fail-closed generalized-runtime capability
+   readiness are also complete; they do not imply `ListAgentTurns`,
+   `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
+5. **Canonical errors, shared streams, and artifacts complete on the daemon/loopback plane:**
+   the currently implemented embedded/loopback operations have canonical
+   field-mask, deadline, cancellation, idempotency, achieved-state, capability,
+   and message-bound semantics. The shared bounded replay-to-live adapter and
+   authorized artifact staging, committed-offset resume, publication,
+   reconciliation, metadata, and resumable download operations are implemented
+   and readiness-gated. Artifact roots fail closed unless owner-controlled and
+   owner-only.
+6. Add restart-bound secure service configuration, vendor the accepted gRPC
+   archive, integrate completion ownership, and deliver in-process, Unix, and
+   optional mutual-TLS transports and protocol-only clients.
+7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
+   crash, migration, compatibility, artifact, security, installed-distribution,
+   sanitizer, release, and Linux-container gates pass.
+
+At the present milestone the ADRs, aligned documentation, additive wire freeze
+with generated-schema integration and golden compatibility fixtures,
+migration-0016/0018 substrate, bounded generalized runtime consumer,
+`GetAgentTurn`, executable capability probes, and the bounded canonical
+service-error mapping/validation seam and shipped embedded/loopback operation
+semantics are complete. Shared bounded-stream infrastructure and authorized
+artifact transfer through the daemon/loopback plane are also complete.
+Generalized-turn list/watch operations, gRPC transport, dependency, packaging,
+and aggregate release readiness work remain pending.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and
@@ -217,8 +376,12 @@ share the three-attempt ceiling. Cross-identity fallback is Auto-only and
 availability-only, while pins, refusal, authentication, identity/protocol
 failure, and ambiguous dispatch stop without provider shopping. Existing
 response checkpoint recovery remains authoritative, workflow-owned routing
-continues to ignore console selection, and committed catalog revision hints
-remain backed by durable cursor replay. M4 is complete: additive model list,
+continues to ignore console selection, and `WatchModels` now follows the
+committed catalog-revision sequence live on the shared bounded replay-to-live
+adapter — the third and last watch leg to adopt it — woken by an in-process
+catalog-revision notifier the refresh-worker commit path publishes through the
+composition root (ADR-0037) and still backed by durable cursor replay. M4 is
+complete: additive model list,
 explain, current-selection, selection-mutation, and catalog-watch wire/service
 operations have landed alongside catalog-v9 daemon-owned `/models list`,
 `/models explain`, `/models select`, and `/models refresh` commands. The REPL
@@ -916,8 +1079,9 @@ the full agent/tool loop.
 The transport foundation, SSE framer, provider-neutral failure classifier, and
 OpenAI chat stream normalizer are implemented. The normalizer covers bounded
 text, usage, finish reasons, in-stream errors, and fragmented tool calls. Model
-discovery, request construction, capability routing, durability, and retry or
-failover execution remain open. ADR-0017 now accepts the SQLite trust,
+discovery, request construction, capability routing, durable attempts, and
+same-route retry plus safe Auto failover execution are implemented. ADR-0017
+accepts the SQLite trust,
 discovery-refresh, qualification, deterministic initial preference, frozen
 provenance, and stale-readiness contract. Its schema and repository transaction
 surface, seed qualification, daemon refresh orchestration, and authenticated

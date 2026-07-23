@@ -1,12 +1,15 @@
 #pragma once
 
 #include "console_engine.hpp"
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <cstdint>
 #include <expected>
 #include <functional>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 
@@ -14,7 +17,8 @@ namespace centurion::service {
 
 /** @brief Generated-message adapter over Protobuf-free daemon console operations. */
 class console_service {
-  console_engine* _engine;
+  console_engine*      _engine;
+  rpc_capability_probe _capability_extension;
 
 public:
   /** @brief Non-blocking adapter sink for one committed console response. */
@@ -23,6 +27,17 @@ public:
   using model_watch_sink = std::function<bool(const ::centurion::v1::WatchModelsResponse&)>;
 
   explicit console_service(console_engine& engine) noexcept;
+
+  /**
+   * @brief Construct with an additional capability probe consulted for keys the console does not own.
+   * @param engine Console engine backing the console/chat surfaces.
+   * @param capability_extension Fail-closed probe consulted for non-console capability keys (for
+   *        example the artifact-transfer capabilities); an empty probe advertises nothing extra.
+   * @note The extension is consulted only after the console's own keys, so it never
+   *       overrides a console capability and its `nullopt` for a key it does not own
+   *       simply lets the daemon-wide gate fail that key closed.
+   */
+  explicit console_service(console_engine& engine, rpc_capability_probe capability_extension) noexcept;
 
   auto create(const ::centurion::v1::CreateConsoleSessionRequest& request, std::string_view principal)
       -> std::expected<::centurion::v1::CreateConsoleSessionResponse, error>;
@@ -57,6 +72,17 @@ public:
 
   /** @brief Populate readiness and currently implemented console capability versions. */
   [[nodiscard]] auto health() const -> ::centurion::v1::CheckResponse;
+
+  /**
+   * @brief Resolve one capability key against the advertised health surface.
+   * @param capability Canonical capability key as advertised by `health()`.
+   * @return The advertised version, or `nullopt` when this daemon advertises no such key.
+   * @note This backs the dispatch-boundary gate in `authorize_rpc_capability`. It
+   *       evaluates only the evidence one key needs, so gating a call never pays for
+   *       the full `health()` projection. A version of zero means advertised but
+   *       degraded and is not, by itself, a dispatch rejection.
+   */
+  [[nodiscard]] auto advertised_capability(std::string_view capability) const -> std::optional<std::uint32_t>;
 };
 
 } // namespace centurion::service

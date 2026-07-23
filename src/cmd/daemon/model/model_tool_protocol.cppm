@@ -17,15 +17,21 @@ export struct model_client_config {
 
 /** @brief Test-only durable model/tool boundary observed by an inert-by-default fault hook. */
 export enum class tool_turn_fault_point {
-  after_provider_response_received,   /**< Provider response received before any durable terminal interpretation. */
-  after_provider_failure_commit,      /**< Classified provider failure committed before retry/fallback selection. */
-  before_call_admission,              /**< Provider call normalized but no logical call committed. */
-  after_call_admission,               /**< Accepted logical call committed before pending transition. */
-  after_pending_transition,           /**< Pending logical call committed before dispatch. */
-  after_dispatch_transition,          /**< Dispatch attempt committed before filesystem execution. */
-  after_filesystem_result_received,   /**< Filesystem result received but not terminally committed. */
-  after_terminal_result_commit,       /**< Exact terminal result committed before continuation. */
-  before_continuation_provider_retry, /**< Terminal history loaded before the next provider-attempt admission. */
+  after_model_pending_commit,           /**< Retry/failover pending state committed before route attempt admission. */
+  after_model_attempt_freeze,           /**< Complete frozen attempt committed without a dispatch fact. */
+  after_model_dispatch_fact_commit,     /**< Durable dispatch fact committed before the streaming transition. */
+  after_model_dispatch_commit,          /**< Dispatch fact and streaming transition committed before provider I/O. */
+  after_provider_response_received,     /**< Provider response received before any durable terminal interpretation. */
+  after_provider_failure_commit,        /**< Classified provider failure committed before retry/fallback selection. */
+  after_fallback_checkpoint_commit,     /**< Portable handoff committed before the next frozen candidate attempt. */
+  before_call_admission,                /**< Provider call normalized but no logical call committed. */
+  after_call_admission,                 /**< Accepted logical call committed before pending transition. */
+  after_pending_transition,             /**< Pending logical call committed before dispatch. */
+  after_dispatch_transition,            /**< Dispatch attempt committed before filesystem execution. */
+  after_filesystem_result_received,     /**< Filesystem result received but not terminally committed. */
+  after_terminal_result_commit,         /**< Exact terminal result committed before continuation. */
+  after_continuation_checkpoint_commit, /**< Exact ordered tool-results checkpoint committed before the next model request. */
+  before_continuation_provider_retry,   /**< Terminal history loaded before the next provider-attempt admission. */
 };
 
 /** @brief Optional test observer invoked synchronously at durable model/tool boundaries. */
@@ -45,6 +51,8 @@ export enum class model_tool_protocol_error {
   unauthorized_tool_call,
   unknown_tool,
   multiple_tool_calls,
+  excess_tool_calls,
+  duplicate_tool_call,
   mixed_terminal_output,
   invalid_arguments,
   invalid_continuation,
@@ -67,12 +75,12 @@ export struct accepted_model_tool_call {
 
 /** @brief Provider-neutral outcome of validating one complete normalized model response. */
 export struct normalized_model_response {
-  std::string                             provider_request_id_; /**< Provider request provenance. */
-  std::string                             model_;               /**< Concrete provider-reported model identity. */
-  std::string                             content_;             /**< Unmodified terminal assistant content. */
-  model::openai_chat::finish_reason       finish_reason_;       /**< Unmodified normalized terminal reason. */
-  model::openai_chat::usage               usage_;               /**< Unmodified provider token accounting. */
-  std::optional<accepted_model_tool_call> tool_call_;           /**< Sole accepted call, when the response requests a tool. */
+  std::string                           provider_request_id_; /**< Provider request provenance. */
+  std::string                           model_;               /**< Concrete provider-reported model identity. */
+  std::string                           content_;             /**< Unmodified terminal assistant content. */
+  model::openai_chat::finish_reason     finish_reason_;       /**< Unmodified normalized terminal reason. */
+  model::openai_chat::usage             usage_;               /**< Unmodified provider token accounting. */
+  std::vector<accepted_model_tool_call> tool_calls_;          /**< Accepted calls in stable provider batch order. */
 };
 
 /** @brief Provider-neutral continuation message reconstructed from one terminal durable tool call. */
@@ -83,10 +91,12 @@ export struct model_tool_continuation_message {
     tool_result,         /**< Exact recorded terminal tool-result message. */
   };
 
-  role        role_;                   /**< Assistant-call or tool-result position. */
-  std::string call_id_;                /**< Stable provider or logical call identifier shared by both messages. */
-  std::string tool_name_;              /**< Exact versioned tool name. */
-  std::string canonical_payload_json_; /**< Canonical arguments or exact recorded terminal result. */
+  role                       role_;                   /**< Assistant-call or tool-result position. */
+  std::string                call_id_;                /**< Stable provider or logical call identifier shared by both messages. */
+  std::string                tool_name_;              /**< Exact versioned tool name. */
+  std::string                canonical_payload_json_; /**< Canonical arguments or exact recorded terminal result. */
+  std::optional<std::size_t> batch_ordinal_{};        /**< Generalized durable batch, absent for legacy calls. */
+  std::optional<std::size_t> batch_position_{};       /**< Stable generalized position, absent for legacy calls. */
 };
 
 /**
@@ -113,11 +123,26 @@ export auto render_openai_chat_request(std::string_view model_name, std::string_
     -> std::expected<std::string, model_tool_protocol_error>;
 
 /**
+ * @brief Render an OpenAI-compatible request from one accepted provider-neutral handoff checkpoint.
+ * @param model_name Exact frozen fallback-route model identity.
+ * @param checkpoint_json Canonical accepted handoff checkpoint compiled by the turn repository.
+ * @param snapshot Immutable empty or exact-one-tool agent snapshot.
+ * @param definition Exact compiled tool definition referenced by the snapshot.
+ * @param continuation Provider-neutral accepted-call/result messages reconstructed from durable state.
+ * @return Canonical provider request, or a content-free fail-closed classification.
+ */
+export auto render_openai_chat_handoff_request(std::string_view model_name, std::string_view checkpoint_json,
+                                               const store::agent_tool_snapshot&                snapshot,
+                                               const store::tool_definition&                    definition,
+                                               std::span<const model_tool_continuation_message> continuation = {})
+    -> std::expected<std::string, model_tool_protocol_error>;
+
+/**
  * @brief Validate one normalized OpenAI-compatible response against the frozen agent tool snapshot.
  * @param response Complete stream-normalized provider response.
  * @param snapshot Immutable empty or exact-one-tool agent snapshot.
  * @param definition Exact compiled tool definition referenced by the snapshot.
- * @return Preserved text response or one normalized bounded tool call.
+ * @return Preserved text response or one non-empty normalized bounded ordered tool batch.
  */
 export auto normalize_openai_model_response(const model::openai_chat::response& response,
                                             const store::agent_tool_snapshot& snapshot, const store::tool_definition& definition)

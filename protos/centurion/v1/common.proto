@@ -19,6 +19,10 @@ enum ErrorCode {
   ERROR_CODE_UNAVAILABLE = 7;
   ERROR_CODE_CANCELLED = 8;
   ERROR_CODE_INTERNAL = 9;
+  ERROR_CODE_UNAUTHENTICATED = 10;
+  ERROR_CODE_PERMISSION_DENIED = 11;
+  ERROR_CODE_ABORTED = 12;
+  ERROR_CODE_DEADLINE_EXCEEDED = 13;
 }
 
 // ErrorDetail is the canonical structured error payload used by every adapter.
@@ -40,4 +44,29 @@ message PageRequest {
 // PageInfo describes how to continue an ordered collection query.
 message PageInfo {
   string next_page_token = 1;
+}
+
+// FieldViolationDetail identifies one safe request validation failure.
+message FieldViolationDetail {
+  string field = 1;
+  string description = 2;
+}
+
+// ResourceErrorDetail identifies a safe resource class without leaking existence.
+message ResourceErrorDetail {
+  string resource_type = 1;
+  string resource_id = 2;
+}
+
+// StreamCursorDetail carries the last durable cursor safe for resumption.
+message StreamCursorDetail {
+  string stream = 1;
+  uint64 last_safe_sequence = 2;
+  uint64 last_safe_offset = 3;
+}
+
+// StreamKeepalive reports progress without advancing durable stream authority.
+message StreamKeepalive {
+  uint64 last_sequence = 1;
+  uint64 last_offset = 2;
 }

@@ -16,6 +16,8 @@ protos/
       interaction.proto
       workspace.proto
       model.proto
+      agent.proto
+      artifact.proto
       console.proto
       health.proto
 ```
@@ -169,6 +171,47 @@ compatibility order. The original six positions remain `common`, `workflow`,
 not a dependency-topological ordering. The workspace schema appends at position
 7 and the model schema appends at position 8 without renumbering any earlier
 entry.
+
+## Generalized agent and artifact contracts
+
+`agent.proto` additively freezes authorized get/list/watch inspection for
+logical turns, accepted checkpoints, frozen model-attempt provenance, logical
+tool calls, fallback decisions, remaining budgets, per-attempt durable usage,
+checked aggregate usage, and durable event cursors. `AgentAttempt.usage` uses
+field 22 and `AgentTurnSnapshot.aggregate_usage` uses field 6; aggregate usage
+is derived from the same redacted rows and uses request ordinal zero.
+Every request is scoped by `console_session_id`; the get projection uses an
+allowlisted field mask, and the watch carries either a committed event or a
+non-advancing keepalive. The capability key is
+`centurion.agent.generalized_turns`; schema presence alone does not make that
+capability available. The daemon publishes version 1 only while the complete
+generalized chat runtime's executable prerequisite probes succeed. This key
+currently covers the bounded `GetAgentTurn` projection only; `ListAgentTurns`
+and `WatchAgentTurn` remain unavailable. It does not claim artifact,
+bounded-stream, gRPC transport, packaging, or release readiness.
+
+`artifact.proto` additively freezes metadata get/list, aligned-offset download,
+idempotent staging admission, generation-fenced ordered upload, committed-offset
+query, verified commit, and idempotent abort. Every operation carries selected
+console lineage. Mutations put a client-generated request ID at field 1;
+uploads carry exact generation and offset, downloads finish with immutable
+size/digest evidence, and metadata exposes no storage path or credential
+reference. The capability keys are `centurion.artifacts.metadata`,
+`centurion.artifacts.download`, and `centurion.artifacts.upload`; all remain
+unavailable until their complete authorized runtime slices land.
+
+`common.proto` additively supplies canonical unauthenticated,
+permission-denied, aborted, and deadline-exceeded codes plus bounded typed field,
+resource, and resumable-stream details. Deadlines and cancellation are call
+context, not caller-authoritative message fields. Operations without a field
+mask reject one rather than interpreting unknown fields as partial-update
+authority.
+
+The original nine schema positions remain unchanged. `agent.proto` appends at
+position 9 and `artifact.proto` at position 10. The descriptor manifests under
+`tests/protocol/` freeze every previously shipped enum value, field descriptor,
+service method path, and streaming bit, then separately freeze this additive
+surface.
 
 ## ConsoleService v1 contract
 

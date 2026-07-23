@@ -1,6 +1,9 @@
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/artifact.pb.h>
+#include <centurion/v1/health.pb.h>
 
 import centurion.notify;
 import centurion.store;
@@ -11,11 +14,13 @@ import centurion.store;
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <future>
 #include <latch>
 #include <limits>
 #include <mutex>
 #include <optional>
 #include <sqlite3.h>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -50,6 +55,319 @@ public:
 
 constexpr auto fixed_time() -> centurion::store::timestamp {
   return centurion::store::timestamp(std::chrono::milliseconds(1'750'000'000'123));
+}
+
+TEST_CASE("canonical RPC policies cover every shipped operation with bounded deadlines and messages",
+          "[service][rpc][semantics][bounds]") {
+  using centurion::service::rpc_operation;
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+    const auto& policy = centurion::service::rpc_semantics(static_cast<rpc_operation>(value));
+    CHECK_FALSE(policy.name_.empty());
+    CHECK(policy.maximum_request_bytes_ > 0U);
+    CHECK(policy.maximum_response_bytes_ > 0U);
+    CHECK(policy.default_deadline_.count() > 0);
+    CHECK(policy.default_deadline_ <= policy.maximum_deadline_);
+  }
+
+  const auto& projection = centurion::service::rpc_semantics(rpc_operation::get_agent_turn);
+  CHECK(projection.accepts_field_mask_);
+  CHECK_FALSE(centurion::service::rpc_semantics(rpc_operation::start_run).accepts_field_mask_);
+}
+
+TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator", "[service][rpc][semantics][binding]") {
+  using centurion::service::rpc_operation;
+  // `rpc_semantics()` indexes the table purely by position and is guarded only by a
+  // size assertion, which still passes when a future enumerator and its row are added
+  // at different positions — silently giving every later operation the wrong limits,
+  // deadline, and mutating flag. Every row is therefore bound to its enumerator by
+  // name here, so a misordered insertion fails loudly instead of drifting.
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> bindings{{
+      {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
+      {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
+      {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
+      {rpc_operation::prepare_run_follow, "centurion.v1.RunService.PrepareRunFollow"},
+      {rpc_operation::pause_run, "centurion.v1.RunService.PauseRun"},
+      {rpc_operation::resume_run, "centurion.v1.RunService.ResumeRun"},
+      {rpc_operation::cancel_run, "centurion.v1.RunService.CancelRun"},
+      {rpc_operation::create_console, "centurion.v1.ConsoleService.CreateConsoleSession"},
+      {rpc_operation::get_console, "centurion.v1.ConsoleService.GetConsoleSession"},
+      {rpc_operation::list_consoles, "centurion.v1.ConsoleService.ListConsoleSessions"},
+      {rpc_operation::close_console, "centurion.v1.ConsoleService.CloseConsoleSession"},
+      {rpc_operation::submit_console, "centurion.v1.ConsoleService.SubmitConsoleInput"},
+      {rpc_operation::watch_console, "centurion.v1.ConsoleService.WatchConsole"},
+      {rpc_operation::command_catalog, "centurion.v1.ConsoleService.GetConsoleCommandCatalog"},
+      {rpc_operation::refresh_models, "centurion.v1.ConsoleService.RefreshModels"},
+      {rpc_operation::list_models, "centurion.v1.ConsoleService.ListModels"},
+      {rpc_operation::explain_model, "centurion.v1.ConsoleService.ExplainModel"},
+      {rpc_operation::get_console_model_selection, "centurion.v1.ConsoleService.GetConsoleModelSelection"},
+      {rpc_operation::select_console_model, "centurion.v1.ConsoleService.SelectConsoleModel"},
+      {rpc_operation::watch_models, "centurion.v1.ConsoleService.WatchModels"},
+      {rpc_operation::check_health, "centurion.v1.Health.Check"},
+      {rpc_operation::list_interactions, "centurion.v1.InteractionService.ListInteractions"},
+      {rpc_operation::answer_interaction, "centurion.v1.InteractionService.AnswerInteraction"},
+      {rpc_operation::register_workspace, "centurion.v1.WorkspaceService.RegisterWorkspace"},
+      {rpc_operation::unregister_workspace, "centurion.v1.WorkspaceService.UnregisterWorkspace"},
+      {rpc_operation::list_workspaces, "centurion.v1.WorkspaceService.ListWorkspaces"},
+      {rpc_operation::show_workspace, "centurion.v1.WorkspaceService.ShowWorkspace"},
+      {rpc_operation::select_workspace, "centurion.v1.WorkspaceService.SelectWorkspace"},
+      {rpc_operation::get_agent_turn, "centurion.v1.AgentService.GetAgentTurn"},
+      {rpc_operation::get_artifact, "centurion.v1.ArtifactService.GetArtifact"},
+      {rpc_operation::list_artifacts, "centurion.v1.ArtifactService.ListArtifacts"},
+      {rpc_operation::download_artifact, "centurion.v1.ArtifactService.DownloadArtifact"},
+      {rpc_operation::begin_artifact_upload, "centurion.v1.ArtifactService.BeginArtifactUpload"},
+      {rpc_operation::upload_artifact, "centurion.v1.ArtifactService.UploadArtifact"},
+      {rpc_operation::get_artifact_upload, "centurion.v1.ArtifactService.GetArtifactUpload"},
+      {rpc_operation::commit_artifact_upload, "centurion.v1.ArtifactService.CommitArtifactUpload"},
+      {rpc_operation::abort_artifact_upload, "centurion.v1.ArtifactService.AbortArtifactUpload"},
+  }};
+  static_assert(bindings.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
+                "every enumerator must be bound to its canonical method name");
+
+  // A size check alone is satisfied by a duplicated entry paired with an
+  // omission: the count stays 37 while one enumerator is bound twice and another
+  // never appears, silently leaving that row's canonical name unchecked below.
+  // This asserts, at compile time, that every enumerator in [start_run,
+  // abort_artifact_upload] appears in the binding list exactly once, so a
+  // duplicate-plus-omission fails to compile instead of passing vacuously.
+  static_assert(
+      [](const auto& table) constexpr {
+        for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+          const auto probed     = static_cast<rpc_operation>(value);
+          std::size_t occurrences = 0U;
+          for (const auto& entry : table) {
+            if (entry.first == probed) {
+              ++occurrences;
+            }
+          }
+          if (occurrences != 1U) {
+            return false;
+          }
+        }
+        return true;
+      }(bindings),
+      "each rpc_operation enumerator must appear in the binding list exactly once");
+
+  for (const auto& [operation, name] : bindings) {
+    INFO(name);
+    CHECK(centurion::service::rpc_semantics(operation).name_ == name);
+  }
+}
+
+TEST_CASE("ArtifactService operations register their ADR-0032 capability, idempotency, and streaming semantics",
+          "[service][rpc][semantics][artifact]") {
+  using centurion::service::rpc_idempotency;
+  using centurion::service::rpc_operation;
+  using centurion::service::rpc_semantics;
+  using centurion::service::rpc_streams;
+
+  struct expectation {
+    rpc_operation    operation;
+    std::string_view capability;
+    rpc_idempotency  idempotency;
+    bool             mutating;
+    bool             stream;
+  };
+
+  // Capability split follows ADR-0032 "Artifact authority and transfer": metadata
+  // reads, offset download, and durable upload staging negotiate independently.
+  // Begin is keyed by a durable request ledger; Upload is exactly-once by committed
+  // offset (`offset_resume`), not a per-chunk ledger; Commit/Abort converge to a
+  // terminal published/aborted state, so a new equivalent request is achieved-state.
+  constexpr std::array<expectation, 8> expectations{{
+      {rpc_operation::get_artifact, "centurion.artifacts.metadata", rpc_idempotency::read_only, false, false},
+      {rpc_operation::list_artifacts, "centurion.artifacts.metadata", rpc_idempotency::read_only, false, false},
+      {rpc_operation::download_artifact, "centurion.artifacts.download", rpc_idempotency::stream_cursor, false, true},
+      {rpc_operation::begin_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::request_ledger, true, false},
+      {rpc_operation::upload_artifact, "centurion.artifacts.upload", rpc_idempotency::offset_resume, true, false},
+      {rpc_operation::get_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::read_only, false, false},
+      {rpc_operation::commit_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::achieved_state, true, false},
+      {rpc_operation::abort_artifact_upload, "centurion.artifacts.upload", rpc_idempotency::achieved_state, true, false},
+  }};
+
+  for (const auto& [operation, capability, idempotency, mutating, stream] : expectations) {
+    const auto& policy = rpc_semantics(operation);
+    INFO(policy.name_);
+    CHECK(policy.capability_ == capability);
+    CHECK(policy.idempotency_ == idempotency);
+    CHECK(policy.mutating_ == mutating);
+    CHECK_FALSE(policy.accepts_field_mask_);
+    CHECK(rpc_streams(operation) == stream);
+    CHECK(policy.default_deadline_ <= policy.maximum_deadline_);
+  }
+
+  // Only DownloadArtifact resumes from a durable offset cursor; the client-streamed
+  // upload is a ledgered mutation, not a server durable-cursor stream.
+  CHECK(rpc_streams(rpc_operation::download_artifact));
+  CHECK_FALSE(rpc_streams(rpc_operation::upload_artifact));
+}
+
+TEST_CASE("canonical RPC streams keep their declared long-lived deadline", "[service][rpc][semantics][stream][deadline]") {
+  using namespace std::chrono_literals;
+  using centurion::service::rpc_operation;
+  using centurion::service::rpc_streams;
+  using centurion::service::rpc_transport_deadline;
+
+  // Exactly the durable-cursor server streams are exempt from the unary boundary.
+  CHECK(rpc_streams(rpc_operation::watch_run));
+  CHECK(rpc_streams(rpc_operation::watch_console));
+  CHECK(rpc_streams(rpc_operation::watch_models));
+  CHECK_FALSE(rpc_streams(rpc_operation::get_run));
+  CHECK_FALSE(rpc_streams(rpc_operation::start_run));
+
+  // A transport whose wire carries no caller deadline must request the operation's
+  // declared maximum for a stream. Leaving `requested_deadline_` unset silently
+  // truncated every watch to the 30s unary default.
+  for (const auto operation : {rpc_operation::watch_run, rpc_operation::watch_console, rpc_operation::watch_models}) {
+    const auto& policy = centurion::service::rpc_semantics(operation);
+    CHECK(rpc_transport_deadline(operation) == policy.maximum_deadline_);
+    CHECK(rpc_transport_deadline(operation) == 24h);
+    CHECK(policy.default_deadline_ == 30s);
+
+    // The truncation this replaces: a stream that has been running for ten minutes.
+    const centurion::service::rpc_call_context truncated{.started_at_         = std::chrono::steady_clock::now() - 10min,
+                                                         .requested_deadline_ = policy.default_deadline_};
+    CHECK_FALSE(centurion::service::validate_rpc_call(operation, truncated).has_value());
+
+    const centurion::service::rpc_call_context wired{.started_at_         = std::chrono::steady_clock::now() - 10min,
+                                                     .requested_deadline_ = rpc_transport_deadline(operation)};
+    CHECK(centurion::service::validate_rpc_call(operation, wired).has_value());
+  }
+
+  CHECK(rpc_transport_deadline(rpc_operation::get_run) ==
+        centurion::service::rpc_semantics(rpc_operation::get_run).default_deadline_);
+}
+
+TEST_CASE("canonical RPC idempotency and capability contracts are enforced, not merely declared",
+          "[service][rpc][semantics][idempotency][capability]") {
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  // request_ledger operations must carry a durable request identity.
+  centurion::service::start_run_request anonymous;
+  anonymous.set_workflow_definition_id("01990000-0000-7000-8000-0000000000ff");
+  auto result = centurion::service::validate_rpc_idempotency(rpc_operation::start_run, anonymous);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  anonymous.set_request_id("01990000-0000-7000-8000-000000000001");
+  CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::start_run, anonymous).has_value());
+
+  // Non-mutating operations must not carry one at all.
+  centurion::service::get_run_request read;
+  read.set_run_id("01990000-0000-7000-8000-000000000002");
+  CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::get_run, read).has_value());
+
+  // UploadArtifact is `offset_resume` (ADR-0032): exactly-once by committed offset, not a
+  // per-chunk ledger. The class must still enforce a durable begin-correlated request
+  // identity, so an identity-less chunk is rejected and one carrying it is accepted. This
+  // pins the enforced semantics to the declared class so the label cannot silently drift
+  // back to a request_ledger it does not implement.
+  CHECK(centurion::service::rpc_semantics(rpc_operation::upload_artifact).idempotency_ ==
+        centurion::service::rpc_idempotency::offset_resume);
+  centurion::v1::UploadArtifactRequest chunk;
+  chunk.set_console_session_id("01990000-0000-7000-8000-000000000003");
+  chunk.set_upload_id("01990000-0000-7000-8000-000000000004");
+  auto without_identity = centurion::service::validate_rpc_idempotency(rpc_operation::upload_artifact, chunk);
+  REQUIRE_FALSE(without_identity.has_value());
+  CHECK(without_identity.error().code() == error_code::invalid_argument);
+  chunk.set_request_id("01990000-0000-7000-8000-000000000005");
+  CHECK(centurion::service::validate_rpc_idempotency(rpc_operation::upload_artifact, chunk).has_value());
+
+  // An operation whose declared capability the daemon does not advertise fails closed.
+  const auto absent =
+      centurion::service::authorize_rpc_capability(rpc_operation::list_workspaces, [](std::string_view) { return std::nullopt; });
+  REQUIRE_FALSE(absent.has_value());
+  CHECK(absent.error().code() == error_code::unavailable);
+
+  // An advertised-but-degraded capability is the owning service's decision, not a
+  // dispatch rejection: gating on it would make a durable read require live readiness.
+  CHECK(centurion::service::authorize_rpc_capability(rpc_operation::get_agent_turn, [](std::string_view) {
+          return std::optional<std::uint32_t>{0U};
+        }).has_value());
+
+  // The baseline run/health surface declares no capability and is never gated here.
+  // WatchRun's empty capability is a separately tracked gap (task 5301); wiring the
+  // capability field must not change its effective authorization.
+  CHECK(centurion::service::rpc_semantics(rpc_operation::watch_run).capability_.empty());
+  CHECK(centurion::service::authorize_rpc_capability(rpc_operation::watch_run, [](std::string_view) {
+          return std::nullopt;
+        }).has_value());
+}
+
+TEST_CASE("canonical RPC validation rejects size, unknown fields, UTF-8, enum and expired calls",
+          "[service][rpc][semantics][validation]") {
+  using namespace std::chrono_literals;
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  centurion::service::start_run_request oversized;
+  oversized.mutable_input()->mutable_fields()->operator[]("payload").set_string_value(std::string(300U * 1024U, 'x'));
+  auto result = centurion::service::validate_rpc_request(rpc_operation::start_run, oversized);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::resource_exhausted);
+
+  centurion::service::get_run_request unknown;
+  unknown.GetReflection()->MutableUnknownFields(&unknown)->AddVarint(99, 1);
+  result = centurion::service::validate_rpc_request(rpc_operation::get_run, unknown);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  centurion::service::get_run_request invalid_utf8;
+  invalid_utf8.set_run_id(std::string("\xC3\x28", 2));
+  result = centurion::service::validate_rpc_request(rpc_operation::get_run, invalid_utf8);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  ::centurion::v1::ListInteractionsRequest invalid_enum;
+  const auto*                              statuses = invalid_enum.GetDescriptor()->FindFieldByName("statuses");
+  invalid_enum.GetReflection()->AddEnumValue(&invalid_enum, statuses, 999);
+  result = centurion::service::validate_rpc_request(rpc_operation::list_interactions, invalid_enum);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  centurion::service::rpc_call_context expired{.started_at_ = std::chrono::steady_clock::now() - 11s, .requested_deadline_ = 10s};
+  result = centurion::service::validate_rpc_call(rpc_operation::get_run, expired);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::deadline_exceeded);
+
+  centurion::service::rpc_call_context excessive{.requested_deadline_ = 61s};
+  result = centurion::service::validate_rpc_call(rpc_operation::get_run, excessive);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+}
+
+TEST_CASE("canonical RPC cancellation and field masks preserve the durable commit boundary",
+          "[service][rpc][semantics][cancel][field-mask]") {
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  const centurion::service::rpc_call_context context{.stop_ = cancelled.get_token()};
+  auto                                       result = centurion::service::validate_rpc_call(rpc_operation::pause_run, context);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::cancelled);
+  CHECK(centurion::service::validate_rpc_call(rpc_operation::pause_run, context, true).has_value());
+
+  constexpr std::array<std::string_view, 3> allowlist{"title", "settings", "settings.mode"};
+  constexpr std::array<std::string_view, 1> immutable{"id"};
+  const std::array<std::string_view, 1>     valid{"title"};
+  CHECK(centurion::service::validate_field_mask(valid, allowlist, immutable, true).has_value());
+
+  const std::array<std::string_view, 1> unknown{"missing"};
+  result = centurion::service::validate_field_mask(unknown, allowlist, immutable, true);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::invalid_argument);
+
+  const std::array<std::string_view, 2> overlap{"settings", "settings.mode"};
+  CHECK_FALSE(centurion::service::validate_field_mask(overlap, allowlist, immutable, true).has_value());
+  CHECK_FALSE(centurion::service::validate_field_mask(valid, allowlist, immutable, false).has_value());
+
+  ::centurion::v1::CheckResponse oversized_response;
+  for (auto index = 0; index < 8'000; ++index)
+    (*oversized_response.mutable_capabilities())[std::format("capability-{:05}", index)] = 1U;
+  result = centurion::service::validate_rpc_response(rpc_operation::check_health, oversized_response);
+  REQUIRE_FALSE(result.has_value());
+  CHECK(result.error().code() == error_code::resource_exhausted);
 }
 
 auto open_database(const std::filesystem::path& path, bool create = true) -> centurion::store::database {
@@ -257,6 +575,147 @@ auto watch_request(std::string_view run_id, std::uint64_t after_sequence = 0) ->
 }
 
 } // namespace
+
+TEST_CASE("canonical service errors map every domain code with stable retryability", "[service][error][contract]") {
+  using centurion::service::error;
+  using centurion::service::error_code;
+  struct expected_mapping {
+    error_code                 domain;
+    ::centurion::v1::ErrorCode wire;
+    bool                       retryable;
+  };
+  constexpr std::array mappings{
+      expected_mapping{error_code::unauthenticated, ::centurion::v1::ERROR_CODE_UNAUTHENTICATED, false},
+      expected_mapping{error_code::permission_denied, ::centurion::v1::ERROR_CODE_PERMISSION_DENIED, false},
+      expected_mapping{error_code::invalid_argument, ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT, false},
+      expected_mapping{error_code::not_found, ::centurion::v1::ERROR_CODE_NOT_FOUND, false},
+      expected_mapping{error_code::already_exists, ::centurion::v1::ERROR_CODE_ALREADY_EXISTS, false},
+      expected_mapping{error_code::conflict, ::centurion::v1::ERROR_CODE_CONFLICT, false},
+      expected_mapping{error_code::aborted, ::centurion::v1::ERROR_CODE_ABORTED, true},
+      expected_mapping{error_code::failed_precondition, ::centurion::v1::ERROR_CODE_FAILED_PRECONDITION, false},
+      expected_mapping{error_code::resource_exhausted, ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED, false},
+      expected_mapping{error_code::unavailable, ::centurion::v1::ERROR_CODE_UNAVAILABLE, true},
+      expected_mapping{error_code::deadline_exceeded, ::centurion::v1::ERROR_CODE_DEADLINE_EXCEEDED, true},
+      expected_mapping{error_code::cancelled, ::centurion::v1::ERROR_CODE_CANCELLED, false},
+      expected_mapping{error_code::internal, ::centurion::v1::ERROR_CODE_INTERNAL, false},
+  };
+  for (const auto& mapping : mappings) {
+    const auto detail = error(mapping.domain, "safe diagnostic").detail();
+    CAPTURE(static_cast<int>(mapping.domain));
+    CHECK(detail.code() == mapping.wire);
+    CHECK(detail.retryable() == mapping.retryable);
+    CHECK_FALSE(detail.has_retry_after());
+    CHECK(detail.metadata().empty());
+    CHECK(detail.details().empty());
+  }
+}
+
+TEST_CASE("canonical service errors retain only bounded allowlisted safe facts", "[service][error][contract][boundary]") {
+  ::centurion::v1::FieldViolationDetail violation;
+  violation.set_field("request.goal");
+  violation.set_description("must be non-empty");
+  ::google::protobuf::Any packed;
+  REQUIRE(packed.PackFrom(violation));
+
+  const auto                        retry_at = centurion::service::timestamp(std::chrono::milliseconds(1'750'000'123'456));
+  centurion::service::error_options options{
+      .retryable_   = true,
+      .retry_after_ = retry_at,
+      .metadata_    = {{"operation", "StartRun"}, {"retry_scope", "same-request"}},
+      .details_     = {packed},
+  };
+  const auto detail =
+      centurion::service::error(centurion::service::error_code::aborted, "transaction was aborted", options).detail();
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_ABORTED);
+  CHECK(detail.retryable());
+  REQUIRE(detail.has_retry_after());
+  CHECK(detail.retry_after().seconds() == 1'750'000'123);
+  CHECK(detail.retry_after().nanos() == 456'000'000);
+  CHECK(detail.metadata().at("operation") == "StartRun");
+  CHECK(detail.metadata().at("retry_scope") == "same-request");
+  REQUIRE(detail.details_size() == 1);
+  ::centurion::v1::FieldViolationDetail unpacked;
+  REQUIRE(detail.details(0).UnpackTo(&unpacked));
+  CHECK(unpacked.field() == "request.goal");
+
+  SECTION("unknown metadata fails closed") {
+    options.metadata_   = {{"secret", "must-not-cross"}};
+    const auto rejected = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(rejected.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK_FALSE(rejected.retryable());
+    CHECK(rejected.metadata().empty());
+    CHECK(rejected.details().empty());
+    CHECK_FALSE(rejected.message().contains("must-not-cross"));
+  }
+
+  SECTION("metadata count and value boundaries are enforced") {
+    options.retry_after_ = std::nullopt;
+    options.metadata_    = {{"correlation_id", std::string(256U, 'a')},
+                            {"limit", "frame-bytes"},
+                            {"operation", "StartRun"},
+                            {"request_id", "request"},
+                            {"resource_type", "run"},
+                            {"retry_scope", "same-request"},
+                            {"stream", "run-events"},
+                            {"trace_id", "trace"}};
+    const auto accepted  = centurion::service::error(centurion::service::error_code::aborted, "bounded", options).detail();
+    CHECK(accepted.code() == ::centurion::v1::ERROR_CODE_ABORTED);
+    CHECK(accepted.metadata_size() == 8);
+
+    options.metadata_.front().second.push_back('x');
+    const auto oversized = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(oversized.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+
+    options.metadata_.front().second.resize(256U);
+    options.metadata_.push_back({"operation", "duplicate"});
+    const auto too_many = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(too_many.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+  }
+
+  SECTION("unknown typed details fail closed") {
+    ::google::protobuf::Any unknown;
+    unknown.set_type_url("type.googleapis.com/foreign.SecretDetail");
+    unknown.set_value("must-not-cross");
+    options.details_    = {unknown};
+    const auto rejected = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(rejected.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK(rejected.details().empty());
+  }
+
+  SECTION("typed detail count and unknown fields are rejected") {
+    options.retry_after_ = std::nullopt;
+    options.details_     = {packed, packed, packed, packed};
+    const auto accepted  = centurion::service::error(centurion::service::error_code::aborted, "bounded", options).detail();
+    CHECK(accepted.details_size() == 4);
+
+    options.details_.push_back(packed);
+    const auto too_many = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(too_many.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+
+    std::string encoded;
+    REQUIRE(violation.SerializeToString(&encoded));
+    encoded.append("\x98\x06\x01", 3);
+    ::centurion::v1::FieldViolationDetail future;
+    REQUIRE(future.ParseFromString(encoded));
+    ::google::protobuf::Any future_packed;
+    REQUIRE(future_packed.PackFrom(future));
+    options.details_   = {future_packed};
+    const auto unknown = centurion::service::error(centurion::service::error_code::aborted, "unsafe", options).detail();
+    CHECK(unknown.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+  }
+
+  SECTION("oversized diagnostics and inconsistent retry timestamps fail closed") {
+    const auto oversized =
+        centurion::service::error(centurion::service::error_code::invalid_argument,
+                                  std::string(centurion::service::error_limits::maximum_message_bytes + 1U, 'x'))
+            .detail();
+    CHECK(oversized.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    options.retryable_      = false;
+    const auto inconsistent = centurion::service::error(centurion::service::error_code::conflict, "unsafe", options).detail();
+    CHECK(inconsistent.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK_FALSE(inconsistent.has_retry_after());
+  }
+}
 
 TEST_CASE("embedded service starts, gets, and replays a run", "[service][run]") {
   service_workspace workspace("start-get-watch");
@@ -1117,6 +1576,123 @@ TEST_CASE("run service rejects invalid and missing requests", "[service][run][va
 // Scenario 1506 — follow_run on an unknown run id returns not_found before
 // any sink delivery.
 // ===========================================================================
+TEST_CASE("WatchRun cannot reach a foreign console's run by omitting console_session_id",
+          "[service][watch][authorization][lineage]") {
+  service_workspace workspace("watch-lineage");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              db            = open_database(database_path);
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  insert_follow_definition(repo);
+  create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
+  create_follow_run(repo, follow_run_id_2, "01981000-0000-7000-8000-0000000000b0");
+  advance_to_terminal(repo, follow_run_id, 1, "01981000-0000-7000-8000-0000000000a");
+  // Only the first run is claimed by a console session, and that session is
+  // owned by `principal:operator`.
+  link_control_console(database_path, follow_run_id);
+
+  centurion::store::console_repository consoles(db);
+  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  constexpr std::string_view           owner    = "principal:operator";
+  constexpr std::string_view           intruder = "principal:intruder";
+  constexpr std::string_view           console  = "01980000-0000-7000-8000-000000001080";
+
+  // The intruder is denied the console-named follow directive.
+  centurion::service::prepare_run_follow_request prepare;
+  prepare.set_console_session_id(std::string(console));
+  prepare.set_run_id(std::string(follow_run_id));
+  auto prepared = service.prepare_run_follow(prepare, intruder);
+  REQUIRE_FALSE(prepared.has_value());
+  CHECK(prepared.error().code() == centurion::service::error_code::not_found);
+
+  // The same principal must not reach the same run's events by dropping the
+  // field, and the rejection must be the same projection an absent run gives.
+  auto replay = watch_request(follow_run_id);
+  replay.set_replay_only(true);
+  CHECK_FALSE(replay.has_console_session_id());
+  auto denied = service.watch_run(replay, intruder);
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+
+  auto absent = watch_request("01981000-0000-7000-8000-000000009999");
+  absent.set_replay_only(true);
+  auto missing = service.watch_run(absent, intruder);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == denied.error().code());
+  CHECK(missing.error().message() == denied.error().message());
+
+  // The streaming path enforces the same rule and never touches its sink.
+  bool             sink_called = false;
+  std::stop_source stop;
+  auto             followed = service.follow_run(
+      watch_request(follow_run_id), [&](const auto&) { sink_called = true; }, stop.get_token(), intruder);
+  REQUIRE_FALSE(followed.has_value());
+  CHECK(followed.error().code() == centurion::service::error_code::not_found);
+  CHECK_FALSE(sink_called);
+
+  // The owning principal still reaches the run with the field omitted.
+  auto allowed = service.watch_run(replay, owner);
+  INFO((allowed.has_value() ? std::string_view{} : allowed.error().message()));
+  REQUIRE(allowed.has_value());
+  CHECK(allowed->size() == 4U);
+
+  // A run no console claims stays on the ungated baseline run surface.
+  auto unclaimed = watch_request(follow_run_id_2);
+  unclaimed.set_replay_only(true);
+  auto bare = service.watch_run(unclaimed, intruder);
+  INFO((bare.has_value() ? std::string_view{} : bare.error().message()));
+  REQUIRE(bare.has_value());
+  CHECK(bare->size() == 1U);
+}
+
+TEST_CASE("GetRun cannot read a foreign console's run and leaks no existence oracle",
+          "[service][run][authorization][lineage]") {
+  service_workspace workspace("get-run-lineage");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              db            = open_database(database_path);
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  insert_follow_definition(repo);
+  create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
+  create_follow_run(repo, follow_run_id_2, "01981000-0000-7000-8000-0000000000b0");
+  // Only the first run is claimed by a console session owned by the operator.
+  link_control_console(database_path, follow_run_id);
+
+  centurion::store::console_repository consoles(db);
+  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  constexpr std::string_view           owner    = "principal:operator";
+  constexpr std::string_view           intruder = "principal:intruder";
+
+  const auto get_request = [](std::string_view run_id) {
+    centurion::service::get_run_request request;
+    request.set_run_id(std::string(run_id));
+    return request;
+  };
+
+  // The intruder is denied the claimed run, and the rejection must be the same
+  // projection an absent run gives — no existence oracle.
+  auto denied = service.get_run(get_request(follow_run_id), intruder);
+  REQUIRE_FALSE(denied.has_value());
+  CHECK(denied.error().code() == centurion::service::error_code::not_found);
+
+  auto missing = service.get_run(get_request("01981000-0000-7000-8000-000000009999"), intruder);
+  REQUIRE_FALSE(missing.has_value());
+  CHECK(missing.error().code() == denied.error().code());
+  CHECK(missing.error().message() == denied.error().message());
+
+  // The owning principal still reads the claimed run.
+  auto allowed = service.get_run(get_request(follow_run_id), owner);
+  INFO((allowed.has_value() ? std::string_view{} : allowed.error().message()));
+  REQUIRE(allowed.has_value());
+  CHECK(allowed->run().id() == follow_run_id);
+
+  // A run no console claims stays on the ungated baseline run surface.
+  auto bare = service.get_run(get_request(follow_run_id_2), intruder);
+  INFO((bare.has_value() ? std::string_view{} : bare.error().message()));
+  REQUIRE(bare.has_value());
+  CHECK(bare->run().id() == follow_run_id_2);
+}
+
 TEST_CASE("follow_run on unknown run id returns not_found before any sink delivery", "[service][follow][error]") {
   service_workspace workspace("follow-not-found");
   auto              db = open_database(workspace.path() / "centurion.db");
@@ -1213,6 +1789,54 @@ TEST_CASE("follow_run at a terminal head returns without waiting or delivery", "
   INFO((result.has_value() ? std::string_view{} : result.error().message()));
   REQUIRE(result.has_value());
   CHECK_FALSE(sink_called);
+}
+
+// ===========================================================================
+// Notifier-path resume-at-terminal: with a notifier attached the follow runs on
+// the bounded_replay_stream adapter (task 5328), whose only route out of an
+// at-or-past-terminal resume is the completion_source terminal shortcut. If that
+// shortcut were dropped the stream would idle to its multi-year horizon; a bound
+// on the wait proves the shortcut fires. The "past terminal" cursor also proves
+// the high-water clamp keeps a resume beyond the durable head off the adapter's
+// invalid_cursor guard, preserving the pre-migration ungated run-surface behavior.
+// ===========================================================================
+TEST_CASE("follow_run on the notifier path resumes at or past a terminal cursor without a deadline hang",
+          "[service][follow][terminal][notifier]") {
+  service_workspace workspace("follow-notifier-terminal-resume");
+  auto              db = open_database(workspace.path() / "centurion.db");
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  centurion::notify::run_notifier       notifier;
+  auto hook = [&notifier](std::string_view run_id, std::uint64_t seq) { notifier.publish(run_id, seq); };
+  centurion::store::workflow_repository writer(db, hook);
+  insert_follow_definition(writer);
+  create_follow_run(writer, follow_run_id, "01981000-0000-7000-8000-00000000c001");
+  // seq 1 (started) + seq 2 (pending→runnable) + seq 3 (runnable→running) + seq 4 (running→completed, terminal).
+  advance_to_terminal(writer, follow_run_id, 1, "01981000-0000-7000-8000-0000000000c");
+
+  // Follower uses its own connection and the notifier, selecting the adapter path.
+  auto                                  follower_db = open_database(workspace.path() / "centurion.db", false);
+  centurion::store::workflow_repository follower_repo(follower_db);
+  centurion::service::run_service       follower_service(follower_repo, fixed_time, &notifier);
+
+  // Resume exactly at the terminal cursor (seq 4) and well past it (seq 99).
+  // Both must return promptly with success and no delivery.
+  for (const std::uint64_t cursor : {std::uint64_t{4}, std::uint64_t{99}}) {
+    CAPTURE(cursor);
+    bool             sink_called = false;
+    std::stop_source stop;
+    auto             pending = std::async(std::launch::async, [&] {
+      return follower_service.follow_run(
+          watch_request(follow_run_id, cursor), [&](const auto&) { sink_called = true; }, stop.get_token());
+    });
+    // A generous bound relative to the multi-year horizon: readiness proves the
+    // completion shortcut fired rather than the stream idling to its deadline.
+    REQUIRE(pending.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    auto result = pending.get();
+    INFO((result.has_value() ? std::string_view{} : result.error().message()));
+    REQUIRE(result.has_value());
+    CHECK_FALSE(sink_called);
+  }
 }
 
 // ===========================================================================
@@ -1723,7 +2347,9 @@ values ('01980000-0000-7000-8000-000000001098',
   REQUIRE(signals.size() == 3U);
   CHECK(signals.back() == centurion::service::run_control_action::cancel);
 
-  auto cancellation_events = service.watch_run(watch_request(run_id, 6));
+  // The run is claimed by `principal:operator`'s console, so replaying its
+  // events requires that lineage even though the request names no console.
+  auto cancellation_events = service.watch_run(watch_request(run_id, 6), "principal:operator");
   REQUIRE(cancellation_events.has_value());
   REQUIRE(cancellation_events->size() == 4U);
   CHECK((*cancellation_events)[0].event().payload_case() == ::centurion::v1::RunEvent::kCancelRequested);

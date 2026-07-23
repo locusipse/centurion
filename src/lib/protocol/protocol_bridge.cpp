@@ -1,4 +1,6 @@
 #include <centurion/v1/activity.pb.h>
+#include <centurion/v1/agent.pb.h>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -32,6 +34,10 @@ extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const
     return ::centurion::v1::Workspace::descriptor()->file()->name().data();
   case 8:
     return ::centurion::v1::ModelCatalogEntry::descriptor()->file()->name().data();
+  case 9:
+    return ::centurion::v1::AgentTurn::descriptor()->file()->name().data();
+  case 10:
+    return ::centurion::v1::Artifact::descriptor()->file()->name().data();
   default:
     return "";
   }

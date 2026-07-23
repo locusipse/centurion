@@ -688,7 +688,7 @@ TEST_CASE("compiled provider adapters enforce exact fixture-proven response iden
                                          "gemini-3-flash"));
 }
 
-TEST_CASE("cross-identity fallback is Auto-only and availability-only", "[daemon][model][routing][fallback][policy]") {
+TEST_CASE("cross-identity fallback is Auto-only and availability-only", "[daemon][model][routing][fallback][policy][SCN-1949]") {
   using centurion::daemon::cross_identity_fallback_allowed;
   using centurion::model::failure_class;
   using centurion::model::recovery_hint;
@@ -699,8 +699,10 @@ TEST_CASE("cross-identity fallback is Auto-only and availability-only", "[daemon
   CHECK(cross_identity_fallback_allowed(true, failure_class::transport, recovery_hint::failover, true));
   CHECK_FALSE(cross_identity_fallback_allowed(false, failure_class::quota_exhausted, recovery_hint::failover, false));
   CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::authentication, recovery_hint::stop, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::permission_denied, recovery_hint::stop, false));
   CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::safety_refusal, recovery_hint::stop, false));
   CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::invalid_response, recovery_hint::failover, false));
+  CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::invalid_request, recovery_hint::failover, false));
   CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::transport, recovery_hint::failover, false));
   CHECK_FALSE(cross_identity_fallback_allowed(true, failure_class::rate_limited, recovery_hint::retry_then_failover, false));
 }

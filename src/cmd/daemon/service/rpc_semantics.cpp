@@ -1,0 +1,282 @@
+#include "rpc_semantics.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <format>
+#include <google/protobuf/descriptor.h>
+#include <google/protobuf/reflection.h>
+#include <string>
+#include <vector>
+
+namespace centurion::service {
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr auto kib = std::size_t{1024};
+constexpr auto mib = kib * kib;
+
+constexpr std::array policies{
+    rpc_operation_semantics{"centurion.v1.RunService.StartRun", "", 256 * kib, 256 * kib, 30s, 120s,
+                            rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.RunService.GetRun", "", 4 * kib, 256 * kib, 10s, 60s, rpc_idempotency::read_only, false,
+                            false},
+    rpc_operation_semantics{"centurion.v1.RunService.WatchRun", "", 4 * kib, mib, 30s, 24h, rpc_idempotency::stream_cursor, false,
+                            false},
+    rpc_operation_semantics{"centurion.v1.RunService.PrepareRunFollow", "centurion.console.run_query", 4 * kib, 16 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.RunService.PauseRun", "centurion.console.run_control", 8 * kib, 256 * kib, 30s, 120s,
+                            rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.RunService.ResumeRun", "centurion.console.run_control", 8 * kib, 256 * kib, 30s, 120s,
+                            rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.RunService.CancelRun", "centurion.console.run_control", 8 * kib, 256 * kib, 30s, 120s,
+                            rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.CreateConsoleSession", "centurion.console", 16 * kib, 32 * kib, 30s,
+                            120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.GetConsoleSession", "centurion.console", 4 * kib, 32 * kib, 10s, 60s,
+                            rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.ListConsoleSessions", "centurion.console", 8 * kib, 256 * kib, 10s, 60s,
+                            rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.CloseConsoleSession", "centurion.console", 8 * kib, 32 * kib, 30s, 120s,
+                            rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.SubmitConsoleInput", "centurion.console", 64 * kib, 256 * kib, 30s, 120s,
+                            rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.WatchConsole", "centurion.console", 8 * kib, mib, 30s, 24h,
+                            rpc_idempotency::stream_cursor, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.GetConsoleCommandCatalog", "centurion.console.command_catalog", 4 * kib,
+                            256 * kib, 10s, 60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.RefreshModels", "centurion.console.models_refresh", 8 * kib, 256 * kib,
+                            30s, 120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.ListModels", "centurion.console.models_catalog", 8 * kib, 512 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.ExplainModel", "centurion.console.models_catalog", 8 * kib, 256 * kib,
+                            10s, 60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.GetConsoleModelSelection", "centurion.console.models_selection", 4 * kib,
+                            64 * kib, 10s, 60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.SelectConsoleModel", "centurion.console.models_selection", 16 * kib,
+                            64 * kib, 30s, 120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.ConsoleService.WatchModels", "centurion.console.models_watch", 8 * kib, 512 * kib, 30s,
+                            24h, rpc_idempotency::stream_cursor, false, false},
+    rpc_operation_semantics{"centurion.v1.Health.Check", "", 4 * kib, 64 * kib, 10s, 60s, rpc_idempotency::read_only, false,
+                            false},
+    rpc_operation_semantics{"centurion.v1.InteractionService.ListInteractions", "centurion.interactions", 8 * kib, 256 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.InteractionService.AnswerInteraction", "centurion.interactions", 64 * kib, 128 * kib,
+                            30s, 120s, rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.RegisterWorkspace", "centurion.workspace.registry", 16 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.UnregisterWorkspace", "centurion.workspace.registry", 8 * kib,
+                            64 * kib, 30s, 120s, rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.ListWorkspaces", "centurion.workspace.registry", 8 * kib, 256 * kib,
+                            10s, 60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.ShowWorkspace", "centurion.workspace.registry", 4 * kib, 64 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.SelectWorkspace", "centurion.workspace.selection", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.AgentService.GetAgentTurn", "centurion.agent.generalized_turns", 8 * kib, mib, 10s, 60s,
+                            rpc_idempotency::read_only, false, true},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifact", "centurion.artifacts.metadata", 4 * kib, 64 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.ListArtifacts", "centurion.artifacts.metadata", 8 * kib, 256 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.DownloadArtifact", "centurion.artifacts.download", 4 * kib, mib, 30s,
+                            24h, rpc_idempotency::stream_cursor, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.BeginArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::request_ledger, true, false},
+    // UploadArtifact is exactly-once by durable committed offset (ADR-0032), not by a
+    // per-request-id ledger row, so it is classified `offset_resume` rather than
+    // `request_ledger`: the streamed chunks carry one begin-correlated request identity
+    // whose reuse across chunks is absorbed by the offset resume instead of deduped.
+    rpc_operation_semantics{"centurion.v1.ArtifactService.UploadArtifact", "centurion.artifacts.upload", mib, 64 * kib, 60s, 24h,
+                            rpc_idempotency::offset_resume, true, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifactUpload", "centurion.artifacts.upload", 4 * kib, 64 * kib, 10s,
+                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.CommitArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::achieved_state, true, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.AbortArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
+                            30s, 120s, rpc_idempotency::achieved_state, true, false},
+};
+
+static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U);
+
+auto valid_utf8(std::string_view value) noexcept -> bool {
+  std::size_t index{};
+  while (index < value.size()) {
+    const auto    lead = static_cast<unsigned char>(value[index]);
+    std::size_t   width{};
+    std::uint32_t codepoint{};
+    if (lead <= 0x7fU) {
+      width     = 1U;
+      codepoint = lead;
+    } else if (lead >= 0xc2U && lead <= 0xdfU) {
+      width     = 2U;
+      codepoint = lead & 0x1fU;
+    } else if (lead >= 0xe0U && lead <= 0xefU) {
+      width     = 3U;
+      codepoint = lead & 0x0fU;
+    } else if (lead >= 0xf0U && lead <= 0xf4U) {
+      width     = 4U;
+      codepoint = lead & 0x07U;
+    } else {
+      return false;
+    }
+    if (index + width > value.size())
+      return false;
+    for (std::size_t offset = 1U; offset < width; ++offset) {
+      const auto continuation = static_cast<unsigned char>(value[index + offset]);
+      if ((continuation & 0xc0U) != 0x80U)
+        return false;
+      codepoint = (codepoint << 6U) | (continuation & 0x3fU);
+    }
+    if ((width == 2U && codepoint < 0x80U) || (width == 3U && codepoint < 0x800U) || (width == 4U && codepoint < 0x10000U) ||
+        codepoint > 0x10ffffU || (codepoint >= 0xd800U && codepoint <= 0xdfffU))
+      return false;
+    index += width;
+  }
+  return true;
+}
+
+auto validate_message(const ::google::protobuf::Message& message) -> std::expected<void, error> {
+  const auto* reflection = message.GetReflection();
+  if (!reflection->GetUnknownFields(message).empty()) {
+    return std::unexpected(error(error_code::invalid_argument, "request contains unknown fields"));
+  }
+  std::vector<const ::google::protobuf::FieldDescriptor*> fields;
+  reflection->ListFields(message, &fields);
+  for (const auto* field : fields) {
+    const auto count = field->is_repeated() ? reflection->FieldSize(message, field) : 1;
+    for (auto index = 0; index < count; ++index) {
+      // Protobuf reflection reports both `string` and `bytes` as CPPTYPE_STRING,
+      // but only `string` is UTF-8 on the wire — `bytes` is arbitrary octets
+      // (proto3 enforces UTF-8 on `string` alone). The artifact-transfer surface
+      // is the first to carry binary `bytes` (a raw SHA-256 digest, an upload
+      // chunk's `data`), so restricting the UTF-8 check to TYPE_STRING is required
+      // for those requests to validate at the transport boundary rather than being
+      // rejected as invalid UTF-8; a `bytes` field is left unconstrained here.
+      if (field->type() == ::google::protobuf::FieldDescriptor::TYPE_STRING) {
+        const auto& value = field->is_repeated() ? reflection->GetRepeatedStringReference(message, field, index, nullptr)
+                                                 : reflection->GetStringReference(message, field, nullptr);
+        if (!valid_utf8(value))
+          return std::unexpected(error(error_code::invalid_argument, "request contains invalid UTF-8"));
+      } else if (field->cpp_type() == ::google::protobuf::FieldDescriptor::CPPTYPE_ENUM) {
+        const auto number = field->is_repeated() ? reflection->GetRepeatedEnumValue(message, field, index)
+                                                 : reflection->GetEnumValue(message, field);
+        if (field->enum_type()->FindValueByNumber(number) == nullptr)
+          return std::unexpected(error(error_code::invalid_argument, "request contains an unknown enum value"));
+      } else if (field->cpp_type() == ::google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+        const auto& nested =
+            field->is_repeated() ? reflection->GetRepeatedMessage(message, field, index) : reflection->GetMessage(message, field);
+        if (auto checked = validate_message(nested); !checked)
+          return checked;
+      }
+    }
+  }
+  return {};
+}
+
+} // namespace
+
+auto rpc_semantics(rpc_operation operation) noexcept -> const rpc_operation_semantics& {
+  return policies[static_cast<std::size_t>(operation)];
+}
+
+auto rpc_streams(rpc_operation operation) noexcept -> bool {
+  return rpc_semantics(operation).idempotency_ == rpc_idempotency::stream_cursor;
+}
+
+auto rpc_transport_deadline(rpc_operation operation) noexcept -> std::chrono::milliseconds {
+  const auto& policy = rpc_semantics(operation);
+  return rpc_streams(operation) ? policy.maximum_deadline_ : policy.default_deadline_;
+}
+
+auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_probe& probe) -> std::expected<void, error> {
+  const auto& policy = rpc_semantics(operation);
+  if (policy.capability_.empty() || !probe)
+    return {};
+  if (!probe(policy.capability_).has_value())
+    return std::unexpected(
+        error(error_code::unavailable, std::format("required capability {} is not advertised", policy.capability_)));
+  return {};
+}
+
+auto validate_rpc_idempotency(rpc_operation operation, const ::google::protobuf::Message& request) -> std::expected<void, error> {
+  const auto& policy           = rpc_semantics(operation);
+  const auto* descriptor       = request.GetDescriptor()->FindFieldByName("request_id");
+  const auto  carries_identity = descriptor != nullptr &&
+                                 descriptor->cpp_type() == ::google::protobuf::FieldDescriptor::CPPTYPE_STRING &&
+                                 !descriptor->is_repeated();
+  switch (policy.idempotency_) {
+  case rpc_idempotency::request_ledger:
+  case rpc_idempotency::offset_resume:
+    // Both require a non-empty durable request identity on the wire. For
+    // `request_ledger` it keys the durable dedup row; for `offset_resume` it
+    // correlates the chunk stream to its begin-ledger admission and audit record,
+    // while exactly-once itself is enforced by the committed offset (ADR-0032).
+    if (!carries_identity || request.GetReflection()->GetString(request, descriptor).empty())
+      return std::unexpected(error(error_code::invalid_argument, "request requires a durable request identity"));
+    return {};
+  case rpc_idempotency::achieved_state:
+    if (carries_identity && request.GetReflection()->GetString(request, descriptor).empty())
+      return std::unexpected(error(error_code::invalid_argument, "request requires a durable request identity"));
+    return {};
+  case rpc_idempotency::read_only:
+  case rpc_idempotency::stream_cursor:
+    if (carries_identity && !request.GetReflection()->GetString(request, descriptor).empty())
+      return std::unexpected(error(error_code::invalid_argument, "non-mutating request must not carry a request identity"));
+    return {};
+  }
+  return {};
+}
+
+auto validate_rpc_call(rpc_operation operation, const rpc_call_context& context, bool durable_commit)
+    -> std::expected<void, error> {
+  if (durable_commit)
+    return {};
+  if (context.stop_.stop_requested())
+    return std::unexpected(error(error_code::cancelled, "request cancelled before commit"));
+  const auto& policy  = rpc_semantics(operation);
+  const auto  timeout = context.requested_deadline_.value_or(policy.default_deadline_);
+  if (timeout <= 0ms || timeout > policy.maximum_deadline_)
+    return std::unexpected(error(error_code::invalid_argument, "request deadline is outside the operation bound"));
+  if (std::chrono::steady_clock::now() - context.started_at_ >= timeout)
+    return std::unexpected(error(error_code::deadline_exceeded, "request deadline exceeded before commit"));
+  return {};
+}
+
+auto validate_rpc_request(rpc_operation operation, const ::google::protobuf::Message& request, const rpc_call_context& context)
+    -> std::expected<void, error> {
+  if (auto call = validate_rpc_call(operation, context); !call)
+    return call;
+  if (request.ByteSizeLong() > rpc_semantics(operation).maximum_request_bytes_)
+    return std::unexpected(error(error_code::resource_exhausted, "serialized request exceeds the operation limit"));
+  return validate_message(request);
+}
+
+auto validate_rpc_response(rpc_operation operation, const ::google::protobuf::Message& response) -> std::expected<void, error> {
+  if (response.ByteSizeLong() > rpc_semantics(operation).maximum_response_bytes_)
+    return std::unexpected(error(error_code::resource_exhausted, "serialized response exceeds the operation limit"));
+  return {};
+}
+
+auto validate_field_mask(std::span<const std::string_view> paths, std::span<const std::string_view> allowlist,
+                         std::span<const std::string_view> immutable_paths, bool has_effective_update)
+    -> std::expected<void, error> {
+  if (paths.empty() || !has_effective_update)
+    return std::unexpected(error(error_code::invalid_argument, "field mask has no effective update"));
+  std::vector<std::string_view> sorted(paths.begin(), paths.end());
+  std::ranges::sort(sorted);
+  for (std::size_t index = 0; index < sorted.size(); ++index) {
+    const auto path = sorted[index];
+    if (path.empty() || !std::ranges::contains(allowlist, path))
+      return std::unexpected(error(error_code::invalid_argument, "field mask contains an unknown path"));
+    if (std::ranges::contains(immutable_paths, path))
+      return std::unexpected(error(error_code::invalid_argument, "field mask contains an immutable path"));
+    if (index > 0U && (path == sorted[index - 1U] || path.starts_with(std::string(sorted[index - 1U]) + ".") ||
+                       sorted[index - 1U].starts_with(std::string(path) + ".")))
+      return std::unexpected(error(error_code::invalid_argument, "field mask paths overlap"));
+  }
+  return {};
+}
+
+} // namespace centurion::service

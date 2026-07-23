@@ -110,6 +110,20 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.service."
   PROPERTIES LABELS "daemon;service;unit")
 
+add_executable(centurion_bounded_stream_tests bounded_stream_tests.cpp)
+
+set_target_properties(centurion_bounded_stream_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_bounded_stream_tests
+  PRIVATE centurion::daemon_service centurion::options centurion::warnings
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_bounded_stream_tests
+  TEST_PREFIX "centurion.daemon.stream."
+  PROPERTIES LABELS "daemon;stream;concurrency;unit")
+
 add_executable(centurion_interaction_service_tests interaction_service_tests.cpp)
 
 target_compile_definitions(
@@ -141,6 +155,54 @@ catch_discover_tests(
   centurion_workspace_service_tests
   TEST_PREFIX "centurion.daemon.workspace."
   PROPERTIES LABELS "daemon;workspace;service;unit")
+
+add_executable(centurion_artifact_service_tests artifact_service_tests.cpp)
+
+target_compile_definitions(
+  centurion_artifact_service_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_artifact_service_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::crypto centurion::options
+          centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_artifact_service_tests
+  TEST_PREFIX "centurion.daemon.artifact."
+  PROPERTIES LABELS "daemon;artifact;service;unit")
+
+add_executable(centurion_rpc_audit_tests rpc_audit_tests.cpp)
+
+set_target_properties(centurion_rpc_audit_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_compile_definitions(
+  centurion_rpc_audit_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+target_link_libraries(
+  centurion_rpc_audit_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::crypto centurion::options
+          centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_rpc_audit_tests
+  TEST_PREFIX "centurion.daemon.audit."
+  PROPERTIES LABELS "daemon;audit;service;unit")
+
+add_executable(centurion_artifact_readiness_tests artifact_readiness_tests.cpp)
+
+set_target_properties(centurion_artifact_readiness_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_artifact_readiness_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::options
+          centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_artifact_readiness_tests
+  TEST_PREFIX "centurion.daemon.artifact.readiness."
+  PROPERTIES LABELS "daemon;artifact;readiness;service;unit")
 
 add_executable(centurion_workspace_read_tests workspace_read_tests.cpp)
 
@@ -193,7 +255,7 @@ target_compile_definitions(
 target_link_libraries(
   centurion_tcp_listener_tests
   PRIVATE centurion::daemon_service centurion::daemon_model centurion::notify centurion::store
-          centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
+          centurion::crypto centurion::options centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain
           centurion_catch2_compat)
 
 catch_discover_tests(

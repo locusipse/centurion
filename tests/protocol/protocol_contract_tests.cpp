@@ -1,5 +1,7 @@
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/agent.pb.h>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
@@ -7,9 +9,12 @@
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workflow.pb.h>
 #include <centurion/v1/workspace.pb.h>
+#include <fstream>
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/unknown_field_set.h>
+#include <string>
 #include <string_view>
+#include <vector>
 
 extern "C" auto centurion_protocol_schema_file(unsigned index) noexcept -> const char*;
 
@@ -19,6 +24,72 @@ auto field_number(const google::protobuf::Descriptor* message, std::string_view 
   const auto* field = message->FindFieldByName(name);
   REQUIRE(field != nullptr);
   return field->number();
+}
+
+auto split_tabs(const std::string& line) -> std::vector<std::string> {
+  std::vector<std::string> parts;
+  std::size_t              start = 0;
+  while (true) {
+    const auto end = line.find('\t', start);
+    parts.emplace_back(line.substr(start, end - start));
+    if (end == std::string::npos)
+      return parts;
+    start = end + 1;
+  }
+}
+
+auto verify_golden_manifest(const std::string& path) -> void {
+  std::ifstream input(path);
+  REQUIRE(input.good());
+  const auto* pool = google::protobuf::DescriptorPool::generated_pool();
+  std::string line;
+  while (std::getline(input, line)) {
+    if (line.empty() || line.starts_with('#'))
+      continue;
+    const auto parts = split_tabs(line);
+    CAPTURE(path, line);
+    if (parts[0] == "FILE") {
+      REQUIRE(parts.size() == 2);
+      CHECK(pool->FindFileByName(parts[1]) != nullptr);
+    } else if (parts[0] == "ENUM") {
+      REQUIRE(parts.size() == 4);
+      const auto* type = pool->FindEnumTypeByName(parts[1]);
+      REQUIRE(type != nullptr);
+      const auto* value = type->FindValueByName(parts[2]);
+      REQUIRE(value != nullptr);
+      CHECK(value->number() == std::stoi(parts[3]));
+    } else if (parts[0] == "FIELD") {
+      REQUIRE(parts.size() == 8);
+      const auto* message = pool->FindMessageTypeByName(parts[1]);
+      REQUIRE(message != nullptr);
+      const auto* field = message->FindFieldByName(parts[2]);
+      REQUIRE(field != nullptr);
+      CHECK(field->number() == std::stoi(parts[3]));
+      const auto label = field->is_repeated() ? 3 : field->is_required() ? 2 : 1;
+      CHECK(label == std::stoi(parts[4]));
+      CHECK(static_cast<int>(field->type()) == std::stoi(parts[5]));
+      const auto type_name = field->message_type() != nullptr ? std::string{"."} + std::string{field->message_type()->full_name()}
+                             : field->enum_type() != nullptr  ? std::string{"."} + std::string{field->enum_type()->full_name()}
+                                                              : std::string{};
+      CHECK(type_name == parts[6]);
+      const auto oneof = field->containing_oneof() == nullptr ? "-" : std::to_string(field->containing_oneof()->index());
+      CHECK(oneof == parts[7]);
+    } else if (parts[0] == "METHOD") {
+      REQUIRE(parts.size() == 8);
+      const auto* service = pool->FindServiceByName(parts[1]);
+      REQUIRE(service != nullptr);
+      const auto index = std::stoi(parts[2]);
+      REQUIRE(index < service->method_count());
+      const auto* method = service->method(index);
+      CHECK(method->name() == parts[3]);
+      CHECK(std::string{"."} + std::string{method->input_type()->full_name()} == parts[4]);
+      CHECK(std::string{"."} + std::string{method->output_type()->full_name()} == parts[5]);
+      CHECK(method->client_streaming() == (parts[6] == "1"));
+      CHECK(method->server_streaming() == (parts[7] == "1"));
+    } else {
+      FAIL("unknown golden descriptor record");
+    }
+  }
 }
 
 } // namespace
@@ -34,7 +105,115 @@ TEST_CASE("generated schema bridge appends additive contracts", "[protocol][brid
   CHECK(std::string_view{centurion_protocol_schema_file(6)} == "centurion/v1/interaction.proto");
   CHECK(std::string_view{centurion_protocol_schema_file(7)} == "centurion/v1/workspace.proto");
   CHECK(std::string_view{centurion_protocol_schema_file(8)} == "centurion/v1/model.proto");
-  CHECK(std::string_view{centurion_protocol_schema_file(9)}.empty());
+  CHECK(std::string_view{centurion_protocol_schema_file(9)} == "centurion/v1/agent.proto");
+  CHECK(std::string_view{centurion_protocol_schema_file(10)} == "centurion/v1/artifact.proto");
+  CHECK(std::string_view{centurion_protocol_schema_file(11)}.empty());
+}
+
+TEST_CASE("shipped and additive descriptor manifests remain compatible", "[protocol][compatibility][golden]") {
+  verify_golden_manifest(CENTURION_SOURCE_DIR "/tests/protocol/v1-shipped-wire.golden");
+  verify_golden_manifest(CENTURION_SOURCE_DIR "/tests/protocol/v1-additive-service-plane.golden");
+}
+
+TEST_CASE("canonical service errors and typed safe details are additive", "[protocol][common][golden]") {
+  CHECK(centurion::v1::ERROR_CODE_INTERNAL == 9);
+  CHECK(centurion::v1::ERROR_CODE_UNAUTHENTICATED == 10);
+  CHECK(centurion::v1::ERROR_CODE_PERMISSION_DENIED == 11);
+  CHECK(centurion::v1::ERROR_CODE_ABORTED == 12);
+  CHECK(centurion::v1::ERROR_CODE_DEADLINE_EXCEEDED == 13);
+  CHECK(field_number(centurion::v1::ErrorDetail::descriptor(), "details") == 6);
+  CHECK(field_number(centurion::v1::FieldViolationDetail::descriptor(), "field") == 1);
+  CHECK(field_number(centurion::v1::ResourceErrorDetail::descriptor(), "resource_type") == 1);
+  CHECK(field_number(centurion::v1::StreamCursorDetail::descriptor(), "last_safe_sequence") == 2);
+  CHECK(field_number(centurion::v1::StreamCursorDetail::descriptor(), "last_safe_offset") == 3);
+  CHECK(field_number(centurion::v1::StreamKeepalive::descriptor(), "last_offset") == 2);
+}
+
+TEST_CASE("canonical errors preserve unknown additive fields across old-client round trips",
+          "[protocol][common][compatibility][unknown-field]") {
+  centurion::v1::ErrorDetail current;
+  current.set_code(centurion::v1::ERROR_CODE_ABORTED);
+  current.set_message("retryable conflict");
+  std::string encoded;
+  REQUIRE(current.SerializeToString(&encoded));
+  encoded.append("\x98\x06\x01", 3); // future field 99, varint value 1
+
+  centurion::v1::ErrorDetail old_client;
+  REQUIRE(old_client.ParseFromString(encoded));
+  const auto& unknown = old_client.GetReflection()->GetUnknownFields(old_client);
+  REQUIRE(unknown.field_count() == 1);
+  CHECK(unknown.field(0).number() == 99);
+
+  std::string forwarded;
+  REQUIRE(old_client.SerializeToString(&forwarded));
+  centurion::v1::ErrorDetail reparsed;
+  REQUIRE(reparsed.ParseFromString(forwarded));
+  CHECK(reparsed.GetReflection()->GetUnknownFields(reparsed).field_count() == 1);
+  CHECK(reparsed.code() == centurion::v1::ERROR_CODE_ABORTED);
+}
+
+TEST_CASE("AgentService freezes bounded authorized generalized-turn inspection", "[protocol][agent][golden]") {
+  const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.AgentService");
+  REQUIRE(service != nullptr);
+  REQUIRE(service->method_count() == 3);
+  CHECK(service->method(0)->full_name() == "centurion.v1.AgentService.GetAgentTurn");
+  CHECK(service->method(1)->full_name() == "centurion.v1.AgentService.ListAgentTurns");
+  CHECK(service->method(2)->full_name() == "centurion.v1.AgentService.WatchAgentTurn");
+  CHECK_FALSE(service->method(0)->client_streaming());
+  CHECK_FALSE(service->method(0)->server_streaming());
+  CHECK(service->method(2)->server_streaming());
+
+  CHECK(centurion::v1::AGENT_TURN_STATUS_UNSPECIFIED == 0);
+  CHECK(centurion::v1::AGENT_CHECKPOINT_KIND_UNSPECIFIED == 0);
+  CHECK(centurion::v1::AGENT_ATTEMPT_STATUS_UNSPECIFIED == 0);
+  CHECK(centurion::v1::AGENT_TOOL_CALL_STATUS_UNSPECIFIED == 0);
+  CHECK(centurion::v1::AGENT_FALLBACK_DISPOSITION_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::AgentTurn::descriptor(), "id") == 1);
+  CHECK(field_number(centurion::v1::AgentTurn::descriptor(), "current_checkpoint_id") == 9);
+  CHECK(field_number(centurion::v1::AgentAttempt::descriptor(), "input_checkpoint_digest") == 19);
+  CHECK(field_number(centurion::v1::AgentAttempt::descriptor(), "usage") == 22);
+  CHECK(field_number(centurion::v1::AgentUsage::descriptor(), "latency_milliseconds") == 5);
+  CHECK(field_number(centurion::v1::AgentTurnSnapshot::descriptor(), "aggregate_usage") == 6);
+  CHECK(field_number(centurion::v1::AgentToolCall::descriptor(), "batch_position") == 5);
+  CHECK(field_number(centurion::v1::AgentFallback::descriptor(), "disposition") == 5);
+  CHECK(field_number(centurion::v1::GetAgentTurnRequest::descriptor(), "console_session_id") == 1);
+  CHECK(field_number(centurion::v1::GetAgentTurnRequest::descriptor(), "view") == 3);
+  CHECK(field_number(centurion::v1::ListAgentTurnsRequest::descriptor(), "page") == 2);
+  CHECK(field_number(centurion::v1::WatchAgentTurnRequest::descriptor(), "after_sequence") == 3);
+  CHECK(field_number(centurion::v1::WatchAgentTurnResponse::descriptor(), "keepalive") == 2);
+}
+
+TEST_CASE("ArtifactService freezes resumable authorized transfer semantics", "[protocol][artifact][golden]") {
+  const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.ArtifactService");
+  REQUIRE(service != nullptr);
+  REQUIRE(service->method_count() == 8);
+  constexpr std::array methods{
+      std::string_view{"GetArtifact"},          std::string_view{"ListArtifacts"},       std::string_view{"DownloadArtifact"},
+      std::string_view{"BeginArtifactUpload"},  std::string_view{"UploadArtifact"},      std::string_view{"GetArtifactUpload"},
+      std::string_view{"CommitArtifactUpload"}, std::string_view{"AbortArtifactUpload"},
+  };
+  for (int index = 0; index < service->method_count(); ++index)
+    CHECK(service->method(index)->name() == methods[static_cast<std::size_t>(index)]);
+  CHECK(service->method(2)->server_streaming());
+  CHECK(service->method(4)->client_streaming());
+  CHECK_FALSE(service->method(4)->server_streaming());
+
+  CHECK(centurion::v1::ARTIFACT_KIND_UNSPECIFIED == 0);
+  CHECK(centurion::v1::ARTIFACT_DIGEST_ALGORITHM_UNSPECIFIED == 0);
+  CHECK(centurion::v1::ARTIFACT_UPLOAD_STATUS_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::Artifact::descriptor(), "id") == 1);
+  CHECK(field_number(centurion::v1::Artifact::descriptor(), "digest") == 7);
+  CHECK(centurion::v1::Artifact::descriptor()->FindFieldByName("path") == nullptr);
+  CHECK(centurion::v1::Artifact::descriptor()->FindFieldByName("storage_uri") == nullptr);
+  CHECK(field_number(centurion::v1::ListArtifactsRequest::descriptor(), "page") == 2);
+  CHECK(field_number(centurion::v1::DownloadArtifactRequest::descriptor(), "offset") == 3);
+  CHECK(field_number(centurion::v1::BeginArtifactUploadRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::BeginArtifactUploadRequest::descriptor(), "console_session_id") == 2);
+  CHECK(field_number(centurion::v1::UploadArtifactRequest::descriptor(), "generation") == 4);
+  CHECK(field_number(centurion::v1::UploadArtifactRequest::descriptor(), "offset") == 5);
+  CHECK(field_number(centurion::v1::ArtifactUpload::descriptor(), "committed_offset") == 10);
+  CHECK(field_number(centurion::v1::CommitArtifactUploadRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::AbortArtifactUploadRequest::descriptor(), "generation") == 4);
 }
 
 TEST_CASE("workspace service freezes explicit lifecycle operations", "[protocol][workspace][contract][golden]") {
@@ -259,7 +438,8 @@ TEST_CASE("every v1 enum keeps an unspecified zero and unknown values remain non
       std::string_view{"centurion/v1/activity.proto"},    std::string_view{"centurion/v1/run.proto"},
       std::string_view{"centurion/v1/console.proto"},     std::string_view{"centurion/v1/health.proto"},
       std::string_view{"centurion/v1/interaction.proto"}, std::string_view{"centurion/v1/workspace.proto"},
-      std::string_view{"centurion/v1/model.proto"},
+      std::string_view{"centurion/v1/model.proto"},       std::string_view{"centurion/v1/agent.proto"},
+      std::string_view{"centurion/v1/artifact.proto"},
   };
   for (const auto file_name : files) {
     const auto* file = google::protobuf::DescriptorPool::generated_pool()->FindFileByName(std::string(file_name));

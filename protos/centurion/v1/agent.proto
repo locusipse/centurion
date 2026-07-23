@@ -1,0 +1,252 @@
+syntax = "proto3";
+
+package centurion.v1;
+
+import "centurion/v1/common.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+
+option cc_enable_arenas = true;
+
+// AgentTurnStatus is the durable lifecycle of one logical agent turn.
+enum AgentTurnStatus {
+  AGENT_TURN_STATUS_UNSPECIFIED = 0;
+  AGENT_TURN_STATUS_PREPARED = 1;
+  AGENT_TURN_STATUS_MODEL_PENDING = 2;
+  AGENT_TURN_STATUS_MODEL_STREAMING = 3;
+  AGENT_TURN_STATUS_TOOL_CALLS_PENDING = 4;
+  AGENT_TURN_STATUS_TOOL_RESULTS_RECORDED = 5;
+  AGENT_TURN_STATUS_RESPONSE_COMPLETE = 6;
+  AGENT_TURN_STATUS_RESPONSE_PARTIAL = 7;
+  AGENT_TURN_STATUS_RESPONSE_AMBIGUOUS = 8;
+  AGENT_TURN_STATUS_FAILED = 9;
+  AGENT_TURN_STATUS_CANCELLED = 10;
+  AGENT_TURN_STATUS_DEADLINE_EXCEEDED = 11;
+}
+
+// AgentCheckpointKind classifies an accepted provider-neutral boundary.
+enum AgentCheckpointKind {
+  AGENT_CHECKPOINT_KIND_UNSPECIFIED = 0;
+  AGENT_CHECKPOINT_KIND_INPUT = 1;
+  AGENT_CHECKPOINT_KIND_TOOL_RESULTS = 2;
+  AGENT_CHECKPOINT_KIND_HANDOFF = 3;
+  AGENT_CHECKPOINT_KIND_RESPONSE = 4;
+}
+
+// AgentAttemptStatus classifies one model attempt without exposing provider bytes.
+enum AgentAttemptStatus {
+  AGENT_ATTEMPT_STATUS_UNSPECIFIED = 0;
+  AGENT_ATTEMPT_STATUS_PREPARED = 1;
+  AGENT_ATTEMPT_STATUS_DISPATCHED = 2;
+  AGENT_ATTEMPT_STATUS_SUCCEEDED = 3;
+  AGENT_ATTEMPT_STATUS_FAILED = 4;
+  AGENT_ATTEMPT_STATUS_AMBIGUOUS = 5;
+  AGENT_ATTEMPT_STATUS_CANCELLED = 6;
+  AGENT_ATTEMPT_STATUS_DEADLINE_EXCEEDED = 7;
+}
+
+// AgentToolCallStatus classifies one admitted logical tool call.
+enum AgentToolCallStatus {
+  AGENT_TOOL_CALL_STATUS_UNSPECIFIED = 0;
+  AGENT_TOOL_CALL_STATUS_ADMITTED = 1;
+  AGENT_TOOL_CALL_STATUS_DENIED = 2;
+  AGENT_TOOL_CALL_STATUS_DISPATCHED = 3;
+  AGENT_TOOL_CALL_STATUS_SUCCEEDED = 4;
+  AGENT_TOOL_CALL_STATUS_FAILED = 5;
+  AGENT_TOOL_CALL_STATUS_AMBIGUOUS = 6;
+  AGENT_TOOL_CALL_STATUS_CANCELLED = 7;
+}
+
+// AgentFallbackDisposition explains whether a route transition was permitted.
+enum AgentFallbackDisposition {
+  AGENT_FALLBACK_DISPOSITION_UNSPECIFIED = 0;
+  AGENT_FALLBACK_DISPOSITION_ELIGIBLE = 1;
+  AGENT_FALLBACK_DISPOSITION_SELECTED = 2;
+  AGENT_FALLBACK_DISPOSITION_PROHIBITED = 3;
+  AGENT_FALLBACK_DISPOSITION_EXHAUSTED = 4;
+}
+
+// AgentBudget is the bounded remaining or admitted budget projection.
+message AgentBudget {
+  uint32 attempts = 1;
+  uint64 input_tokens = 2;
+  uint64 output_tokens = 3;
+  uint32 tool_calls = 4;
+  uint32 fallbacks = 5;
+  uint64 wall_time_milliseconds = 6;
+}
+
+// AgentTurn is the safe authorized projection of one logical turn.
+message AgentTurn {
+  string id = 1;
+  string agent_session_id = 2;
+  uint64 ordinal = 3;
+  string run_id = 4;
+  optional string console_turn_id = 5;
+  AgentTurnStatus status = 6;
+  uint64 generation = 7;
+  string initial_checkpoint_id = 8;
+  string current_checkpoint_id = 9;
+  AgentBudget admitted_budget = 10;
+  AgentBudget remaining_budget = 11;
+  optional string accepted_response_digest = 12;
+  optional string failure_class = 13;
+  uint64 last_event_sequence = 14;
+  google.protobuf.Timestamp created_at = 15;
+  google.protobuf.Timestamp updated_at = 16;
+  google.protobuf.Timestamp completed_at = 17;
+}
+
+// AgentCheckpoint is an append-only accepted provider-neutral boundary.
+message AgentCheckpoint {
+  string id = 1;
+  string turn_id = 2;
+  uint64 ordinal = 3;
+  AgentCheckpointKind kind = 4;
+  string content_digest = 5;
+  string source_reference_digest = 6;
+  AgentBudget remaining_budget = 7;
+  repeated string artifact_ids = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+// AgentUsage is bounded redacted model accounting; aggregate rows use ordinal zero.
+message AgentUsage {
+  uint64 request_ordinal = 1;
+  uint64 input_tokens = 2;
+  uint64 output_tokens = 3;
+  uint64 cached_tokens = 4;
+  uint64 latency_milliseconds = 5;
+  google.protobuf.Timestamp recorded_at = 6;
+}
+
+// AgentAttempt is safe frozen attempt and route provenance.
+message AgentAttempt {
+  string id = 1;
+  string turn_id = 2;
+  uint64 ordinal = 3;
+  AgentAttemptStatus status = 4;
+  string provider = 5;
+  string model = 6;
+  string adapter_profile = 7;
+  string adapter_version = 8;
+  string adapter_digest = 9;
+  string capability_digest = 10;
+  string prompt_compiler_version = 11;
+  string tokenizer_version = 12;
+  string tool_presentation_digest = 13;
+  string response_schema_digest = 14;
+  string identity_rules_digest = 15;
+  string route_id = 16;
+  uint32 route_candidate_ordinal = 17;
+  string input_checkpoint_id = 18;
+  string input_checkpoint_digest = 19;
+  google.protobuf.Timestamp created_at = 20;
+  google.protobuf.Timestamp completed_at = 21;
+  repeated AgentUsage usage = 22;
+}
+
+// AgentToolCall is safe logical-call inspection without raw arguments or bytes.
+message AgentToolCall {
+  string id = 1;
+  string turn_id = 2;
+  string checkpoint_id = 3;
+  uint64 batch_ordinal = 4;
+  uint32 batch_position = 5;
+  string stable_call_key = 6;
+  string tool_name = 7;
+  AgentToolCallStatus status = 8;
+  string arguments_digest = 9;
+  optional string result_digest = 10;
+  optional string failure_class = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp completed_at = 13;
+}
+
+// AgentFallback is one classified route-selection decision.
+message AgentFallback {
+  string id = 1;
+  string turn_id = 2;
+  string source_attempt_id = 3;
+  optional string target_attempt_id = 4;
+  AgentFallbackDisposition disposition = 5;
+  string reason = 6;
+  string checkpoint_id = 7;
+  uint32 source_candidate_ordinal = 8;
+  uint32 target_candidate_ordinal = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+// AgentTurnSnapshot is a bounded authorized aggregate for inspection.
+message AgentTurnSnapshot {
+  AgentTurn turn = 1;
+  repeated AgentCheckpoint checkpoints = 2;
+  repeated AgentAttempt attempts = 3;
+  repeated AgentToolCall tool_calls = 4;
+  repeated AgentFallback fallbacks = 5;
+  AgentUsage aggregate_usage = 6;
+}
+
+// AgentTurnEvent is one durable ordered inspection event.
+message AgentTurnEvent {
+  string id = 1;
+  string turn_id = 2;
+  uint64 sequence = 3;
+  google.protobuf.Timestamp created_at = 4;
+  oneof payload {
+    AgentTurn turn = 10;
+    AgentCheckpoint checkpoint = 11;
+    AgentAttempt attempt = 12;
+    AgentToolCall tool_call = 13;
+    AgentFallback fallback = 14;
+  }
+}
+
+// GetAgentTurnRequest selects one authorized turn and an allowlisted projection.
+message GetAgentTurnRequest {
+  string console_session_id = 1;
+  string turn_id = 2;
+  google.protobuf.FieldMask view = 3;
+}
+
+// GetAgentTurnResponse contains one bounded turn aggregate.
+message GetAgentTurnResponse {
+  AgentTurnSnapshot snapshot = 1;
+}
+
+// ListAgentTurnsRequest selects an authorized, stable ordered page.
+message ListAgentTurnsRequest {
+  string console_session_id = 1;
+  PageRequest page = 2;
+  repeated AgentTurnStatus statuses = 3;
+  optional string run_id = 4;
+}
+
+// ListAgentTurnsResponse contains safe turn summaries in stable order.
+message ListAgentTurnsResponse {
+  repeated AgentTurn turns = 1;
+  PageInfo page = 2;
+}
+
+// WatchAgentTurnRequest resumes an authorized turn stream after a durable cursor.
+message WatchAgentTurnRequest {
+  string console_session_id = 1;
+  string turn_id = 2;
+  uint64 after_sequence = 3;
+  bool replay_only = 4;
+}
+
+// WatchAgentTurnResponse contains a durable event or non-advancing keepalive.
+message WatchAgentTurnResponse {
+  oneof payload {
+    AgentTurnEvent event = 1;
+    StreamKeepalive keepalive = 2;
+  }
+}
+
+// AgentService exposes authorized generalized-turn inspection only.
+service AgentService {
+  rpc GetAgentTurn(GetAgentTurnRequest) returns (GetAgentTurnResponse);
+  rpc ListAgentTurns(ListAgentTurnsRequest) returns (ListAgentTurnsResponse);
+  rpc WatchAgentTurn(WatchAgentTurnRequest) returns (stream WatchAgentTurnResponse);
+}

@@ -1,7 +1,10 @@
 # 0027 — gRPC as the daemon transport
 
-- Status: proposed
+- Status: superseded by 0032
 - Date: 2026-07-19
+- Superseded by: [ADR-0032](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md),
+  which settles the gRPC transport question inside the broader canonical
+  RPC-semantics, artifact-stream, and authenticated-transport contract.
 
 ## Context
 

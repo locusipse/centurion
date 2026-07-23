@@ -1,0 +1,169 @@
+#pragma once
+
+#include "run_service.hpp"
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <google/protobuf/message.h>
+#include <optional>
+#include <span>
+#include <stop_token>
+#include <string_view>
+
+namespace centurion::service {
+
+/** @brief Canonical operation identities for the currently implemented application-service surface. */
+enum class rpc_operation {
+  start_run,
+  get_run,
+  watch_run,
+  prepare_run_follow,
+  pause_run,
+  resume_run,
+  cancel_run,
+  create_console,
+  get_console,
+  list_consoles,
+  close_console,
+  submit_console,
+  watch_console,
+  command_catalog,
+  refresh_models,
+  list_models,
+  explain_model,
+  get_console_model_selection,
+  select_console_model,
+  watch_models,
+  check_health,
+  list_interactions,
+  answer_interaction,
+  register_workspace,
+  unregister_workspace,
+  list_workspaces,
+  show_workspace,
+  select_workspace,
+  get_agent_turn,
+  get_artifact,
+  list_artifacts,
+  download_artifact,
+  begin_artifact_upload,
+  upload_artifact,
+  get_artifact_upload,
+  commit_artifact_upload,
+  abort_artifact_upload,
+};
+
+/**
+ * @brief Idempotency behavior fixed for one public operation.
+ *
+ * `offset_resume` describes a generation-fenced client-streamed upload whose
+ * exactly-once guarantee is realized by the durable committed offset, not by a
+ * per-request-id ledger row (ADR-0032). Such an operation still carries a durable
+ * request identity that correlates the chunk stream to its `BeginArtifactUpload`
+ * ledger admission and to the redacted RPC audit record, but reusing that identity
+ * across chunks is by design: duplicate or replayed chunks are absorbed by the
+ * committed-offset resume, so no per-chunk ledger is persisted. This is distinct
+ * from `request_ledger`, which would (misleadingly, for a stream) imply a durable
+ * per-request-id dedup row.
+ */
+enum class rpc_idempotency { read_only, request_ledger, achieved_state, stream_cursor, offset_resume };
+
+/** @brief Immutable canonical semantics for one public operation. */
+struct rpc_operation_semantics {
+  std::string_view          name_;       /**< Fully qualified method name. */
+  std::string_view          capability_; /**< Required health capability, or empty for the baseline run/health surface. */
+  std::size_t               maximum_request_bytes_;  /**< Maximum serialized request bytes, excluding transport credentials. */
+  std::size_t               maximum_response_bytes_; /**< Maximum serialized unary response or individual stream item bytes. */
+  std::chrono::milliseconds default_deadline_;       /**< Deadline used when the caller supplies none. */
+  std::chrono::milliseconds maximum_deadline_;       /**< Largest caller-supplied deadline. */
+  rpc_idempotency           idempotency_;            /**< Durable replay/achieved-state contract. */
+  bool                      mutating_;               /**< True when a durable commit may occur. */
+  bool                      accepts_field_mask_;     /**< True only for an explicitly supported mask projection/update. */
+};
+
+/** @brief Normalized transport-independent call context. */
+struct rpc_call_context {
+  std::chrono::steady_clock::time_point    started_at_{std::chrono::steady_clock::now()}; /**< Admission time. */
+  std::optional<std::chrono::milliseconds> requested_deadline_{};                         /**< Caller deadline, when supplied. */
+  std::stop_token                          stop_{};                                       /**< Cooperative cancellation source. */
+};
+
+/**
+ * @brief Resolve one daemon capability key against the advertised health surface.
+ * @param capability Canonical capability key declared by an operation.
+ * @return The advertised version, or `nullopt` when the daemon advertises no such
+ *         capability at all. A version of zero means advertised but currently
+ *         degraded, which is the owning service's decision, not a dispatch gate.
+ */
+using rpc_capability_probe = std::function<std::optional<std::uint32_t>(std::string_view capability)>;
+
+/** @brief Return the canonical contract for one shipped operation. */
+[[nodiscard]] auto rpc_semantics(rpc_operation operation) noexcept -> const rpc_operation_semantics&;
+
+/**
+ * @brief Report whether one operation is a bounded replay-to-live server stream.
+ * @param operation Canonical operation identity.
+ * @return True when the operation resumes from a durable stream cursor (ADR-0032).
+ * @note Streams are exempt from the unary post-dispatch deadline boundary: their
+ *       frames are produced incrementally and must never be retroactively discarded.
+ */
+[[nodiscard]] auto rpc_streams(rpc_operation operation) noexcept -> bool;
+
+/**
+ * @brief Return the deadline a transport requests when its wire carries no caller deadline.
+ * @param operation Canonical operation identity.
+ * @return The operation maximum for durable streams, otherwise the operation default.
+ * @note Without this, a long-lived stream would inherit the unary default deadline
+ *       and be terminated far below its declared `maximum_deadline_`.
+ */
+[[nodiscard]] auto rpc_transport_deadline(rpc_operation operation) noexcept -> std::chrono::milliseconds;
+
+/**
+ * @brief Enforce the operation's declared capability key at the dispatch boundary.
+ * @param operation Canonical operation identity.
+ * @param probe Advertised-capability resolver; an empty probe disables the gate.
+ * @return Nothing, or `unavailable` when the daemon advertises no such capability.
+ * @note Operations declaring an empty capability are the baseline run/health surface
+ *       and are never gated here.
+ * @note This gate binds the declared key to the advertised health surface: a row whose
+ *       capability the daemon never advertises fails closed instead of serving an
+ *       operation outside the published contract. It deliberately does **not** gate on
+ *       a *degraded* (version-zero) capability — the health map projects console command
+ *       availability, so doing so would, for example, make a durable agent-turn read
+ *       require a configured model provider.
+ */
+[[nodiscard]] auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_probe& probe)
+    -> std::expected<void, error>;
+
+/**
+ * @brief Enforce the operation's declared idempotency class against a parsed request.
+ * @param operation Canonical operation identity.
+ * @param request Parsed canonical request message.
+ * @return Nothing, or `invalid_argument` when the request contradicts the declared class.
+ * @note `request_ledger` operations must carry a non-empty durable request identity;
+ *       `read_only` and `stream_cursor` operations must not carry one at all.
+ */
+[[nodiscard]] auto validate_rpc_idempotency(rpc_operation operation, const ::google::protobuf::Message& request)
+    -> std::expected<void, error>;
+
+/** @brief Validate deadline and cancellation at a pre- or post-commit safe point. */
+[[nodiscard]] auto validate_rpc_call(rpc_operation operation, const rpc_call_context& context, bool durable_commit = false)
+    -> std::expected<void, error>;
+
+/** @brief Validate serialized size, UTF-8, enums, and unknown fields for a parsed request. */
+[[nodiscard]] auto validate_rpc_request(rpc_operation operation, const ::google::protobuf::Message& request,
+                                        const rpc_call_context& context = {}) -> std::expected<void, error>;
+
+/** @brief Validate the canonical serialized response ceiling. */
+[[nodiscard]] auto validate_rpc_response(rpc_operation operation, const ::google::protobuf::Message& response)
+    -> std::expected<void, error>;
+
+/** @brief Validate a canonical non-overlapping allowlisted field mask and a non-empty effective update. */
+[[nodiscard]] auto validate_field_mask(std::span<const std::string_view> paths, std::span<const std::string_view> allowlist,
+                                       std::span<const std::string_view> immutable_paths, bool has_effective_update)
+    -> std::expected<void, error>;
+
+} // namespace centurion::service

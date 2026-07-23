@@ -74,9 +74,17 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0024 — Vendored cryptographic primitives behind one crypto module](0024-vendored-crypto-module.md) (accepted)
 - [0025 — Exact multi-provider model trust and catalog states](0025-exact-multi-provider-model-trust.md) (accepted)
 - [0026 — Durable console model selection and frozen turn routing](0026-durable-console-model-selection-and-frozen-routing.md) (accepted)
-- [0027 — gRPC as the daemon transport](0027-grpc-daemon-transport.md) (proposed)
+- [0027 — gRPC as the daemon transport](0027-grpc-daemon-transport.md) (superseded by 0032)
 - [0028 — Adopt locumipsum/etc for foundation modules](0028-adopt-etc-foundation-modules.md) (accepted)
 - [0029 — Declarative argument policy contributed upstream](0029-upstream-argpcli-declarative-arguments.md) (accepted; supersedes ADR-0028's argument post-parse-glue decision)
+- 0030 — intentionally unused. Renumbering the epic's 0027–0030 to 0031–0034 left this number with no ADR; per the never-reuse convention above it stays vacant rather than being assigned to a future decision.
+- [0031 — Generalized durable agent turns and provider-neutral handoffs](0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md) (accepted)
+- [0032 — Canonical RPC semantics, artifact streams, and authenticated gRPC transports](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) (accepted; supersedes ADR-0027's gRPC daemon-transport proposal)
+- [0033 — Model-attempt pre-dispatch state boundary](0033-model-attempt-predispatch-state-boundary.md) (accepted)
+- [0034 — Non-resumable oversized-item stream termination and canonical status mapping](0034-non-resumable-oversized-item-stream-termination.md) (accepted; extends ADR-0032 with the non-resumable oversized-item carve-out)
+- [0035 — WatchRun/WatchConsole post-migration client-contract deltas](0035-watch-migration-client-contract-deltas.md) (proposed; extends ADR-0032 with two client-observable watch-migration deltas)
+- [0036 — Thread-per-stream producer topology for bounded replay-to-live follows](0036-bounded-stream-producer-thread-topology.md) (accepted; records the bounded replay-to-live producer thread model against ADR-0032's stream contract)
+- [0037 — In-process catalog-revision notifier for WatchModels live follow](0037-in-process-catalog-revision-notifier.md) (accepted; adds the in-process catalog-revision hint substrate that lets WatchModels follow live on ADR-0032's bounded adapter)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -109,8 +117,10 @@ Registered workspace authority, installed read/write mapping, the first
 read-only tool capability, race-resistant file access, and canonical durable
 tool-call recovery are fixed by
 [ADR-0020](0020-durable-read-only-workspace-tool-boundary.md). The contract is
-accepted but remains unimplemented; GAP-005, GAP-007/GAP-008, and GAP-009 remain
-open beyond this bounded slice.
+implemented for registered workspace authority, installed mapping, the bounded
+read-only filesystem primitive, durable tool admission/execution/recovery, and
+exact-result continuation. Broader workspace capability and GAP-005,
+GAP-007/GAP-008, and GAP-009 closure evidence remain open beyond this slice.
 
 Workflow-started parity for the first read tool is fixed by
 [ADR-0021](0021-console-bound-workflow-agent-context.md): only a run durably
@@ -122,6 +132,34 @@ Append-only evolution of shipped builtin workflow definitions is fixed by
 [ADR-0022](0022-versioned-builtin-workflow-evolution.md): interactive-chat
 version 1 remains an exact zero-tool replay contract, version 2 carries the
 accepted read-tool policy for new turns, and startup verifies both.
+
+Generalized logical turns, provider-neutral checkpoints, repeated bounded tool
+batches, complete attempt-adapter snapshots, safe `Auto` handoffs, one frozen
+global budget, and legacy replay are fixed by
+[ADR-0031](0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md).
+The bounded M2/M3 slice now implements generalized persistence, interactive and
+workflow admission, the shared legal-turn supervisor, ordered tool/checkpoint
+continuations, safe `Auto` handoff, frozen budgets, and authorized
+`GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, artifact and
+transport work, aggregate release proof, and GAP-009 closure remain pending.
+
+Canonical cross-transport RPC semantics, bounded replay-to-live and artifact
+streams, artifact staging and publication, secure Unix and optional mutual-TLS
+gRPC transports, completion ownership, and the pinned gRPC C++ 1.82.1
+dependency are fixed by
+[ADR-0032](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+The additive common, generalized-turn inspection, and artifact service Protobuf
+schema and golden compatibility fixtures are delivered, together with the
+bounded generalized-turn persistence/runtime and `GetAgentTurn` slice.
+Artifact transfer, list/watch streams, listeners, secure service configuration,
+the vendored gRPC dependency, transport capabilities, and release readiness
+remain pending; GAP-009 and GAP-013 remain open.
+
+The per-attempt retry, repair, and failover ordering clarification is fixed by
+[ADR-0033](0033-model-attempt-predispatch-state-boundary.md): every new model
+attempt first commits a generation-fenced `model_pending` boundary, advances to
+`model_streaming` only after its dispatch fact commits, and retains ADR-0031's
+single terminal authority and ambiguity rules.
 
 Transactional table rebuilds with populated foreign-key children are fixed by
 [ADR-0023](0023-checked-deferred-foreign-key-rebuilds.md): the migration runner

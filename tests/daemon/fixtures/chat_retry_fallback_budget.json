@@ -1,0 +1,30 @@
+{
+  "required_api_key": "test-key",
+  "models": [
+    {"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"},
+    {"id": "gpt-5.4", "object": "model", "owned_by": "openai"}
+  ],
+  "responses": [
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {"status": 429, "headers": {"Retry-After": "1"},
+                   "json": {"error": {"type": "rate_limit_error", "message": "retry same route"}}}
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {"status": 429, "headers": {"Retry-After": "3600"},
+                   "json": {"error": {"type": "rate_limit_error", "message": "fallback once"}}}
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions"},
+      "response": {
+        "status": 200,
+        "headers": {"Content-Type": "text/event-stream"},
+        "stream": [
+          {"id":"budget-success","model":"gpt-5.4-2026-07-17","choices":[{"index":0,"delta":{"content":"within one budget"},"finish_reason":"stop"}],"usage":{"prompt_tokens":2,"completion_tokens":2,"total_tokens":4}},
+          "[DONE]"
+        ]
+      }
+    }
+  ]
+}

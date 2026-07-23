@@ -121,11 +121,41 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 15U);
+  CHECK(*applied == 21U);
 
   auto repeated = migrations->run(connection);
   REQUIRE(repeated.has_value());
   CHECK(*repeated == 0U);
+
+  auto reverted_twenty_one = migrations->revert(connection);
+  REQUIRE(reverted_twenty_one.has_value());
+  REQUIRE(reverted_twenty_one->has_value());
+  CHECK(**reverted_twenty_one == 21);
+
+  auto reverted_twenty = migrations->revert(connection);
+  REQUIRE(reverted_twenty.has_value());
+  REQUIRE(reverted_twenty->has_value());
+  CHECK(**reverted_twenty == 20);
+
+  auto reverted_nineteen = migrations->revert(connection);
+  REQUIRE(reverted_nineteen.has_value());
+  REQUIRE(reverted_nineteen->has_value());
+  CHECK(**reverted_nineteen == 19);
+
+  auto reverted_eighteen = migrations->revert(connection);
+  REQUIRE(reverted_eighteen.has_value());
+  REQUIRE(reverted_eighteen->has_value());
+  CHECK(**reverted_eighteen == 18);
+
+  auto reverted_seventeen = migrations->revert(connection);
+  REQUIRE(reverted_seventeen.has_value());
+  REQUIRE(reverted_seventeen->has_value());
+  CHECK(**reverted_seventeen == 17);
+
+  auto reverted_sixteen = migrations->revert(connection);
+  REQUIRE(reverted_sixteen.has_value());
+  REQUIRE(reverted_sixteen->has_value());
+  CHECK(**reverted_sixteen == 16);
 
   auto reverted_fifteen = migrations->revert(connection);
   INFO((reverted_fifteen.has_value() ? std::string_view{} : reverted_fifteen.error().message()));
@@ -220,7 +250,7 @@ TEST_CASE("workflow-core migration is reversible and idempotent", "[store][workf
   auto reapplied = migrations->run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 15U);
+  CHECK(*reapplied == 21U);
 }
 
 TEST_CASE("workflow definitions are immutable and uniquely versioned", "[store][workflow]") {
@@ -321,6 +351,14 @@ TEST_CASE("builtin interactive chat workflow registration is exact and restart-s
     CHECK((**retained).default_policy_json_ == centurion::store::interactive_chat_workflow_v1_default_policy);
     CHECK((**retained).created_at_ == test_time());
 
+    auto retained_v2 = repository.definition(centurion::store::interactive_chat_workflow_v2_definition_id);
+    REQUIRE(retained_v2.has_value());
+    REQUIRE(retained_v2->has_value());
+    CHECK((**retained_v2).version_ == centurion::store::interactive_chat_workflow_v2_version);
+    CHECK((**retained_v2).source_ == centurion::store::interactive_chat_workflow_source);
+    CHECK((**retained_v2).source_sha256_ == centurion::store::interactive_chat_workflow_source_sha256);
+    CHECK((**retained_v2).default_policy_json_ == centurion::store::interactive_chat_workflow_v2_default_policy);
+
     auto definition = repository.definition(centurion::store::interactive_chat_workflow_definition_id);
     REQUIRE(definition.has_value());
     REQUIRE(definition->has_value());
@@ -334,6 +372,7 @@ TEST_CASE("builtin interactive chat workflow registration is exact and restart-s
     CHECK((**definition).default_policy_json_ == centurion::store::interactive_chat_workflow_default_policy);
     CHECK((**definition).origin_ == centurion::store::workflow_origin::builtin);
     CHECK((**definition).created_at_ == test_time());
+    CHECK((**definition).id_ == "00000000-0000-7000-8000-0000000000c4");
   }
   {
     auto                                  connection = open_database(database_path, false);
@@ -344,6 +383,32 @@ TEST_CASE("builtin interactive chat workflow registration is exact and restart-s
     REQUIRE(definition->has_value());
     CHECK((**definition).created_at_ == test_time());
   }
+}
+
+TEST_CASE("builtin workflow agent versions preserve legacy bytes and select the generalized contract",
+          "[store][workflow][agent][builtin][compatibility]") {
+  repository_workspace workspace("workflow-agent-definitions");
+  auto                 connection = open_database(workspace.path() / "centurion.db");
+  migrate_database(connection);
+  centurion::store::workflow_repository repository(connection);
+  REQUIRE(centurion::store::ensure_workflow_agent_run_definition(repository, test_time()).has_value());
+
+  auto retained = repository.definition(centurion::store::workflow_agent_run_v1_definition_id);
+  REQUIRE(retained.has_value());
+  REQUIRE(retained->has_value());
+  CHECK((**retained).version_ == centurion::store::workflow_agent_run_v1_version);
+  CHECK((**retained).source_ == centurion::store::workflow_agent_run_source);
+  CHECK((**retained).source_sha256_ == centurion::store::workflow_agent_run_source_sha256);
+  CHECK((**retained).default_policy_json_ == centurion::store::workflow_agent_run_v1_default_policy);
+
+  auto generalized = repository.definition(centurion::store::workflow_agent_run_definition_id);
+  REQUIRE(generalized.has_value());
+  REQUIRE(generalized->has_value());
+  CHECK((**generalized).version_ == centurion::store::workflow_agent_run_version);
+  CHECK((**generalized).source_ == centurion::store::workflow_agent_run_source);
+  CHECK((**generalized).source_sha256_ == centurion::store::workflow_agent_run_source_sha256);
+  CHECK((**generalized).default_policy_json_ == centurion::store::workflow_agent_run_default_policy);
+  CHECK((**generalized).id_ == "00000000-0000-7000-8000-0000000000c5");
 }
 
 TEST_CASE("builtin interactive chat workflow refuses a conflicting frozen source", "[store][workflow][chat][immutable]") {

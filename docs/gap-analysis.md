@@ -36,11 +36,11 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for accepted tool-call/result recovery; broader fallback handoff and trusted registry/qualification evidence |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md), [ADR-0033](adr/0033-model-attempt-predispatch-state-boundary.md); M2 persistence and the shared interactive/workflow generalized supervisor, reconstructable adapter freezing, ordered tool/checkpoint loop, safe `Auto` handoff, per-attempt pending/dispatch ordering, durable usage inspection, and global budgets are implemented, while closure evidence remains open |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
-| GAP-013 | P1 | Protobuf operational details | Errors, pagination, field masks, negotiation, limits, streaming, and cancellation |
+| GAP-013 | P1 | Protobuf operational details | [ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) for the accepted canonical RPC, artifact, authenticated transport, completion, configuration, and dependency design; implementation and closure evidence pending |
 | GAP-014 | P1 | SQLite operational failure behavior | Disk-full, corruption, locking, backup, WAL, migration, and single-daemon lock handling |
 | GAP-015 | P1 | Testing lacks a deterministic simulator | Virtual time, deterministic executor, fault injection, fuzzing, and invariant checking |
 | GAP-016 | P1 | MVP is too broad | Walking-skeleton delivery sequence with independent exit gates |
@@ -48,7 +48,7 @@ than optimistic retry.
 | GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
 | GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
 
-## Implementation status snapshot (2026-07-18)
+## Implementation status snapshot (2026-07-19)
 
 Design-level closure (contract present in the specs above) is distinct from
 implementation. Where the P0 contracts stand in code today: GAP-004's topology
@@ -56,6 +56,27 @@ decision is closed by ADR-0002, and ADR-0018 now records the run-control portion
 of GAP-001/GAP-002 without closing either gap. ADR-0020 records the bounded
 read-only workspace/tool portion of GAP-005; the broader P0 isolation decision
 remains open.
+
+ADR-0031 and ADR-0032 now close the outstanding architecture-decision
+prerequisite for the targeted GAP-009 and GAP-013 work. They do not close either
+gap: their additive common, generalized-turn inspection, and artifact service
+wire schemas plus golden compatibility fixtures have landed. Generalized-turn
+persistence, typed repositories, admission, and the handoff compiler have also
+landed, including exact canonical response-schema snapshot and handoff binding;
+the shared legal-turn supervisor, atomic ordered tool batches, and
+checkpoint-only restart reconstruction have also landed. Safe interactive and
+workflow-profile `Auto` fallback persists an accepted handoff, renders the next
+compatible frozen route from it, and shares one global budget with same-route
+retry/repair. Workflow routing is selection-independent and freezes exact
+profile candidate provenance at admission. Owner-authorized bounded
+`GetAgentTurn` inspection and fail-closed generalized-runtime capability
+readiness are also implemented. The canonical error runtime seam now enforces
+bounded allowlisted metadata and typed details, deterministic retryability,
+all declared domain-code mappings, non-leaking not-found authorization, and
+unauthenticated credential failures across embedded and loopback adapters.
+List/watch inspection, complete artifact, field-mask/deadline semantics,
+configuration, gRPC transport, dependency, broader service readiness, and
+release evidence remain unimplemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -193,9 +214,11 @@ closing them:
   credential-free installed-stack proof have landed. The floating TUI picker,
   reducer/controller state, durable selection rehydration, exact search and
   filters, explanation, refresh/watch reload, and revision-fenced apply/cancel
-  behavior have now landed too. The broader generalized multi-turn/tool-loop
-  and workflow-profile routing work remain open, so this accepted slice does
-  not close GAP-009.
+  behavior have now landed too. Bounded generalized interactive/workflow turn
+  supervision, repeated tool/checkpoint continuation, safe `Auto` handoff, and
+  executable runtime-capability probes have also landed. Aggregate release
+  proof and the still-declared list/watch, artifact, and transport work remain
+  open, so this accepted slice does not close GAP-009.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
@@ -203,10 +226,35 @@ closing them:
   call/attempt persistence, synchronous filesystem primitive, bounded
   cancellation-aware blocking execution, provider rendering, durable
   dispatch/recovery, startup recovery, and exact-result model continuation are
-  implemented for that one bounded read-tool loop. The broader
-  multi-turn state machine, fallback handoff/checkpoint rules, and complete
-  per-attempt capability/prompt-adapter snapshotting remain open, so GAP-009 is
-  not closed.
+  implemented for that one bounded read-tool loop. The shared generalized
+  legal-turn supervisor now integrates that seam under frozen global ceilings.
+  Atomic ordered tool-batch admission, fenced terminal collection, stable-order
+  continuation rendering, and exact terminal-result reuse are implemented.
+  Generalized restart continuation reconstruction now appends and reuses exact
+  ordered tool-results checkpoints under the live turn/run/cancellation fences;
+  admitted and pending calls resume, terminal bytes are never re-executed, and
+  dispatched-without-terminal calls fail closed. Safe interactive and
+  workflow-profile `Auto` provider fallback is implemented. Owner-authorized
+  bounded `GetAgentTurn` inspection reconstructs checkpoint, adapter/route,
+  ordered tool, selected fallback, per-attempt usage, checked aggregate usage,
+  budget and terminal lineage after reopen;
+  foreign or mismatched-console requests retain one non-leaking not-found
+  projection. `centurion.agent.generalized_turns` is gated by the complete
+  executable chat-runtime probes. Aggregate release proof remains open, so
+  GAP-009 is not closed.
+  Their architecture is now fixed by
+  [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
+  append-only provider-neutral checkpoints, complete pre-dispatch adapter
+  snapshots, repeated bounded tool batches, safe `Auto` handoff, one frozen
+  global budget, fail-closed ambiguity, and explicit legacy replay. The
+  additive authorized inspection schema and golden descriptor fixtures now
+  exist. M2 persistence, live-run-fenced typed repositories, generalized
+  chat/workflow admission, the accepted-authority handoff compiler, and
+  checkpoint-only generalized fallback rendering and workflow-profile routing
+  are implemented. Authorized bounded `GetAgentTurn` inspection and fail-closed
+  generalized runtime capability readiness are implemented without claiming
+  `ListAgentTurns`, `WatchAgentTurn`, artifact, stream, transport, packaging, or
+  release readiness.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -241,12 +289,19 @@ console watcher queues, subscribe-before-replay handoff, terminal-safe
 rendering, idempotent client retry, capability negotiation, and terminal-mode
 restoration have deterministic and pseudo-terminal coverage. The catalog-v8
 interaction list/answer adapter now uses the same service and transport path,
-with capability negotiation and installed-console coverage. The wire
-`centurion.v1.ErrorCode` enum still
-has no dedicated unauthenticated/permission-denied value, so an untokened call
-is rejected as `invalid_argument`. Bounded general streaming adapters,
-keepalives, field-mask semantics, and the fuller gRPC socket transport (Phase
-2) remain) and GAP-011/GAP-019
+with capability negotiation and installed-console coverage. Canonical error
+enum values and typed safe details, field-mask projection, stream
+keepalive/cursor records, and the artifact common/service schema are frozen,
+integrated into generated C++, and covered by golden contract tests. Runtime
+canonical-error validation and embedded/loopback adapter mapping are now
+implemented. The shipped 29-operation surface also enforces one canonical
+semantic table for capability, request/response, input-shape, field-mask,
+deadline, pre-commit cancellation, and durable replay/achieved-state behavior.
+Shared bounded replay-to-live streams and authorized artifact transfer/staging
+are implemented through daemon handlers and the loopback listener.
+Authenticated gRPC listeners, secure configuration, the vendored gRPC runtime,
+and aggregate transport/release evidence remain pending; GAP-013 remains open)
+and GAP-011/GAP-019
 (partial, pulled forward by ADR-0003's containerized dev-stack slice: the
 `~/.centurion/` configuration/credential-directory layout, its
 loopback-endpoint-port precedence resolver — built-in default < config file <
@@ -506,7 +561,33 @@ retention persistence are implemented. The synchronous daemon-owned filesystem
 primitive and its bounded cancellation-aware blocking runtime are also
 implemented. Durable dispatch/recovery wiring and exact-result model
 continuation now have a reopened-SQLite crash matrix covering each transaction
-boundary. The broader fallback/checkpoint contract remains open.
+boundary. The broader fallback/checkpoint architecture is now fixed by
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
+one logical session owns gap-free generalized turns, append-only accepted
+checkpoints, complete attempt-adapter snapshots, repeated terminal tool batches,
+safe compatible `Auto` handoffs, and one frozen global budget. Dispatch without
+terminal evidence remains ambiguous; legacy version-1/version-2 rows acquire no
+synthesized authority. The entities, reversible migrations, live-run-fenced
+repositories, exact checkpoint admission, response-authority commitment,
+generalized admission, owner-authorized inspection, handoff compiler, and
+restart fixtures are implemented. Interactive and workflow attempts now also
+freeze and revalidate a complete executable adapter snapshot before provider
+dispatch,
+with corrupt snapshots failing closed. The shared supervisor now advances
+the fenced legal turn states, drives repeated model and existing sequential
+read-tool continuations under one frozen global ceiling, and commits one terminal
+outcome before assistant publication. Ordered generalized tool batches now
+validate and admit atomically, execute under frozen policy, and continue only
+after all stable-position results are terminal. Interactive restart reuse now
+consumes only the current accepted checkpoint and exact durable terminal
+results. Safe interactive and workflow-profile `Auto` fallback now crosses only
+compatible frozen routes from an accepted handoff under the original global
+ceilings. Workflow-agent version 2 freezes `workflow.agent.default` candidates
+without consulting console selection and uses the same attempt/checkpoint/tool
+lineage. Owner-authorized bounded `GetAgentTurn` inspection and
+generalized-runtime readiness gating are implemented, including durable
+per-attempt and checked aggregate usage projection; list/watch inspection and
+aggregate release evidence remain pending, so GAP-009 remains open.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).
@@ -527,9 +608,10 @@ and Antigravity. Per-console Auto or exact pins are durable; admission freezes
 selection, qualification lineage, and ordered candidates; and only Auto may
 cross identities after a pre-effect availability-class failure. Catalog-v9
 commands and the Ctrl-P picker are presentation adapters over the same daemon
-selection, catalog, refresh, and watch authority. This does not define or
-complete generalized workflow-profile handoff, arbitrary multi-tool turns, or
-complete per-attempt prompt/adapter checkpointing.
+selection, catalog, refresh, and watch authority. Workflow-profile handoff now
+uses the same frozen generalized runtime without changing this interactive
+console-selection contract. Arbitrary new tool classes and runtime readiness
+remain separate work.
 
 ### GAP-010 — Context correctness
 
@@ -577,24 +659,55 @@ size limits, artifact streaming, authentication metadata, watch keepalives, and
 resumable backpressure errors. Direct embedded calls use the same asynchronous
 service contract with an optional synchronous CLI convenience wrapper.
 
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+now fixes the complete design: one daemon application authority and canonical
+per-operation semantics; bounded subscribe-before-replay streams; authorized,
+generation-fenced artifact upload/download; owner-only local Unix gRPC;
+default-off TLS 1.3 mutual authentication with exact leaf-fingerprint principal
+mapping; restart-bound validated service configuration; bounded gRPC completion
+ownership; and the future pinned gRPC C++ 1.82.1 archive. The dependent additive
+canonical errors, typed details, bounded stream keepalive/cursor records,
+generalized-turn inspection, and `ArtifactService` descriptors plus golden
+compatibility fixtures now exist. Runtime artifact transfer, loopback routing,
+and artifact capability/readiness evidence are implemented; authenticated gRPC
+listeners, the dependency, and aggregate transport/release evidence are not.
+
 ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client
 compatibility for that slice. The Protobuf messages and field numbers,
 generated C++ schema integration, and golden compatibility fixtures have
 landed. Repositories, migration, frozen Lua production/replay, recovery, typed
 service, loopback transport dispatch, and catalog-v8 console execution have
-also landed. Canonical authorization errors, general field-mask/deadline rules,
-keepalives, bounded general streams, artifact transport, and the fuller gRPC
-socket transport remain unimplemented, so GAP-013 remains open.
+also landed. Canonical authorization error codes, typed details, field-mask
+projection, keepalive/cursor, and artifact wire records are frozen. Their
+canonical-error validation and embedded/loopback mapping semantics are
+implemented. Shipped embedded/loopback field-mask, deadline, cancellation,
+idempotency, and achieved-state semantics are implemented. Bounded shared
+streams and artifact transfer are implemented on that plane; the fuller gRPC
+socket transport and its secure configuration remain unimplemented, so GAP-013
+remains open.
 
 The additive `model.proto` catalog, explanation, current-selection,
 revision-fenced mutation, and durable catalog-watch messages are also
 implemented through the authenticated loopback service. Their bounded pages,
 opaque continuations, durable revision cursors, cancellation, capability
 negotiation, REPL commands, and TUI picker/watch consumer cover this model
-slice. They do not supply the remaining canonical authorization codes, general
-field masks and deadlines, keepalives, artifact streaming, or gRPC/socket
-transport, so GAP-013 remains open.
+slice. Separately, canonical error enum values and typed safe details,
+field-mask projection, stream keepalive/cursor records, and the artifact
+common/service schema are frozen, generated, and golden-tested. Canonical-error
+domain/runtime mapping, retryability, and credential classification are
+implemented through the embedded/loopback seam. Shipped operation-level
+field-mask/deadline/cancellation/idempotency behavior is also implemented:
+each operation's declared capability key is bound to the advertised health
+surface at the dispatch boundary, its declared idempotency class is enforced
+against the parsed request, durable server streams carry their declared
+long-lived deadline rather than the unary default, and all four loopback server
+streams terminate queue backpressure with canonical `resource_exhausted` plus
+a typed `StreamCursorDetail` last-safe cursor. Shared bounded replay-to-live
+behavior and authorized artifact transfer/staging are implemented on the
+daemon/loopback plane. Authenticated gRPC listeners, secure configuration, the
+vendored gRPC runtime, and aggregate transport/release evidence remain pending,
+so GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 

@@ -12,12 +12,17 @@ namespace centurion::cli {
 
 /** @brief Stable exit-code bucket for a classified CLI transport failure. */
 enum class ingress_error_code {
+  unauthenticated,     /**< Authentication is missing or invalid; exit 1. */
+  permission_denied,   /**< The authenticated principal lacks authority; exit 1. */
   invalid_argument,    /**< Usage or request content is invalid; exit 2. */
   not_found,           /**< A requested durable entity does not exist; exit 3. */
+  already_exists,      /**< A requested durable identity already exists; exit 4. */
   conflict,            /**< Idempotency or optimistic expectations conflict; exit 4. */
+  aborted,             /**< A retryable concurrency transaction was aborted; exit 4. */
   failed_precondition, /**< The operation is unavailable in the daemon's current state; exit 5. */
   resource_exhausted,  /**< A bounded request limit was exceeded; exit 5. */
   unavailable,         /**< The daemon is shutting down or unavailable; exit 1. */
+  deadline_exceeded,   /**< The request exceeded its operation deadline; exit 1. */
   cancelled,           /**< The daemon cancelled the operation; exit 1. */
   internal,            /**< Unclassified failure; exit 1. */
 };

@@ -15,7 +15,8 @@
 #     no generated Protobuf header is included outside this directory.
 #
 # That constraint is a property of Protobuf, not of the transport, so it
-# outlives the planned move to gRPC (see docs/adr/0027). The clean C++ modules
+# outlives the planned move to gRPC (see docs/adr/0032, which supersedes the
+# original 0027 proposal). The clean C++ modules
 # in this directory are ordinary module units and are here because they belong
 # to this library, not because of the exception.
 # ------------------------------------------------------------------------------
@@ -24,13 +25,17 @@ add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 
 target_sources(
   centurion_daemon_service
-  PRIVATE chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES workspace_read.cppm replay_follow.cppm
+  PRIVATE agent_service.cpp artifact_readiness.cpp artifact_service.cpp chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp rpc_audit.cpp rpc_semantics.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES bounded_stream.cppm workspace_read.cppm replay_follow.cppm
   PUBLIC FILE_SET
          HEADERS
          BASE_DIRS
          "${CMAKE_CURRENT_SOURCE_DIR}"
          FILES
+         agent_service.hpp
+         artifact_readiness.hpp
+         artifact_reconcile.hpp
+         artifact_service.hpp
          chat_prerequisites.hpp
          console_command.hpp
          console_engine.hpp
@@ -38,6 +43,8 @@ target_sources(
          ingress.hpp
          interaction_console_bridge.hpp
          interaction_service.hpp
+         rpc_audit.hpp
+         rpc_semantics.hpp
          run_control_console_bridge.hpp
          run_service.hpp
          tcp_listener.hpp

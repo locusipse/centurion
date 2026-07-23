@@ -447,7 +447,9 @@ auto workspace_registration() -> centurion::store::workspace_registration {
   };
 }
 
-auto agent_admission_request() -> centurion::store::new_agent_admission {
+auto agent_admission_request(bool generalized = true) -> centurion::store::new_agent_admission {
+  constexpr std::string_view budget =
+      R"json({"maximum_attempts":3,"maximum_fallbacks":0,"maximum_tokens":1000,"maximum_tool_calls":8,"maximum_wall_time_ms":120000})json";
   return centurion::store::new_agent_admission{
       .session_          = {.id_                     = "01990000-0000-7000-8000-000000000081",
                             .activity_id_            = "01990000-0000-7000-8000-000000000070",
@@ -459,6 +461,16 @@ auto agent_admission_request() -> centurion::store::new_agent_admission {
       .principal_        = "principal:alice",
       .tool_snapshot_id_ = "01990000-0000-7000-8000-000000000082",
       .tool_limits_      = {},
+      .generalized_turn_ = generalized ? std::optional<centurion::store::new_generalized_agent_turn_admission>{{
+                                             .turn_id_                = "01990000-0000-7000-8000-000000000083",
+                                             .initial_checkpoint_id_  = "01990000-0000-7000-8000-000000000084",
+                                             .console_turn_id_        = "01990000-0000-7000-8000-000000000040",
+                                             .routing_authority_json_ = R"json({"candidates":[],"mode":"automatic"})json",
+                                             .budget_json_            = std::string(budget),
+                                             .budget_sha256_ = "3f9fa36ca0463a28eeb615a78a34ec13c7ba4ae1e98909f6c9138860b33024fb",
+                                             .deadline_at_   = at(120024),
+                                         }}
+                                       : std::nullopt,
   };
 }
 
@@ -505,6 +517,9 @@ TEST_CASE("workflow-owned interactive agent admission freezes the selected exact
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());
   CHECK(admitted->session_.run_id_ == "01990000-0000-7000-8000-000000000050");
+  REQUIRE(admitted->generalized_turn_.has_value());
+  CHECK(admitted->generalized_turn_->console_turn_id_ == "01990000-0000-7000-8000-000000000040");
+  CHECK(admitted->generalized_turn_->budget_json_ == request.generalized_turn_->budget_json_);
   REQUIRE(admitted->tool_snapshot_.authority_.has_value());
   CHECK(admitted->tool_snapshot_.authority_->workspace_id_ == workspace_registration().id_);
   CHECK(admitted->tool_snapshot_.authority_->workspace_revision_ == 1U);
@@ -530,6 +545,20 @@ TEST_CASE("workflow-owned interactive agent admission freezes the selected exact
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
   CHECK(table_rows(test.database_path(), "agent_sessions") == 1);
   CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 1);
+  CHECK(table_rows(test.database_path(), "agent_turns") == 1);
+  CHECK(table_rows(test.database_path(), "agent_turn_checkpoints") == 1);
+
+  auto                                    reopened = open_and_migrate(test.database_path());
+  centurion::store::agent_turn_repository turns(reopened);
+  auto                                    aggregate = turns.inspect("principal:alice", request.generalized_turn_->turn_id_);
+  REQUIRE(aggregate.has_value());
+  REQUIRE(aggregate->has_value());
+  REQUIRE((**aggregate).checkpoints_.size() == 1U);
+  CHECK((**aggregate).checkpoints_.front().context_references_ ==
+        std::vector<std::string>{request.session_.context_snapshot_id_});
+  CHECK((**aggregate).checkpoints_.front().remaining_budget_json_ == request.generalized_turn_->budget_json_);
+  CHECK((**aggregate).checkpoints_.front().checkpoint_json_.contains(request.tool_snapshot_id_));
+  CHECK((**aggregate).checkpoints_.front().checkpoint_json_.contains(request.generalized_turn_->routing_authority_json_));
 }
 
 TEST_CASE("retained chat version 1 freezes no tools despite selected workspace authority",
@@ -544,11 +573,13 @@ TEST_CASE("retained chat version 1 freezes no tools despite selected workspace a
   REQUIRE(workspaces.register_root(workspace_registration()).has_value());
   select_agent_workspace(test.database_path());
 
-  auto admitted = repository.admit_agent_session(agent_admission_request());
+  auto admitted = repository.admit_agent_session(agent_admission_request(false));
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());
   CHECK_FALSE(admitted->tool_snapshot_.authority_.has_value());
   CHECK(admitted->tool_snapshot_.entries_.empty());
+  CHECK_FALSE(admitted->generalized_turn_.has_value());
+  CHECK(table_rows(test.database_path(), "agent_turns") == 0);
 }
 
 TEST_CASE("agent admission freezes no tools without selection and fails closed on stale authority or limits",
@@ -677,6 +708,28 @@ INSERT INTO agent_tool_snapshots (
   }
 }
 
+TEST_CASE("generalized agent admission rolls back session and authorities when the checkpoint cannot commit",
+          "[store][console][agent][generalized][atomic][SCN-1938]") {
+  workspace test;
+  seed_context_snapshot(test.database_path());
+  auto                                       database = open_and_migrate(test.database_path());
+  centurion::store::tool_registry_repository tools(database);
+  centurion::store::console_repository       repository(database);
+  REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(at(24))).has_value());
+  sqlite_trigger_fault fault(test.database_path(), "reject_generalized_checkpoint", R"sql(
+CREATE TRIGGER reject_generalized_checkpoint
+BEFORE INSERT ON agent_turn_checkpoints
+BEGIN SELECT raise(abort, 'injected generalized checkpoint failure'); END
+)sql");
+
+  auto rejected = repository.admit_agent_session(agent_admission_request());
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(table_rows(test.database_path(), "agent_sessions") == 0);
+  CHECK(table_rows(test.database_path(), "agent_tool_snapshots") == 0);
+  CHECK(table_rows(test.database_path(), "agent_turns") == 0);
+  CHECK(table_rows(test.database_path(), "agent_turn_checkpoints") == 0);
+}
+
 TEST_CASE("console lifecycle is principal scoped, gap free, and restart safe", "[store][console]") {
   workspace test;
   {
@@ -791,6 +844,20 @@ TEST_CASE("console-linked run queries are bounded ordered and lineage authorized
     REQUIRE(hidden.has_value());
     CHECK_FALSE(hidden->has_value());
   }
+
+  // Run-scoped lineage: the same facts without the caller naming a console.
+  auto owned_lineage = repository.run_lineage("principal:alice", first_run);
+  REQUIRE(owned_lineage.has_value());
+  CHECK(owned_lineage->linked_);
+  CHECK(owned_lineage->owned_);
+  auto foreign_lineage = repository.run_lineage("principal:bob", first_run);
+  REQUIRE(foreign_lineage.has_value());
+  CHECK(foreign_lineage->linked_);
+  CHECK_FALSE(foreign_lineage->owned_);
+  auto absent_lineage = repository.run_lineage("principal:alice", "01990000-0000-7000-8000-000000000099");
+  REQUIRE(absent_lineage.has_value());
+  CHECK_FALSE(absent_lineage->linked_);
+  CHECK_FALSE(absent_lineage->owned_);
 
   auto foreign_cursor = repository.linked_runs_page("principal:bob", "01990000-0000-7000-8000-000000000010", first_run, 1U);
   REQUIRE_FALSE(foreign_cursor.has_value());

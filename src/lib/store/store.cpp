@@ -1208,6 +1208,42 @@ auto read_timer_row(sqlite3_stmt* row) -> std::expected<durable_timer, error> {
 
 } // namespace
 
+namespace {
+auto agent_turn_status_name(agent_turn_status value) noexcept -> std::string_view;
+auto model_routing_reason_name(model_routing_reason value) noexcept -> std::string_view;
+auto agent_turn_checkpoint_kind_name(agent_turn_checkpoint_kind value) noexcept -> std::string_view;
+auto is_terminal_agent_turn_status(agent_turn_status value) noexcept -> bool;
+auto json_string_array(std::span<const std::string> values) -> std::string;
+auto checkpoint_source_manifest(const new_agent_turn_checkpoint& checkpoint) -> std::string;
+auto read_json_string_array(sqlite3* connection, std::string_view json, std::string_view field)
+    -> std::expected<std::vector<std::string>, error>;
+auto valid_sha256(std::string_view value) noexcept -> bool;
+auto valid_bounded_json(sqlite3* connection, std::string_view value, std::size_t maximum_bytes, std::string_view field)
+    -> std::expected<void, error>;
+auto validate_canonical_json(sqlite3* connection, std::string_view value, std::size_t maximum_bytes,
+                             std::string_view required_type, std::string_view field) -> std::expected<void, error>;
+auto validate_checkpoint(sqlite3* connection, const new_agent_turn_checkpoint& checkpoint) -> std::expected<void, error>;
+auto validate_checkpoint_authority(sqlite3* connection, std::string_view turn_id, const new_agent_turn_checkpoint& checkpoint)
+    -> std::expected<void, error>;
+auto validate_checkpoint_predecessor(sqlite3* connection, std::string_view turn_id, const new_agent_turn_checkpoint& checkpoint)
+    -> std::expected<void, error>;
+auto verify_live_turn_fence(sqlite3* connection, std::string_view turn_id, std::uint64_t turn_generation,
+                            std::uint64_t run_control_generation, std::uint64_t cancellation_generation)
+    -> std::expected<void, error>;
+auto tool_json_string(std::string_view value) -> std::string;
+auto select_agent_turn(sqlite3* connection, std::string_view id) -> std::expected<std::optional<agent_turn>, error>;
+auto select_agent_turn_checkpoint(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<agent_turn_checkpoint>, error>;
+auto read_agent_turn_checkpoint_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<agent_turn_checkpoint, error>;
+auto legal_agent_turn_transition(agent_turn_status from, agent_turn_status to) noexcept -> bool;
+auto select_frozen_model_attempt(sqlite3* connection, std::string_view attempt_id)
+    -> std::expected<std::optional<frozen_model_attempt>, error>;
+auto load_agent_context_snapshot(sqlite3* connection, std::string_view activity_id)
+    -> std::expected<std::optional<agent_context_snapshot>, error>;
+auto rehydrate_agent_context(sqlite3* connection, const agent_context_snapshot& snapshot)
+    -> std::expected<prepared_agent_context, error>;
+} // namespace
+
 struct database::impl {
   sqlite3*              connection{};
   std::filesystem::path path;
@@ -1218,6 +1254,1411 @@ struct database::impl {
     }
   }
 };
+
+namespace {
+
+class writer_transaction {
+  sqlite3*    _connection{};
+  bool        _active{};
+  std::string _savepoint;
+
+public:
+  explicit writer_transaction(sqlite3* connection) : _connection(connection) {
+  }
+  ~writer_transaction() {
+    if (_active) {
+      if (_savepoint.empty()) {
+        rollback(_connection);
+      } else {
+        static_cast<void>(execute_sql(_connection, std::format("ROLLBACK TO {}", _savepoint), "rollback nested transaction"));
+        static_cast<void>(execute_sql(_connection, std::format("RELEASE {}", _savepoint), "release rolled back transaction"));
+      }
+    }
+  }
+  writer_transaction(const writer_transaction&)                    = delete;
+  auto operator=(const writer_transaction&) -> writer_transaction& = delete;
+
+  auto begin(std::string_view context) -> std::expected<void, error> {
+    static std::atomic_uint64_t next_savepoint{};
+    if (sqlite3_get_autocommit(_connection) == 0)
+      _savepoint = std::format("centurion_nested_{}", next_savepoint.fetch_add(1U, std::memory_order_relaxed));
+    auto result =
+        execute_sql(_connection, _savepoint.empty() ? "BEGIN IMMEDIATE" : std::format("SAVEPOINT {}", _savepoint), context);
+    _active = result.has_value();
+    return result;
+  }
+
+  auto commit(std::string_view context) -> std::expected<void, error> {
+    auto result = execute_sql(_connection, _savepoint.empty() ? "COMMIT" : std::format("RELEASE {}", _savepoint), context);
+    if (result) {
+      _active = false;
+    }
+    return result;
+  }
+};
+
+} // namespace
+
+agent_turn_repository::agent_turn_repository(database& target) noexcept : _database(&target) {
+}
+
+auto agent_turn_repository::admit(const new_agent_turn_admission& request) -> std::expected<agent_turn, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot admit an agent turn into a closed database"));
+  auto* connection = _database->_impl->connection;
+  if (!is_canonical_uuid_v7(request.id_) || !is_canonical_uuid_v7(request.session_id_) ||
+      (request.console_turn_id_ && !is_canonical_uuid_v7(*request.console_turn_id_)) ||
+      request.initial_checkpoint_.kind_ != agent_turn_checkpoint_kind::input ||
+      request.initial_checkpoint_.created_at_ != request.created_at_ || !valid_sha256(request.budget_sha256_) ||
+      request.budget_sha256_ != crypto::sha256_hex(request.budget_json_))
+    return std::unexpected(
+        error(error_code::invalid_data, "agent turn admission identity, budget, or input boundary is invalid"));
+  if (auto valid = validate_canonical_json(connection, request.budget_json_, 16384U, "object", "agent turn budget"); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_checkpoint(connection, request.initial_checkpoint_); !valid)
+    return std::unexpected(std::move(valid.error()));
+
+  const auto         owns_transaction = sqlite3_get_autocommit(connection) != 0;
+  writer_transaction transaction(connection);
+  if (owns_transaction)
+    if (auto begun = transaction.begin("begin generalized agent turn admission"); !begun)
+      return std::unexpected(std::move(begun.error()));
+  if (auto deferred = execute_sql(connection, "PRAGMA defer_foreign_keys = ON", "defer generalized turn admission keys");
+      !deferred)
+    return std::unexpected(std::move(deferred.error()));
+  auto existing = select_agent_turn(connection, request.id_);
+  if (!existing)
+    return std::unexpected(std::move(existing.error()));
+  if (*existing) {
+    auto checkpoint = select_agent_turn_checkpoint(connection, request.initial_checkpoint_.id_);
+    if (!checkpoint || !*checkpoint)
+      return std::unexpected(checkpoint ? error(error_code::conflict, "replayed agent turn is missing its input checkpoint")
+                                        : std::move(checkpoint.error()));
+    const auto& turn  = **existing;
+    const auto& input = **checkpoint;
+    if (turn.session_id_ != request.session_id_ || turn.console_turn_id_ != request.console_turn_id_ ||
+        turn.status_ != agent_turn_status::prepared || turn.generation_ != 1U ||
+        turn.initial_checkpoint_id_ != request.initial_checkpoint_.id_ ||
+        turn.current_checkpoint_id_ != request.initial_checkpoint_.id_ || turn.budget_json_ != request.budget_json_ ||
+        turn.budget_sha256_ != request.budget_sha256_ || turn.run_control_generation_ != request.run_control_generation_ ||
+        turn.cancellation_generation_ != request.cancellation_generation_ || turn.deadline_at_ != request.deadline_at_ ||
+        turn.created_at_ != request.created_at_ || input.turn_id_ != request.id_ || input.ordinal_ != 1U ||
+        input.kind_ != request.initial_checkpoint_.kind_ ||
+        input.checkpoint_json_ != request.initial_checkpoint_.checkpoint_json_ ||
+        input.content_sha256_ != request.initial_checkpoint_.content_sha256_ ||
+        input.source_reference_sha256_ != request.initial_checkpoint_.source_reference_sha256_ ||
+        input.context_references_ != request.initial_checkpoint_.context_references_ ||
+        input.entry_references_ != request.initial_checkpoint_.entry_references_ ||
+        input.tool_call_references_ != request.initial_checkpoint_.tool_call_references_ ||
+        input.artifact_references_ != request.initial_checkpoint_.artifact_references_ ||
+        input.remaining_budget_json_ != request.initial_checkpoint_.remaining_budget_json_) {
+      return std::unexpected(error(error_code::conflict, "agent turn admission replay disagrees with durable authority"));
+    }
+    if (auto valid = validate_checkpoint_authority(connection, request.id_, request.initial_checkpoint_); !valid)
+      return std::unexpected(std::move(valid.error()));
+    if (owns_transaction)
+      if (auto committed = transaction.commit("commit generalized agent turn replay"); !committed)
+        return std::unexpected(std::move(committed.error()));
+    return turn;
+  }
+
+  statement insert_turn;
+  if (auto prepared = insert_turn.prepare(connection, R"sql(
+INSERT INTO agent_turns (
+  id, session_id, ordinal, run_id, activity_id, console_turn_id, status, generation,
+  initial_checkpoint_id, current_checkpoint_id, budget_json, budget_sha256,
+  run_control_generation, cancellation_generation, deadline_at, created_at, updated_at
+)
+SELECT ?1, sessions.id,
+       coalesce((SELECT max(ordinal) + 1 FROM agent_turns WHERE session_id = sessions.id), 1),
+       sessions.run_id, sessions.activity_id, ?3, 'prepared', 1, ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10
+FROM agent_sessions sessions
+WHERE sessions.id = ?2 AND sessions.status = 'running'
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value, context] : std::array{
+           std::tuple{1, std::string_view(request.id_), std::string_view("bind admitted turn identity")},
+           std::tuple{2, std::string_view(request.session_id_), std::string_view("bind admitted turn session")},
+           std::tuple{4, std::string_view(request.initial_checkpoint_.id_), std::string_view("bind initial checkpoint")},
+           std::tuple{5, std::string_view(request.budget_json_), std::string_view("bind admitted turn budget")},
+           std::tuple{6, std::string_view(request.budget_sha256_), std::string_view("bind admitted turn budget digest")},
+       }) {
+    if (auto bound = bind_text(connection, insert_turn.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
+  if (auto bound = bind_optional_text(connection, insert_turn.get(), 3, request.console_turn_id_, "bind admitted console turn");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_timestamp(connection, insert_turn.get(), 9, request.deadline_at_, "bind admitted turn deadline");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert_turn.get(), 7, static_cast<sqlite3_int64>(request.run_control_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert_turn.get(), 8, static_cast<sqlite3_int64>(request.cancellation_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert_turn.get(), 10, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert_turn.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert admitted generalized turn"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::invalid_state, "agent session is absent or terminal"));
+  if (auto valid = validate_checkpoint_authority(connection, request.id_, request.initial_checkpoint_); !valid)
+    return std::unexpected(std::move(valid.error()));
+
+  const auto contexts  = json_string_array(request.initial_checkpoint_.context_references_);
+  const auto entries   = json_string_array(request.initial_checkpoint_.entry_references_);
+  const auto calls     = json_string_array(request.initial_checkpoint_.tool_call_references_);
+  const auto artifacts = json_string_array(request.initial_checkpoint_.artifact_references_);
+  statement  insert_checkpoint;
+  if (auto prepared = insert_checkpoint.prepare(connection, R"sql(
+INSERT INTO agent_turn_checkpoints (
+  id, turn_id, ordinal, kind, checkpoint_json, content_sha256, source_reference_sha256,
+  context_references_json, entry_references_json, tool_call_references_json,
+  artifact_references_json, remaining_budget_json, created_at
+) VALUES (?1, ?2, 1, 'input', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array values{
+      std::pair{1, std::string_view(request.initial_checkpoint_.id_)},
+      std::pair{2, std::string_view(request.id_)},
+      std::pair{3, std::string_view(request.initial_checkpoint_.checkpoint_json_)},
+      std::pair{4, std::string_view(request.initial_checkpoint_.content_sha256_)},
+      std::pair{5, std::string_view(request.initial_checkpoint_.source_reference_sha256_)},
+      std::pair{6, std::string_view(contexts)},
+      std::pair{7, std::string_view(entries)},
+      std::pair{8, std::string_view(calls)},
+      std::pair{9, std::string_view(artifacts)},
+      std::pair{10, std::string_view(request.initial_checkpoint_.remaining_budget_json_)},
+  };
+  for (const auto& [index, value] : values)
+    if (auto bound = bind_text(connection, insert_checkpoint.get(), index, value, "bind initial checkpoint"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert_checkpoint.get(), 11, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert_checkpoint.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert initial generalized turn checkpoint"));
+  if (owns_transaction)
+    if (auto committed = transaction.commit("commit generalized agent turn admission"); !committed)
+      return std::unexpected(std::move(committed.error()));
+  auto created = select_agent_turn(connection, request.id_);
+  if (!created || !*created)
+    return std::unexpected(created ? error(error_code::sqlite, "admitted generalized turn is missing")
+                                   : std::move(created.error()));
+  return std::move(**created);
+}
+
+auto agent_turn_repository::append_checkpoint(const append_agent_turn_checkpoint_request& request)
+    -> std::expected<agent_turn_checkpoint, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot append a checkpoint into a closed database"));
+  auto*       connection = _database->_impl->connection;
+  const auto& turn_id    = request.turn_id_;
+  const auto& checkpoint = request.checkpoint_;
+  if (!is_canonical_uuid_v7(turn_id) || request.expected_generation_ == 0U ||
+      checkpoint.kind_ == agent_turn_checkpoint_kind::input)
+    return std::unexpected(error(error_code::invalid_data, "checkpoint append identity or kind is invalid"));
+  if (auto valid = validate_checkpoint(connection, checkpoint); !valid)
+    return std::unexpected(std::move(valid.error()));
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin generalized turn checkpoint append"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  if (auto fenced = verify_live_turn_fence(connection, turn_id, request.expected_generation_,
+                                           request.expected_run_control_generation_, request.expected_cancellation_generation_);
+      !fenced)
+    return std::unexpected(std::move(fenced.error()));
+  auto existing = select_agent_turn_checkpoint(connection, checkpoint.id_);
+  if (!existing)
+    return std::unexpected(std::move(existing.error()));
+  if (*existing) {
+    const auto& durable = **existing;
+    if (durable.turn_id_ != turn_id || durable.kind_ != checkpoint.kind_ ||
+        durable.checkpoint_json_ != checkpoint.checkpoint_json_ || durable.content_sha256_ != checkpoint.content_sha256_ ||
+        durable.source_reference_sha256_ != checkpoint.source_reference_sha256_ ||
+        durable.context_references_ != checkpoint.context_references_ ||
+        durable.entry_references_ != checkpoint.entry_references_ ||
+        durable.tool_call_references_ != checkpoint.tool_call_references_ ||
+        durable.artifact_references_ != checkpoint.artifact_references_ ||
+        durable.remaining_budget_json_ != checkpoint.remaining_budget_json_ || durable.created_at_ != checkpoint.created_at_)
+      return std::unexpected(error(error_code::conflict, "checkpoint replay disagrees with durable authority"));
+    auto turn = select_agent_turn(connection, turn_id);
+    if (!turn || !*turn || (**turn).current_checkpoint_id_ != checkpoint.id_)
+      return std::unexpected(error(error_code::conflict, "checkpoint replay is not the current accepted boundary"));
+    if (auto committed = transaction.commit("commit generalized turn checkpoint replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return durable;
+  }
+  auto turn = select_agent_turn(connection, turn_id);
+  if (!turn)
+    return std::unexpected(std::move(turn.error()));
+  if (!*turn)
+    return std::unexpected(error(error_code::not_found, "agent turn does not exist"));
+  if (is_terminal_agent_turn_status((**turn).status_) || (**turn).generation_ != request.expected_generation_)
+    return std::unexpected(error(error_code::conflict, "agent turn is terminal or generation-stale"));
+  if (auto valid = validate_checkpoint_predecessor(connection, turn_id, checkpoint); !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_checkpoint_authority(connection, turn_id, checkpoint); !valid)
+    return std::unexpected(std::move(valid.error()));
+
+  const auto contexts  = json_string_array(checkpoint.context_references_);
+  const auto entries   = json_string_array(checkpoint.entry_references_);
+  const auto calls     = json_string_array(checkpoint.tool_call_references_);
+  const auto artifacts = json_string_array(checkpoint.artifact_references_);
+  statement  insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO agent_turn_checkpoints (
+  id, turn_id, ordinal, kind, checkpoint_json, content_sha256, source_reference_sha256,
+  context_references_json, entry_references_json, tool_call_references_json,
+  artifact_references_json, remaining_budget_json, created_at
+)
+SELECT ?1, ?2, coalesce(max(ordinal) + 1, 1), ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12
+FROM agent_turn_checkpoints WHERE turn_id = ?2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array values{
+      std::pair{1, std::string_view(checkpoint.id_)},
+      std::pair{2, std::string_view(turn_id)},
+      std::pair{3, agent_turn_checkpoint_kind_name(checkpoint.kind_)},
+      std::pair{4, std::string_view(checkpoint.checkpoint_json_)},
+      std::pair{5, std::string_view(checkpoint.content_sha256_)},
+      std::pair{6, std::string_view(checkpoint.source_reference_sha256_)},
+      std::pair{7, std::string_view(contexts)},
+      std::pair{8, std::string_view(entries)},
+      std::pair{9, std::string_view(calls)},
+      std::pair{10, std::string_view(artifacts)},
+      std::pair{11, std::string_view(checkpoint.remaining_budget_json_)},
+  };
+  for (const auto& [index, value] : values)
+    if (auto bound = bind_text(connection, insert.get(), index, value, "bind appended checkpoint"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert.get(), 12, to_milliseconds(checkpoint.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "append generalized turn checkpoint"));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE agent_turns
+SET current_checkpoint_id = ?1, generation = generation + 1, updated_at = ?2
+WHERE id = ?3 AND generation = ?4
+  AND run_control_generation = ?5 AND cancellation_generation = ?6
+  AND status IN ('prepared','model_pending','model_streaming','tool_calls_pending','tool_results_recorded')
+  AND EXISTS (
+    SELECT 1 FROM workflow_runs runs
+    WHERE runs.id = agent_turns.run_id AND runs.control_generation = ?5
+      AND runs.cancellation_generation = ?6
+  )
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, checkpoint.id_, "bind current checkpoint"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, update.get(), 3, turn_id, "bind checkpoint turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(checkpoint.created_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 4, static_cast<sqlite3_int64>(request.expected_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 5, static_cast<sqlite3_int64>(request.expected_run_control_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 6, static_cast<sqlite3_int64>(request.expected_cancellation_generation_)) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "advance generalized turn checkpoint"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "agent turn changed during checkpoint append"));
+  if (auto committed = transaction.commit("commit generalized turn checkpoint append"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  auto appended = select_agent_turn_checkpoint(connection, checkpoint.id_);
+  if (!appended || !*appended)
+    return std::unexpected(appended ? error(error_code::sqlite, "appended checkpoint is missing") : std::move(appended.error()));
+  return std::move(**appended);
+}
+
+auto agent_turn_repository::freeze_model_attempt(const freeze_model_attempt_adapter_request& request)
+    -> std::expected<frozen_model_attempt, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot freeze a model attempt in a closed database"));
+  auto*      connection = _database->_impl->connection;
+  const auto valid_text = [](std::string_view value, std::size_t maximum) {
+    return !value.empty() && value.size() <= maximum && valid_utf8(value);
+  };
+  if (!is_canonical_uuid_v7(request.attempt_id_) || !is_canonical_uuid_v7(request.snapshot_id_) ||
+      !is_canonical_uuid_v7(request.turn_id_) || !is_canonical_uuid_v7(request.routing_snapshot_id_) ||
+      !is_canonical_uuid_v7(request.input_checkpoint_id_) || request.expected_generation_ == 0U ||
+      request.continuation_ordinal_ == 0U || request.route_candidate_ordinal_ == 0U || !valid_text(request.provider_, 128U) ||
+      !valid_text(request.model_, 256U) || !valid_text(request.endpoint_adapter_, 128U) ||
+      !valid_text(request.adapter_profile_, 128U) || !valid_text(request.adapter_version_, 128U) ||
+      !valid_text(request.prompt_compiler_version_, 128U) || !valid_text(request.tokenizer_version_, 128U) ||
+      !valid_sha256(request.adapter_sha256_) || !valid_sha256(request.capabilities_sha256_) ||
+      !valid_sha256(request.tool_presentation_sha256_) || !valid_sha256(request.response_schema_sha256_) ||
+      !valid_sha256(request.identity_rules_sha256_) || !valid_sha256(request.input_checkpoint_sha256_) ||
+      request.adapter_sha256_ != crypto::sha256_hex(request.adapter_manifest_json_) ||
+      request.capabilities_sha256_ != crypto::sha256_hex(request.capabilities_json_) ||
+      request.tool_presentation_sha256_ != crypto::sha256_hex(request.tool_presentation_json_) ||
+      request.identity_rules_sha256_ != crypto::sha256_hex(request.identity_rules_json_) ||
+      request.response_schema_sha256_ != crypto::sha256_hex(request.response_schema_json_))
+    return std::unexpected(error(error_code::invalid_data, "generalized attempt adapter snapshot is incomplete or invalid"));
+  const auto workflow_profile_authority = request.routing_authority_kind_ == "workflow_profile";
+  if ((!workflow_profile_authority && request.routing_authority_kind_ != "console_turn") ||
+      (workflow_profile_authority && request.routing_snapshot_id_ != request.turn_id_))
+    return std::unexpected(error(error_code::invalid_data, "generalized attempt routing authority is invalid"));
+  if (auto valid = validate_canonical_json(connection, request.capabilities_json_, 65536U, "object", "adapter capabilities");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_canonical_json(connection, request.adapter_manifest_json_, 65536U, "object", "adapter manifest");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_canonical_json(connection, request.tool_presentation_json_, 262144U, "object", "tool presentation");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid = validate_canonical_json(connection, request.identity_rules_json_, 65536U, "object", "adapter identity rules");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+  if (auto valid =
+          validate_canonical_json(connection, request.response_schema_json_, 131072U, "object", "adapter response schema");
+      !valid)
+    return std::unexpected(std::move(valid.error()));
+
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin generalized model attempt freeze"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  if (auto fenced = verify_live_turn_fence(connection, request.turn_id_, request.expected_generation_,
+                                           request.expected_run_control_generation_, request.expected_cancellation_generation_);
+      !fenced)
+    return std::unexpected(std::move(fenced.error()));
+  if (auto deferred = execute_sql(connection, "PRAGMA defer_foreign_keys = ON", "defer adapter snapshot keys"); !deferred)
+    return std::unexpected(std::move(deferred.error()));
+  auto existing = select_frozen_model_attempt(connection, request.attempt_id_);
+  if (!existing)
+    return std::unexpected(std::move(existing.error()));
+  if (*existing) {
+    const auto& value    = **existing;
+    const auto& snapshot = value.adapter_snapshot_;
+    const auto  provenance_matches =
+        value.attempt_.provenance_ &&
+        value.attempt_.provenance_->registry_entry_version_ == request.provenance_.registry_entry_version_ &&
+        value.attempt_.provenance_->registry_generation_ == request.provenance_.registry_generation_ &&
+        value.attempt_.provenance_->discovery_snapshot_id_ == request.provenance_.discovery_snapshot_id_ &&
+        value.attempt_.provenance_->qualification_hash_ == request.provenance_.qualification_hash_;
+    const auto expected_routing_snapshot =
+        workflow_profile_authority ? std::optional<std::string>{} : std::optional<std::string>{request.routing_snapshot_id_};
+    const auto expected_candidate_ordinal =
+        workflow_profile_authority ? std::optional<std::size_t>{} : std::optional<std::size_t>{request.route_candidate_ordinal_};
+    if (value.attempt_.provider_ != request.provider_ || value.attempt_.model_ != request.model_ ||
+        value.attempt_.endpoint_adapter_ != request.endpoint_adapter_ ||
+        value.attempt_.routing_reason_ != request.routing_reason_ || !provenance_matches ||
+        value.attempt_.turn_routing_snapshot_id_ != expected_routing_snapshot ||
+        value.attempt_.turn_route_candidate_ordinal_ != expected_candidate_ordinal ||
+        value.continuation_ordinal_ != request.continuation_ordinal_ ||
+        value.input_checkpoint_id_ != request.input_checkpoint_id_ || snapshot.id_ != request.snapshot_id_ ||
+        snapshot.turn_id_ != request.turn_id_ || snapshot.adapter_profile_ != request.adapter_profile_ ||
+        snapshot.adapter_version_ != request.adapter_version_ || snapshot.adapter_sha256_ != request.adapter_sha256_ ||
+        snapshot.adapter_manifest_json_ != request.adapter_manifest_json_ ||
+        snapshot.capabilities_json_ != request.capabilities_json_ ||
+        snapshot.capabilities_sha256_ != request.capabilities_sha256_ ||
+        snapshot.prompt_compiler_version_ != request.prompt_compiler_version_ ||
+        snapshot.tokenizer_version_ != request.tokenizer_version_ ||
+        snapshot.tool_presentation_json_ != request.tool_presentation_json_ ||
+        snapshot.tool_presentation_sha256_ != request.tool_presentation_sha256_ ||
+        snapshot.response_schema_json_ != request.response_schema_json_ ||
+        snapshot.response_schema_sha256_ != request.response_schema_sha256_ ||
+        snapshot.identity_rules_json_ != request.identity_rules_json_ ||
+        snapshot.identity_rules_sha256_ != request.identity_rules_sha256_ ||
+        snapshot.routing_snapshot_id_ != request.routing_snapshot_id_ ||
+        snapshot.route_candidate_ordinal_ != request.route_candidate_ordinal_ ||
+        snapshot.routing_authority_kind_ != request.routing_authority_kind_ ||
+        snapshot.input_checkpoint_sha256_ != request.input_checkpoint_sha256_ || snapshot.created_at_ != request.created_at_)
+      return std::unexpected(error(error_code::conflict, "generalized model attempt replay disagrees with frozen adapter"));
+    if (auto committed = transaction.commit("commit generalized model attempt replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return value;
+  }
+
+  statement insert_attempt;
+  if (auto prepared = insert_attempt.prepare(connection, R"sql(
+INSERT INTO model_attempts (
+ id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason, status, started_at,
+ registry_entry_version, registry_generation, discovery_snapshot_id, qualification_hash,
+ turn_routing_snapshot_id, turn_route_candidate_ordinal, record_version, turn_id,
+ continuation_ordinal, input_checkpoint_id, adapter_snapshot_id)
+SELECT ?1, turns.session_id,
+ coalesce((SELECT max(ordinal)+1 FROM model_attempts WHERE session_id=turns.session_id),1),
+ ?2,?3,?4,?5,'running',?6,?7,?8,?9,?10,?11,?12,2,turns.id,?13,?14,?15
+FROM agent_turns turns JOIN agent_sessions sessions ON sessions.id=turns.session_id
+JOIN agent_turn_checkpoints checkpoints ON checkpoints.id=?14 AND checkpoints.turn_id=turns.id
+WHERE turns.id=?16 AND turns.generation=?17 AND turns.run_control_generation=?18
+ AND turns.cancellation_generation=?19
+ AND turns.status IN ('prepared','model_pending','model_streaming','tool_results_recorded')
+ AND turns.current_checkpoint_id=?14 AND checkpoints.content_sha256=?20 AND sessions.status='running'
+ AND EXISTS (
+   SELECT 1 FROM workflow_runs runs
+   WHERE runs.id=turns.run_id AND runs.control_generation=?18 AND runs.cancellation_generation=?19
+ )
+ AND (SELECT count(*) FROM model_attempts WHERE session_id=turns.session_id) < sessions.maximum_model_attempts
+ AND NOT EXISTS (SELECT 1 FROM model_attempts WHERE session_id=turns.session_id AND status='running')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array values{std::pair{1, std::string_view(request.attempt_id_)},
+                          std::pair{2, std::string_view(request.provider_)},
+                          std::pair{3, std::string_view(request.model_)},
+                          std::pair{4, std::string_view(request.endpoint_adapter_)},
+                          std::pair{5, model_routing_reason_name(request.routing_reason_)},
+                          std::pair{7, std::string_view(request.provenance_.registry_entry_version_)},
+                          std::pair{8, std::string_view(request.provenance_.registry_generation_)},
+                          std::pair{9, std::string_view(request.provenance_.discovery_snapshot_id_)},
+                          std::pair{10, std::string_view(request.provenance_.qualification_hash_)},
+                          std::pair{14, std::string_view(request.input_checkpoint_id_)},
+                          std::pair{15, std::string_view(request.snapshot_id_)},
+                          std::pair{16, std::string_view(request.turn_id_)},
+                          std::pair{20, std::string_view(request.input_checkpoint_sha256_)}};
+  for (const auto& [index, value] : values)
+    if (auto bound = bind_text(connection, insert_attempt.get(), index, value, "bind generalized model attempt"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (workflow_profile_authority) {
+    if (sqlite3_bind_null(insert_attempt.get(), 11) != SQLITE_OK || sqlite3_bind_null(insert_attempt.get(), 12) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind workflow-profile model attempt routing authority"));
+  } else {
+    if (auto bound = bind_text(connection, insert_attempt.get(), 11, request.routing_snapshot_id_,
+                               "bind generalized model attempt routing snapshot");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+  }
+  for (const auto& [index, value] :
+       std::array{std::pair{6, static_cast<sqlite3_int64>(to_milliseconds(request.created_at_))},
+                  std::pair{13, static_cast<sqlite3_int64>(request.continuation_ordinal_)},
+                  std::pair{17, static_cast<sqlite3_int64>(request.expected_generation_)},
+                  std::pair{18, static_cast<sqlite3_int64>(request.expected_run_control_generation_)},
+                  std::pair{19, static_cast<sqlite3_int64>(request.expected_cancellation_generation_)}})
+    if (sqlite3_bind_int64(insert_attempt.get(), index, value) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized model attempt integer"));
+  if (!workflow_profile_authority &&
+      sqlite3_bind_int64(insert_attempt.get(), 12, static_cast<sqlite3_int64>(request.route_candidate_ordinal_)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind generalized model attempt route candidate"));
+  if (sqlite3_step(insert_attempt.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert generalized model attempt"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "turn, checkpoint, budget, or generation fence rejected attempt"));
+
+  statement insert_snapshot;
+  if (auto prepared = insert_snapshot.prepare(connection, R"sql(
+INSERT INTO model_attempt_adapter_snapshots (
+ id,attempt_id,turn_id,provider,model,adapter_profile,adapter_version,adapter_sha256,
+ capabilities_json,capabilities_sha256,prompt_compiler_version,tokenizer_version,
+ tool_presentation_sha256,response_schema_sha256,identity_rules_json,routing_snapshot_id,
+ route_candidate_ordinal,input_checkpoint_sha256,created_at,record_version,response_schema_json,routing_authority_kind,
+ adapter_manifest_json,tool_presentation_json,identity_rules_sha256)
+VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,2,?20,?21,?22,?23,?24)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array snapshot_values{std::pair{1, std::string_view(request.snapshot_id_)},
+                                   std::pair{2, std::string_view(request.attempt_id_)},
+                                   std::pair{3, std::string_view(request.turn_id_)},
+                                   std::pair{4, std::string_view(request.provider_)},
+                                   std::pair{5, std::string_view(request.model_)},
+                                   std::pair{6, std::string_view(request.adapter_profile_)},
+                                   std::pair{7, std::string_view(request.adapter_version_)},
+                                   std::pair{8, std::string_view(request.adapter_sha256_)},
+                                   std::pair{9, std::string_view(request.capabilities_json_)},
+                                   std::pair{10, std::string_view(request.capabilities_sha256_)},
+                                   std::pair{11, std::string_view(request.prompt_compiler_version_)},
+                                   std::pair{12, std::string_view(request.tokenizer_version_)},
+                                   std::pair{13, std::string_view(request.tool_presentation_sha256_)},
+                                   std::pair{14, std::string_view(request.response_schema_sha256_)},
+                                   std::pair{15, std::string_view(request.identity_rules_json_)},
+                                   std::pair{16, std::string_view(request.routing_snapshot_id_)},
+                                   std::pair{18, std::string_view(request.input_checkpoint_sha256_)},
+                                   std::pair{20, std::string_view(request.response_schema_json_)},
+                                   std::pair{21, std::string_view(request.routing_authority_kind_)},
+                                   std::pair{22, std::string_view(request.adapter_manifest_json_)},
+                                   std::pair{23, std::string_view(request.tool_presentation_json_)},
+                                   std::pair{24, std::string_view(request.identity_rules_sha256_)}};
+  for (const auto& [index, value] : snapshot_values)
+    if (auto bound = bind_text(connection, insert_snapshot.get(), index, value, "bind attempt adapter snapshot"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert_snapshot.get(), 17, static_cast<sqlite3_int64>(request.route_candidate_ordinal_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert_snapshot.get(), 19, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert_snapshot.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert generalized attempt adapter snapshot"));
+  if (auto committed = transaction.commit("commit generalized model attempt freeze"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  auto created = select_frozen_model_attempt(connection, request.attempt_id_);
+  if (!created || !*created)
+    return std::unexpected(created ? error(error_code::sqlite, "frozen generalized attempt is missing")
+                                   : std::move(created.error()));
+  return std::move(**created);
+}
+
+auto agent_turn_repository::dispatch_frozen_model_attempt(const dispatch_frozen_model_attempt_request& request)
+    -> std::expected<model_attempt, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot dispatch a frozen model attempt in a closed database"));
+  if (!is_canonical_uuid_v7(request.attempt_id_) || !is_canonical_uuid_v7(request.adapter_snapshot_id_) ||
+      !is_canonical_uuid_v7(request.dispatch_effect_id_) || request.provider_request_id_.empty() ||
+      request.provider_request_id_.size() > 512U || !valid_utf8(request.provider_request_id_) ||
+      request.expected_generation_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "frozen model dispatch identity or generation is invalid"));
+
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin frozen generalized model dispatch"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto frozen = select_frozen_model_attempt(connection, request.attempt_id_);
+  if (!frozen)
+    return std::unexpected(std::move(frozen.error()));
+  if (!*frozen || (**frozen).adapter_snapshot_.id_ != request.adapter_snapshot_id_)
+    return std::unexpected(error(error_code::conflict, "frozen model dispatch lacks its exact adapter snapshot"));
+  if (auto fenced = verify_live_turn_fence(connection, (**frozen).adapter_snapshot_.turn_id_, request.expected_generation_,
+                                           request.expected_run_control_generation_, request.expected_cancellation_generation_);
+      !fenced)
+    return std::unexpected(std::move(fenced.error()));
+
+  statement existing;
+  if (auto prepared = existing.prepare(connection, R"sql(
+SELECT id, provider_request_id, created_at FROM model_effects
+WHERE attempt_id = ?1 AND ordinal = 1 AND kind = 'request_dispatched'
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, existing.get(), 1, request.attempt_id_, "bind frozen dispatch replay"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto existing_step = sqlite3_step(existing.get());
+  if (existing_step == SQLITE_ROW) {
+    auto effect_id   = required_text(existing.get(), 0, "frozen dispatch effect id");
+    auto provider_id = required_text(existing.get(), 1, "frozen dispatch provider request id");
+    if (!effect_id || !provider_id || *effect_id != request.dispatch_effect_id_ || *provider_id != request.provider_request_id_ ||
+        from_milliseconds(sqlite3_column_int64(existing.get(), 2)) != request.dispatched_at_ ||
+        (**frozen).attempt_.provider_request_id_ != request.provider_request_id_)
+      return std::unexpected(error(error_code::conflict, "frozen model dispatch replay disagrees with durable evidence"));
+    if (auto committed = transaction.commit("commit frozen generalized model dispatch replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return (**frozen).attempt_;
+  }
+  if (existing_step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "read frozen model dispatch replay"));
+
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE model_attempts SET provider_request_id = ?1
+WHERE id = ?2 AND status = 'running' AND record_version = 2 AND adapter_snapshot_id = ?3
+  AND provider_request_id IS NULL
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] : std::array{std::pair{1, std::string_view(request.provider_request_id_)},
+                                               std::pair{2, std::string_view(request.attempt_id_)},
+                                               std::pair{3, std::string_view(request.adapter_snapshot_id_)}})
+    if (auto bound = bind_text(connection, update.get(), index, value, "bind frozen model dispatch"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "frozen model attempt changed before dispatch"));
+
+  statement effect;
+  if (auto prepared = effect.prepare(connection, R"sql(
+INSERT INTO model_effects (id, attempt_id, ordinal, kind, provider_request_id, created_at)
+VALUES (?1, ?2, 1, 'request_dispatched', ?3, ?4)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] : std::array{std::pair{1, std::string_view(request.dispatch_effect_id_)},
+                                               std::pair{2, std::string_view(request.attempt_id_)},
+                                               std::pair{3, std::string_view(request.provider_request_id_)}})
+    if (auto bound = bind_text(connection, effect.get(), index, value, "bind frozen dispatch effect"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(effect.get(), 4, to_milliseconds(request.dispatched_at_)) != SQLITE_OK ||
+      sqlite3_step(effect.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert frozen generalized model dispatch"));
+  if (auto committed = transaction.commit("commit frozen generalized model dispatch"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  auto dispatched                 = (**frozen).attempt_;
+  dispatched.provider_request_id_ = request.provider_request_id_;
+  return dispatched;
+}
+
+auto agent_turn_repository::transition(const agent_turn_transition& request) -> std::expected<agent_turn, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot transition an agent turn in a closed database"));
+  if (!is_canonical_uuid_v7(request.turn_id_) || request.expected_generation_ == 0U ||
+      !legal_agent_turn_transition(request.expected_status_, request.target_status_))
+    return std::unexpected(error(error_code::invalid_state, "agent turn transition is illegal"));
+  auto*     connection = _database->_impl->connection;
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE agent_turns SET status = ?1, generation = generation + 1, updated_at = ?2
+WHERE id = ?3 AND status = ?4 AND generation = ?5
+  AND run_control_generation = ?6 AND cancellation_generation = ?7
+  AND EXISTS (
+    SELECT 1 FROM workflow_runs runs
+    WHERE runs.id = agent_turns.run_id AND runs.control_generation = ?6
+      AND runs.cancellation_generation = ?7
+  )
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] :
+       std::array{std::pair{1, agent_turn_status_name(request.target_status_)}, std::pair{3, std::string_view(request.turn_id_)},
+                  std::pair{4, agent_turn_status_name(request.expected_status_)}})
+    if (auto bound = bind_text(connection, update.get(), index, value, "bind agent turn transition"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(request.transitioned_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 5, static_cast<sqlite3_int64>(request.expected_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 6, static_cast<sqlite3_int64>(request.expected_run_control_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 7, static_cast<sqlite3_int64>(request.expected_cancellation_generation_)) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "transition generalized agent turn"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "agent turn transition lost a state or generation race"));
+  auto result = select_agent_turn(connection, request.turn_id_);
+  if (!result || !*result)
+    return std::unexpected(result ? error(error_code::sqlite, "transitioned agent turn is missing") : std::move(result.error()));
+  return std::move(**result);
+}
+
+auto agent_turn_repository::commit_terminal(const agent_turn_terminal_commit& request) -> std::expected<agent_turn, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot commit an agent turn terminal outcome in a closed database"));
+  const auto complete = request.status_ == agent_turn_status::response_complete;
+  if (!is_canonical_uuid_v7(request.turn_id_) || request.expected_generation_ == 0U ||
+      !is_terminal_agent_turn_status(request.status_) || is_terminal_agent_turn_status(request.expected_status_) ||
+      (complete && (!request.accepted_response_sha256_ || !valid_sha256(*request.accepted_response_sha256_) ||
+                    !request.accepted_response_ref_ || request.accepted_response_ref_->empty() || request.failure_class_)) ||
+      (!complete && (request.accepted_response_sha256_ || request.accepted_response_ref_ || !request.failure_class_ ||
+                     request.failure_class_->empty())))
+    return std::unexpected(error(error_code::invalid_data, "agent turn terminal authority is invalid"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin generalized agent turn terminal commitment"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  if (auto fenced = verify_live_turn_fence(connection, request.turn_id_, request.expected_generation_,
+                                           request.expected_run_control_generation_, request.expected_cancellation_generation_);
+      !fenced)
+    return std::unexpected(std::move(fenced.error()));
+  auto existing = select_agent_turn(connection, request.turn_id_);
+  if (!existing)
+    return std::unexpected(std::move(existing.error()));
+  if (!*existing)
+    return std::unexpected(error(error_code::not_found, "agent turn does not exist"));
+  if (is_terminal_agent_turn_status((**existing).status_)) {
+    if ((**existing).status_ == request.status_ && (**existing).accepted_response_sha256_ == request.accepted_response_sha256_ &&
+        (**existing).accepted_response_ref_ == request.accepted_response_ref_ &&
+        (**existing).failure_class_ == request.failure_class_ && (**existing).completed_at_ == request.completed_at_) {
+      if (auto committed = transaction.commit("commit generalized terminal replay"); !committed)
+        return std::unexpected(std::move(committed.error()));
+      return **existing;
+    }
+    return std::unexpected(error(error_code::conflict, "agent turn already has a different terminal outcome"));
+  }
+  if (complete) {
+    constexpr std::string_view console_prefix  = "console-entry:";
+    constexpr std::string_view activity_prefix = "activity-result:";
+    const auto&                reference       = *request.accepted_response_ref_;
+    const auto                 console_entry   = reference.starts_with(console_prefix);
+    const auto                 activity_result = reference.starts_with(activity_prefix);
+    const auto                 authority_id    = console_entry     ? std::string_view(reference).substr(console_prefix.size())
+                                                 : activity_result ? std::string_view(reference).substr(activity_prefix.size())
+                                                                   : std::string_view{};
+    if ((!console_entry && !activity_result) || !is_canonical_uuid_v7(authority_id))
+      return std::unexpected(error(error_code::invalid_data, "complete response reference kind or identity is invalid"));
+    statement  authority;
+    const auto sql = console_entry ? R"sql(
+SELECT entries.content_json
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots contexts ON contexts.id = sessions.context_snapshot_id
+JOIN console_entries entries ON entries.id = ?2 AND entries.console_session_id = contexts.console_session_id
+JOIN console_turns accepted ON accepted.response_entry_id = entries.id
+  AND accepted.console_session_id = contexts.console_session_id
+  AND accepted.run_id = turns.run_id AND accepted.status = 'completed'
+WHERE turns.id = ?1 AND entries.kind = 'assistant_output'
+)sql"
+                                   : R"sql(
+SELECT activities.result_json
+FROM agent_turns turns
+JOIN activities ON activities.id = ?2 AND activities.id = turns.activity_id AND activities.run_id = turns.run_id
+WHERE turns.id = ?1 AND activities.status IN ('running','completed') AND activities.result_json IS NOT NULL
+)sql";
+    if (auto prepared = authority.prepare(connection, sql); !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, authority.get(), 1, request.turn_id_, "bind complete response turn"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, authority.get(), 2, authority_id, "bind complete response authority"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(authority.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "complete response authority is missing, foreign, or unaccepted"));
+    auto content = required_text(authority.get(), 0, "complete response authority content");
+    if (!content || crypto::sha256_hex(*content) != *request.accepted_response_sha256_)
+      return std::unexpected(error(error_code::conflict, "complete response authority digest does not match content"));
+  }
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE agent_turns
+SET status = ?1, generation = generation + 1, accepted_response_sha256 = ?2,
+    accepted_response_ref = ?3, failure_class = ?4, updated_at = ?5, completed_at = ?5
+WHERE id = ?6 AND status = ?7 AND generation = ?8
+  AND run_control_generation = ?9 AND cancellation_generation = ?10
+  AND EXISTS (
+    SELECT 1 FROM workflow_runs runs
+    WHERE runs.id = agent_turns.run_id AND runs.control_generation = ?9
+      AND runs.cancellation_generation = ?10
+  )
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, agent_turn_status_name(request.status_), "bind terminal status");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, update.get(), 2, request.accepted_response_sha256_, "bind response digest");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, update.get(), 3, request.accepted_response_ref_, "bind response reference");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, update.get(), 4, request.failure_class_, "bind turn failure class"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, update.get(), 6, request.turn_id_, "bind terminal turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound =
+          bind_text(connection, update.get(), 7, agent_turn_status_name(request.expected_status_), "bind expected turn status");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 5, to_milliseconds(request.completed_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 8, static_cast<sqlite3_int64>(request.expected_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 9, static_cast<sqlite3_int64>(request.expected_run_control_generation_)) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 10, static_cast<sqlite3_int64>(request.expected_cancellation_generation_)) != SQLITE_OK ||
+      sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "commit generalized agent turn terminal outcome"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "agent turn terminal commitment lost a state or generation race"));
+  if (auto committed = transaction.commit("commit generalized agent turn terminal outcome"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  auto result = select_agent_turn(connection, request.turn_id_);
+  if (!result || !*result)
+    return std::unexpected(result ? error(error_code::sqlite, "terminal agent turn is missing") : std::move(result.error()));
+  return std::move(**result);
+}
+
+auto agent_turn_repository::inspect(std::string_view principal, std::string_view turn_id,
+                                    std::optional<std::string_view> console_session_id) const
+    -> std::expected<std::optional<agent_turn_aggregate>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot inspect an agent turn in a closed database"));
+  if (principal.empty() || !is_canonical_uuid_v7(turn_id) || (console_session_id && !is_canonical_uuid_v7(*console_session_id)))
+    return std::unexpected(error(error_code::invalid_data, "agent turn inspection scope is invalid"));
+  auto*     connection = _database->_impl->connection;
+  statement authority;
+  if (auto prepared = authority.prepare(connection, R"sql(
+SELECT count(*)
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots context ON context.id = sessions.context_snapshot_id
+JOIN console_sessions consoles ON consoles.id = context.console_session_id
+WHERE turns.id = ?1 AND consoles.owner_principal = ?2
+  AND (?3 IS NULL OR consoles.id = ?3)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, authority.get(), 1, turn_id, "bind inspected agent turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, authority.get(), 2, principal, "bind inspected agent owner"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (console_session_id) {
+    if (auto bound = bind_text(connection, authority.get(), 3, *console_session_id, "bind inspected agent console"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  } else if (sqlite3_bind_null(authority.get(), 3) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind optional inspected agent console"));
+  }
+  if (sqlite3_step(authority.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "authorize agent turn inspection"));
+  if (sqlite3_column_int64(authority.get(), 0) != 1)
+    return std::nullopt;
+  auto turn = select_agent_turn(connection, turn_id);
+  if (!turn || !*turn)
+    return std::unexpected(turn ? error(error_code::conflict, "authorized agent turn disappeared") : std::move(turn.error()));
+  agent_turn_aggregate result{.turn_ = std::move(**turn), .checkpoints_ = {}, .attempts_ = {}};
+  statement            checkpoints;
+  if (auto prepared = checkpoints.prepare(connection, R"sql(
+SELECT id, turn_id, ordinal, kind, checkpoint_json, content_sha256, source_reference_sha256,
+       context_references_json, entry_references_json, tool_call_references_json,
+       artifact_references_json, remaining_budget_json, created_at
+FROM agent_turn_checkpoints WHERE turn_id = ?1 ORDER BY ordinal
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, checkpoints.get(), 1, turn_id, "bind inspected turn checkpoints"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  while (sqlite3_step(checkpoints.get()) == SQLITE_ROW) {
+    auto checkpoint = read_agent_turn_checkpoint_row(connection, checkpoints.get());
+    if (!checkpoint)
+      return std::unexpected(std::move(checkpoint.error()));
+    result.checkpoints_.push_back(std::move(*checkpoint));
+  }
+  if (result.checkpoints_.empty() || result.checkpoints_.front().id_ != result.turn_.initial_checkpoint_id_ ||
+      result.checkpoints_.back().id_ != result.turn_.current_checkpoint_id_)
+    return std::unexpected(error(error_code::conflict, "agent turn checkpoint chain is incomplete"));
+  statement attempts;
+  if (auto prepared = attempts.prepare(connection, R"sql(
+SELECT id FROM model_attempts WHERE turn_id = ?1 AND record_version = 2 ORDER BY continuation_ordinal
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, attempts.get(), 1, turn_id, "bind inspected generalized attempts"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  while (sqlite3_step(attempts.get()) == SQLITE_ROW) {
+    auto id = required_text(attempts.get(), 0, "model_attempts.id");
+    if (!id)
+      return std::unexpected(std::move(id.error()));
+    auto attempt = select_frozen_model_attempt(connection, *id);
+    if (!attempt || !*attempt)
+      return std::unexpected(attempt ? error(error_code::conflict, "generalized attempt is missing its adapter snapshot")
+                                     : std::move(attempt.error()));
+    result.attempts_.push_back(std::move(**attempt));
+  }
+  return result;
+}
+
+auto agent_turn_repository::compile_tool_results(const compile_agent_turn_tool_results_request& request) const
+    -> std::expected<new_agent_turn_checkpoint, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot compile tool results from a closed database"));
+  if (request.principal_.empty() || !is_canonical_uuid_v7(request.turn_id_) || !is_canonical_uuid_v7(request.checkpoint_id_) ||
+      request.expected_generation_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "tool-results compilation identity or generation is invalid"));
+
+  auto* connection = _database->_impl->connection;
+  auto  turn       = select_agent_turn(connection, request.turn_id_);
+  if (!turn)
+    return std::unexpected(std::move(turn.error()));
+  if (!*turn)
+    return std::unexpected(error(error_code::not_found, "tool-results turn does not exist"));
+  if ((**turn).generation_ != request.expected_generation_ || (**turn).status_ != agent_turn_status::tool_results_recorded)
+    return std::unexpected(error(error_code::conflict, "tool-results turn generation or state changed"));
+
+  statement owner;
+  if (auto prepared = owner.prepare(connection, R"sql(
+SELECT contexts.id
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots contexts ON contexts.id = sessions.context_snapshot_id
+JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
+JOIN workflow_runs runs ON runs.id = turns.run_id
+WHERE turns.id = ?1 AND consoles.owner_principal = ?2
+  AND runs.control_generation = turns.run_control_generation
+  AND runs.cancellation_generation = turns.cancellation_generation
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, owner.get(), 1, request.turn_id_, "bind tool-results turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, owner.get(), 2, request.principal_, "bind tool-results owner"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(owner.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::not_found, "tool-results authority was not found"));
+
+  auto source = select_agent_turn_checkpoint(connection, (**turn).current_checkpoint_id_);
+  if (!source)
+    return std::unexpected(std::move(source.error()));
+  if (!*source || (**source).turn_id_ != request.turn_id_)
+    return std::unexpected(error(error_code::conflict, "tool-results predecessor is missing or foreign"));
+
+  std::string              tools_json{"["};
+  std::vector<std::string> call_references;
+  std::uint64_t            prior_batch{};
+  std::uint64_t            prior_position{};
+  statement                calls;
+  if (auto prepared = calls.prepare(connection, R"sql(
+SELECT id, batch_ordinal, batch_position, tool_name, arguments_json, arguments_sha256,
+       status, result_json, result_sha256, error_json, authorization_json,
+       CASE
+         WHEN json_type(authorization_json, '$.decision') IS NOT NULL
+           THEN json_type(authorization_json, '$.decision') = 'text'
+                AND json_extract(authorization_json, '$.decision') = 'allow'
+         ELSE json_type(authorization_json, '$.capability') = 'text'
+              AND json_extract(authorization_json, '$.capability') = capability
+       END
+FROM tool_calls
+WHERE turn_id = ?1 AND record_version = 2
+ORDER BY batch_ordinal, batch_position
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, calls.get(), 1, request.turn_id_, "bind checkpointed tool calls"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  while (sqlite3_step(calls.get()) == SQLITE_ROW) {
+    std::array required{
+        required_text(calls.get(), 0, "tool-results call id"),   required_text(calls.get(), 3, "tool-results name"),
+        required_text(calls.get(), 4, "tool-results arguments"), required_text(calls.get(), 5, "tool-results arguments digest"),
+        required_text(calls.get(), 6, "tool-results status"),    required_text(calls.get(), 10, "tool-results authorization")};
+    const auto batch    = static_cast<std::uint64_t>(sqlite3_column_int64(calls.get(), 1));
+    const auto position = static_cast<std::uint64_t>(sqlite3_column_int64(calls.get(), 2));
+    if (std::ranges::any_of(required, [](const auto& value) { return !value; }) || batch == 0U || position == 0U ||
+        (*required[4] != "tool_succeeded" && *required[4] != "tool_failed") || *required[3] != crypto::sha256_hex(*required[2]) ||
+        !validate_canonical_json(connection, *required[2], 64U * 1024U, "object", "tool-results arguments") ||
+        !validate_canonical_json(connection, *required[5], 64U * 1024U, "object", "tool-results authorization") ||
+        sqlite3_column_int(calls.get(), 11) == 0 || (call_references.empty() && (batch != 1U || position != 1U)) ||
+        (!call_references.empty() && (batch < prior_batch || (batch == prior_batch && position != prior_position + 1U) ||
+                                      (batch > prior_batch && (batch != prior_batch + 1U || position != 1U)))))
+      return std::unexpected(error(error_code::conflict, "tool-results batch is nonterminal, unauthorized, or out of order"));
+    const auto terminal        = *required[4] == "tool_succeeded" ? optional_text(calls.get(), 7) : optional_text(calls.get(), 9);
+    const auto terminal_digest = *required[4] == "tool_succeeded" ? optional_text(calls.get(), 8)
+                                 : terminal                       ? std::optional{crypto::sha256_hex(*terminal)}
+                                                                  : std::nullopt;
+    if (!terminal || !terminal_digest || *terminal_digest != crypto::sha256_hex(*terminal) ||
+        !validate_canonical_json(connection, *terminal, 1024U * 1024U, "object", "tool-results terminal content"))
+      return std::unexpected(error(error_code::conflict, "tool-results terminal content failed digest validation"));
+    if (!call_references.empty())
+      tools_json += ',';
+    tools_json += std::format(
+        R"json({{"arguments":{},"arguments_sha256":{},"batch":{},"id":{},"name":{},"position":{},"status":{},"terminal":{},"terminal_sha256":{}}})json",
+        *required[2], tool_json_string(*required[3]), batch, tool_json_string(*required[0]), tool_json_string(*required[1]),
+        position, tool_json_string(*required[4]), *terminal, tool_json_string(*terminal_digest));
+    call_references.push_back(std::move(*required[0]));
+    prior_batch    = batch;
+    prior_position = position;
+  }
+  tools_json += ']';
+  if (call_references.empty() || (**source).tool_call_references_.size() >= call_references.size() ||
+      !std::ranges::equal((**source).tool_call_references_,
+                          std::span<const std::string>(call_references).first((**source).tool_call_references_.size())))
+    return std::unexpected(error(error_code::conflict, "tool-results checkpoint has no new complete ordered batch"));
+
+  statement budget;
+  if (auto prepared = budget.prepare(connection, R"sql(
+SELECT json_extract(turns.budget_json, '$.maximum_attempts'),
+       json_extract(turns.budget_json, '$.maximum_fallbacks'),
+       json_extract(turns.budget_json, '$.maximum_tokens'),
+       json_extract(turns.budget_json, '$.maximum_tool_calls'),
+       json_extract(turns.budget_json, '$.maximum_wall_time_ms'),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2
+        AND failure_class IN ('quota_exhausted','rate_limited_long','unavailable','transport_unreachable_pre_effect')),
+       (SELECT coalesce(sum(input_tokens + output_tokens), 0) FROM model_usage
+        JOIN model_attempts attempts ON attempts.id = model_usage.attempt_id
+        WHERE attempts.turn_id = turns.id AND attempts.record_version = 2),
+       (SELECT count(*) FROM tool_calls WHERE turn_id = turns.id AND record_version = 2),
+       turns.deadline_at
+FROM agent_turns turns WHERE turns.id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, budget.get(), 1, request.turn_id_, "bind tool-results budget"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(budget.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "tool-results frozen budget is unavailable"));
+  for (int index = 0; index < 9; ++index)
+    if (sqlite3_column_type(budget.get(), index) != SQLITE_INTEGER || sqlite3_column_int64(budget.get(), index) < 0)
+      return std::unexpected(error(error_code::conflict, "tool-results frozen budget is malformed"));
+  const auto remaining = [&](int maximum, int consumed) {
+    const auto ceiling = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), maximum));
+    const auto used    = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), consumed));
+    return ceiling - std::min(ceiling, used);
+  };
+  auto wall_remaining = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), 4));
+  if (sqlite3_column_type(budget.get(), 9) == SQLITE_INTEGER) {
+    const auto deadline = sqlite3_column_int64(budget.get(), 9);
+    const auto now      = to_milliseconds(request.created_at_);
+    wall_remaining      = std::min(wall_remaining, deadline > now ? static_cast<std::uint64_t>(deadline - now) : std::uint64_t{});
+  }
+  const auto remaining_budget = std::format(
+      R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
+      remaining(0, 5), remaining(1, 6), remaining(2, 7), remaining(3, 8), wall_remaining);
+
+  auto references = new_agent_turn_checkpoint{
+      .id_                      = {},
+      .kind_                    = {},
+      .checkpoint_json_         = {},
+      .content_sha256_          = {},
+      .source_reference_sha256_ = {},
+      .context_references_      = (**source).context_references_,
+      .entry_references_        = (**source).entry_references_,
+      .tool_call_references_    = call_references,
+      .artifact_references_     = (**source).artifact_references_,
+      .remaining_budget_json_   = {},
+      .created_at_              = {},
+  };
+  const auto source_digest =
+      agent_turn_checkpoint_source_digest(references.context_references_, references.entry_references_,
+                                          references.tool_call_references_, references.artifact_references_);
+  const auto references_json = checkpoint_source_manifest(references);
+  const auto checkpoint_json = std::format(
+      R"json({{"predecessor":{{"content_sha256":{},"id":{}}},"record_version":2,"references":{},"remaining_budget":{},"source_reference_sha256":{},"tool_calls":{}}})json",
+      tool_json_string((**source).content_sha256_), tool_json_string((**source).id_), references_json, remaining_budget,
+      tool_json_string(source_digest), tools_json);
+  auto compiled = new_agent_turn_checkpoint{
+      .id_                      = request.checkpoint_id_,
+      .kind_                    = agent_turn_checkpoint_kind::tool_results,
+      .checkpoint_json_         = checkpoint_json,
+      .content_sha256_          = crypto::sha256_hex(checkpoint_json),
+      .source_reference_sha256_ = source_digest,
+      .context_references_      = std::move(references.context_references_),
+      .entry_references_        = std::move(references.entry_references_),
+      .tool_call_references_    = std::move(call_references),
+      .artifact_references_     = std::move(references.artifact_references_),
+      .remaining_budget_json_   = remaining_budget,
+      .created_at_              = request.created_at_,
+  };
+  if (auto valid = validate_checkpoint(connection, compiled); !valid)
+    return std::unexpected(error(error_code::conflict, "compiled tool results failed canonical validation"));
+  return compiled;
+}
+
+auto agent_turn_repository::compile_handoff(const compile_agent_turn_handoff_request& request) const
+    -> std::expected<new_agent_turn_checkpoint, error> {
+  constexpr std::size_t maximum_handoff_bytes = 1024U * 1024U;
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot compile a handoff from a closed database"));
+  if (request.principal_.empty() || !is_canonical_uuid_v7(request.turn_id_) ||
+      !is_canonical_uuid_v7(request.input_checkpoint_id_) || !is_canonical_uuid_v7(request.checkpoint_id_) ||
+      request.expected_generation_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "handoff compilation identity or generation is invalid"));
+
+  auto* connection = _database->_impl->connection;
+  auto  turn       = select_agent_turn(connection, request.turn_id_);
+  if (!turn)
+    return std::unexpected(std::move(turn.error()));
+  if (!*turn)
+    return std::unexpected(error(error_code::not_found, "handoff turn does not exist"));
+  if ((**turn).generation_ != request.expected_generation_ || (**turn).current_checkpoint_id_ != request.input_checkpoint_id_ ||
+      is_terminal_agent_turn_status((**turn).status_))
+    return std::unexpected(error(error_code::conflict, "handoff turn checkpoint or generation changed"));
+
+  statement owner;
+  if (auto prepared = owner.prepare(connection, R"sql(
+SELECT contexts.id, contexts.console_session_id
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots contexts ON contexts.id = sessions.context_snapshot_id
+JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
+WHERE turns.id = ?1 AND consoles.owner_principal = ?2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, owner.get(), 1, request.turn_id_, "bind handoff turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, owner.get(), 2, request.principal_, "bind handoff owner"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(owner.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::not_found, "handoff authority was not found"));
+  auto context_id = required_text(owner.get(), 0, "handoff context id");
+  auto console_id = required_text(owner.get(), 1, "handoff console id");
+  if (!context_id || !console_id)
+    return std::unexpected(error(error_code::conflict, "handoff owner lineage is malformed"));
+
+  auto source = select_agent_turn_checkpoint(connection, request.input_checkpoint_id_);
+  if (!source)
+    return std::unexpected(std::move(source.error()));
+  if (!*source || (**source).turn_id_ != request.turn_id_)
+    return std::unexpected(error(error_code::conflict, "handoff source checkpoint is missing or foreign"));
+  const auto source_input = new_agent_turn_checkpoint{
+      .id_                      = (**source).id_,
+      .kind_                    = (**source).kind_,
+      .checkpoint_json_         = (**source).checkpoint_json_,
+      .content_sha256_          = (**source).content_sha256_,
+      .source_reference_sha256_ = (**source).source_reference_sha256_,
+      .context_references_      = (**source).context_references_,
+      .entry_references_        = (**source).entry_references_,
+      .tool_call_references_    = (**source).tool_call_references_,
+      .artifact_references_     = (**source).artifact_references_,
+      .remaining_budget_json_   = (**source).remaining_budget_json_,
+      .created_at_              = (**source).created_at_,
+  };
+  if (auto valid = validate_checkpoint(connection, source_input); !valid)
+    return std::unexpected(error(error_code::conflict, "handoff source checkpoint failed integrity validation"));
+  if ((**source).context_references_ != std::vector<std::string>{*context_id})
+    return std::unexpected(error(error_code::conflict, "handoff context authority is incomplete or foreign"));
+
+  auto context = load_agent_context_snapshot(connection, (**turn).activity_id_);
+  if (!context || !*context || (**context).id_ != *context_id)
+    return std::unexpected(error(error_code::conflict, "handoff context authority is unavailable"));
+  auto hydrated = rehydrate_agent_context(connection, **context);
+  if (!hydrated)
+    return std::unexpected(error(error_code::conflict, "handoff context digest validation failed"));
+  if (auto valid = valid_bounded_json(connection, hydrated->rendered_context_json_, 1024U * 1024U, "handoff context payload");
+      !valid)
+    return std::unexpected(error(error_code::conflict, "handoff context payload failed integrity validation"));
+  statement canonical_context;
+  if (auto prepared = canonical_context.prepare(connection, "SELECT json(?1)"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, canonical_context.get(), 1, hydrated->rendered_context_json_, "bind handoff context");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(canonical_context.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "canonicalize handoff context"));
+  auto context_payload = required_text(canonical_context.get(), 0, "handoff context payload");
+  if (!context_payload)
+    return std::unexpected(error(error_code::conflict, "handoff context payload is malformed"));
+
+  std::unordered_map<std::string, agent_context_entry_ref> cited_entries;
+  for (const auto& entry : (**context).entries_)
+    cited_entries.emplace(entry.entry_id_, entry);
+
+  std::string entries_json{"["};
+  std::string decisions_json{"["};
+  bool        first_entry    = true;
+  bool        first_decision = true;
+  for (std::size_t reference_index = 0; reference_index < (**source).entry_references_.size(); ++reference_index) {
+    const auto& id = (**source).entry_references_[reference_index];
+    statement   entry;
+    if (auto prepared = entry.prepare(connection, R"sql(
+SELECT entries.sequence, entries.kind, entries.content_json,
+       EXISTS(SELECT 1 FROM console_turns
+              WHERE response_entry_id = entries.id AND status = 'completed'),
+       EXISTS(SELECT 1 FROM rpc_requests
+              WHERE id = entries.rpc_request_id AND status = 'completed' AND response_ref = entries.id)
+FROM console_entries entries
+WHERE entries.id = ?1 AND entries.console_session_id = ?2
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, entry.get(), 1, id, "bind handoff entry"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, entry.get(), 2, *console_id, "bind handoff entry console"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(entry.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "handoff transcript reference is missing or foreign"));
+    auto kind    = required_text(entry.get(), 1, "handoff entry kind");
+    auto content = required_text(entry.get(), 2, "handoff entry content");
+    if (!kind || !content ||
+        validate_canonical_json(connection, *content, 128U * 1024U, "object", "handoff entry content").has_value() == false)
+      return std::unexpected(error(error_code::conflict, "handoff transcript content failed integrity validation"));
+    const auto cited = cited_entries.find(id);
+    if (cited != cited_entries.end() &&
+        (cited->second.sequence_ != static_cast<std::uint64_t>(sqlite3_column_int64(entry.get(), 0)) ||
+         cited->second.content_sha256_ != crypto::sha256_hex(*content)))
+      return std::unexpected(error(error_code::conflict, "handoff cited transcript digest changed"));
+
+    const auto item =
+        std::format(R"json({{"content":{},"content_sha256":{},"id":{},"kind":{},"reference_ordinal":{},"sequence":{}}})json",
+                    *content, tool_json_string(crypto::sha256_hex(*content)), tool_json_string(id), tool_json_string(*kind),
+                    reference_index + 1U, sqlite3_column_int64(entry.get(), 0));
+    if (*kind == "user_input") {
+      if (cited == cited_entries.end())
+        return std::unexpected(error(error_code::conflict, "handoff user input lacks cited context authority"));
+      if (!first_entry)
+        entries_json += ',';
+      first_entry = false;
+      entries_json += item;
+    } else if (*kind == "assistant_output") {
+      if (sqlite3_column_int(entry.get(), 3) == 0)
+        return std::unexpected(error(error_code::conflict, "handoff assistant content is not accepted"));
+      if (!first_entry)
+        entries_json += ',';
+      first_entry = false;
+      entries_json += item;
+    } else if (*kind == "command_result") {
+      if (sqlite3_column_int(entry.get(), 4) == 0)
+        return std::unexpected(error(error_code::conflict, "handoff decision is not durably accepted"));
+      if (!first_decision)
+        decisions_json += ',';
+      first_decision = false;
+      decisions_json += item;
+    } else {
+      return std::unexpected(error(error_code::conflict, "handoff transcript kind is not portable authority"));
+    }
+  }
+  entries_json += ']';
+  decisions_json += ']';
+
+  std::string   tools_json{"["};
+  std::uint64_t prior_batch{};
+  std::uint64_t prior_position{};
+  for (std::size_t index = 0; index < (**source).tool_call_references_.size(); ++index) {
+    statement call;
+    if (auto prepared = call.prepare(connection, R"sql(
+SELECT batch_ordinal, batch_position, tool_name, arguments_json, arguments_sha256,
+       status, result_json, result_sha256, error_json, authorization_json,
+       CASE
+         WHEN json_type(authorization_json, '$.decision') IS NOT NULL
+           THEN json_type(authorization_json, '$.decision') = 'text'
+                AND json_extract(authorization_json, '$.decision') = 'allow'
+         ELSE json_type(authorization_json, '$.capability') = 'text'
+              AND json_extract(authorization_json, '$.capability') = capability
+       END
+FROM tool_calls
+WHERE id = ?1 AND record_version = 2 AND turn_id = ?2
+  AND status IN ('tool_succeeded', 'tool_failed') AND completed_at IS NOT NULL
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, call.get(), 1, (**source).tool_call_references_[index], "bind handoff tool call");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, call.get(), 2, request.turn_id_, "bind handoff tool turn"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(call.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "handoff tool result is missing, foreign, or nonterminal"));
+    const auto batch         = static_cast<std::uint64_t>(sqlite3_column_int64(call.get(), 0));
+    const auto position      = static_cast<std::uint64_t>(sqlite3_column_int64(call.get(), 1));
+    auto       name          = required_text(call.get(), 2, "handoff tool name");
+    auto       arguments     = required_text(call.get(), 3, "handoff tool arguments");
+    auto       argument_hash = required_text(call.get(), 4, "handoff tool argument digest");
+    auto       status        = required_text(call.get(), 5, "handoff tool status");
+    auto       authorization = required_text(call.get(), 9, "handoff tool authorization");
+    if (!name || !arguments || !argument_hash || !status || !authorization || *argument_hash != crypto::sha256_hex(*arguments) ||
+        !validate_canonical_json(connection, *arguments, 64U * 1024U, "object", "handoff tool arguments") ||
+        !validate_canonical_json(connection, *authorization, 64U * 1024U, "object", "handoff tool authorization") ||
+        sqlite3_column_int(call.get(), 10) == 0 ||
+        (index != 0U && (batch < prior_batch || (batch == prior_batch && position <= prior_position))))
+      return std::unexpected(error(error_code::conflict, "handoff tool authority failed integrity or ordering validation"));
+    prior_batch              = batch;
+    prior_position           = position;
+    const auto terminal_json = *status == "tool_succeeded" ? optional_text(call.get(), 6) : optional_text(call.get(), 8);
+    if (!terminal_json)
+      return std::unexpected(error(error_code::conflict, "handoff terminal tool content is missing"));
+    const auto terminal_hash = *status == "tool_succeeded" ? optional_text(call.get(), 7)
+                                                           : std::optional<std::string>{crypto::sha256_hex(*terminal_json)};
+    if (!terminal_hash || *terminal_hash != crypto::sha256_hex(*terminal_json) ||
+        !validate_canonical_json(connection, *terminal_json, 1024U * 1024U, "object", "handoff tool result"))
+      return std::unexpected(error(error_code::conflict, "handoff terminal tool content failed digest validation"));
+    if (index != 0U)
+      tools_json += ',';
+    tools_json += std::format(
+        R"json({{"arguments":{},"arguments_sha256":{},"batch":{},"id":{},"name":{},"position":{},"status":{},"terminal":{},"terminal_sha256":{}}})json",
+        *arguments, tool_json_string(*argument_hash), batch, tool_json_string((**source).tool_call_references_[index]),
+        tool_json_string(*name), position, tool_json_string(*status), *terminal_json, tool_json_string(*terminal_hash));
+  }
+  tools_json += ']';
+
+  std::string artifacts_json{"["};
+  for (std::size_t index = 0; index < (**source).artifact_references_.size(); ++index) {
+    statement artifact;
+    if (auto prepared = artifact.prepare(connection, R"sql(
+SELECT kind, title, content_sha256, byte_size, media_type, storage_class, inline_content
+FROM artifacts WHERE id = ?1 AND run_id = ?2 AND (session_id IS NULL OR session_id = ?3)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, artifact.get(), 1, (**source).artifact_references_[index], "bind handoff artifact");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, artifact.get(), 2, (**turn).run_id_, "bind handoff artifact run"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, artifact.get(), 3, (**turn).session_id_, "bind handoff artifact session"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(artifact.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "handoff artifact is missing or unauthorized"));
+    std::array required{required_text(artifact.get(), 0, "artifact kind"), required_text(artifact.get(), 1, "artifact title"),
+                        required_text(artifact.get(), 2, "artifact digest"),
+                        required_text(artifact.get(), 4, "artifact media type"),
+                        required_text(artifact.get(), 5, "artifact storage class")};
+    if (std::ranges::any_of(required, [](const auto& value) { return !value; }) || !valid_sha256(*required[2]))
+      return std::unexpected(error(error_code::conflict, "handoff artifact metadata failed integrity validation"));
+    if (*required[4] == "inline") {
+      auto inline_content = required_text(artifact.get(), 6, "artifact inline content");
+      if (!inline_content || inline_content->size() != static_cast<std::size_t>(sqlite3_column_int64(artifact.get(), 3)) ||
+          crypto::sha256_hex(*inline_content) != *required[2])
+        return std::unexpected(error(error_code::conflict, "handoff inline artifact content failed digest validation"));
+    }
+    if (index != 0U)
+      artifacts_json += ',';
+    artifacts_json +=
+        std::format(R"json({{"byte_size":{},"content_sha256":{},"id":{},"kind":{},"media_type":{},"title":{}}})json",
+                    sqlite3_column_int64(artifact.get(), 3), tool_json_string(*required[2]),
+                    tool_json_string((**source).artifact_references_[index]), tool_json_string(*required[0]),
+                    tool_json_string(*required[3]), tool_json_string(*required[1]));
+  }
+  artifacts_json += ']';
+
+  std::string response_schema{"null"};
+  statement   adapter;
+  if (auto prepared = adapter.prepare(connection, R"sql(
+SELECT snapshots.id, snapshots.response_schema_json, snapshots.response_schema_sha256, snapshots.capabilities_json,
+       snapshots.capabilities_sha256, snapshots.identity_rules_json,
+       snapshots.input_checkpoint_sha256, checkpoints.content_sha256, snapshots.record_version
+FROM model_attempt_adapter_snapshots snapshots
+JOIN model_attempts attempts ON attempts.id = snapshots.attempt_id
+JOIN agent_turn_checkpoints checkpoints ON checkpoints.id = attempts.input_checkpoint_id
+WHERE snapshots.turn_id = ?1
+ORDER BY attempts.continuation_ordinal DESC LIMIT 1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, adapter.get(), 1, request.turn_id_, "bind handoff adapter turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto adapter_step = sqlite3_step(adapter.get());
+  if (adapter_step == SQLITE_ROW) {
+    std::array required{
+        required_text(adapter.get(), 0, "adapter snapshot id"),         required_text(adapter.get(), 1, "response schema"),
+        required_text(adapter.get(), 2, "response schema digest"),      required_text(adapter.get(), 3, "adapter capabilities"),
+        required_text(adapter.get(), 4, "adapter capabilities digest"), required_text(adapter.get(), 5, "adapter identity rules"),
+        required_text(adapter.get(), 6, "adapter checkpoint digest"),   required_text(adapter.get(), 7, "checkpoint digest")};
+    if (std::ranges::any_of(required, [](const auto& value) { return !value; }) || sqlite3_column_int64(adapter.get(), 8) != 2 ||
+        *required[2] != crypto::sha256_hex(*required[1]) || *required[4] != crypto::sha256_hex(*required[3]) ||
+        *required[6] != *required[7] ||
+        !validate_canonical_json(connection, *required[1], 128U * 1024U, "object", "adapter response schema") ||
+        !validate_canonical_json(connection, *required[3], 64U * 1024U, "object", "adapter capabilities") ||
+        !validate_canonical_json(connection, *required[5], 64U * 1024U, "object", "adapter identity rules"))
+      return std::unexpected(error(error_code::conflict, "handoff adapter snapshot failed integrity validation"));
+    response_schema = std::format(R"json({{"schema":{},"sha256":{},"snapshot_id":{}}})json", *required[1],
+                                  tool_json_string(*required[2]), tool_json_string(*required[0]));
+  } else if (adapter_step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read handoff adapter snapshot"));
+  }
+
+  auto      remaining_budget = (**source).remaining_budget_json_;
+  statement budget;
+  if (auto prepared = budget.prepare(connection, R"sql(
+SELECT json_extract(turns.budget_json, '$.maximum_attempts'),
+       json_extract(turns.budget_json, '$.maximum_fallbacks'),
+       json_extract(turns.budget_json, '$.maximum_tokens'),
+       json_extract(turns.budget_json, '$.maximum_tool_calls'),
+       json_extract(turns.budget_json, '$.maximum_wall_time_ms'),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2),
+       (SELECT count(*) FROM model_attempts WHERE turn_id = turns.id AND record_version = 2
+        AND failure_class IN ('quota_exhausted','rate_limited_long','unavailable','transport_unreachable_pre_effect')),
+       (SELECT coalesce(sum(input_tokens + output_tokens), 0) FROM model_usage
+        JOIN model_attempts attempts ON attempts.id = model_usage.attempt_id
+        WHERE attempts.turn_id = turns.id AND attempts.record_version = 2),
+       (SELECT count(*) FROM tool_calls WHERE turn_id = turns.id AND record_version = 2),
+       turns.deadline_at
+FROM agent_turns turns WHERE turns.id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, budget.get(), 1, request.turn_id_, "bind handoff budget"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(budget.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "handoff frozen budget is unavailable"));
+  const auto complete_budget = std::ranges::all_of(std::views::iota(0, 9), [&](int index) {
+    return sqlite3_column_type(budget.get(), index) == SQLITE_INTEGER && sqlite3_column_int64(budget.get(), index) >= 0;
+  });
+  if (complete_budget) {
+    const auto remaining = [&](int maximum, int consumed) {
+      const auto ceiling = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), maximum));
+      const auto used    = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), consumed));
+      return ceiling - std::min(ceiling, used);
+    };
+    auto wall_remaining = static_cast<std::uint64_t>(sqlite3_column_int64(budget.get(), 4));
+    if (sqlite3_column_type(budget.get(), 9) == SQLITE_INTEGER) {
+      const auto deadline = sqlite3_column_int64(budget.get(), 9);
+      const auto now      = to_milliseconds(request.created_at_);
+      wall_remaining = std::min(wall_remaining, deadline > now ? static_cast<std::uint64_t>(deadline - now) : std::uint64_t{});
+    }
+    remaining_budget = std::format(
+        R"json({{"maximum_attempts":{},"maximum_fallbacks":{},"maximum_tokens":{},"maximum_tool_calls":{},"maximum_wall_time_ms":{}}})json",
+        remaining(0, 5), remaining(1, 6), remaining(2, 7), remaining(3, 8), wall_remaining);
+  }
+
+  const auto references_json = checkpoint_source_manifest(source_input);
+  const auto checkpoint_json = std::format(
+      R"json({{"artifacts":{},"context":{{"payload":{},"snapshot_id":{},"snapshot_sha256":{}}},"decisions":{},"entries":{},"predecessor":{{"content_sha256":{},"id":{}}},"record_version":2,"references":{},"remaining_budget":{},"response_schema":{},"tool_calls":{}}})json",
+      artifacts_json, *context_payload, tool_json_string((**context).id_), tool_json_string((**context).snapshot_sha256_),
+      decisions_json, entries_json, tool_json_string((**source).content_sha256_), tool_json_string((**source).id_),
+      references_json, remaining_budget, response_schema, tools_json);
+  if (checkpoint_json.size() > maximum_handoff_bytes)
+    return std::unexpected(error(error_code::invalid_data, "compiled handoff exceeds the portable checkpoint bound"));
+  const auto compiled = new_agent_turn_checkpoint{
+      .id_              = request.checkpoint_id_,
+      .kind_            = agent_turn_checkpoint_kind::handoff,
+      .checkpoint_json_ = checkpoint_json,
+      .content_sha256_  = crypto::sha256_hex(checkpoint_json),
+      .source_reference_sha256_ =
+          agent_turn_checkpoint_source_digest((**source).context_references_, (**source).entry_references_,
+                                              (**source).tool_call_references_, (**source).artifact_references_),
+      .context_references_    = (**source).context_references_,
+      .entry_references_      = (**source).entry_references_,
+      .tool_call_references_  = (**source).tool_call_references_,
+      .artifact_references_   = (**source).artifact_references_,
+      .remaining_budget_json_ = remaining_budget,
+      .created_at_            = request.created_at_,
+  };
+  if (auto valid = validate_checkpoint(connection, compiled); !valid)
+    return std::unexpected(error(error_code::conflict, "compiled handoff failed canonical digest validation"));
+  return compiled;
+}
 
 struct migrator::impl {
   std::filesystem::path         source;
@@ -3982,46 +5423,6 @@ WHERE id = ?2 AND status = 'running' AND lease_generation = ?3
 
 namespace {
 
-class writer_transaction {
-  sqlite3*    _connection{};
-  bool        _active{};
-  std::string _savepoint;
-
-public:
-  explicit writer_transaction(sqlite3* connection) : _connection(connection) {
-  }
-  ~writer_transaction() {
-    if (_active) {
-      if (_savepoint.empty()) {
-        rollback(_connection);
-      } else {
-        static_cast<void>(execute_sql(_connection, std::format("ROLLBACK TO {}", _savepoint), "rollback nested transaction"));
-        static_cast<void>(execute_sql(_connection, std::format("RELEASE {}", _savepoint), "release rolled back transaction"));
-      }
-    }
-  }
-  writer_transaction(const writer_transaction&)                    = delete;
-  auto operator=(const writer_transaction&) -> writer_transaction& = delete;
-
-  auto begin(std::string_view context) -> std::expected<void, error> {
-    static std::atomic_uint64_t next_savepoint{};
-    if (sqlite3_get_autocommit(_connection) == 0)
-      _savepoint = std::format("centurion_nested_{}", next_savepoint.fetch_add(1U, std::memory_order_relaxed));
-    auto result =
-        execute_sql(_connection, _savepoint.empty() ? "BEGIN IMMEDIATE" : std::format("SAVEPOINT {}", _savepoint), context);
-    _active = result.has_value();
-    return result;
-  }
-
-  auto commit(std::string_view context) -> std::expected<void, error> {
-    auto result = execute_sql(_connection, _savepoint.empty() ? "COMMIT" : std::format("RELEASE {}", _savepoint), context);
-    if (result) {
-      _active = false;
-    }
-    return result;
-  }
-};
-
 class snapshot_transaction {
   sqlite3*    _connection{};
   bool        _active{};
@@ -5081,7 +6482,8 @@ constexpr std::string_view tool_call_columns =
     "id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name, workspace_id, "
     "workspace_revision, workspace_grant_id, grant_revision, effect_class, capability, status, arguments_json, "
     "arguments_sha256, generation, provider_call_id, dispatch_evidence_json, result_json, result_sha256, error_json, "
-    "authorization_json, reconciliation_policy_json, retention_status, audit_hold, started_at, completed_at";
+    "authorization_json, reconciliation_policy_json, retention_status, audit_hold, started_at, completed_at, "
+    "record_version, turn_id, input_checkpoint_id, batch_ordinal, batch_position";
 
 auto parse_tool_call_status(std::string_view value) -> std::expected<tool_call_status, error> {
   if (value == "tool_call_accepted")
@@ -5312,6 +6714,15 @@ auto read_tool_call_row(sqlite3_stmt* row) -> std::expected<tool_call, error> {
       .audit_hold_                 = sqlite3_column_int(row, 25) != 0,
       .started_at_                 = from_milliseconds(sqlite3_column_int64(row, 26)),
       .completed_at_               = column_timestamp(row, 27),
+      .record_version_             = static_cast<std::size_t>(sqlite3_column_int64(row, 28)),
+      .turn_id_                    = optional_text(row, 29),
+      .input_checkpoint_id_        = optional_text(row, 30),
+      .batch_ordinal_              = sqlite3_column_type(row, 31) == SQLITE_NULL
+                                         ? std::nullopt
+                                         : std::optional{static_cast<std::size_t>(sqlite3_column_int64(row, 31))},
+      .batch_position_             = sqlite3_column_type(row, 32) == SQLITE_NULL
+                                         ? std::nullopt
+                                         : std::optional{static_cast<std::size_t>(sqlite3_column_int64(row, 32))},
   };
 }
 
@@ -5465,7 +6876,12 @@ auto tool_call_repository::admit(const new_tool_call& request) -> std::expected<
   if (!is_canonical_uuid_v7(request.id_) || !is_canonical_uuid_v7(request.session_id_) ||
       !is_canonical_uuid_v7(request.model_attempt_id_) || !is_canonical_uuid_v7(request.tool_snapshot_id_) ||
       request.call_key_.empty() || request.call_key_.size() > 512U ||
-      (request.provider_call_id_ && (request.provider_call_id_->empty() || request.provider_call_id_->size() > 512U)))
+      (request.provider_call_id_ && (request.provider_call_id_->empty() || request.provider_call_id_->size() > 512U)) ||
+      (request.turn_id_.has_value() != request.input_checkpoint_id_.has_value()) ||
+      (request.turn_id_.has_value() != request.batch_ordinal_.has_value()) ||
+      (request.turn_id_.has_value() != request.batch_position_.has_value()) ||
+      (request.turn_id_ && (!is_canonical_uuid_v7(*request.turn_id_) || !is_canonical_uuid_v7(*request.input_checkpoint_id_) ||
+                            *request.batch_ordinal_ == 0U || *request.batch_position_ == 0U)))
     return std::unexpected(error(error_code::invalid_data, "tool call identity or provider provenance is invalid"));
   auto* connection = _database->_impl->connection;
   if (auto valid = valid_bounded_json(connection, request.authorization_json_, 16384U, "tool authorization"); !valid)
@@ -5541,7 +6957,9 @@ WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
     if (value.model_attempt_id_ != request.model_attempt_id_ || value.tool_snapshot_id_ != request.tool_snapshot_id_ ||
         value.arguments_json_ != *arguments || value.arguments_sha256_ != arguments_digest ||
         value.provider_call_id_ != request.provider_call_id_ || value.authorization_json_ != request.authorization_json_ ||
-        value.reconciliation_policy_json_ != request.reconciliation_policy_json_)
+        value.reconciliation_policy_json_ != request.reconciliation_policy_json_ || value.turn_id_ != request.turn_id_ ||
+        value.input_checkpoint_id_ != request.input_checkpoint_id_ || value.batch_ordinal_ != request.batch_ordinal_ ||
+        value.batch_position_ != request.batch_position_)
       return std::unexpected(error(error_code::conflict, "tool call replay disagrees with durable logical identity"));
     if (auto committed = transaction.commit("commit exact tool call replay"); !committed)
       return std::unexpected(std::move(committed.error()));
@@ -5554,10 +6972,10 @@ INSERT INTO tool_calls (
   id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name,
   workspace_id, workspace_revision, workspace_grant_id, grant_revision, effect_class, capability,
   status, arguments_json, arguments_sha256, generation, provider_call_id, authorization_json,
-  reconciliation_policy_json, started_at
+  reconciliation_policy_json, started_at, record_version, turn_id, input_checkpoint_id, batch_ordinal, batch_position
 ) VALUES (
   ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
-  'tool_call_accepted', ?14, ?15, 1, ?16, ?17, ?18, ?19
+  'tool_call_accepted', ?14, ?15, 1, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24
 )
 )sql");
       !prepared)
@@ -5586,9 +7004,20 @@ INSERT INTO tool_calls (
   if (auto bound = bind_optional_text(connection, insert.get(), 16, request.provider_call_id_, "bind provider tool call id");
       !bound)
     return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 21, request.turn_id_, "bind generalized tool turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound =
+          bind_optional_text(connection, insert.get(), 22, request.input_checkpoint_id_, "bind generalized tool checkpoint");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(insert.get(), 9, sqlite3_column_int64(lineage.get(), 5)) != SQLITE_OK ||
       sqlite3_bind_int64(insert.get(), 11, sqlite3_column_int64(lineage.get(), 7)) != SQLITE_OK ||
       sqlite3_bind_int64(insert.get(), 19, to_milliseconds(request.started_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 20, request.turn_id_ ? 2 : 1) != SQLITE_OK ||
+      (request.batch_ordinal_ ? sqlite3_bind_int64(insert.get(), 23, static_cast<sqlite3_int64>(*request.batch_ordinal_))
+                              : sqlite3_bind_null(insert.get(), 23)) != SQLITE_OK ||
+      (request.batch_position_ ? sqlite3_bind_int64(insert.get(), 24, static_cast<sqlite3_int64>(*request.batch_position_))
+                               : sqlite3_bind_null(insert.get(), 24)) != SQLITE_OK ||
       sqlite3_step(insert.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert admitted tool call"));
   auto created = read_tool_call(connection, "id = ?1", request.id_);
@@ -5596,6 +7025,184 @@ INSERT INTO tool_calls (
     return std::unexpected(created ? error(error_code::sqlite, "inserted tool call is missing") : std::move(created.error()));
   auto result = std::move(**created);
   if (auto committed = transaction.commit("commit tool call admission"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto tool_call_repository::admit_batch(std::span<const new_tool_call> requests) -> std::expected<std::vector<tool_call>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot admit a tool batch into a closed database"));
+  if (requests.empty())
+    return std::unexpected(error(error_code::invalid_data, "generalized tool batch must be non-empty"));
+  const auto& first = requests.front();
+  if (!first.turn_id_ || !first.input_checkpoint_id_ || !first.batch_ordinal_ || *first.batch_ordinal_ == 0U)
+    return std::unexpected(error(error_code::invalid_data, "generalized tool batch lineage is incomplete"));
+  std::unordered_set<std::string_view> call_keys;
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    const auto& request = requests[index];
+    if (!is_canonical_uuid_v7(request.id_) || !is_canonical_uuid_v7(request.session_id_) ||
+        !is_canonical_uuid_v7(request.model_attempt_id_) || !is_canonical_uuid_v7(request.tool_snapshot_id_) ||
+        request.call_key_.empty() || request.call_key_.size() > 512U ||
+        (request.provider_call_id_ && (request.provider_call_id_->empty() || request.provider_call_id_->size() > 512U)) ||
+        request.turn_id_ != first.turn_id_ || request.input_checkpoint_id_ != first.input_checkpoint_id_ ||
+        request.batch_ordinal_ != first.batch_ordinal_ || request.batch_position_ != index + 1U ||
+        !call_keys.emplace(request.call_key_).second)
+      return std::unexpected(error(error_code::invalid_data, "generalized tool batch identity, order, or lineage is invalid"));
+  }
+
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin generalized tool batch admission"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  std::vector<tool_call> result;
+  result.reserve(requests.size());
+  for (const auto& request : requests) {
+    if (auto valid = valid_bounded_json(connection, request.authorization_json_, 16384U, "tool authorization"); !valid)
+      return std::unexpected(std::move(valid.error()));
+    if (auto valid = valid_bounded_json(connection, request.reconciliation_policy_json_, 16384U, "tool reconciliation policy");
+        !valid)
+      return std::unexpected(std::move(valid.error()));
+    statement lineage;
+    if (auto prepared = lineage.prepare(connection, R"sql(
+SELECT entries.tool_definition_id, definitions.name, definitions.effect_class, definitions.capability,
+       snapshots.workspace_id, snapshots.workspace_revision, snapshots.workspace_grant_id, snapshots.grant_revision,
+       snapshots.limits_json
+FROM agent_tool_snapshots AS snapshots
+JOIN agent_tool_snapshot_entries AS entries ON entries.snapshot_id = snapshots.id AND entries.ordinal = 1
+JOIN tool_definitions AS definitions ON definitions.id = entries.tool_definition_id
+JOIN model_attempts ON model_attempts.id = ?3 AND model_attempts.session_id = snapshots.session_id
+JOIN agent_turns ON agent_turns.id = ?5 AND agent_turns.session_id = snapshots.session_id
+  AND agent_turns.status = 'tool_calls_pending'
+JOIN agent_turn_checkpoints ON agent_turn_checkpoints.id = ?6 AND agent_turn_checkpoints.turn_id = agent_turns.id
+JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+  AND workflow_runs.control_generation = agent_turns.run_control_generation
+  AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+JOIN workspaces ON workspaces.id = snapshots.workspace_id AND workspaces.revision = snapshots.workspace_revision
+JOIN workspace_grants ON workspace_grants.id = snapshots.workspace_grant_id
+WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
+  AND model_attempts.turn_id = agent_turns.id AND model_attempts.input_checkpoint_id = agent_turn_checkpoints.id
+  AND model_attempts.record_version = 2
+  AND workspaces.status = 'active'
+  AND workspace_grants.workspace_id = snapshots.workspace_id
+  AND workspace_grants.revision = snapshots.grant_revision
+  AND workspace_grants.status = 'active'
+  AND workspace_grants.scopes_json = '["filesystem.workspace.read"]'
+  AND definitions.capability = 'filesystem.workspace.read'
+  AND (workspace_grants.expires_at IS NULL OR workspace_grants.expires_at > ?4)
+  AND NOT EXISTS (
+    SELECT 1 FROM agent_tool_snapshot_entries AS extra
+    WHERE extra.snapshot_id = snapshots.id AND extra.ordinal <> 1
+  )
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    const std::array values{
+        std::pair{1, std::string_view(request.tool_snapshot_id_)},     std::pair{2, std::string_view(request.session_id_)},
+        std::pair{3, std::string_view(request.model_attempt_id_)},     std::pair{5, std::string_view(*request.turn_id_)},
+        std::pair{6, std::string_view(*request.input_checkpoint_id_)},
+    };
+    for (const auto& [index, value] : values) {
+      if (auto bound = bind_text(connection, lineage.get(), index, value, "bind generalized tool batch lineage"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (sqlite3_bind_int64(lineage.get(), 4, to_milliseconds(request.started_at_)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized tool authorization time"));
+    if (sqlite3_step(lineage.get()) != SQLITE_ROW)
+      return std::unexpected(
+          error(error_code::invalid_state, "generalized tool batch authority or live turn fence no longer matches"));
+    auto definition_id = required_text(lineage.get(), 0, "tool lineage definition");
+    auto tool_name     = required_text(lineage.get(), 1, "tool lineage name");
+    auto effect        = required_text(lineage.get(), 2, "tool lineage effect");
+    auto capability    = required_text(lineage.get(), 3, "tool lineage capability");
+    auto workspace_id  = required_text(lineage.get(), 4, "tool lineage workspace");
+    auto grant_id      = required_text(lineage.get(), 6, "tool lineage grant");
+    auto limits_json   = required_text(lineage.get(), 8, "tool lineage limits");
+    if (!definition_id || !tool_name || !effect || !capability || !workspace_id || !grant_id || !limits_json ||
+        *tool_name != workspace_read_file_tool_name || *effect != "idempotent_read" ||
+        *capability != workspace_read_file_capability)
+      return std::unexpected(error(error_code::invalid_data, "generalized tool batch definition is not frozen authority"));
+    auto limits = parse_tool_limits(*limits_json);
+    if (!limits || requests.size() > limits->maximum_sequential_calls_per_turn_)
+      return std::unexpected(error(error_code::invalid_data, "generalized tool batch exceeds its frozen ceiling"));
+    auto arguments = canonical_workspace_read_arguments(request.arguments_, *limits);
+    if (!arguments)
+      return std::unexpected(std::move(arguments.error()));
+    const auto arguments_digest = crypto::sha256_hex(*arguments);
+
+    auto existing = read_tool_call(connection, "session_id = ?1 AND call_key = ?2", request.session_id_, request.call_key_);
+    if (!existing)
+      return std::unexpected(std::move(existing.error()));
+    if (*existing) {
+      const auto& value        = **existing;
+      const auto  exact_effect = value.tool_snapshot_id_ == request.tool_snapshot_id_ && value.arguments_json_ == *arguments &&
+                                 value.arguments_sha256_ == arguments_digest &&
+                                 value.provider_call_id_ == request.provider_call_id_ &&
+                                 value.reconciliation_policy_json_ == request.reconciliation_policy_json_;
+      const auto  exact_admission =
+          value.model_attempt_id_ == request.model_attempt_id_ && value.authorization_json_ == request.authorization_json_ &&
+          value.turn_id_ == request.turn_id_ && value.input_checkpoint_id_ == request.input_checkpoint_id_ &&
+          value.batch_ordinal_ == request.batch_ordinal_ && value.batch_position_ == request.batch_position_;
+      const auto terminal = value.status_ == tool_call_status::succeeded || value.status_ == tool_call_status::failed;
+      if (!exact_effect || (!terminal && !exact_admission))
+        return std::unexpected(error(error_code::conflict, "generalized tool batch replay disagrees with durable identity"));
+      result.push_back(value);
+      continue;
+    }
+
+    statement insert;
+    if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO tool_calls (
+  id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name,
+  workspace_id, workspace_revision, workspace_grant_id, grant_revision, effect_class, capability,
+  status, arguments_json, arguments_sha256, generation, provider_call_id, authorization_json,
+  reconciliation_policy_json, started_at, record_version, turn_id, input_checkpoint_id, batch_ordinal, batch_position
+) VALUES (
+  ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+  'tool_call_accepted', ?14, ?15, 1, ?16, ?17, ?18, ?19, 2, ?20, ?21, ?22, ?23
+)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    const std::array text_values{
+        std::pair{1, std::string_view(request.id_)},
+        std::pair{2, std::string_view(request.session_id_)},
+        std::pair{3, std::string_view(request.model_attempt_id_)},
+        std::pair{4, std::string_view(request.call_key_)},
+        std::pair{5, std::string_view(*definition_id)},
+        std::pair{6, std::string_view(request.tool_snapshot_id_)},
+        std::pair{7, std::string_view(*tool_name)},
+        std::pair{8, std::string_view(*workspace_id)},
+        std::pair{10, std::string_view(*grant_id)},
+        std::pair{12, std::string_view(*effect)},
+        std::pair{13, std::string_view(*capability)},
+        std::pair{14, std::string_view(*arguments)},
+        std::pair{15, std::string_view(arguments_digest)},
+        std::pair{17, std::string_view(request.authorization_json_)},
+        std::pair{18, std::string_view(request.reconciliation_policy_json_)},
+        std::pair{20, std::string_view(*request.turn_id_)},
+        std::pair{21, std::string_view(*request.input_checkpoint_id_)},
+    };
+    for (const auto& [index, value] : text_values) {
+      if (auto bound = bind_text(connection, insert.get(), index, value, "bind admitted generalized tool call"); !bound)
+        return std::unexpected(std::move(bound.error()));
+    }
+    if (auto bound = bind_optional_text(connection, insert.get(), 16, request.provider_call_id_, "bind provider tool call id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(insert.get(), 9, sqlite3_column_int64(lineage.get(), 5)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 11, sqlite3_column_int64(lineage.get(), 7)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 19, to_milliseconds(request.started_at_)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 22, static_cast<sqlite3_int64>(*request.batch_ordinal_)) != SQLITE_OK ||
+        sqlite3_bind_int64(insert.get(), 23, static_cast<sqlite3_int64>(*request.batch_position_)) != SQLITE_OK ||
+        sqlite3_step(insert.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "insert admitted generalized tool batch call"));
+    auto created = read_tool_call(connection, "id = ?1", request.id_);
+    if (!created || !*created)
+      return std::unexpected(created ? error(error_code::sqlite, "inserted generalized tool call is missing")
+                                     : std::move(created.error()));
+    result.push_back(std::move(**created));
+  }
+  if (auto committed = transaction.commit("commit generalized tool batch admission"); !committed)
     return std::unexpected(std::move(committed.error()));
   return result;
 }
@@ -5609,13 +7216,20 @@ auto tool_call_repository::mark_pending(std::string_view id, std::uint64_t expec
   if (auto prepared = update.prepare(connection, R"sql(
 UPDATE tool_calls SET status = 'tool_pending'
 WHERE id = ?1 AND status = 'tool_call_accepted' AND generation = ?2
+  AND (record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = tool_calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
   if (auto bound = bind_text(connection, update.get(), 1, id, "bind pending tool call identity"); !bound)
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(update.get(), 2, static_cast<sqlite3_int64>(expected_generation)) != SQLITE_OK ||
-      sqlite3_step(update.get()) != SQLITE_DONE)
+      sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
     return std::unexpected(constraint_error(connection, "advance tool call to pending"));
   return require_updated_tool_call(connection, id, "advance to pending");
 }
@@ -5657,6 +7271,13 @@ WHERE calls.id = ?1 AND calls.status = 'tool_pending' AND calls.generation = ?2
   AND grants.scopes_json = '["filesystem.workspace.read"]'
   AND calls.capability = 'filesystem.workspace.read'
   AND (grants.expires_at IS NULL OR grants.expires_at > ?3)
+  AND (calls.record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -5802,6 +7423,13 @@ WHERE id = ?2 AND tool_call_id = ?3 AND captured_generation = ?4
 UPDATE tool_calls
 SET status = 'tool_succeeded', result_json = ?1, result_sha256 = ?2, completed_at = ?3
 WHERE id = ?4 AND status = 'tool_dispatched' AND generation = ?5
+  AND (record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = tool_calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -5814,7 +7442,7 @@ WHERE id = ?4 AND status = 'tool_dispatched' AND generation = ?5
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(call.get(), 3, to_milliseconds(completed_at)) != SQLITE_OK ||
       sqlite3_bind_int64(call.get(), 5, static_cast<sqlite3_int64>(expected_generation)) != SQLITE_OK ||
-      sqlite3_step(call.get()) != SQLITE_DONE)
+      sqlite3_step(call.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
     return std::unexpected(constraint_error(connection, "commit successful tool result"));
   auto result = require_updated_tool_call(connection, id, "successful completion");
   if (!result)
@@ -5878,6 +7506,13 @@ WHERE id = ?5 AND tool_call_id = ?6 AND captured_generation = ?7
   if (auto prepared = call.prepare(connection, R"sql(
 UPDATE tool_calls SET status = 'tool_failed', error_json = ?1, completed_at = ?2
 WHERE id = ?3 AND generation = ?4 AND status NOT IN ('tool_succeeded', 'tool_failed')
+  AND (record_version = 1 OR EXISTS (
+    SELECT 1 FROM agent_turns
+    JOIN workflow_runs ON workflow_runs.id = agent_turns.run_id
+    WHERE agent_turns.id = tool_calls.turn_id AND agent_turns.status = 'tool_calls_pending'
+      AND workflow_runs.control_generation = agent_turns.run_control_generation
+      AND workflow_runs.cancellation_generation = agent_turns.cancellation_generation
+  ))
 )sql");
       !prepared)
     return std::unexpected(std::move(prepared.error()));
@@ -5887,7 +7522,7 @@ WHERE id = ?3 AND generation = ?4 AND status NOT IN ('tool_succeeded', 'tool_fai
     return std::unexpected(std::move(bound.error()));
   if (sqlite3_bind_int64(call.get(), 2, to_milliseconds(completed_at)) != SQLITE_OK ||
       sqlite3_bind_int64(call.get(), 4, static_cast<sqlite3_int64>(expected_generation)) != SQLITE_OK ||
-      sqlite3_step(call.get()) != SQLITE_DONE)
+      sqlite3_step(call.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
     return std::unexpected(constraint_error(connection, "commit failed tool result"));
   auto result = require_updated_tool_call(connection, id, "failed completion");
   if (!result)
@@ -8382,6 +10017,81 @@ WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND links.run_id = ?3
   return std::optional<console_linked_run>{std::move(*result)};
 }
 
+auto console_repository::authorizes_workspace(std::string_view principal, std::string_view session_id, std::string_view run_id,
+                                              std::string_view workspace_id) const -> std::expected<bool, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot authorize a workspace in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT EXISTS (
+  SELECT 1
+  FROM console_sessions AS sessions
+  JOIN console_run_links AS links ON links.console_session_id = sessions.id
+  WHERE sessions.owner_principal = ?1
+    AND sessions.id = ?2
+    AND links.run_id = ?3
+    AND (
+      EXISTS (
+        SELECT 1
+        FROM workspaces
+        WHERE workspaces.id = ?4 AND workspaces.run_id = links.run_id
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM console_session_workspaces AS selection
+        WHERE selection.console_session_id = sessions.id
+          AND selection.workspace_id = ?4
+          AND selection.released_at IS NULL
+      )
+    )
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array bindings{
+      std::tuple{1, principal, std::string_view("bind workspace authority principal")},
+      std::tuple{2, session_id, std::string_view("bind workspace authority console")},
+      std::tuple{3, run_id, std::string_view("bind workspace authority run")},
+      std::tuple{4, workspace_id, std::string_view("bind workspace authority workspace")},
+  };
+  for (const auto& [index, value, context] : bindings)
+    if (auto bound = bind_text(connection, query.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query workspace authority"));
+  return sqlite3_column_int64(query.get(), 0) != 0;
+}
+
+auto console_repository::run_lineage(std::string_view principal, std::string_view run_id) const
+    -> std::expected<console_run_lineage, error> {
+  if (!_database->is_open()) {
+    return std::unexpected(error(error_code::closed, "cannot query run console lineage from a closed database"));
+  }
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  // One pass over the run's links: `linked` counts every claiming console and
+  // `owned` counts only the caller's, so an unlinked run and a foreign run are
+  // distinguishable to the caller of this repository (never to the RPC peer).
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT COUNT(*), COALESCE(SUM(sessions.owner_principal = ?1), 0)
+FROM console_run_links AS links
+JOIN console_sessions AS sessions ON sessions.id = links.console_session_id
+WHERE links.run_id = ?2
+)sql");
+      !prepared) {
+    return std::unexpected(std::move(prepared.error()));
+  }
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind run lineage principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, run_id, "bind run lineage run id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query run console lineage"));
+  return console_run_lineage{.linked_ = sqlite3_column_int64(query.get(), 0) > 0,
+                             .owned_  = sqlite3_column_int64(query.get(), 1) > 0};
+}
+
 auto console_repository::linked_runs_page(std::string_view principal, std::string_view session_id,
                                           std::optional<std::string_view> after_run_id, std::size_t limit) const
     -> std::expected<std::vector<console_linked_run>, error> {
@@ -10301,8 +12011,11 @@ WHERE activities.id = ?1
   AND activities.run_id = ?2
   AND activities.activity_type = 'agent.run'
   AND activities.command_key = 'workflow.agent.run'
-  AND workflow_definitions.id = '00000000-0000-7000-8000-0000000000c2'
-  AND workflow_definitions.version = 1
+  AND (
+    (workflow_definitions.id = ?5 AND workflow_definitions.version = ?6 AND workflow_definitions.default_policy_json = ?7)
+    OR
+    (workflow_definitions.id = ?8 AND workflow_definitions.version = ?9 AND workflow_definitions.default_policy_json = ?10)
+  )
   AND workflow_definitions.source_sha256 = '1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447'
   AND workflow_definitions.source = ?3
 )sql");
@@ -10313,6 +12026,26 @@ WHERE activities.id = ?1
     if (auto bound = bind_text(connection, source.get(), 2, snapshot.run_id_, "bind workflow context run"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (auto bound = bind_text(connection, source.get(), 3, workflow_agent_run_source, "bind workflow definition source"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, source.get(), 5, workflow_agent_run_v1_definition_id, "bind legacy workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(source.get(), 6, static_cast<sqlite3_int64>(workflow_agent_run_v1_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind legacy workflow definition version"));
+    if (auto bound = bind_text(connection, source.get(), 7, workflow_agent_run_v1_default_policy,
+                               "bind legacy workflow definition policy");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, source.get(), 8, workflow_agent_run_definition_id, "bind generalized workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(source.get(), 9, static_cast<sqlite3_int64>(workflow_agent_run_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized workflow definition version"));
+    if (auto bound = bind_text(connection, source.get(), 10, workflow_agent_run_default_policy,
+                               "bind generalized workflow definition policy");
+        !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_step(source.get()) != SQLITE_ROW)
       return std::unexpected(error(error_code::conflict, "workflow agent input source is missing"));
@@ -10380,8 +12113,11 @@ INNER JOIN console_entries ON console_entries.id = console_run_links.source_entr
 WHERE activities.id = ?1
   AND activities.activity_type = 'agent.run'
   AND activities.command_key = 'workflow.agent.run'
-  AND workflow_definitions.id = '00000000-0000-7000-8000-0000000000c2'
-  AND workflow_definitions.version = 1
+  AND (
+    (workflow_definitions.id = ?5 AND workflow_definitions.version = ?6 AND workflow_definitions.default_policy_json = ?7)
+    OR
+    (workflow_definitions.id = ?8 AND workflow_definitions.version = ?9 AND workflow_definitions.default_policy_json = ?10)
+  )
   AND workflow_definitions.source_sha256 = '1b89b8e961738419c3e26b2ec74683d95ed22d67a18f59425f655bc17242b447'
   AND workflow_definitions.source = ?4
   AND console_run_links.console_session_id = ?2
@@ -10400,6 +12136,26 @@ WHERE activities.id = ?1
     if (auto bound = bind_text(connection, authority.get(), 3, request.principal_, "bind workflow context principal"); !bound)
       return std::unexpected(std::move(bound.error()));
     if (auto bound = bind_text(connection, authority.get(), 4, workflow_agent_run_source, "bind workflow definition source");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound =
+            bind_text(connection, authority.get(), 5, workflow_agent_run_v1_definition_id, "bind legacy workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(authority.get(), 6, static_cast<sqlite3_int64>(workflow_agent_run_v1_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind legacy workflow definition version"));
+    if (auto bound = bind_text(connection, authority.get(), 7, workflow_agent_run_v1_default_policy,
+                               "bind legacy workflow definition policy");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (auto bound = bind_text(connection, authority.get(), 8, workflow_agent_run_definition_id,
+                               "bind generalized workflow definition id");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(authority.get(), 9, static_cast<sqlite3_int64>(workflow_agent_run_version)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind generalized workflow definition version"));
+    if (auto bound = bind_text(connection, authority.get(), 10, workflow_agent_run_default_policy,
+                               "bind generalized workflow definition policy");
         !bound)
       return std::unexpected(std::move(bound.error()));
     if (sqlite3_step(authority.get()) != SQLITE_ROW)
@@ -11940,6 +13696,21 @@ auto console_repository::admit_agent_session(const new_agent_admission& request)
     return std::unexpected(error(error_code::closed, "cannot admit an agent session on a closed database"));
   if (request.principal_.empty() || !is_canonical_uuid_v7(request.tool_snapshot_id_) || !valid_tool_limits(request.tool_limits_))
     return std::unexpected(error(error_code::invalid_data, "agent tool admission principal, identity, or limits are invalid"));
+  if (request.generalized_turn_) {
+    const auto& turn = *request.generalized_turn_;
+    if (!is_canonical_uuid_v7(turn.turn_id_) || !is_canonical_uuid_v7(turn.initial_checkpoint_id_) ||
+        (turn.console_turn_id_ && !is_canonical_uuid_v7(*turn.console_turn_id_)) || !valid_sha256(turn.budget_sha256_) ||
+        turn.budget_sha256_ != crypto::sha256_hex(turn.budget_json_))
+      return std::unexpected(error(error_code::invalid_data, "generalized agent admission identity or budget is invalid"));
+    if (auto valid = validate_canonical_json(_database->_impl->connection, turn.routing_authority_json_, 256U * 1024U, "object",
+                                             "generalized routing authority");
+        !valid)
+      return std::unexpected(std::move(valid.error()));
+    if (auto valid = validate_canonical_json(_database->_impl->connection, turn.budget_json_, 16384U, "object",
+                                             "generalized global budget");
+        !valid)
+      return std::unexpected(std::move(valid.error()));
+  }
 
   auto*              connection = _database->_impl->connection;
   writer_transaction transaction(connection);
@@ -11961,7 +13732,8 @@ SELECT contexts.console_session_id,
        workspaces.revision, workspaces.status,
        grants.workspace_id, grants.principal, grants.revision, grants.status, grants.expires_at,
        contexts.context_kind,
-       runs.definition_id, definitions.name, definitions.version, definitions.default_policy_json
+       runs.definition_id, definitions.name, definitions.version, definitions.default_policy_json,
+       runs.control_generation, runs.cancellation_generation
 FROM agent_context_snapshots contexts
 INNER JOIN console_sessions consoles ON consoles.id = contexts.console_session_id
 INNER JOIN workflow_runs runs ON runs.id = contexts.run_id
@@ -11988,12 +13760,27 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   auto definition_policy = required_text(authority.get(), 16, "workflow_definitions.default_policy_json");
   if (!definition_id || !definition_name || !definition_policy)
     return std::unexpected(error(error_code::conflict, "agent tool admission definition ownership is incomplete"));
-  const auto definition_version = sqlite3_column_int64(authority.get(), 15);
-  const auto retained_zero_tool = *definition_id == interactive_chat_workflow_v1_definition_id &&
-                                  *definition_name == interactive_chat_workflow_name &&
-                                  definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v1_version) &&
-                                  *definition_policy == interactive_chat_workflow_v1_default_policy;
-  const auto read_tool_policy =
+  const auto definition_version   = sqlite3_column_int64(authority.get(), 15);
+  const auto retained_zero_tool   = *definition_id == interactive_chat_workflow_v1_definition_id &&
+                                    *definition_name == interactive_chat_workflow_name &&
+                                    definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v1_version) &&
+                                    *definition_policy == interactive_chat_workflow_v1_default_policy;
+  const auto chat_read_policy     = *definition_name == interactive_chat_workflow_name &&
+                                    ((*definition_id == interactive_chat_workflow_v2_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_v2_version) &&
+                                      *definition_policy == interactive_chat_workflow_v2_default_policy) ||
+                                     (*definition_id == interactive_chat_workflow_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_version) &&
+                                      *definition_policy == interactive_chat_workflow_default_policy));
+  const auto workflow_read_policy = *definition_name == workflow_agent_run_name &&
+                                    ((*definition_id == workflow_agent_run_v1_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(workflow_agent_run_v1_version) &&
+                                      *definition_policy == workflow_agent_run_v1_default_policy) ||
+                                     (*definition_id == workflow_agent_run_definition_id &&
+                                      definition_version == static_cast<sqlite3_int64>(workflow_agent_run_version) &&
+                                      *definition_policy == workflow_agent_run_default_policy));
+  const auto read_tool_policy     = chat_read_policy || workflow_read_policy;
+  const auto generalized_definition =
       (*definition_id == interactive_chat_workflow_definition_id && *definition_name == interactive_chat_workflow_name &&
        definition_version == static_cast<sqlite3_int64>(interactive_chat_workflow_version) &&
        *definition_policy == interactive_chat_workflow_default_policy) ||
@@ -12002,10 +13789,70 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
        *definition_policy == workflow_agent_run_default_policy);
   if (!retained_zero_tool && !read_tool_policy)
     return std::unexpected(error(error_code::conflict, "agent tool admission definition policy is not executable"));
+  if (generalized_definition != request.generalized_turn_.has_value())
+    return std::unexpected(error(error_code::conflict, "agent turn admission does not match the frozen definition version"));
 
   auto compiled = reconciled_workspace_read_definition(connection, request.session_.started_at_);
   if (!compiled)
     return std::unexpected(std::move(compiled.error()));
+
+  const auto admit_generalized_turn =
+      [&](const agent_tool_snapshot& tool_snapshot) -> std::expected<std::optional<agent_turn>, error> {
+    if (!request.generalized_turn_)
+      return std::nullopt;
+    auto context = load_agent_context_snapshot(connection, request.session_.activity_id_);
+    if (!context)
+      return std::unexpected(std::move(context.error()));
+    if (!*context || (**context).id_ != request.session_.context_snapshot_id_)
+      return std::unexpected(error(error_code::conflict, "generalized admission context snapshot is unavailable"));
+    const auto& turn = *request.generalized_turn_;
+    if (turn.console_turn_id_ != (**context).turn_id_)
+      return std::unexpected(error(error_code::conflict, "generalized turn and context lineage disagree"));
+    std::vector<std::string> entry_references;
+    entry_references.reserve((**context).entries_.size());
+    for (const auto& entry : (**context).entries_)
+      entry_references.push_back(entry.entry_id_);
+    const std::vector              context_references{(**context).id_};
+    const std::vector<std::string> empty_references;
+    const auto references_json = std::format("{{\"artifacts\":[],\"context\":{},\"entries\":{},\"tool_calls\":[]}}",
+                                             json_string_array(context_references), json_string_array(entry_references));
+    const auto checkpoint_json = std::format(
+        R"json({{"context":{{"kind":{},"snapshot_id":{},"snapshot_sha256":{}}},"definition":{{"id":{},"policy_sha256":{},"version":{}}},"record_version":2,"references":{},"remaining_budget":{},"routing":{},"tool":{{"snapshot_id":{},"snapshot_sha256":{}}}}})json",
+        tool_json_string(agent_context_kind_name((**context).context_kind_)), tool_json_string((**context).id_),
+        tool_json_string((**context).snapshot_sha256_), tool_json_string(*definition_id),
+        tool_json_string(crypto::sha256_hex(*definition_policy)), definition_version, references_json, turn.budget_json_,
+        turn.routing_authority_json_, tool_json_string(tool_snapshot.id_), tool_json_string(tool_snapshot.snapshot_sha256_));
+    const auto checkpoint = new_agent_turn_checkpoint{
+        .id_              = turn.initial_checkpoint_id_,
+        .kind_            = agent_turn_checkpoint_kind::input,
+        .checkpoint_json_ = checkpoint_json,
+        .content_sha256_  = crypto::sha256_hex(checkpoint_json),
+        .source_reference_sha256_ =
+            agent_turn_checkpoint_source_digest(context_references, entry_references, empty_references, empty_references),
+        .context_references_    = context_references,
+        .entry_references_      = std::move(entry_references),
+        .tool_call_references_  = {},
+        .artifact_references_   = {},
+        .remaining_budget_json_ = turn.budget_json_,
+        .created_at_            = request.session_.started_at_,
+    };
+    agent_turn_repository turns(*_database);
+    auto                  admitted = turns.admit({
+        .id_                      = turn.turn_id_,
+        .session_id_              = request.session_.id_,
+        .console_turn_id_         = turn.console_turn_id_,
+        .budget_json_             = turn.budget_json_,
+        .budget_sha256_           = turn.budget_sha256_,
+        .run_control_generation_  = static_cast<std::uint64_t>(sqlite3_column_int64(authority.get(), 17)),
+        .cancellation_generation_ = static_cast<std::uint64_t>(sqlite3_column_int64(authority.get(), 18)),
+        .deadline_at_             = turn.deadline_at_,
+        .initial_checkpoint_      = checkpoint,
+        .created_at_              = request.session_.started_at_,
+    });
+    if (!admitted)
+      return std::unexpected(std::move(admitted.error()));
+    return std::optional<agent_turn>{std::move(*admitted)};
+  };
 
   if (*existing_session) {
     auto existing_snapshot = read_agent_tool_snapshot(connection, "session_id", session->id_);
@@ -12026,9 +13873,13 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
     auto frozen = freeze_tool_snapshot_row(connection, replay, *compiled);
     if (!frozen)
       return std::unexpected(std::move(frozen.error()));
+    auto generalized_turn = admit_generalized_turn(*frozen);
+    if (!generalized_turn)
+      return std::unexpected(std::move(generalized_turn.error()));
     if (auto committed = transaction.commit("commit exact agent admission replay"); !committed)
       return std::unexpected(std::move(committed.error()));
-    return admitted_agent_session{.session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen)};
+    return admitted_agent_session{
+        .session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen), .generalized_turn_ = std::move(*generalized_turn)};
   }
 
   std::optional<tool_snapshot_authority> frozen_authority;
@@ -12078,9 +13929,13 @@ WHERE contexts.id = ?1 AND contexts.activity_id = ?2 AND consoles.owner_principa
   auto frozen = freeze_tool_snapshot_row(connection, snapshot_request, *compiled);
   if (!frozen)
     return std::unexpected(std::move(frozen.error()));
+  auto generalized_turn = admit_generalized_turn(*frozen);
+  if (!generalized_turn)
+    return std::unexpected(std::move(generalized_turn.error()));
   if (auto committed = transaction.commit("commit agent session and tool snapshot admission"); !committed)
     return std::unexpected(std::move(committed.error()));
-  return admitted_agent_session{.session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen)};
+  return admitted_agent_session{
+      .session_ = std::move(*session), .tool_snapshot_ = std::move(*frozen), .generalized_turn_ = std::move(*generalized_turn)};
 }
 
 auto console_repository::start_model_attempt(const start_model_attempt_request& request) -> std::expected<model_attempt, error> {
@@ -12200,10 +14055,14 @@ auto console_repository::finish_model_attempt(const finish_model_attempt_request
     -> std::expected<model_attempt, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot finish model attempt on a closed database"));
-  const auto& effect = request.effect_;
-  const auto& usage  = request.usage_;
-  if (effect.attempt_id_ != usage.attempt_id_ || effect.id_ != usage.effect_id_ || effect.ordinal_ != 2U ||
-      effect.kind_ == model_effect_kind::request_dispatched || usage.cached_tokens_ > usage.input_tokens_ ||
+  const auto& effect               = request.effect_;
+  const auto& usage                = request.usage_;
+  const auto  pre_dispatch_failure = effect.ordinal_ == 1U && effect.kind_ == model_effect_kind::request_failed &&
+                                     !effect.provider_request_id_ && !effect.content_sha256_ && !effect.finish_reason_ &&
+                                     effect.failure_class_;
+  if (effect.attempt_id_ != usage.attempt_id_ || effect.id_ != usage.effect_id_ ||
+      (!pre_dispatch_failure && effect.ordinal_ != 2U) || effect.kind_ == model_effect_kind::request_dispatched ||
+      usage.cached_tokens_ > usage.input_tokens_ ||
       (activity_result_json && effect.kind_ != model_effect_kind::response_complete))
     return std::unexpected(error(error_code::invalid_data, "terminal model effect and usage lineage is invalid"));
   auto*              connection = _database->_impl->connection;
@@ -12500,6 +14359,7 @@ WHERE activities.id = ?1 AND activities.activity_type = 'agent.run'
                                .workflow_policy_json_        = std::move(*definition_policy),
                                .activity_result_json_        = optional_text(activity.get(), 0),
                                .session_                     = std::nullopt,
+                               .generalized_turn_            = std::nullopt,
                                .model_attempts_              = {},
                                .consumed_model_tokens_       = 0U};
   auto                  session = select_agent_session(connection, "activity_id", activity_id);
@@ -12508,6 +14368,26 @@ WHERE activities.id = ?1 AND activities.activity_type = 'agent.run'
   if (!*session)
     return result;
   result.session_ = **session;
+  statement generalized_turn;
+  if (auto prepared =
+          generalized_turn.prepare(connection, "SELECT id FROM agent_turns WHERE session_id = ?1 ORDER BY ordinal DESC LIMIT 1");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, generalized_turn.get(), 1, (**session).id_, "bind execution generalized turn"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto generalized_step = sqlite3_step(generalized_turn.get());
+  if (generalized_step == SQLITE_ROW) {
+    auto turn_id = required_text(generalized_turn.get(), 0, "agent_turns.id");
+    if (!turn_id)
+      return std::unexpected(std::move(turn_id.error()));
+    auto turn = select_agent_turn(connection, *turn_id);
+    if (!turn || !*turn)
+      return std::unexpected(turn ? error(error_code::conflict, "generalized execution turn disappeared")
+                                  : std::move(turn.error()));
+    result.generalized_turn_ = std::move(**turn);
+  } else if (generalized_step != SQLITE_DONE) {
+    return std::unexpected(sqlite_error(connection, "read execution generalized turn"));
+  }
   statement attempts;
   if (auto prepared = attempts.prepare(connection, R"sql(
 SELECT id, session_id, ordinal, provider, model, endpoint_adapter, routing_reason,
@@ -12702,7 +14582,7 @@ FROM model_effects WHERE attempt_id = ?1 ORDER BY ordinal
       statement usages;
       if (auto prepared = usages.prepare(connection, R"sql(
 SELECT id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
-FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id
+FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id LIMIT 257
 )sql");
           !prepared)
         return std::unexpected(std::move(prepared.error()));
@@ -12801,6 +14681,20 @@ auto ensure_interactive_chat_workflow_definition(workflow_repository& workflows,
           .engine_version_        = "lua-5.5-v1",
           .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
           .default_policy_json_   = std::string(interactive_chat_workflow_v1_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
+      workflow_definition{
+          .id_                    = std::string(interactive_chat_workflow_v2_definition_id),
+          .name_                  = std::string(interactive_chat_workflow_name),
+          .version_               = interactive_chat_workflow_v2_version,
+          .source_                = std::string(interactive_chat_workflow_source),
+          .source_sha256_         = std::string(interactive_chat_workflow_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(interactive_chat_workflow_capabilities),
+          .default_policy_json_   = std::string(interactive_chat_workflow_v2_default_policy),
           .origin_                = workflow_origin::builtin,
           .created_by_session_id_ = std::nullopt,
           .created_at_            = created_at,
@@ -13643,6 +15537,21 @@ FROM model_catalog_revisions WHERE sequence > ?1 ORDER BY sequence LIMIT ?2
   return result;
 }
 
+auto model_registry_repository::latest_catalog_revision_sequence() const -> std::expected<std::uint64_t, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read the catalog high-water on a closed database"));
+  statement query;
+  if (auto prepared = query.prepare(_database->_impl->connection, R"sql(
+SELECT COALESCE(MAX(sequence), 0) FROM model_catalog_revisions
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(_database->_impl->connection, "read catalog revision high-water"));
+  return static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 0));
+}
+
 auto model_registry_repository::catalog_revision_for_snapshot(std::string_view snapshot_id) const
     -> std::expected<std::optional<model_catalog_revision>, error> {
   if (!_database->is_open())
@@ -13685,35 +15594,2406 @@ auto model_registry_repository::clear_catalog_revision_hook() noexcept -> void {
   _hook = {};
 }
 
-auto ensure_workflow_agent_run_definition(workflow_repository& workflows, timestamp created_at) -> std::expected<void, error> {
-  const workflow_definition expected{
-      .id_                    = std::string(workflow_agent_run_definition_id),
-      .name_                  = std::string(workflow_agent_run_name),
-      .version_               = workflow_agent_run_version,
-      .source_                = std::string(workflow_agent_run_source),
-      .source_sha256_         = std::string(workflow_agent_run_source_sha256),
-      .lua_version_           = "5.5",
-      .engine_version_        = "lua-5.5-v1",
-      .capabilities_json_     = std::string(workflow_agent_run_capabilities),
-      .default_policy_json_   = std::string(workflow_agent_run_default_policy),
-      .origin_                = workflow_origin::builtin,
-      .created_by_session_id_ = std::nullopt,
-      .created_at_            = created_at,
+namespace {
+
+auto agent_turn_status_name(agent_turn_status value) noexcept -> std::string_view {
+  switch (value) {
+  case agent_turn_status::prepared:
+    return "prepared";
+  case agent_turn_status::model_pending:
+    return "model_pending";
+  case agent_turn_status::model_streaming:
+    return "model_streaming";
+  case agent_turn_status::tool_calls_pending:
+    return "tool_calls_pending";
+  case agent_turn_status::tool_results_recorded:
+    return "tool_results_recorded";
+  case agent_turn_status::response_complete:
+    return "response_complete";
+  case agent_turn_status::response_partial:
+    return "response_partial";
+  case agent_turn_status::response_ambiguous:
+    return "response_ambiguous";
+  case agent_turn_status::failed:
+    return "failed";
+  case agent_turn_status::cancelled:
+    return "cancelled";
+  case agent_turn_status::deadline_exceeded:
+    return "deadline_exceeded";
+  }
+  std::unreachable();
+}
+
+auto parse_agent_turn_status(std::string_view value) -> std::expected<agent_turn_status, error> {
+  constexpr std::array values{
+      std::pair{std::string_view("prepared"), agent_turn_status::prepared},
+      std::pair{std::string_view("model_pending"), agent_turn_status::model_pending},
+      std::pair{std::string_view("model_streaming"), agent_turn_status::model_streaming},
+      std::pair{std::string_view("tool_calls_pending"), agent_turn_status::tool_calls_pending},
+      std::pair{std::string_view("tool_results_recorded"), agent_turn_status::tool_results_recorded},
+      std::pair{std::string_view("response_complete"), agent_turn_status::response_complete},
+      std::pair{std::string_view("response_partial"), agent_turn_status::response_partial},
+      std::pair{std::string_view("response_ambiguous"), agent_turn_status::response_ambiguous},
+      std::pair{std::string_view("failed"), agent_turn_status::failed},
+      std::pair{std::string_view("cancelled"), agent_turn_status::cancelled},
+      std::pair{std::string_view("deadline_exceeded"), agent_turn_status::deadline_exceeded},
   };
-  auto existing = workflows.definition(workflow_agent_run_definition_id);
-  if (!existing)
-    return std::unexpected(std::move(existing.error()));
-  if (!*existing)
-    return workflows.insert_definition(expected);
-  const auto& frozen = **existing;
-  if (frozen.id_ != expected.id_ || frozen.name_ != expected.name_ || frozen.version_ != expected.version_ ||
-      frozen.source_ != expected.source_ || frozen.source_sha256_ != expected.source_sha256_ ||
-      frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
-      frozen.capabilities_json_ != expected.capabilities_json_ || frozen.default_policy_json_ != expected.default_policy_json_ ||
-      frozen.origin_ != expected.origin_ || frozen.created_by_session_id_)
-    return std::unexpected(
-        error(error_code::conflict, "builtin workflow agent.run version 1 does not match its frozen definition contract"));
+  const auto found = std::ranges::find(values, value, &decltype(values)::value_type::first);
+  if (found == values.end())
+    return std::unexpected(error(error_code::sqlite, "agent turn row has unknown status"));
+  return found->second;
+}
+
+auto agent_turn_checkpoint_kind_name(agent_turn_checkpoint_kind value) noexcept -> std::string_view {
+  switch (value) {
+  case agent_turn_checkpoint_kind::input:
+    return "input";
+  case agent_turn_checkpoint_kind::tool_results:
+    return "tool_results";
+  case agent_turn_checkpoint_kind::handoff:
+    return "handoff";
+  case agent_turn_checkpoint_kind::response:
+    return "response";
+  }
+  std::unreachable();
+}
+
+auto parse_agent_turn_checkpoint_kind(std::string_view value) -> std::expected<agent_turn_checkpoint_kind, error> {
+  if (value == "input")
+    return agent_turn_checkpoint_kind::input;
+  if (value == "tool_results")
+    return agent_turn_checkpoint_kind::tool_results;
+  if (value == "handoff")
+    return agent_turn_checkpoint_kind::handoff;
+  if (value == "response")
+    return agent_turn_checkpoint_kind::response;
+  return std::unexpected(error(error_code::sqlite, "agent turn checkpoint row has unknown kind"));
+}
+
+auto is_terminal_agent_turn_status(agent_turn_status value) noexcept -> bool {
+  return value == agent_turn_status::response_complete || value == agent_turn_status::response_partial ||
+         value == agent_turn_status::response_ambiguous || value == agent_turn_status::failed ||
+         value == agent_turn_status::cancelled || value == agent_turn_status::deadline_exceeded;
+}
+
+auto legal_agent_turn_transition(agent_turn_status from, agent_turn_status to) noexcept -> bool {
+  if (is_terminal_agent_turn_status(from) || is_terminal_agent_turn_status(to) || from == to)
+    return false;
+  switch (from) {
+  case agent_turn_status::prepared:
+    return to == agent_turn_status::model_pending;
+  case agent_turn_status::model_pending:
+    return to == agent_turn_status::model_streaming;
+  case agent_turn_status::model_streaming:
+    return to == agent_turn_status::tool_calls_pending || to == agent_turn_status::model_pending;
+  case agent_turn_status::tool_calls_pending:
+    return to == agent_turn_status::tool_results_recorded;
+  case agent_turn_status::tool_results_recorded:
+    return to == agent_turn_status::model_pending;
+  case agent_turn_status::response_complete:
+  case agent_turn_status::response_partial:
+  case agent_turn_status::response_ambiguous:
+  case agent_turn_status::failed:
+  case agent_turn_status::cancelled:
+  case agent_turn_status::deadline_exceeded:
+    return false;
+  }
+  std::unreachable();
+}
+
+auto json_string_array(std::span<const std::string> values) -> std::string {
+  std::string result{"["};
+  for (std::size_t index = 0; index < values.size(); ++index) {
+    if (index != 0U)
+      result += ',';
+    result += tool_json_string(values[index]);
+  }
+  result += ']';
+  return result;
+}
+
+auto checkpoint_source_manifest(const new_agent_turn_checkpoint& checkpoint) -> std::string {
+  return std::format("{{\"artifacts\":{},\"context\":{},\"entries\":{},\"tool_calls\":{}}}",
+                     json_string_array(checkpoint.artifact_references_), json_string_array(checkpoint.context_references_),
+                     json_string_array(checkpoint.entry_references_), json_string_array(checkpoint.tool_call_references_));
+}
+
+auto valid_sha256(std::string_view value) noexcept -> bool {
+  return value.size() == 64U && std::ranges::all_of(value, is_lower_hex);
+}
+
+auto validate_canonical_json(sqlite3* connection, std::string_view value, std::size_t maximum_bytes,
+                             std::string_view required_type, std::string_view field) -> std::expected<void, error> {
+  if (auto valid = valid_bounded_json(connection, value, maximum_bytes, field); !valid)
+    return valid;
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT json(?1), json_type(?1)"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, value, "bind canonical JSON validation"); !bound)
+    return bound;
+  if (sqlite3_step(query.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "validate canonical JSON"));
+  auto canonical = required_text(query.get(), 0, "canonical JSON");
+  auto type      = required_text(query.get(), 1, "canonical JSON type");
+  if (!canonical || !type)
+    return std::unexpected(error(error_code::sqlite, "canonical JSON validation returned malformed data"));
+  if (*canonical != value || *type != required_type)
+    return std::unexpected(error(error_code::invalid_data, std::format("{} is not canonical {} JSON", field, required_type)));
   return {};
+}
+
+auto validate_reference_list(std::span<const std::string> values, std::string_view field) -> std::expected<void, error> {
+  if (values.size() > 4096U)
+    return std::unexpected(error(error_code::invalid_data, std::format("{} has too many references", field)));
+  std::unordered_set<std::string_view> seen;
+  for (const auto& value : values) {
+    if (!is_canonical_uuid_v7(value) || !seen.insert(value).second)
+      return std::unexpected(error(error_code::invalid_data, std::format("{} contains invalid or duplicate identities", field)));
+  }
+  return {};
+}
+
+auto json_object_has_exact_keys(sqlite3* connection, std::string_view json, std::string_view path,
+                                std::initializer_list<std::string_view> expected, std::string_view field)
+    -> std::expected<void, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT key FROM json_each(?1, ?2) ORDER BY key"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, json, "bind closed checkpoint object"); !bound)
+    return bound;
+  if (auto bound = bind_text(connection, query.get(), 2, path, "bind closed checkpoint path"); !bound)
+    return bound;
+  std::vector<std::string> actual;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    auto key = required_text(query.get(), 0, field);
+    if (!key)
+      return std::unexpected(error(error_code::invalid_data, std::format("{} contains a malformed field", field)));
+    actual.push_back(std::move(*key));
+  }
+  std::vector<std::string> wanted;
+  wanted.reserve(expected.size());
+  for (const auto key : expected)
+    wanted.emplace_back(key);
+  std::ranges::sort(wanted);
+  if (actual != wanted)
+    return std::unexpected(error(error_code::invalid_data, std::format("{} contains missing or unknown fields", field)));
+  return {};
+}
+
+auto json_array_objects_have_exact_keys(sqlite3* connection, std::string_view json, std::string_view path,
+                                        std::initializer_list<std::string_view> expected, std::string_view field)
+    -> std::expected<void, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT value, type FROM json_each(?1, ?2) ORDER BY key"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, json, "bind checkpoint object array"); !bound)
+    return bound;
+  if (auto bound = bind_text(connection, query.get(), 2, path, "bind checkpoint object-array path"); !bound)
+    return bound;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    auto value = required_text(query.get(), 0, field);
+    auto type  = required_text(query.get(), 1, field);
+    if (!value || !type || *type != "object")
+      return std::unexpected(error(error_code::invalid_data, std::format("{} must contain only objects", field)));
+    if (auto valid = json_object_has_exact_keys(connection, *value, "$", expected, field); !valid)
+      return valid;
+  }
+  return {};
+}
+
+auto checkpoint_json_references(sqlite3* connection, std::string_view json, std::string_view member, std::string_view field)
+    -> std::expected<std::vector<std::string>, error> {
+  statement  extract;
+  const auto path = std::format("$.references.{}", member);
+  if (auto prepared = extract.prepare(connection, "SELECT json_extract(?1, ?2), json_type(?1, ?2)"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, extract.get(), 1, json, "bind checkpoint references"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, extract.get(), 2, path, "bind checkpoint reference path"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(extract.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "extract checkpoint references"));
+  auto value = required_text(extract.get(), 0, field);
+  auto type  = required_text(extract.get(), 1, field);
+  if (!value || !type || *type != "array")
+    return std::unexpected(error(error_code::invalid_data, std::format("{} is not an array", field)));
+  auto result = read_json_string_array(connection, *value, field);
+  if (!result)
+    return std::unexpected(error(error_code::invalid_data, std::format("{} is malformed", field)));
+  return result;
+}
+
+auto validate_checkpoint(sqlite3* connection, const new_agent_turn_checkpoint& checkpoint) -> std::expected<void, error> {
+  if (!is_canonical_uuid_v7(checkpoint.id_) || !valid_sha256(checkpoint.content_sha256_) ||
+      !valid_sha256(checkpoint.source_reference_sha256_) ||
+      checkpoint.content_sha256_ != crypto::sha256_hex(checkpoint.checkpoint_json_) ||
+      checkpoint.source_reference_sha256_ != crypto::sha256_hex(checkpoint_source_manifest(checkpoint)))
+    return std::unexpected(error(error_code::invalid_data, "checkpoint identity or digest is invalid"));
+  if (auto valid =
+          validate_canonical_json(connection, checkpoint.checkpoint_json_, 1024U * 1024U, "object", "checkpoint content");
+      !valid)
+    return valid;
+  if (auto valid =
+          validate_canonical_json(connection, checkpoint.remaining_budget_json_, 16384U, "object", "checkpoint remaining budget");
+      !valid)
+    return valid;
+  statement exclusions;
+  if (auto prepared = exclusions.prepare(connection, R"sql(
+SELECT count(*) FROM json_tree(?1)
+WHERE lower(key) IN (
+  'delta','partial','partial_delta','reasoning','raw_error','provider_error','error_message',
+  'secret','secrets','credential','credentials','api_key','access_token','refresh_token'
+)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, exclusions.get(), 1, checkpoint.checkpoint_json_, "bind checkpoint exclusions"); !bound)
+    return bound;
+  if (sqlite3_step(exclusions.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "validate checkpoint exclusions"));
+  if (sqlite3_column_int64(exclusions.get(), 0) != 0)
+    return std::unexpected(error(error_code::invalid_data, "checkpoint contains forbidden non-authoritative content"));
+
+  statement shape;
+  if (auto prepared = shape.prepare(connection, R"sql(
+SELECT CASE ?2
+  WHEN 'input' THEN
+    json_type(?1, '$.record_version') = 'integer' AND json_extract(?1, '$.record_version') = 2
+    AND json_type(?1, '$.context') = 'object'
+    AND json_type(?1, '$.context.kind') = 'text'
+    AND json_type(?1, '$.context.snapshot_id') = 'text'
+    AND json_type(?1, '$.context.snapshot_sha256') = 'text'
+    AND json_type(?1, '$.definition') = 'object'
+    AND json_type(?1, '$.definition.id') = 'text'
+    AND json_type(?1, '$.definition.version') = 'integer'
+    AND json_type(?1, '$.definition.policy_sha256') = 'text'
+    AND json_type(?1, '$.routing') = 'object'
+    AND json_type(?1, '$.tool') = 'object'
+    AND json_type(?1, '$.tool.snapshot_id') = 'text'
+    AND json_type(?1, '$.tool.snapshot_sha256') = 'text'
+    AND json_type(?1, '$.references') = 'object'
+    AND json_type(?1, '$.remaining_budget') = 'object'
+  WHEN 'tool_results' THEN
+    json_type(?1, '$.record_version') = 'integer' AND json_extract(?1, '$.record_version') = 2
+    AND json_type(?1, '$.predecessor') = 'object'
+    AND json_type(?1, '$.predecessor.id') = 'text'
+    AND json_type(?1, '$.predecessor.content_sha256') = 'text'
+    AND json_type(?1, '$.tool_calls') = 'array' AND json_array_length(?1, '$.tool_calls') > 0
+    AND json_type(?1, '$.remaining_budget') = 'object'
+  WHEN 'handoff' THEN
+    json_type(?1, '$.record_version') = 'integer' AND json_extract(?1, '$.record_version') = 2
+    AND json_type(?1, '$.context') = 'object'
+    AND json_type(?1, '$.context.payload') IN ('array','object')
+    AND json_type(?1, '$.context.snapshot_id') = 'text'
+    AND json_type(?1, '$.context.snapshot_sha256') = 'text'
+    AND json_type(?1, '$.decisions') = 'array' AND json_type(?1, '$.entries') = 'array'
+    AND json_type(?1, '$.artifacts') = 'array' AND json_type(?1, '$.tool_calls') = 'array'
+    AND json_type(?1, '$.predecessor') = 'object'
+    AND json_type(?1, '$.predecessor.id') = 'text'
+    AND json_type(?1, '$.predecessor.content_sha256') = 'text'
+    AND json_type(?1, '$.remaining_budget') = 'object'
+    AND json_type(?1, '$.response_schema') IN ('null','object')
+  WHEN 'response' THEN
+    json_type(?1, '$.record_version') = 'integer' AND json_extract(?1, '$.record_version') = 2
+    AND json_type(?1, '$.predecessor') = 'object'
+    AND json_type(?1, '$.predecessor.id') = 'text'
+    AND json_type(?1, '$.predecessor.content_sha256') = 'text'
+    AND json_type(?1, '$.response') = 'object'
+    AND json_type(?1, '$.response.reference') = 'text'
+    AND json_type(?1, '$.response.content_sha256') = 'text'
+    AND json_type(?1, '$.remaining_budget') = 'object'
+  ELSE 0
+END
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, shape.get(), 1, checkpoint.checkpoint_json_, "bind checkpoint shape"); !bound)
+    return bound;
+  if (auto bound =
+          bind_text(connection, shape.get(), 2, agent_turn_checkpoint_kind_name(checkpoint.kind_), "bind checkpoint kind");
+      !bound)
+    return bound;
+  if (sqlite3_step(shape.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "validate checkpoint shape"));
+  if (sqlite3_column_int(shape.get(), 0) != 1)
+    return std::unexpected(error(error_code::invalid_data, "checkpoint kind-specific authority shape is invalid"));
+
+  if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.references",
+                                              {"artifacts", "context", "entries", "tool_calls"}, "checkpoint reference manifest");
+      !valid)
+    return valid;
+  const std::array embedded_references{
+      std::tuple{std::string_view("context"), std::span<const std::string>(checkpoint.context_references_),
+                 std::string_view("checkpoint context references")},
+      std::tuple{std::string_view("entries"), std::span<const std::string>(checkpoint.entry_references_),
+                 std::string_view("checkpoint entry references")},
+      std::tuple{std::string_view("tool_calls"), std::span<const std::string>(checkpoint.tool_call_references_),
+                 std::string_view("checkpoint tool-call references")},
+      std::tuple{std::string_view("artifacts"), std::span<const std::string>(checkpoint.artifact_references_),
+                 std::string_view("checkpoint artifact references")},
+  };
+  for (const auto& [member, durable, field] : embedded_references) {
+    auto embedded = checkpoint_json_references(connection, checkpoint.checkpoint_json_, member, field);
+    if (!embedded)
+      return std::unexpected(std::move(embedded.error()));
+    if (!std::ranges::equal(*embedded, durable))
+      return std::unexpected(error(error_code::invalid_data, std::format("{} disagree with durable columns", field)));
+  }
+  statement budget;
+  if (auto prepared = budget.prepare(connection, "SELECT json_extract(?1, '$.remaining_budget')"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, budget.get(), 1, checkpoint.checkpoint_json_, "bind checkpoint budget projection");
+      !bound)
+    return bound;
+  if (sqlite3_step(budget.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "extract checkpoint budget projection"));
+  auto embedded_budget = required_text(budget.get(), 0, "checkpoint remaining budget");
+  if (!embedded_budget || *embedded_budget != checkpoint.remaining_budget_json_)
+    return std::unexpected(error(error_code::invalid_data, "checkpoint remaining budget disagrees with durable column"));
+
+  switch (checkpoint.kind_) {
+  case agent_turn_checkpoint_kind::input:
+    if (auto valid = json_object_has_exact_keys(
+            connection, checkpoint.checkpoint_json_, "$",
+            {"context", "definition", "record_version", "references", "remaining_budget", "routing", "tool"}, "input checkpoint");
+        !valid)
+      return valid;
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.context",
+                                                {"kind", "snapshot_id", "snapshot_sha256"}, "input context");
+        !valid)
+      return valid;
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.definition",
+                                                {"id", "policy_sha256", "version"}, "input definition");
+        !valid)
+      return valid;
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.tool",
+                                                {"snapshot_id", "snapshot_sha256"}, "input tool authority");
+        !valid)
+      return valid;
+    break;
+  case agent_turn_checkpoint_kind::tool_results:
+    if (auto valid = json_object_has_exact_keys(
+            connection, checkpoint.checkpoint_json_, "$",
+            {"predecessor", "record_version", "references", "remaining_budget", "source_reference_sha256", "tool_calls"},
+            "tool-results checkpoint");
+        !valid)
+      return valid;
+    if (auto valid = json_array_objects_have_exact_keys(
+            connection, checkpoint.checkpoint_json_, "$.tool_calls",
+            {"arguments", "arguments_sha256", "batch", "id", "name", "position", "status", "terminal", "terminal_sha256"},
+            "tool-results calls");
+        !valid)
+      return valid;
+    {
+      statement source_digest;
+      if (auto prepared = source_digest.prepare(connection, "SELECT json_extract(?1, '$.source_reference_sha256')"); !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound =
+              bind_text(connection, source_digest.get(), 1, checkpoint.checkpoint_json_, "bind checkpoint source digest");
+          !bound)
+        return bound;
+      if (sqlite3_step(source_digest.get()) != SQLITE_ROW)
+        return std::unexpected(sqlite_error(connection, "read checkpoint source digest"));
+      auto embedded = required_text(source_digest.get(), 0, "checkpoint source digest");
+      if (!embedded || *embedded != checkpoint.source_reference_sha256_)
+        return std::unexpected(error(error_code::invalid_data, "checkpoint source digest disagrees with durable column"));
+    }
+    break;
+  case agent_turn_checkpoint_kind::handoff:
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$",
+                                                {"artifacts", "context", "decisions", "entries", "predecessor", "record_version",
+                                                 "references", "remaining_budget", "response_schema", "tool_calls"},
+                                                "handoff checkpoint");
+        !valid)
+      return valid;
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.context",
+                                                {"payload", "snapshot_id", "snapshot_sha256"}, "handoff context");
+        !valid)
+      return valid;
+    for (const auto path : {"$.entries", "$.decisions"})
+      if (auto valid = json_array_objects_have_exact_keys(
+              connection, checkpoint.checkpoint_json_, path,
+              {"content", "content_sha256", "id", "kind", "reference_ordinal", "sequence"}, "handoff entries");
+          !valid)
+        return valid;
+    if (auto valid = json_array_objects_have_exact_keys(
+            connection, checkpoint.checkpoint_json_, "$.tool_calls",
+            {"arguments", "arguments_sha256", "batch", "id", "name", "position", "status", "terminal", "terminal_sha256"},
+            "handoff tool calls");
+        !valid)
+      return valid;
+    if (auto valid = json_array_objects_have_exact_keys(connection, checkpoint.checkpoint_json_, "$.artifacts",
+                                                        {"byte_size", "content_sha256", "id", "kind", "media_type", "title"},
+                                                        "handoff artifacts");
+        !valid)
+      return valid;
+    {
+      statement response_schema;
+      if (auto prepared = response_schema.prepare(connection, "SELECT json_type(?1, '$.response_schema')"); !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound =
+              bind_text(connection, response_schema.get(), 1, checkpoint.checkpoint_json_, "bind handoff response schema");
+          !bound)
+        return bound;
+      if (sqlite3_step(response_schema.get()) != SQLITE_ROW)
+        return std::unexpected(sqlite_error(connection, "read handoff response schema"));
+      auto type = required_text(response_schema.get(), 0, "handoff response schema type");
+      if (type && *type == "object")
+        if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.response_schema",
+                                                    {"schema", "sha256", "snapshot_id"}, "handoff response schema");
+            !valid)
+          return valid;
+    }
+    break;
+  case agent_turn_checkpoint_kind::response:
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$",
+                                                {"predecessor", "record_version", "references", "remaining_budget", "response"},
+                                                "response checkpoint");
+        !valid)
+      return valid;
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.response",
+                                                {"content_sha256", "reference"}, "checkpoint response");
+        !valid)
+      return valid;
+    break;
+  }
+  if (checkpoint.kind_ != agent_turn_checkpoint_kind::input)
+    if (auto valid = json_object_has_exact_keys(connection, checkpoint.checkpoint_json_, "$.predecessor",
+                                                {"content_sha256", "id"}, "checkpoint predecessor");
+        !valid)
+      return valid;
+  for (const auto& [values, field] : std::array{
+           std::pair{std::span<const std::string>(checkpoint.context_references_), std::string_view("context references")},
+           std::pair{std::span<const std::string>(checkpoint.entry_references_), std::string_view("entry references")},
+           std::pair{std::span<const std::string>(checkpoint.tool_call_references_), std::string_view("tool-call references")},
+           std::pair{std::span<const std::string>(checkpoint.artifact_references_), std::string_view("artifact references")}}) {
+    if (auto valid = validate_reference_list(values, field); !valid)
+      return valid;
+  }
+  return {};
+}
+
+auto validate_checkpoint_predecessor(sqlite3* connection, std::string_view turn_id, const new_agent_turn_checkpoint& checkpoint)
+    -> std::expected<void, error> {
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::input)
+    return {};
+  statement predecessor;
+  if (auto prepared = predecessor.prepare(connection, R"sql(
+SELECT previous.id, previous.content_sha256,
+       json_extract(?3, '$.predecessor.id'), json_extract(?3, '$.predecessor.content_sha256')
+FROM agent_turn_checkpoints previous
+JOIN agent_turns turns ON turns.id = ?1 AND turns.current_checkpoint_id = previous.id
+WHERE previous.turn_id = ?1 AND previous.id = ?2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, predecessor.get(), 1, turn_id, "bind checkpoint predecessor turn"); !bound)
+    return bound;
+  statement current;
+  if (auto prepared = current.prepare(connection, "SELECT current_checkpoint_id FROM agent_turns WHERE id = ?1"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, current.get(), 1, turn_id, "bind checkpoint current boundary"); !bound)
+    return bound;
+  if (sqlite3_step(current.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "checkpoint owning turn is missing"));
+  auto current_id = required_text(current.get(), 0, "current checkpoint id");
+  if (!current_id)
+    return std::unexpected(error(error_code::conflict, "checkpoint current boundary is malformed"));
+  if (auto bound = bind_text(connection, predecessor.get(), 2, *current_id, "bind current checkpoint predecessor"); !bound)
+    return bound;
+  if (auto bound = bind_text(connection, predecessor.get(), 3, checkpoint.checkpoint_json_, "bind predecessor payload"); !bound)
+    return bound;
+  if (sqlite3_step(predecessor.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "checkpoint predecessor is not the current accepted boundary"));
+  std::array<std::expected<std::string, error>, 4> values{
+      required_text(predecessor.get(), 0, "durable predecessor id"),
+      required_text(predecessor.get(), 1, "durable predecessor digest"),
+      required_text(predecessor.get(), 2, "embedded predecessor id"),
+      required_text(predecessor.get(), 3, "embedded predecessor digest"),
+  };
+  if (std::ranges::any_of(values, [](const auto& value) { return !value; }) || *values[0] != *values[2] ||
+      *values[1] != *values[3])
+    return std::unexpected(error(error_code::conflict, "checkpoint predecessor disagrees with durable authority"));
+  return {};
+}
+
+auto checkpoint_embedded_ids(sqlite3* connection, std::string_view json, std::string_view path, std::string_view field)
+    -> std::expected<std::vector<std::string>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT json_extract(value, '$.id') FROM json_each(?1, ?2) ORDER BY key");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, json, "bind checkpoint embedded references"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, path, "bind checkpoint embedded-reference path"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<std::string> result;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    auto id = required_text(query.get(), 0, field);
+    if (!id || !is_canonical_uuid_v7(*id))
+      return std::unexpected(error(error_code::invalid_data, std::format("{} contains an invalid identity", field)));
+    result.push_back(std::move(*id));
+  }
+  return result;
+}
+
+auto validate_checkpoint_authority(sqlite3* connection, std::string_view turn_id, const new_agent_turn_checkpoint& checkpoint)
+    -> std::expected<void, error> {
+  statement owner;
+  if (auto prepared = owner.prepare(connection, R"sql(
+SELECT contexts.id, contexts.console_session_id, turns.run_id, turns.session_id, contexts.snapshot_sha256,
+       runs.definition_id, definitions.version, definitions.default_policy_json
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_context_snapshots contexts ON contexts.id = sessions.context_snapshot_id
+JOIN console_run_links links ON links.console_session_id = contexts.console_session_id AND links.run_id = turns.run_id
+JOIN workflow_runs runs ON runs.id = turns.run_id
+JOIN workflow_definitions definitions ON definitions.id = runs.definition_id
+WHERE turns.id = ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, owner.get(), 1, turn_id, "bind checkpoint owning turn"); !bound)
+    return bound;
+  if (sqlite3_step(owner.get()) != SQLITE_ROW)
+    return std::unexpected(error(error_code::conflict, "checkpoint owning console/run context is unavailable"));
+  auto context_id  = required_text(owner.get(), 0, "checkpoint context id");
+  auto console_id  = required_text(owner.get(), 1, "checkpoint console id");
+  auto run_id      = required_text(owner.get(), 2, "checkpoint run id");
+  auto session_id  = required_text(owner.get(), 3, "checkpoint session id");
+  auto context_sha = required_text(owner.get(), 4, "checkpoint context digest");
+  if (!context_id || !console_id || !run_id || !session_id || !context_sha ||
+      checkpoint.context_references_ != std::vector<std::string>{*context_id})
+    return std::unexpected(error(error_code::conflict, "checkpoint context reference is incomplete or foreign"));
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::input || checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+    statement embedded_context;
+    if (auto prepared = embedded_context.prepare(
+            connection, "SELECT json_extract(?1, '$.context.snapshot_id'), json_extract(?1, '$.context.snapshot_sha256')");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound =
+            bind_text(connection, embedded_context.get(), 1, checkpoint.checkpoint_json_, "bind embedded checkpoint context");
+        !bound)
+      return bound;
+    if (sqlite3_step(embedded_context.get()) != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read embedded checkpoint context"));
+    auto embedded_id  = required_text(embedded_context.get(), 0, "embedded checkpoint context id");
+    auto embedded_sha = required_text(embedded_context.get(), 1, "embedded checkpoint context digest");
+    if (!embedded_id || !embedded_sha || *embedded_id != *context_id || *embedded_sha != *context_sha)
+      return std::unexpected(error(error_code::conflict, "embedded checkpoint context disagrees with durable authority"));
+  }
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::input) {
+    statement embedded;
+    if (auto prepared = embedded.prepare(connection, R"sql(
+SELECT json_extract(?1, '$.definition.id'), json_extract(?1, '$.definition.version'),
+       json_extract(?1, '$.definition.policy_sha256')
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind input embedded authority");
+        !bound)
+      return bound;
+    if (sqlite3_step(embedded.get()) != SQLITE_ROW || sqlite3_column_type(embedded.get(), 1) != SQLITE_INTEGER ||
+        sqlite3_column_int64(embedded.get(), 1) != sqlite3_column_int64(owner.get(), 6))
+      return std::unexpected(error(error_code::conflict, "input definition version disagrees with durable authority"));
+    auto definition_id      = required_text(embedded.get(), 0, "input embedded definition id");
+    auto policy_sha         = required_text(embedded.get(), 2, "input embedded policy digest");
+    auto durable_definition = required_text(owner.get(), 5, "durable definition id");
+    auto policy_json        = required_text(owner.get(), 7, "durable definition policy");
+    if (!definition_id || !policy_sha || !durable_definition || !policy_json || *definition_id != *durable_definition ||
+        *policy_sha != crypto::sha256_hex(*policy_json))
+      return std::unexpected(error(error_code::conflict, "input embedded authority disagrees with durable snapshots"));
+  }
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::input &&
+      (!checkpoint.tool_call_references_.empty() || !checkpoint.artifact_references_.empty()))
+    return std::unexpected(error(error_code::invalid_data, "input checkpoint cites post-admission authority"));
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::tool_results && checkpoint.tool_call_references_.empty())
+    return std::unexpected(error(error_code::invalid_data, "tool-results checkpoint has no terminal tool authority"));
+
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::tool_results || checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+    auto tools = checkpoint_embedded_ids(connection, checkpoint.checkpoint_json_, "$.tool_calls", "embedded tool calls");
+    if (!tools || *tools != checkpoint.tool_call_references_)
+      return std::unexpected(error(error_code::conflict, "embedded tool-call order disagrees with durable references"));
+  }
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+    auto artifacts = checkpoint_embedded_ids(connection, checkpoint.checkpoint_json_, "$.artifacts", "embedded artifacts");
+    if (!artifacts || *artifacts != checkpoint.artifact_references_)
+      return std::unexpected(error(error_code::conflict, "embedded artifact order disagrees with durable references"));
+    statement entries;
+    if (auto prepared = entries.prepare(connection, R"sql(
+SELECT json_extract(value, '$.id'), json_extract(value, '$.reference_ordinal')
+FROM (
+  SELECT value FROM json_each(?1, '$.entries')
+  UNION ALL
+  SELECT value FROM json_each(?1, '$.decisions')
+)
+ORDER BY json_extract(value, '$.reference_ordinal')
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, entries.get(), 1, checkpoint.checkpoint_json_, "bind handoff entry references");
+        !bound)
+      return bound;
+    std::vector<std::string> ordered_entries;
+    std::size_t              ordinal = 1U;
+    while (sqlite3_step(entries.get()) == SQLITE_ROW) {
+      auto id = required_text(entries.get(), 0, "handoff embedded entry id");
+      if (!id || sqlite3_column_type(entries.get(), 1) != SQLITE_INTEGER ||
+          sqlite3_column_int64(entries.get(), 1) != static_cast<sqlite3_int64>(ordinal++))
+        return std::unexpected(error(error_code::invalid_data, "handoff entry ordinals are malformed or non-contiguous"));
+      ordered_entries.push_back(std::move(*id));
+    }
+    if (ordered_entries != checkpoint.entry_references_)
+      return std::unexpected(error(error_code::conflict, "embedded entry order disagrees with durable references"));
+  }
+
+  for (const auto& id : checkpoint.tool_call_references_) {
+    statement call;
+    if (auto prepared = call.prepare(connection, R"sql(
+SELECT batch_ordinal, batch_position, tool_name, arguments_json, arguments_sha256, status,
+       CASE status WHEN 'tool_succeeded' THEN result_json ELSE error_json END,
+       result_sha256
+FROM tool_calls
+WHERE id = ?1 AND turn_id = ?2 AND record_version = 2
+  AND status IN ('tool_succeeded', 'tool_failed') AND completed_at IS NOT NULL
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, call.get(), 1, id, "bind checkpoint tool authority"); !bound)
+      return bound;
+    if (auto bound = bind_text(connection, call.get(), 2, turn_id, "bind checkpoint tool turn"); !bound)
+      return bound;
+    if (sqlite3_step(call.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "checkpoint tool reference is foreign or nonterminal"));
+    if (checkpoint.kind_ == agent_turn_checkpoint_kind::tool_results || checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+      statement embedded;
+      if (auto prepared = embedded.prepare(connection, R"sql(
+SELECT json_extract(value, '$.batch'), json_extract(value, '$.position'),
+       json_extract(value, '$.name'), json_extract(value, '$.arguments'),
+       json_extract(value, '$.arguments_sha256'), json_extract(value, '$.status'),
+       json_extract(value, '$.terminal'), json_extract(value, '$.terminal_sha256')
+FROM json_each(?1, '$.tool_calls') WHERE json_extract(value, '$.id') = ?2
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind embedded tool status"); !bound)
+        return bound;
+      if (auto bound = bind_text(connection, embedded.get(), 2, id, "bind embedded tool id"); !bound)
+        return bound;
+      if (sqlite3_step(embedded.get()) != SQLITE_ROW || sqlite3_column_type(embedded.get(), 0) != SQLITE_INTEGER ||
+          sqlite3_column_type(embedded.get(), 1) != SQLITE_INTEGER ||
+          sqlite3_column_int64(embedded.get(), 0) != sqlite3_column_int64(call.get(), 0) ||
+          sqlite3_column_int64(embedded.get(), 1) != sqlite3_column_int64(call.get(), 1))
+        return std::unexpected(error(error_code::conflict, "checkpoint embedded tool ordering disagrees with durable result"));
+      for (const auto& [index, field] :
+           std::array{std::pair{2, std::string_view("name")}, std::pair{3, std::string_view("arguments")},
+                      std::pair{4, std::string_view("arguments digest")}, std::pair{5, std::string_view("status")},
+                      std::pair{6, std::string_view("terminal content")}}) {
+        auto durable = required_text(call.get(), index, std::format("durable tool {}", field));
+        auto payload = required_text(embedded.get(), index, std::format("embedded tool {}", field));
+        if (!durable || !payload || *durable != *payload)
+          return std::unexpected(
+              error(error_code::conflict, std::format("checkpoint embedded tool {} disagrees with durable result", field)));
+      }
+      auto       durable_status = required_text(call.get(), 5, "durable tool status");
+      auto       terminal       = required_text(call.get(), 6, "durable terminal content");
+      auto       payload_digest = required_text(embedded.get(), 7, "embedded terminal digest");
+      const auto durable_digest = durable_status && *durable_status == "tool_succeeded" ? optional_text(call.get(), 7)
+                                  : terminal ? std::optional<std::string>{crypto::sha256_hex(*terminal)}
+                                             : std::nullopt;
+      if (!payload_digest || !durable_digest || *payload_digest != *durable_digest)
+        return std::unexpected(
+            error(error_code::conflict, "checkpoint embedded tool terminal digest disagrees with durable result"));
+    }
+  }
+
+  for (const auto& id : checkpoint.entry_references_) {
+    statement entry;
+    if (auto prepared = entry.prepare(connection, R"sql(
+SELECT entries.kind, entries.sequence, entries.content_json,
+       EXISTS(SELECT 1 FROM agent_context_snapshot_entries cited
+              WHERE cited.snapshot_id = ?3 AND cited.entry_id = entries.id),
+       EXISTS(SELECT 1 FROM console_turns accepted
+              WHERE accepted.response_entry_id = entries.id AND accepted.console_session_id = ?2
+                AND accepted.run_id = ?4 AND accepted.status = 'completed'),
+       EXISTS(SELECT 1 FROM rpc_requests accepted
+              WHERE accepted.id = entries.rpc_request_id AND accepted.status = 'completed'
+                AND accepted.response_ref = entries.id)
+FROM console_entries entries
+WHERE entries.id = ?1 AND entries.console_session_id = ?2
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    for (const auto& [index, value] :
+         std::array{std::pair{1, std::string_view(id)}, std::pair{2, std::string_view(*console_id)},
+                    std::pair{3, std::string_view(*context_id)}, std::pair{4, std::string_view(*run_id)}})
+      if (auto bound = bind_text(connection, entry.get(), index, value, "bind checkpoint entry authority"); !bound)
+        return bound;
+    if (sqlite3_step(entry.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "checkpoint transcript reference is missing or foreign"));
+    auto kind = required_text(entry.get(), 0, "checkpoint entry kind");
+    if (!kind || (*kind == "user_input" && sqlite3_column_int(entry.get(), 3) == 0) ||
+        (*kind == "assistant_output" && sqlite3_column_int(entry.get(), 4) == 0) ||
+        (*kind == "command_result" && sqlite3_column_int(entry.get(), 5) == 0) ||
+        (*kind != "user_input" && *kind != "assistant_output" && *kind != "command_result"))
+      return std::unexpected(error(error_code::conflict, "checkpoint transcript reference is not accepted authority"));
+    if (checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+      statement embedded;
+      if (auto prepared = embedded.prepare(connection, R"sql(
+SELECT section, json_extract(value, '$.kind'), json_extract(value, '$.sequence'),
+       json_extract(value, '$.content'), json_extract(value, '$.content_sha256')
+FROM (
+  SELECT 'entries' AS section, value FROM json_each(?1, '$.entries')
+  UNION ALL
+  SELECT 'decisions' AS section, value FROM json_each(?1, '$.decisions')
+) WHERE json_extract(value, '$.id') = ?2
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind handoff entry payload");
+          !bound)
+        return bound;
+      if (auto bound = bind_text(connection, embedded.get(), 2, id, "bind handoff embedded entry id"); !bound)
+        return bound;
+      if (sqlite3_step(embedded.get()) != SQLITE_ROW || sqlite3_column_type(embedded.get(), 2) != SQLITE_INTEGER ||
+          sqlite3_column_int64(embedded.get(), 2) != sqlite3_column_int64(entry.get(), 1))
+        return std::unexpected(error(error_code::conflict, "handoff embedded transcript sequence disagrees with authority"));
+      auto       section          = required_text(embedded.get(), 0, "handoff embedded transcript section");
+      auto       embedded_kind    = required_text(embedded.get(), 1, "handoff embedded transcript kind");
+      auto       durable_content  = required_text(entry.get(), 2, "durable transcript content");
+      auto       payload_content  = required_text(embedded.get(), 3, "handoff embedded transcript content");
+      auto       payload_digest   = required_text(embedded.get(), 4, "handoff embedded transcript digest");
+      const auto expected_section = *kind == "command_result" ? std::string_view("decisions") : std::string_view("entries");
+      if (!section || !embedded_kind || !durable_content || !payload_content || !payload_digest || *section != expected_section ||
+          *embedded_kind != *kind || *payload_content != *durable_content ||
+          *payload_digest != crypto::sha256_hex(*durable_content))
+        return std::unexpected(error(error_code::conflict, "handoff embedded transcript disagrees with accepted authority"));
+    }
+  }
+  for (const auto& id : checkpoint.artifact_references_) {
+    statement artifact;
+    if (auto prepared = artifact.prepare(connection, R"sql(
+SELECT kind, title, content_sha256, byte_size, media_type, storage_class, inline_content FROM artifacts
+WHERE id = ?1 AND run_id = ?2 AND (session_id IS NULL OR session_id = ?3)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    for (const auto& [index, value] : std::array{std::pair{1, std::string_view(id)}, std::pair{2, std::string_view(*run_id)},
+                                                 std::pair{3, std::string_view(*session_id)}})
+      if (auto bound = bind_text(connection, artifact.get(), index, value, "bind checkpoint artifact authority"); !bound)
+        return bound;
+    if (sqlite3_step(artifact.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "checkpoint artifact reference is foreign"));
+    auto kind       = required_text(artifact.get(), 0, "durable artifact kind");
+    auto title      = required_text(artifact.get(), 1, "durable artifact title");
+    auto digest     = required_text(artifact.get(), 2, "durable artifact digest");
+    auto media_type = required_text(artifact.get(), 4, "durable artifact media type");
+    auto storage    = required_text(artifact.get(), 5, "durable artifact storage class");
+    if (!kind || !title || !digest || !media_type || !storage || !valid_sha256(*digest))
+      return std::unexpected(error(error_code::conflict, "checkpoint artifact authority is malformed"));
+    if (*storage == "inline") {
+      auto content = required_text(artifact.get(), 6, "durable inline artifact content");
+      if (!content || content->size() != static_cast<std::size_t>(sqlite3_column_int64(artifact.get(), 3)) ||
+          crypto::sha256_hex(*content) != *digest)
+        return std::unexpected(error(error_code::conflict, "checkpoint inline artifact digest is invalid"));
+    }
+    if (checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+      statement embedded;
+      if (auto prepared = embedded.prepare(connection, R"sql(
+SELECT json_extract(value, '$.kind'), json_extract(value, '$.title'),
+       json_extract(value, '$.content_sha256'), json_extract(value, '$.byte_size'),
+       json_extract(value, '$.media_type')
+FROM json_each(?1, '$.artifacts') WHERE json_extract(value, '$.id') = ?2
+)sql");
+          !prepared)
+        return std::unexpected(std::move(prepared.error()));
+      if (auto bound = bind_text(connection, embedded.get(), 1, checkpoint.checkpoint_json_, "bind handoff artifact payload");
+          !bound)
+        return bound;
+      if (auto bound = bind_text(connection, embedded.get(), 2, id, "bind handoff embedded artifact id"); !bound)
+        return bound;
+      if (sqlite3_step(embedded.get()) != SQLITE_ROW || sqlite3_column_type(embedded.get(), 3) != SQLITE_INTEGER ||
+          sqlite3_column_int64(embedded.get(), 3) != sqlite3_column_int64(artifact.get(), 3))
+        return std::unexpected(error(error_code::conflict, "handoff embedded artifact size disagrees with authority"));
+      for (const auto& [index, expected, field] :
+           std::array{std::tuple{0, std::string_view(*kind), std::string_view("kind")},
+                      std::tuple{1, std::string_view(*title), std::string_view("title")},
+                      std::tuple{2, std::string_view(*digest), std::string_view("digest")},
+                      std::tuple{4, std::string_view(*media_type), std::string_view("media type")}}) {
+        auto payload = required_text(embedded.get(), index, std::format("handoff embedded artifact {}", field));
+        if (!payload || *payload != expected)
+          return std::unexpected(
+              error(error_code::conflict, std::format("handoff embedded artifact {} disagrees with authority", field)));
+      }
+    }
+  }
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::handoff) {
+    statement schema;
+    if (auto prepared = schema.prepare(connection, R"sql(
+SELECT json_type(?1, '$.response_schema'), json_extract(?1, '$.response_schema.snapshot_id'),
+       json_extract(?1, '$.response_schema.sha256'), json_extract(?1, '$.response_schema.schema'),
+       snapshots.id, snapshots.response_schema_sha256, snapshots.response_schema_json, snapshots.record_version
+FROM (SELECT 1)
+LEFT JOIN (
+  SELECT adapter.id, adapter.response_schema_sha256, adapter.response_schema_json, adapter.record_version
+  FROM model_attempt_adapter_snapshots adapter
+  WHERE adapter.turn_id = ?2 AND adapter.id = json_extract(?1, '$.response_schema.snapshot_id')
+) snapshots ON 1
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, schema.get(), 1, checkpoint.checkpoint_json_, "bind handoff response schema"); !bound)
+      return bound;
+    if (auto bound = bind_text(connection, schema.get(), 2, turn_id, "bind handoff response-schema turn"); !bound)
+      return bound;
+    if (sqlite3_step(schema.get()) != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read handoff response-schema authority"));
+    auto       type            = required_text(schema.get(), 0, "handoff response-schema type");
+    auto       payload_id      = optional_text(schema.get(), 1);
+    auto       payload_sha     = optional_text(schema.get(), 2);
+    auto       payload_json    = optional_text(schema.get(), 3);
+    auto       durable_id      = optional_text(schema.get(), 4);
+    auto       durable_sha     = optional_text(schema.get(), 5);
+    auto       durable_json    = optional_text(schema.get(), 6);
+    const auto durable_version = sqlite3_column_type(schema.get(), 7) == SQLITE_INTEGER
+                                     ? std::optional{sqlite3_column_int64(schema.get(), 7)}
+                                     : std::nullopt;
+    const auto no_schema       = type && *type == "null" && !payload_id && !payload_sha && !payload_json && !durable_id &&
+                                 !durable_sha && !durable_json && !durable_version;
+    const auto exact_schema =
+        type && *type == "object" && payload_id && payload_sha && payload_json && durable_id && durable_sha && durable_json &&
+        durable_version == 2 && *payload_id == *durable_id && *payload_sha == *durable_sha && *payload_json == *durable_json &&
+        *payload_sha == crypto::sha256_hex(*payload_json) &&
+        validate_canonical_json(connection, *payload_json, 128U * 1024U, "object", "handoff response schema");
+    if (!no_schema && !exact_schema)
+      return std::unexpected(error(error_code::conflict, "handoff response schema disagrees with durable adapter authority"));
+  }
+  if (checkpoint.kind_ == agent_turn_checkpoint_kind::response) {
+    statement response;
+    if (auto prepared = response.prepare(connection, R"sql(
+SELECT json_extract(?1, '$.response.reference'), json_extract(?1, '$.response.content_sha256')
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, response.get(), 1, checkpoint.checkpoint_json_, "bind checkpoint response"); !bound)
+      return bound;
+    if (sqlite3_step(response.get()) != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read checkpoint response"));
+    auto                       reference         = required_text(response.get(), 0, "checkpoint response reference");
+    auto                       digest            = required_text(response.get(), 1, "checkpoint response digest");
+    constexpr std::string_view console_prefix    = "console-entry:";
+    constexpr std::string_view activity_prefix   = "activity-result:";
+    const auto                 console_response  = reference && reference->starts_with(console_prefix);
+    const auto                 activity_response = reference && reference->starts_with(activity_prefix);
+    const auto                 authority_id = console_response    ? std::string_view(*reference).substr(console_prefix.size())
+                                              : activity_response ? std::string_view(*reference).substr(activity_prefix.size())
+                                                                  : std::string_view{};
+    if (!reference || !digest || !valid_sha256(*digest) || !is_canonical_uuid_v7(authority_id))
+      return std::unexpected(error(error_code::invalid_data, "checkpoint response reference is malformed"));
+    statement  accepted;
+    const auto sql = console_response ? R"sql(
+SELECT entries.content_json
+FROM console_entries entries
+JOIN console_turns accepted ON accepted.response_entry_id = entries.id
+WHERE entries.id = ?1 AND entries.console_session_id = ?2 AND entries.kind = 'assistant_output'
+  AND accepted.run_id = ?3 AND accepted.status = 'completed'
+)sql"
+                                      : R"sql(
+SELECT result_json FROM activities
+WHERE id = ?1 AND run_id = ?3 AND status IN ('running', 'completed') AND result_json IS NOT NULL
+)sql";
+    if (auto prepared = accepted.prepare(connection, sql); !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, accepted.get(), 1, authority_id, "bind checkpoint response authority"); !bound)
+      return bound;
+    if (console_response)
+      if (auto bound = bind_text(connection, accepted.get(), 2, *console_id, "bind checkpoint response console"); !bound)
+        return bound;
+    if (auto bound = bind_text(connection, accepted.get(), 3, *run_id, "bind checkpoint response run"); !bound)
+      return bound;
+    if (sqlite3_step(accepted.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "checkpoint response is foreign or unaccepted"));
+    auto content = required_text(accepted.get(), 0, "checkpoint accepted response content");
+    if (!content || crypto::sha256_hex(*content) != *digest)
+      return std::unexpected(error(error_code::conflict, "checkpoint response digest disagrees with accepted content"));
+  }
+  return {};
+}
+
+auto verify_live_turn_fence(sqlite3* connection, std::string_view turn_id, std::uint64_t turn_generation,
+                            std::uint64_t run_control_generation, std::uint64_t cancellation_generation)
+    -> std::expected<void, error> {
+  statement fence;
+  if (auto prepared = fence.prepare(connection, R"sql(
+SELECT count(*)
+FROM agent_turns turns
+JOIN workflow_runs runs ON runs.id = turns.run_id
+WHERE turns.id = ?1 AND turns.generation = ?2
+  AND turns.run_control_generation = ?3 AND turns.cancellation_generation = ?4
+  AND runs.control_generation = ?3 AND runs.cancellation_generation = ?4
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, fence.get(), 1, turn_id, "bind live turn fence"); !bound)
+    return bound;
+  if (sqlite3_bind_int64(fence.get(), 2, static_cast<sqlite3_int64>(turn_generation)) != SQLITE_OK ||
+      sqlite3_bind_int64(fence.get(), 3, static_cast<sqlite3_int64>(run_control_generation)) != SQLITE_OK ||
+      sqlite3_bind_int64(fence.get(), 4, static_cast<sqlite3_int64>(cancellation_generation)) != SQLITE_OK ||
+      sqlite3_step(fence.get()) != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "verify live turn fence"));
+  if (sqlite3_column_int64(fence.get(), 0) != 1)
+    return std::unexpected(error(error_code::conflict, "live workflow run rejected stale generalized-turn writer"));
+  return {};
+}
+
+auto read_json_string_array(sqlite3* connection, std::string_view json, std::string_view field)
+    -> std::expected<std::vector<std::string>, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, "SELECT value, type FROM json_each(?1) ORDER BY key"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, json, "bind stored reference array"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  std::vector<std::string> result;
+  while (sqlite3_step(query.get()) == SQLITE_ROW) {
+    auto value = required_text(query.get(), 0, field);
+    auto type  = required_text(query.get(), 1, field);
+    if (!value || !type || *type != "text")
+      return std::unexpected(error(error_code::conflict, std::format("stored {} is malformed", field)));
+    result.push_back(std::move(*value));
+  }
+  return result;
+}
+
+auto read_agent_turn_row(sqlite3_stmt* row) -> std::expected<agent_turn, error> {
+  auto id          = required_text(row, 0, "agent_turns.id");
+  auto session     = required_text(row, 1, "agent_turns.session_id");
+  auto run         = required_text(row, 3, "agent_turns.run_id");
+  auto activity    = required_text(row, 4, "agent_turns.activity_id");
+  auto status      = required_text(row, 6, "agent_turns.status");
+  auto initial     = required_text(row, 8, "agent_turns.initial_checkpoint_id");
+  auto current     = required_text(row, 9, "agent_turns.current_checkpoint_id");
+  auto budget      = required_text(row, 10, "agent_turns.budget_json");
+  auto budget_hash = required_text(row, 11, "agent_turns.budget_sha256");
+  if (!id || !session || !run || !activity || !status || !initial || !current || !budget || !budget_hash)
+    return std::unexpected(error(error_code::sqlite, "agent turn row is malformed"));
+  auto parsed = parse_agent_turn_status(*status);
+  if (!parsed)
+    return std::unexpected(std::move(parsed.error()));
+  return agent_turn{
+      .id_                       = std::move(*id),
+      .session_id_               = std::move(*session),
+      .ordinal_                  = static_cast<std::size_t>(sqlite3_column_int64(row, 2)),
+      .run_id_                   = std::move(*run),
+      .activity_id_              = std::move(*activity),
+      .console_turn_id_          = optional_text(row, 5),
+      .status_                   = *parsed,
+      .generation_               = static_cast<std::uint64_t>(sqlite3_column_int64(row, 7)),
+      .initial_checkpoint_id_    = std::move(*initial),
+      .current_checkpoint_id_    = std::move(*current),
+      .budget_json_              = std::move(*budget),
+      .budget_sha256_            = std::move(*budget_hash),
+      .accepted_response_sha256_ = optional_text(row, 12),
+      .accepted_response_ref_    = optional_text(row, 13),
+      .failure_class_            = optional_text(row, 14),
+      .run_control_generation_   = static_cast<std::uint64_t>(sqlite3_column_int64(row, 15)),
+      .cancellation_generation_  = static_cast<std::uint64_t>(sqlite3_column_int64(row, 16)),
+      .deadline_at_              = column_timestamp(row, 17),
+      .created_at_               = from_milliseconds(sqlite3_column_int64(row, 18)),
+      .updated_at_               = from_milliseconds(sqlite3_column_int64(row, 19)),
+      .completed_at_             = column_timestamp(row, 20),
+  };
+}
+
+constexpr std::string_view agent_turn_columns =
+    "id, session_id, ordinal, run_id, activity_id, console_turn_id, status, generation, initial_checkpoint_id, "
+    "current_checkpoint_id, budget_json, budget_sha256, accepted_response_sha256, accepted_response_ref, failure_class, "
+    "run_control_generation, cancellation_generation, deadline_at, created_at, updated_at, completed_at";
+
+auto select_agent_turn(sqlite3* connection, std::string_view id) -> std::expected<std::optional<agent_turn>, error> {
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM agent_turns WHERE id = ?1", agent_turn_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind agent turn lookup"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read agent turn"));
+  auto result = read_agent_turn_row(query.get());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  return std::move(*result);
+}
+
+auto read_agent_turn_checkpoint_row(sqlite3* connection, sqlite3_stmt* row) -> std::expected<agent_turn_checkpoint, error> {
+  auto id           = required_text(row, 0, "agent_turn_checkpoints.id");
+  auto turn         = required_text(row, 1, "agent_turn_checkpoints.turn_id");
+  auto kind         = required_text(row, 3, "agent_turn_checkpoints.kind");
+  auto content      = required_text(row, 4, "agent_turn_checkpoints.checkpoint_json");
+  auto content_hash = required_text(row, 5, "agent_turn_checkpoints.content_sha256");
+  auto source_hash  = required_text(row, 6, "agent_turn_checkpoints.source_reference_sha256");
+  auto contexts     = required_text(row, 7, "agent_turn_checkpoints.context_references_json");
+  auto entries      = required_text(row, 8, "agent_turn_checkpoints.entry_references_json");
+  auto calls        = required_text(row, 9, "agent_turn_checkpoints.tool_call_references_json");
+  auto artifacts    = required_text(row, 10, "agent_turn_checkpoints.artifact_references_json");
+  auto budget       = required_text(row, 11, "agent_turn_checkpoints.remaining_budget_json");
+  if (!id || !turn || !kind || !content || !content_hash || !source_hash || !contexts || !entries || !calls || !artifacts ||
+      !budget)
+    return std::unexpected(error(error_code::sqlite, "agent turn checkpoint row is malformed"));
+  auto parsed_kind   = parse_agent_turn_checkpoint_kind(*kind);
+  auto context_refs  = read_json_string_array(connection, *contexts, "checkpoint context references");
+  auto entry_refs    = read_json_string_array(connection, *entries, "checkpoint entry references");
+  auto call_refs     = read_json_string_array(connection, *calls, "checkpoint tool-call references");
+  auto artifact_refs = read_json_string_array(connection, *artifacts, "checkpoint artifact references");
+  if (!parsed_kind || !context_refs || !entry_refs || !call_refs || !artifact_refs)
+    return std::unexpected(error(error_code::conflict, "agent turn checkpoint enum or references are malformed"));
+  new_agent_turn_checkpoint validation{.id_                      = *id,
+                                       .kind_                    = *parsed_kind,
+                                       .checkpoint_json_         = *content,
+                                       .content_sha256_          = *content_hash,
+                                       .source_reference_sha256_ = *source_hash,
+                                       .context_references_      = *context_refs,
+                                       .entry_references_        = *entry_refs,
+                                       .tool_call_references_    = *call_refs,
+                                       .artifact_references_     = *artifact_refs,
+                                       .remaining_budget_json_   = *budget,
+                                       .created_at_              = from_milliseconds(sqlite3_column_int64(row, 12))};
+  if (auto valid = validate_checkpoint(connection, validation); !valid)
+    return std::unexpected(error(error_code::conflict, "durable checkpoint digest or canonical form is invalid"));
+  const auto ordinal = static_cast<std::size_t>(sqlite3_column_int64(row, 2));
+  if (ordinal == 1U) {
+    if (*parsed_kind != agent_turn_checkpoint_kind::input)
+      return std::unexpected(error(error_code::conflict, "durable initial checkpoint kind is invalid"));
+  } else {
+    statement predecessor;
+    if (auto prepared = predecessor.prepare(connection, R"sql(
+SELECT previous.id, previous.content_sha256,
+       json_extract(?3, '$.predecessor.id'), json_extract(?3, '$.predecessor.content_sha256')
+FROM agent_turn_checkpoints previous
+WHERE previous.turn_id = ?1 AND previous.ordinal = ?2
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    if (auto bound = bind_text(connection, predecessor.get(), 1, *turn, "bind durable checkpoint turn"); !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(predecessor.get(), 2, static_cast<sqlite3_int64>(ordinal - 1U)) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind durable checkpoint predecessor ordinal"));
+    if (auto bound = bind_text(connection, predecessor.get(), 3, validation.checkpoint_json_, "bind durable checkpoint payload");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+    if (sqlite3_step(predecessor.get()) != SQLITE_ROW)
+      return std::unexpected(error(error_code::conflict, "durable checkpoint predecessor is missing"));
+    std::array<std::expected<std::string, error>, 4> values{
+        required_text(predecessor.get(), 0, "durable predecessor id"),
+        required_text(predecessor.get(), 1, "durable predecessor digest"),
+        required_text(predecessor.get(), 2, "embedded predecessor id"),
+        required_text(predecessor.get(), 3, "embedded predecessor digest"),
+    };
+    if (std::ranges::any_of(values, [](const auto& value) { return !value; }) || *values[0] != *values[2] ||
+        *values[1] != *values[3])
+      return std::unexpected(error(error_code::conflict, "durable checkpoint predecessor binding is invalid"));
+  }
+  if (auto valid = validate_checkpoint_authority(connection, *turn, validation); !valid)
+    return std::unexpected(error(error_code::conflict,
+                                 std::format("durable checkpoint accepted authority is invalid: {}", valid.error().message())));
+  return agent_turn_checkpoint{.id_                      = std::move(*id),
+                               .turn_id_                 = std::move(*turn),
+                               .ordinal_                 = ordinal,
+                               .kind_                    = *parsed_kind,
+                               .checkpoint_json_         = std::move(*content),
+                               .content_sha256_          = std::move(*content_hash),
+                               .source_reference_sha256_ = std::move(*source_hash),
+                               .context_references_      = std::move(*context_refs),
+                               .entry_references_        = std::move(*entry_refs),
+                               .tool_call_references_    = std::move(*call_refs),
+                               .artifact_references_     = std::move(*artifact_refs),
+                               .remaining_budget_json_   = std::move(*budget),
+                               .created_at_              = validation.created_at_};
+}
+
+constexpr std::string_view agent_turn_checkpoint_columns =
+    "id, turn_id, ordinal, kind, checkpoint_json, content_sha256, source_reference_sha256, context_references_json, "
+    "entry_references_json, tool_call_references_json, artifact_references_json, remaining_budget_json, created_at";
+
+auto select_agent_turn_checkpoint(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<agent_turn_checkpoint>, error> {
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM agent_turn_checkpoints WHERE id = ?1", agent_turn_checkpoint_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind agent turn checkpoint lookup"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read agent turn checkpoint"));
+  auto result = read_agent_turn_checkpoint_row(connection, query.get());
+  if (!result)
+    return std::unexpected(std::move(result.error()));
+  return std::move(*result);
+}
+
+auto read_adapter_snapshot_row(sqlite3_stmt* row) -> std::expected<model_attempt_adapter_snapshot, error> {
+  if (sqlite3_column_type(row, 19) != SQLITE_INTEGER || sqlite3_column_int64(row, 19) != 2 ||
+      sqlite3_column_type(row, 20) != SQLITE_TEXT || sqlite3_column_type(row, 21) != SQLITE_TEXT ||
+      sqlite3_column_type(row, 22) != SQLITE_TEXT || sqlite3_column_type(row, 23) != SQLITE_TEXT ||
+      sqlite3_column_type(row, 24) != SQLITE_TEXT)
+    return std::unexpected(
+        error(error_code::conflict, "generalized adapter snapshot lacks reconstructable executable authority"));
+  std::array<std::expected<std::string, error>, 21> required{
+      required_text(row, 0, "model_attempt_adapter_snapshots.id"),
+      required_text(row, 1, "model_attempt_adapter_snapshots.attempt_id"),
+      required_text(row, 2, "model_attempt_adapter_snapshots.turn_id"),
+      required_text(row, 3, "model_attempt_adapter_snapshots.provider"),
+      required_text(row, 4, "model_attempt_adapter_snapshots.model"),
+      required_text(row, 5, "model_attempt_adapter_snapshots.adapter_profile"),
+      required_text(row, 6, "model_attempt_adapter_snapshots.adapter_version"),
+      required_text(row, 7, "model_attempt_adapter_snapshots.adapter_sha256"),
+      required_text(row, 8, "model_attempt_adapter_snapshots.capabilities_json"),
+      required_text(row, 9, "model_attempt_adapter_snapshots.capabilities_sha256"),
+      required_text(row, 10, "model_attempt_adapter_snapshots.prompt_compiler_version"),
+      required_text(row, 11, "model_attempt_adapter_snapshots.tokenizer_version"),
+      required_text(row, 12, "model_attempt_adapter_snapshots.tool_presentation_sha256"),
+      required_text(row, 13, "model_attempt_adapter_snapshots.response_schema_sha256"),
+      required_text(row, 14, "model_attempt_adapter_snapshots.identity_rules_json"),
+      required_text(row, 15, "model_attempt_adapter_snapshots.routing_snapshot_id"),
+      required_text(row, 17, "model_attempt_adapter_snapshots.input_checkpoint_sha256"),
+      required_text(row, 20, "model_attempt_adapter_snapshots.response_schema_json"),
+      required_text(row, 22, "model_attempt_adapter_snapshots.adapter_manifest_json"),
+      required_text(row, 23, "model_attempt_adapter_snapshots.tool_presentation_json"),
+      required_text(row, 24, "model_attempt_adapter_snapshots.identity_rules_sha256"),
+  };
+  if (!std::ranges::all_of(required, &decltype(required)::value_type::has_value))
+    return std::unexpected(error(error_code::sqlite, "attempt adapter snapshot row is malformed"));
+  return model_attempt_adapter_snapshot{
+      .record_version_           = 2U,
+      .id_                       = std::move(*required[0]),
+      .attempt_id_               = std::move(*required[1]),
+      .turn_id_                  = std::move(*required[2]),
+      .provider_                 = std::move(*required[3]),
+      .model_                    = std::move(*required[4]),
+      .adapter_profile_          = std::move(*required[5]),
+      .adapter_version_          = std::move(*required[6]),
+      .adapter_manifest_json_    = std::move(*required[18]),
+      .adapter_sha256_           = std::move(*required[7]),
+      .capabilities_json_        = std::move(*required[8]),
+      .capabilities_sha256_      = std::move(*required[9]),
+      .prompt_compiler_version_  = std::move(*required[10]),
+      .tokenizer_version_        = std::move(*required[11]),
+      .tool_presentation_json_   = std::move(*required[19]),
+      .tool_presentation_sha256_ = std::move(*required[12]),
+      .response_schema_json_     = std::move(*required[17]),
+      .response_schema_sha256_   = std::move(*required[13]),
+      .identity_rules_json_      = std::move(*required[14]),
+      .identity_rules_sha256_    = std::move(*required[20]),
+      .routing_snapshot_id_      = std::move(*required[15]),
+      .route_candidate_ordinal_  = static_cast<std::size_t>(sqlite3_column_int64(row, 16)),
+      .input_checkpoint_sha256_  = std::move(*required[16]),
+      .created_at_               = from_milliseconds(sqlite3_column_int64(row, 18)),
+      .routing_authority_kind_   = std::string(reinterpret_cast<const char*>(sqlite3_column_text(row, 21))),
+  };
+}
+
+constexpr std::string_view adapter_snapshot_columns =
+    "id, attempt_id, turn_id, provider, model, adapter_profile, adapter_version, adapter_sha256, capabilities_json, "
+    "capabilities_sha256, prompt_compiler_version, tokenizer_version, tool_presentation_sha256, response_schema_sha256, "
+    "identity_rules_json, routing_snapshot_id, route_candidate_ordinal, input_checkpoint_sha256, created_at, record_version, "
+    "response_schema_json, routing_authority_kind, adapter_manifest_json, tool_presentation_json, identity_rules_sha256";
+
+auto select_adapter_snapshot(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<model_attempt_adapter_snapshot>, error> {
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM model_attempt_adapter_snapshots WHERE id = ?1", adapter_snapshot_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind adapter snapshot lookup"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read adapter snapshot"));
+  auto snapshot = read_adapter_snapshot_row(query.get());
+  if (!snapshot)
+    return std::unexpected(std::move(snapshot.error()));
+  return std::move(*snapshot);
+}
+
+auto select_frozen_model_attempt(sqlite3* connection, std::string_view attempt_id)
+    -> std::expected<std::optional<frozen_model_attempt>, error> {
+  auto attempt = select_model_attempt(connection, attempt_id);
+  if (!attempt)
+    return std::unexpected(std::move(attempt.error()));
+  if (!*attempt)
+    return std::nullopt;
+  statement query;
+  if (auto prepared = query.prepare(connection, R"sql(
+SELECT continuation_ordinal, input_checkpoint_id, adapter_snapshot_id, turn_id
+FROM model_attempts WHERE id = ?1 AND record_version = 2
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, attempt_id, "bind frozen model attempt lookup"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::nullopt;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read frozen model attempt"));
+  auto input_id    = required_text(query.get(), 1, "model_attempts.input_checkpoint_id");
+  auto snapshot_id = required_text(query.get(), 2, "model_attempts.adapter_snapshot_id");
+  auto turn_id     = required_text(query.get(), 3, "model_attempts.turn_id");
+  if (!input_id || !snapshot_id || !turn_id)
+    return std::unexpected(error(error_code::conflict, "frozen model attempt aggregate is malformed"));
+  auto snapshot = select_adapter_snapshot(connection, *snapshot_id);
+  if (!snapshot || !*snapshot)
+    return std::unexpected(snapshot ? error(error_code::conflict, "frozen adapter snapshot is missing")
+                                    : std::move(snapshot.error()));
+  auto checkpoint = select_agent_turn_checkpoint(connection, *input_id);
+  if (!checkpoint || !*checkpoint)
+    return std::unexpected(checkpoint ? error(error_code::conflict, "frozen adapter checkpoint is missing")
+                                      : std::move(checkpoint.error()));
+  const auto& adapter = **snapshot;
+  const auto  route_matches =
+      (adapter.routing_authority_kind_ == "console_turn" && (*attempt)->turn_routing_snapshot_id_ &&
+       (*attempt)->turn_route_candidate_ordinal_ && adapter.routing_snapshot_id_ == *(*attempt)->turn_routing_snapshot_id_ &&
+       adapter.route_candidate_ordinal_ == *(*attempt)->turn_route_candidate_ordinal_) ||
+      (adapter.routing_authority_kind_ == "workflow_profile" && !(*attempt)->turn_routing_snapshot_id_ &&
+       !(*attempt)->turn_route_candidate_ordinal_ && adapter.routing_snapshot_id_ == adapter.turn_id_);
+  if (adapter.attempt_id_ != (*attempt)->id_ || adapter.turn_id_ != *turn_id || adapter.provider_ != (*attempt)->provider_ ||
+      adapter.model_ != (*attempt)->model_ || !route_matches ||
+      adapter.input_checkpoint_sha256_ != (**checkpoint).content_sha256_ ||
+      adapter.adapter_sha256_ != crypto::sha256_hex(adapter.adapter_manifest_json_) ||
+      adapter.capabilities_sha256_ != crypto::sha256_hex(adapter.capabilities_json_) ||
+      adapter.tool_presentation_sha256_ != crypto::sha256_hex(adapter.tool_presentation_json_) ||
+      adapter.identity_rules_sha256_ != crypto::sha256_hex(adapter.identity_rules_json_) ||
+      !valid_sha256(adapter.adapter_sha256_) || !valid_sha256(adapter.capabilities_sha256_) ||
+      !valid_sha256(adapter.tool_presentation_sha256_) ||
+      adapter.response_schema_sha256_ != crypto::sha256_hex(adapter.response_schema_json_) ||
+      !valid_sha256(adapter.response_schema_sha256_) || !valid_sha256(adapter.input_checkpoint_sha256_) ||
+      !valid_sha256(adapter.identity_rules_sha256_) ||
+      !validate_canonical_json(connection, adapter.adapter_manifest_json_, 65536U, "object", "adapter manifest") ||
+      !validate_canonical_json(connection, adapter.capabilities_json_, 65536U, "object", "adapter capabilities") ||
+      !validate_canonical_json(connection, adapter.tool_presentation_json_, 262144U, "object", "tool presentation") ||
+      !validate_canonical_json(connection, adapter.response_schema_json_, 131072U, "object", "adapter response schema") ||
+      !validate_canonical_json(connection, adapter.identity_rules_json_, 65536U, "object", "adapter identity rules"))
+    return std::unexpected(error(error_code::conflict, "frozen adapter snapshot failed integrity validation"));
+  statement  route;
+  const auto route_sql = adapter.routing_authority_kind_ == "console_turn" ? R"sql(
+SELECT count(*) FROM console_turn_route_candidates
+WHERE routing_snapshot_id = ?1 AND ordinal = ?2 AND provider = ?3 AND model = ?4
+)sql"
+                                                                           : R"sql(
+SELECT count(*)
+FROM agent_turns turns
+JOIN agent_sessions sessions ON sessions.id = turns.session_id
+JOIN agent_turn_checkpoints input ON input.id = turns.initial_checkpoint_id
+JOIN json_each(input.checkpoint_json, '$.routing.candidates') candidate
+JOIN model_attempts attempt ON attempt.id = ?6
+WHERE turns.id = ?1 AND turns.id = ?5
+  AND json_extract(input.checkpoint_json, '$.routing.mode') = 'workflow'
+  AND json_extract(input.checkpoint_json, '$.routing.profile') = sessions.model_profile
+  AND cast(candidate.key AS integer) + 1 = ?2
+  AND json_extract(candidate.value, '$.provider') = ?3
+  AND json_extract(candidate.value, '$.model') = ?4
+  AND json_extract(candidate.value, '$.endpoint_adapter') = attempt.endpoint_adapter
+  AND json_extract(candidate.value, '$.registry_entry_version') = attempt.registry_entry_version
+  AND json_extract(candidate.value, '$.registry_generation') = attempt.registry_generation
+  AND json_extract(candidate.value, '$.discovery_snapshot_id') = attempt.discovery_snapshot_id
+  AND json_extract(candidate.value, '$.qualification_hash') = attempt.qualification_hash
+)sql";
+  if (auto prepared = route.prepare(connection, route_sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value] :
+       std::array{std::pair{1, std::string_view(adapter.routing_snapshot_id_)}, std::pair{3, std::string_view(adapter.provider_)},
+                  std::pair{4, std::string_view(adapter.model_)}})
+    if (auto bound = bind_text(connection, route.get(), index, value, "bind frozen adapter route evidence"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (adapter.routing_authority_kind_ == "workflow_profile")
+    for (const auto& [index, value] :
+         std::array{std::pair{5, std::string_view(adapter.turn_id_)}, std::pair{6, std::string_view(adapter.attempt_id_)}})
+      if (auto bound = bind_text(connection, route.get(), index, value, "bind frozen workflow route authority"); !bound)
+        return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(route.get(), 2, static_cast<sqlite3_int64>(adapter.route_candidate_ordinal_)) != SQLITE_OK ||
+      sqlite3_step(route.get()) != SQLITE_ROW || sqlite3_column_int64(route.get(), 0) != 1)
+    return std::unexpected(error(error_code::conflict, "frozen adapter route evidence is invalid"));
+
+  auto      dispatch_authority = model_attempt_dispatch_authority::pending;
+  statement dispatch;
+  if (auto prepared = dispatch.prepare(connection, R"sql(
+SELECT ordinal, provider_request_id
+FROM model_effects
+WHERE attempt_id = ?1 AND kind = 'request_dispatched'
+ORDER BY ordinal
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, dispatch.get(), 1, attempt_id, "bind frozen attempt dispatch authority"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto dispatch_step = sqlite3_step(dispatch.get());
+  if (dispatch_step == SQLITE_ROW) {
+    auto provider_request_id = required_text(dispatch.get(), 1, "model_effects.provider_request_id");
+    // A terminal provider response may replace the attempt's dispatch identity; a running attempt may not.
+    if (sqlite3_column_int64(dispatch.get(), 0) != 1 || !provider_request_id || !(*attempt)->provider_request_id_ ||
+        ((*attempt)->status_ == model_attempt_status::running && *provider_request_id != *(*attempt)->provider_request_id_) ||
+        sqlite3_step(dispatch.get()) != SQLITE_DONE)
+      return std::unexpected(error(error_code::conflict, "frozen attempt dispatch authority is inconsistent"));
+    dispatch_authority = model_attempt_dispatch_authority::dispatched;
+  } else if (dispatch_step != SQLITE_DONE || (*attempt)->provider_request_id_) {
+    return std::unexpected(error(error_code::conflict, "frozen attempt dispatch authority is inconsistent"));
+  }
+  std::vector<model_usage> usage;
+  statement                usages;
+  if (auto prepared = usages.prepare(connection, R"sql(
+SELECT id, attempt_id, effect_id, input_tokens, output_tokens, cached_tokens, latency_ms, created_at
+FROM model_usage WHERE attempt_id = ?1 ORDER BY created_at, id LIMIT 257
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, usages.get(), 1, attempt_id, "bind frozen attempt usage"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  int usage_step{};
+  while ((usage_step = sqlite3_step(usages.get())) == SQLITE_ROW) {
+    auto id               = required_text(usages.get(), 0, "model_usage.id");
+    auto attempt_identity = required_text(usages.get(), 1, "model_usage.attempt_id");
+    auto effect_id        = required_text(usages.get(), 2, "model_usage.effect_id");
+    if (!id || !attempt_identity || !effect_id)
+      return std::unexpected(error(error_code::sqlite, "model usage row is malformed"));
+    usage.push_back(model_usage{.id_            = std::move(*id),
+                                .attempt_id_    = std::move(*attempt_identity),
+                                .effect_id_     = std::move(*effect_id),
+                                .input_tokens_  = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 3)),
+                                .output_tokens_ = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 4)),
+                                .cached_tokens_ = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 5)),
+                                .latency_ms_    = static_cast<std::size_t>(sqlite3_column_int64(usages.get(), 6)),
+                                .created_at_    = from_milliseconds(sqlite3_column_int64(usages.get(), 7))});
+  }
+  if (usage_step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "read frozen attempt usage"));
+  const auto usage_overflow = usage.size() > 256U;
+  return frozen_model_attempt{.attempt_              = std::move(**attempt),
+                              .continuation_ordinal_ = static_cast<std::size_t>(sqlite3_column_int64(query.get(), 0)),
+                              .input_checkpoint_id_  = std::move(*input_id),
+                              .adapter_snapshot_     = std::move(**snapshot),
+                              .dispatch_authority_   = dispatch_authority,
+                              .usage_overflow_       = usage_overflow,
+                              .usage_                = std::move(usage)};
+}
+
+} // namespace
+
+auto agent_turn_checkpoint_source_digest(std::span<const std::string> context_references,
+                                         std::span<const std::string> entry_references,
+                                         std::span<const std::string> tool_call_references,
+                                         std::span<const std::string> artifact_references) -> std::string {
+  return crypto::sha256_hex(std::format("{{\"artifacts\":{},\"context\":{},\"entries\":{},\"tool_calls\":{}}}",
+                                        json_string_array(artifact_references), json_string_array(context_references),
+                                        json_string_array(entry_references), json_string_array(tool_call_references)));
+}
+
+auto ensure_workflow_agent_run_definition(workflow_repository& workflows, timestamp created_at) -> std::expected<void, error> {
+  const std::array expected_definitions{
+      workflow_definition{
+          .id_                    = std::string(workflow_agent_run_v1_definition_id),
+          .name_                  = std::string(workflow_agent_run_name),
+          .version_               = workflow_agent_run_v1_version,
+          .source_                = std::string(workflow_agent_run_source),
+          .source_sha256_         = std::string(workflow_agent_run_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(workflow_agent_run_capabilities),
+          .default_policy_json_   = std::string(workflow_agent_run_v1_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
+      workflow_definition{
+          .id_                    = std::string(workflow_agent_run_definition_id),
+          .name_                  = std::string(workflow_agent_run_name),
+          .version_               = workflow_agent_run_version,
+          .source_                = std::string(workflow_agent_run_source),
+          .source_sha256_         = std::string(workflow_agent_run_source_sha256),
+          .lua_version_           = "5.5",
+          .engine_version_        = "lua-5.5-v1",
+          .capabilities_json_     = std::string(workflow_agent_run_capabilities),
+          .default_policy_json_   = std::string(workflow_agent_run_default_policy),
+          .origin_                = workflow_origin::builtin,
+          .created_by_session_id_ = std::nullopt,
+          .created_at_            = created_at,
+      },
+  };
+  for (const auto& expected : expected_definitions) {
+    auto existing = workflows.definition(expected.id_);
+    if (!existing)
+      return std::unexpected(std::move(existing.error()));
+    if (!*existing) {
+      if (auto inserted = workflows.insert_definition(expected); !inserted)
+        return inserted;
+      continue;
+    }
+    const auto& frozen = **existing;
+    if (frozen.id_ != expected.id_ || frozen.name_ != expected.name_ || frozen.version_ != expected.version_ ||
+        frozen.source_ != expected.source_ || frozen.source_sha256_ != expected.source_sha256_ ||
+        frozen.lua_version_ != expected.lua_version_ || frozen.engine_version_ != expected.engine_version_ ||
+        frozen.capabilities_json_ != expected.capabilities_json_ ||
+        frozen.default_policy_json_ != expected.default_policy_json_ || frozen.origin_ != expected.origin_ ||
+        frozen.created_by_session_id_)
+      return std::unexpected(error(
+          error_code::conflict,
+          std::format("builtin workflow agent.run version {} does not match its frozen definition contract", expected.version_)));
+  }
+  return {};
+}
+
+namespace {
+
+auto artifact_kind_text(artifact_kind kind) -> std::string_view {
+  switch (kind) {
+  case artifact_kind::text:
+    return "text";
+  case artifact_kind::binary:
+    return "binary";
+  case artifact_kind::structured:
+    return "structured";
+  }
+  std::unreachable();
+}
+
+auto artifact_kind_from_text(std::string_view value) -> std::expected<artifact_kind, error> {
+  if (value == "text")
+    return artifact_kind::text;
+  if (value == "binary")
+    return artifact_kind::binary;
+  if (value == "structured")
+    return artifact_kind::structured;
+  return std::unexpected(error(error_code::sqlite, "artifact kind is not a known value"));
+}
+
+auto artifact_upload_status_from_text(std::string_view value) -> std::expected<artifact_upload_status, error> {
+  if (value == "staging")
+    return artifact_upload_status::staging;
+  if (value == "committing")
+    return artifact_upload_status::committing;
+  if (value == "committed")
+    return artifact_upload_status::committed;
+  if (value == "aborted")
+    return artifact_upload_status::aborted;
+  if (value == "expired")
+    return artifact_upload_status::expired;
+  if (value == "failed")
+    return artifact_upload_status::failed;
+  return std::unexpected(error(error_code::sqlite, "artifact upload status is not a known value"));
+}
+
+constexpr std::string_view artifact_upload_columns =
+    "uploads.id, uploads.principal, uploads.console_session_id, uploads.run_id, uploads.workspace_id, uploads.kind, "
+    "uploads.media_type, uploads.declared_size, uploads.declared_sha256, uploads.temp_object_key, uploads.status, "
+    "uploads.generation, uploads.committed_offset, uploads.chunk_size, uploads.artifact_id, uploads.created_at, "
+    "uploads.updated_at, uploads.expires_at, uploads.commit_object_key";
+
+auto read_artifact_upload_row(sqlite3_stmt* row) -> std::expected<artifact_upload, error> {
+  auto id                 = required_text(row, 0, "artifact_uploads.id");
+  auto principal          = required_text(row, 1, "artifact_uploads.principal");
+  auto console_session_id = required_text(row, 2, "artifact_uploads.console_session_id");
+  auto run_id             = required_text(row, 3, "artifact_uploads.run_id");
+  auto media_type         = required_text(row, 6, "artifact_uploads.media_type");
+  auto declared_sha256    = required_text(row, 8, "artifact_uploads.declared_sha256");
+  auto temp_object_key    = required_text(row, 9, "artifact_uploads.temp_object_key");
+  auto status_text        = required_text(row, 10, "artifact_uploads.status");
+  auto kind_text          = required_text(row, 5, "artifact_uploads.kind");
+  if (!id || !principal || !console_session_id || !run_id || !media_type || !declared_sha256 || !temp_object_key ||
+      !status_text || !kind_text)
+    return std::unexpected(error(error_code::sqlite, "artifact upload row is malformed"));
+  auto kind = artifact_kind_from_text(*kind_text);
+  if (!kind)
+    return std::unexpected(std::move(kind.error()));
+  auto status = artifact_upload_status_from_text(*status_text);
+  if (!status)
+    return std::unexpected(std::move(status.error()));
+  return artifact_upload{
+      .id_                 = std::move(*id),
+      .principal_          = std::move(*principal),
+      .console_session_id_ = std::move(*console_session_id),
+      .run_id_             = std::move(*run_id),
+      .workspace_id_       = optional_text(row, 4),
+      .kind_               = *kind,
+      .media_type_         = std::move(*media_type),
+      .declared_size_      = static_cast<std::uint64_t>(sqlite3_column_int64(row, 7)),
+      .declared_sha256_    = std::move(*declared_sha256),
+      .temp_object_key_    = std::move(*temp_object_key),
+      .status_             = *status,
+      .generation_         = static_cast<std::uint64_t>(sqlite3_column_int64(row, 11)),
+      .committed_offset_   = static_cast<std::uint64_t>(sqlite3_column_int64(row, 12)),
+      .chunk_size_         = static_cast<std::uint32_t>(sqlite3_column_int64(row, 13)),
+      .artifact_id_        = optional_text(row, 14),
+      .commit_object_key_  = optional_text(row, 18),
+      .created_at_         = from_milliseconds(sqlite3_column_int64(row, 15)),
+      .updated_at_         = from_milliseconds(sqlite3_column_int64(row, 16)),
+      .expires_at_         = from_milliseconds(sqlite3_column_int64(row, 17)),
+  };
+}
+
+auto read_artifact_upload_by_id(sqlite3* connection, std::string_view id)
+    -> std::expected<std::optional<artifact_upload>, error> {
+  statement query;
+  if (auto prepared = query.prepare(
+          connection, std::format("SELECT {} FROM artifact_uploads AS uploads WHERE uploads.id = ?1", artifact_upload_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<artifact_upload>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read artifact upload"));
+  auto record = read_artifact_upload_row(query.get());
+  if (!record)
+    return std::unexpected(std::move(record.error()));
+  return std::optional<artifact_upload>{std::move(*record)};
+}
+
+constexpr std::string_view artifact_columns =
+    "artifacts.id, artifacts.run_id, artifacts.workspace_id, artifacts.kind, artifacts.media_type, artifacts.byte_size, "
+    "artifacts.content_sha256, artifacts.chunk_size, artifacts.storage_uri, artifacts.storage_class, artifacts.inline_content, "
+    "artifacts.retention_expires_at, artifacts.audit_hold, artifacts.created_at";
+
+auto read_artifact_record_row(sqlite3_stmt* row) -> std::expected<artifact_record, error> {
+  auto id             = required_text(row, 0, "artifacts.id");
+  auto run_id         = required_text(row, 1, "artifacts.run_id");
+  auto kind_text      = required_text(row, 3, "artifacts.kind");
+  auto media_type     = required_text(row, 4, "artifacts.media_type");
+  auto content_sha256 = required_text(row, 6, "artifacts.content_sha256");
+  auto storage_uri    = required_text(row, 8, "artifacts.storage_uri");
+  auto storage_class  = required_text(row, 9, "artifacts.storage_class");
+  if (!id || !run_id || !kind_text || !media_type || !content_sha256 || !storage_uri || !storage_class)
+    return std::unexpected(error(error_code::sqlite, "artifact row is malformed"));
+  auto kind = artifact_kind_from_text(*kind_text);
+  if (!kind)
+    return std::unexpected(std::move(kind.error()));
+  return artifact_record{
+      .id_                   = std::move(*id),
+      .run_id_               = std::move(*run_id),
+      .workspace_id_         = optional_text(row, 2),
+      .kind_                 = *kind,
+      .media_type_           = std::move(*media_type),
+      .byte_size_            = static_cast<std::uint64_t>(sqlite3_column_int64(row, 5)),
+      .content_sha256_       = std::move(*content_sha256),
+      .chunk_size_           = static_cast<std::uint32_t>(sqlite3_column_int64(row, 7)),
+      .storage_uri_          = std::move(*storage_uri),
+      .storage_class_        = std::move(*storage_class),
+      .inline_content_       = optional_text(row, 10),
+      .retention_expires_at_ = sqlite3_column_type(row, 11) == SQLITE_NULL
+                                   ? std::optional<timestamp>{}
+                                   : std::optional<timestamp>{from_milliseconds(sqlite3_column_int64(row, 11))},
+      .audit_hold_           = sqlite3_column_int64(row, 12) != 0,
+      .created_at_           = from_milliseconds(sqlite3_column_int64(row, 13)),
+  };
+}
+
+} // namespace
+
+artifact_repository::artifact_repository(database& target) noexcept : _database(std::addressof(target)) {
+}
+
+auto artifact_repository::begin_upload(const new_artifact_upload& request, const rpc_request_identity& identity)
+    -> std::expected<artifact_upload_admission, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot begin an artifact upload in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact upload admission"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto admitted = admit_ledger(connection, identity, request.created_at_, true, true);
+  if (!admitted)
+    return std::unexpected(std::move(admitted.error()));
+  if (admitted->replay_failure)
+    return std::unexpected(std::move(*admitted->replay_failure));
+  if (admitted->replay_ref) {
+    auto replayed = read_artifact_upload_by_id(connection, *admitted->replay_ref);
+    if (!replayed)
+      return std::unexpected(std::move(replayed.error()));
+    if (!*replayed)
+      return std::unexpected(error(error_code::sqlite, "durable RPC response references a missing artifact upload"));
+    auto result = std::move(**replayed);
+    if (auto committed = transaction.commit("commit artifact upload replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return artifact_upload_admission{.upload_ = std::move(result), .replayed_ = true};
+  }
+  auto declared_size = sqlite_integer(request.declared_size_, "artifact upload declared size");
+  if (!declared_size)
+    return std::unexpected(std::move(declared_size.error()));
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO artifact_uploads
+  (id, principal, begin_rpc_request_id, console_session_id, run_id, workspace_id, kind, media_type, declared_size,
+   declared_sha256, temp_object_key, status, generation, committed_offset, chunk_size, artifact_id, created_at, updated_at,
+   expires_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'staging', 1, 0, ?12, NULL, ?13, ?13, ?14)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array texts{
+      std::tuple{1, std::string_view(request.id_), std::string_view("bind artifact upload id")},
+      std::tuple{2, std::string_view(request.principal_), std::string_view("bind artifact upload principal")},
+      std::tuple{4, std::string_view(request.console_session_id_), std::string_view("bind artifact upload console")},
+      std::tuple{5, std::string_view(request.run_id_), std::string_view("bind artifact upload run")},
+      std::tuple{7, artifact_kind_text(request.kind_), std::string_view("bind artifact upload kind")},
+      std::tuple{8, std::string_view(request.media_type_), std::string_view("bind artifact upload media type")},
+      std::tuple{10, std::string_view(request.declared_sha256_), std::string_view("bind artifact upload digest")},
+      std::tuple{11, std::string_view(request.temp_object_key_), std::string_view("bind artifact upload temp key")},
+  };
+  for (const auto& [index, value, context] : texts)
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 6, request.workspace_id_, "bind artifact upload workspace");
+      !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert.get(), 3, admitted->row_id) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 9, *declared_size) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 12, static_cast<std::int64_t>(request.chunk_size_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 13, to_milliseconds(request.created_at_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 14, to_milliseconds(request.expires_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert artifact upload staging record"));
+  if (auto completed =
+          complete_ledger(connection, admitted->row_id, "centurion.v1.ArtifactUpload", request.id_, request.created_at_);
+      !completed)
+    return std::unexpected(std::move(completed.error()));
+  auto stored = read_artifact_upload_by_id(connection, request.id_);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after admission")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact upload admission"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return artifact_upload_admission{.upload_ = std::move(result), .replayed_ = false};
+}
+
+auto artifact_repository::linked_upload(std::string_view principal, std::string_view console_session_id,
+                                        std::string_view upload_id) const
+    -> std::expected<std::optional<artifact_upload>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot query an artifact upload from a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  // Non-leaking authorization: the upload is visible only when its run is linked
+  // through `console_run_links` to the exact console the caller owns and named.
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT {}
+FROM artifact_uploads AS uploads
+JOIN console_run_links AS links ON links.run_id = uploads.run_id
+JOIN console_sessions AS sessions ON sessions.id = links.console_session_id
+WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND uploads.id = ?3
+LIMIT 1
+)sql",
+                                                            artifact_upload_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind artifact upload principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, console_session_id, "bind artifact upload console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 3, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<artifact_upload>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query authorized artifact upload"));
+  auto record = read_artifact_upload_row(query.get());
+  if (!record)
+    return std::unexpected(std::move(record.error()));
+  return std::optional<artifact_upload>{std::move(*record)};
+}
+
+auto artifact_repository::advance_offset(std::string_view upload_id, std::uint64_t expected_generation, std::uint64_t new_offset,
+                                         timestamp updated_at) -> std::expected<artifact_upload, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot advance an artifact upload in a closed database"));
+  auto generation = sqlite_integer(expected_generation, "artifact upload generation");
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  auto offset = sqlite_integer(new_offset, "artifact upload committed offset");
+  if (!offset)
+    return std::unexpected(std::move(offset.error()));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact upload flush"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE artifact_uploads
+SET committed_offset = ?1, updated_at = ?2
+WHERE id = ?3 AND generation = ?4 AND status = 'staging' AND ?1 > committed_offset AND ?1 <= declared_size
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, *offset) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 2, to_milliseconds(updated_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind artifact upload offset"));
+  if (auto bound = bind_text(connection, update.get(), 3, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 4, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "advance artifact upload offset"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "artifact upload offset or generation fence did not hold"));
+  auto stored = read_artifact_upload_by_id(connection, upload_id);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after flush")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact upload flush"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto artifact_repository::begin_committing(std::string_view upload_id, std::uint64_t expected_generation,
+                                           std::string_view commit_object_key, timestamp updated_at)
+    -> std::expected<artifact_upload, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot commit an artifact upload in a closed database"));
+  auto generation = sqlite_integer(expected_generation, "artifact upload generation");
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact upload committing"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement update;
+  // Durably record the pre-allocated rename target with the state transition so a
+  // crash between the out-of-transaction rename and the publication transaction
+  // still leaves a deterministic pointer for startup reconciliation (ADR-0032).
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE artifact_uploads
+SET status = 'committing', commit_object_key = ?4, updated_at = ?1
+WHERE id = ?2 AND generation = ?3 AND status = 'staging' AND committed_offset = declared_size
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(updated_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind committing update time"));
+  if (auto bound = bind_text(connection, update.get(), 2, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, update.get(), 4, commit_object_key, "bind artifact commit object key"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 3, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "fence artifact upload for committing"));
+  if (sqlite3_changes(connection) != 1) {
+    // Classify the fence failure without leaking beyond the caller.
+    auto current = read_artifact_upload_by_id(connection, upload_id);
+    if (!current)
+      return std::unexpected(std::move(current.error()));
+    if (!*current)
+      return std::unexpected(error(error_code::not_found, "artifact upload does not exist"));
+    if ((**current).status_ == artifact_upload_status::committing || (**current).status_ == artifact_upload_status::committed)
+      return std::unexpected(error(error_code::conflict, "artifact upload is already being published"));
+    if ((**current).committed_offset_ != (**current).declared_size_)
+      return std::unexpected(error(error_code::invalid_state, "artifact upload is not fully staged"));
+    return std::unexpected(error(error_code::invalid_state, "artifact upload generation is stale"));
+  }
+  auto stored = read_artifact_upload_by_id(connection, upload_id);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared while committing")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact upload committing"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto artifact_repository::publish(std::string_view upload_id, std::uint64_t expected_generation,
+                                  const new_published_artifact& artifact, timestamp published_at)
+    -> std::expected<artifact_upload_admission, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot publish an artifact in a closed database"));
+  auto generation = sqlite_integer(expected_generation, "artifact upload generation");
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  auto byte_size = sqlite_integer(artifact.byte_size_, "artifact byte size");
+  if (!byte_size)
+    return std::unexpected(std::move(byte_size.error()));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact publication"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO artifacts
+  (id, run_id, session_id, workspace_id, kind, title, storage_uri, git_sha, content_sha256, byte_size, media_type,
+   storage_class, chunk_size, inline_content, metadata_json, retention_expires_at, audit_hold, created_at)
+VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, 'managed_file', ?10, NULL, '{}', NULL, 0, ?11)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array texts{
+      std::tuple{1, std::string_view(artifact.id_), std::string_view("bind artifact id")},
+      std::tuple{2, std::string_view(artifact.run_id_), std::string_view("bind artifact run")},
+      std::tuple{4, artifact_kind_text(artifact.kind_), std::string_view("bind artifact kind")},
+      std::tuple{5, std::string_view(artifact.title_), std::string_view("bind artifact title")},
+      std::tuple{6, std::string_view(artifact.storage_uri_), std::string_view("bind artifact storage uri")},
+      std::tuple{7, std::string_view(artifact.content_sha256_), std::string_view("bind artifact digest")},
+      std::tuple{9, std::string_view(artifact.media_type_), std::string_view("bind artifact media type")},
+  };
+  for (const auto& [index, value, context] : texts)
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 3, artifact.workspace_id_, "bind artifact workspace"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert.get(), 8, *byte_size) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 10, static_cast<std::int64_t>(artifact.chunk_size_)) != SQLITE_OK ||
+      sqlite3_bind_int64(insert.get(), 11, to_milliseconds(artifact.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert published artifact"));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE artifact_uploads
+SET status = 'committed', artifact_id = ?1, updated_at = ?2
+WHERE id = ?3 AND generation = ?4 AND status = 'committing'
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, update.get(), 1, artifact.id_, "bind published artifact id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 2, to_milliseconds(published_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind artifact publication time"));
+  if (auto bound = bind_text(connection, update.get(), 3, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 4, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "mark artifact upload committed"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "artifact upload was not in the fenced committing state"));
+  auto stored = read_artifact_upload_by_id(connection, upload_id);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after publication")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact publication"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return artifact_upload_admission{.upload_ = std::move(result), .replayed_ = false};
+}
+
+auto artifact_repository::abort_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+    -> std::expected<artifact_upload_admission, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot abort an artifact upload in a closed database"));
+  auto generation = sqlite_integer(expected_generation, "artifact upload generation");
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact upload abort"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  auto current = read_artifact_upload_by_id(connection, upload_id);
+  if (!current)
+    return std::unexpected(std::move(current.error()));
+  if (!*current)
+    return std::unexpected(error(error_code::not_found, "artifact upload does not exist"));
+  if ((**current).status_ == artifact_upload_status::aborted) {
+    auto result = std::move(**current);
+    if (auto committed = transaction.commit("commit artifact upload abort replay"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return artifact_upload_admission{.upload_ = std::move(result), .replayed_ = true};
+  }
+  if ((**current).status_ == artifact_upload_status::committed)
+    return std::unexpected(error(error_code::invalid_state, "a published artifact upload cannot be aborted"));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE artifact_uploads
+SET status = 'aborted', updated_at = ?1
+WHERE id = ?2 AND generation = ?3 AND status IN ('staging', 'committing')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(updated_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind artifact upload abort time"));
+  if (auto bound = bind_text(connection, update.get(), 2, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 3, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "abort artifact upload"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "artifact upload abort generation fence did not hold"));
+  auto stored = read_artifact_upload_by_id(connection, upload_id);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after abort")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact upload abort"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return artifact_upload_admission{.upload_ = std::move(result), .replayed_ = false};
+}
+
+auto artifact_repository::pending_uploads() const -> std::expected<std::vector<artifact_upload>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot enumerate artifact uploads in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared =
+          query.prepare(connection, std::format("SELECT {} FROM artifact_uploads AS uploads WHERE uploads.status IN ('staging', "
+                                                "'committing') ORDER BY uploads.id ASC",
+                                                artifact_upload_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  std::vector<artifact_upload> records;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "enumerate non-terminal artifact uploads"));
+    auto record = read_artifact_upload_row(query.get());
+    if (!record)
+      return std::unexpected(std::move(record.error()));
+    records.push_back(std::move(*record));
+  }
+  return records;
+}
+
+auto artifact_repository::fail_upload(std::string_view upload_id, std::uint64_t expected_generation, timestamp updated_at)
+    -> std::expected<artifact_upload, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot fail an artifact upload in a closed database"));
+  auto generation = sqlite_integer(expected_generation, "artifact upload generation");
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact upload fail"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE artifact_uploads
+SET status = 'failed', updated_at = ?1
+WHERE id = ?2 AND generation = ?3 AND status IN ('staging', 'committing')
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(updated_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind artifact upload fail time"));
+  if (auto bound = bind_text(connection, update.get(), 2, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 3, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "fail artifact upload"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "artifact upload fail generation fence did not hold"));
+  auto stored = read_artifact_upload_by_id(connection, upload_id);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after fail")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact upload fail"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto artifact_repository::expire_staging(std::string_view upload_id, std::uint64_t expected_generation, timestamp now)
+    -> std::expected<artifact_upload, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot expire an artifact upload in a closed database"));
+  auto generation = sqlite_integer(expected_generation, "artifact upload generation");
+  if (!generation)
+    return std::unexpected(std::move(generation.error()));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin artifact upload expiry"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement update;
+  // The conditional fence: only a still-`staging` row at the observed generation
+  // whose bounded TTL has elapsed expires. A commit that raced ahead to
+  // `committing` no longer matches `status = 'staging'`, so exactly one of the two
+  // writers wins and the loser observes zero changed rows (ADR-0032).
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE artifact_uploads
+SET status = 'expired', updated_at = ?1
+WHERE id = ?2 AND generation = ?3 AND status = 'staging' AND expires_at <= ?1
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, to_milliseconds(now)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind artifact upload expiry time"));
+  if (auto bound = bind_text(connection, update.get(), 2, upload_id, "bind artifact upload id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(update.get(), 3, *generation) != SQLITE_OK || sqlite3_step(update.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "expire artifact upload"));
+  if (sqlite3_changes(connection) != 1)
+    return std::unexpected(error(error_code::conflict, "artifact upload expiry fence or TTL predicate did not hold"));
+  auto stored = read_artifact_upload_by_id(connection, upload_id);
+  if (!stored || !*stored)
+    return std::unexpected(stored ? error(error_code::sqlite, "artifact upload disappeared after expiry")
+                                  : std::move(stored.error()));
+  auto result = std::move(**stored);
+  if (auto committed = transaction.commit("commit artifact upload expiry"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return result;
+}
+
+auto artifact_repository::linked_artifact(std::string_view principal, std::string_view console_session_id,
+                                          std::string_view artifact_id) const
+    -> std::expected<std::optional<artifact_record>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot query an artifact from a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT {}
+FROM artifacts
+JOIN console_run_links AS links ON links.run_id = artifacts.run_id
+JOIN console_sessions AS sessions ON sessions.id = links.console_session_id
+WHERE sessions.owner_principal = ?1 AND sessions.id = ?2 AND artifacts.id = ?3
+LIMIT 1
+)sql",
+                                                            artifact_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind artifact principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, console_session_id, "bind artifact console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 3, artifact_id, "bind artifact id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<artifact_record>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "query authorized artifact"));
+  auto record = read_artifact_record_row(query.get());
+  if (!record)
+    return std::unexpected(std::move(record.error()));
+  return std::optional<artifact_record>{std::move(*record)};
+}
+
+auto artifact_repository::linked_artifacts_page(std::string_view principal, std::string_view console_session_id,
+                                                std::optional<std::string_view> run_filter,
+                                                std::optional<std::string_view> workspace_filter,
+                                                std::span<const artifact_kind> kinds, std::optional<std::string_view> after_id,
+                                                std::size_t limit) const -> std::expected<std::vector<artifact_record>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot query artifacts from a closed database"));
+  if (limit == 0U || limit > 101U)
+    return std::unexpected(error(error_code::invalid_data, "artifact page limit is out of range"));
+  auto*       connection = _database->_impl->connection;
+  std::string sql        = std::format(R"sql(
+SELECT DISTINCT {}
+FROM artifacts
+JOIN console_run_links AS links ON links.run_id = artifacts.run_id
+JOIN console_sessions AS sessions ON sessions.id = links.console_session_id
+WHERE sessions.owner_principal = ?1 AND sessions.id = ?2
+)sql",
+                                       artifact_columns);
+  int         next_index = 3;
+  int         run_index{};
+  int         workspace_index{};
+  int         after_index{};
+  if (run_filter) {
+    run_index = next_index++;
+    sql += std::format(" AND artifacts.run_id = ?{}", run_index);
+  }
+  if (workspace_filter) {
+    workspace_index = next_index++;
+    sql += std::format(" AND artifacts.workspace_id = ?{}", workspace_index);
+  }
+  if (!kinds.empty()) {
+    sql += " AND artifacts.kind IN (";
+    for (std::size_t index = 0; index < kinds.size(); ++index)
+      sql += std::format("{}'{}'", index == 0U ? "" : ", ", artifact_kind_text(kinds[index]));
+    sql += ")";
+  }
+  if (after_id) {
+    after_index = next_index++;
+    sql += std::format(" AND artifacts.id > ?{}", after_index);
+  }
+  sql += std::format(" ORDER BY artifacts.id ASC LIMIT {}", limit);
+  statement query;
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, principal, "bind artifacts principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, console_session_id, "bind artifacts console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (run_filter)
+    if (auto bound = bind_text(connection, query.get(), run_index, *run_filter, "bind artifacts run filter"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (workspace_filter)
+    if (auto bound = bind_text(connection, query.get(), workspace_index, *workspace_filter, "bind artifacts workspace filter");
+        !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (after_id)
+    if (auto bound = bind_text(connection, query.get(), after_index, *after_id, "bind artifacts cursor"); !bound)
+      return std::unexpected(std::move(bound.error()));
+  std::vector<artifact_record> records;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "list authorized artifacts"));
+    auto record = read_artifact_record_row(query.get());
+    if (!record)
+      return std::unexpected(std::move(record.error()));
+    records.push_back(std::move(*record));
+  }
+  return records;
+}
+
+namespace {
+
+auto rpc_audit_transport_text(rpc_audit_transport value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_transport::embedded:
+    return "embedded";
+  case rpc_audit_transport::loopback:
+    return "loopback";
+  case rpc_audit_transport::grpc_in_process:
+    return "grpc_in_process";
+  case rpc_audit_transport::unix:
+    return "unix";
+  case rpc_audit_transport::tls:
+    return "tls";
+  }
+  return "embedded";
+}
+
+auto rpc_audit_authorization_text(rpc_audit_authorization value) -> std::string_view {
+  return value == rpc_audit_authorization::allowed ? "allowed" : "denied";
+}
+
+auto rpc_audit_deadline_text(rpc_audit_deadline_class value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_deadline_class::none:
+    return "none";
+  case rpc_audit_deadline_class::client:
+    return "client";
+  case rpc_audit_deadline_class::server:
+    return "server";
+  }
+  return "none";
+}
+
+auto rpc_audit_cancellation_text(rpc_audit_cancellation_class value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_cancellation_class::none:
+    return "none";
+  case rpc_audit_cancellation_class::pre_commit:
+    return "pre_commit";
+  case rpc_audit_cancellation_class::post_commit:
+    return "post_commit";
+  }
+  return "none";
+}
+
+auto rpc_audit_stream_termination_text(rpc_audit_stream_termination value) -> std::string_view {
+  switch (value) {
+  case rpc_audit_stream_termination::completed:
+    return "completed";
+  case rpc_audit_stream_termination::cancelled:
+    return "cancelled";
+  case rpc_audit_stream_termination::deadline_exceeded:
+    return "deadline_exceeded";
+  case rpc_audit_stream_termination::resource_exhausted:
+    return "resource_exhausted";
+  case rpc_audit_stream_termination::transport_closed:
+    return "transport_closed";
+  }
+  return "completed";
+}
+
+auto parse_rpc_audit_transport(std::string_view value) -> std::expected<rpc_audit_transport, error> {
+  if (value == "embedded")
+    return rpc_audit_transport::embedded;
+  if (value == "loopback")
+    return rpc_audit_transport::loopback;
+  if (value == "grpc_in_process")
+    return rpc_audit_transport::grpc_in_process;
+  if (value == "unix")
+    return rpc_audit_transport::unix;
+  if (value == "tls")
+    return rpc_audit_transport::tls;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown transport"));
+}
+
+auto parse_rpc_audit_deadline(std::string_view value) -> std::expected<rpc_audit_deadline_class, error> {
+  if (value == "none")
+    return rpc_audit_deadline_class::none;
+  if (value == "client")
+    return rpc_audit_deadline_class::client;
+  if (value == "server")
+    return rpc_audit_deadline_class::server;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown deadline class"));
+}
+
+auto parse_rpc_audit_cancellation(std::string_view value) -> std::expected<rpc_audit_cancellation_class, error> {
+  if (value == "none")
+    return rpc_audit_cancellation_class::none;
+  if (value == "pre_commit")
+    return rpc_audit_cancellation_class::pre_commit;
+  if (value == "post_commit")
+    return rpc_audit_cancellation_class::post_commit;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown cancellation class"));
+}
+
+auto parse_rpc_audit_stream_termination(std::string_view value) -> std::expected<rpc_audit_stream_termination, error> {
+  if (value == "completed")
+    return rpc_audit_stream_termination::completed;
+  if (value == "cancelled")
+    return rpc_audit_stream_termination::cancelled;
+  if (value == "deadline_exceeded")
+    return rpc_audit_stream_termination::deadline_exceeded;
+  if (value == "resource_exhausted")
+    return rpc_audit_stream_termination::resource_exhausted;
+  if (value == "transport_closed")
+    return rpc_audit_stream_termination::transport_closed;
+  return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown stream termination"));
+}
+
+auto read_optional_column_text(sqlite3_stmt* row, int index) -> std::optional<std::string> {
+  if (sqlite3_column_type(row, index) == SQLITE_NULL)
+    return std::nullopt;
+  const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(row, index));
+  return text == nullptr ? std::optional<std::string>{} : std::optional<std::string>{std::string(text)};
+}
+
+auto read_column_text(sqlite3_stmt* row, int index) -> std::string {
+  const auto* text = reinterpret_cast<const char*>(sqlite3_column_text(row, index));
+  return text == nullptr ? std::string{} : std::string(text);
+}
+
+constexpr std::string_view rpc_audit_columns =
+    "id, rpc_request_id, principal, transport, service, method, target_kind, target_id, authorization, peer_json, "
+    "status_code, deadline_class, cancellation_class, stream_termination, created_at";
+
+auto read_rpc_audit_row(sqlite3_stmt* row) -> std::expected<rpc_audit_entry, error> {
+  rpc_audit_entry entry;
+  entry.id_ = read_column_text(row, 0);
+  if (sqlite3_column_type(row, 1) != SQLITE_NULL)
+    entry.rpc_request_id_ = sqlite3_column_int64(row, 1);
+  entry.principal_ = read_column_text(row, 2);
+  auto transport   = parse_rpc_audit_transport(read_column_text(row, 3));
+  if (!transport)
+    return std::unexpected(std::move(transport.error()));
+  entry.transport_         = *transport;
+  entry.service_           = read_column_text(row, 4);
+  entry.method_            = read_column_text(row, 5);
+  entry.target_kind_       = read_optional_column_text(row, 6);
+  entry.target_id_         = read_optional_column_text(row, 7);
+  const auto authorization = read_column_text(row, 8);
+  if (authorization == "allowed")
+    entry.authorization_ = rpc_audit_authorization::allowed;
+  else if (authorization == "denied")
+    entry.authorization_ = rpc_audit_authorization::denied;
+  else
+    return std::unexpected(error(error_code::invalid_data, "audit entry has an unknown authorization outcome"));
+  entry.peer_json_   = read_column_text(row, 9);
+  entry.status_code_ = read_column_text(row, 10);
+  if (auto text = read_optional_column_text(row, 11)) {
+    auto parsed = parse_rpc_audit_deadline(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    entry.deadline_class_ = *parsed;
+  }
+  if (auto text = read_optional_column_text(row, 12)) {
+    auto parsed = parse_rpc_audit_cancellation(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    entry.cancellation_class_ = *parsed;
+  }
+  if (auto text = read_optional_column_text(row, 13)) {
+    auto parsed = parse_rpc_audit_stream_termination(*text);
+    if (!parsed)
+      return std::unexpected(std::move(parsed.error()));
+    entry.stream_termination_ = *parsed;
+  }
+  entry.created_at_ = timestamp{std::chrono::milliseconds{sqlite3_column_int64(row, 14)}};
+  return entry;
+}
+
+} // namespace
+
+rpc_audit_repository::rpc_audit_repository(database& target) noexcept : _database(std::addressof(target)) {
+}
+
+auto rpc_audit_repository::record(const rpc_audit_entry& entry) -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot record an RPC audit entry in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin RPC audit record"); !begun)
+    return std::unexpected(std::move(begun.error()));
+  statement insert;
+  if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO rpc_audit_entries
+  (id, rpc_request_id, principal, transport, service, method, target_kind, target_id, authorization, peer_json,
+   status_code, deadline_class, cancellation_class, stream_termination, created_at)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  const std::array texts{
+      std::tuple{1, std::string_view(entry.id_), std::string_view("bind audit entry id")},
+      std::tuple{3, std::string_view(entry.principal_), std::string_view("bind audit entry principal")},
+      std::tuple{4, rpc_audit_transport_text(entry.transport_), std::string_view("bind audit entry transport")},
+      std::tuple{5, std::string_view(entry.service_), std::string_view("bind audit entry service")},
+      std::tuple{6, std::string_view(entry.method_), std::string_view("bind audit entry method")},
+      std::tuple{9, rpc_audit_authorization_text(entry.authorization_), std::string_view("bind audit entry authorization")},
+      std::tuple{10, std::string_view(entry.peer_json_), std::string_view("bind audit entry peer")},
+      std::tuple{11, std::string_view(entry.status_code_), std::string_view("bind audit entry status")},
+  };
+  for (const auto& [index, value, context] : texts)
+    if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 7, entry.target_kind_, "bind audit entry target kind"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_optional_text(connection, insert.get(), 8, entry.target_id_, "bind audit entry target id"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto deadline = entry.deadline_class_.transform([](auto value) { return std::string(rpc_audit_deadline_text(value)); });
+  if (auto bound = bind_optional_text(connection, insert.get(), 12, deadline, "bind audit entry deadline class"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto cancellation =
+      entry.cancellation_class_.transform([](auto value) { return std::string(rpc_audit_cancellation_text(value)); });
+  if (auto bound = bind_optional_text(connection, insert.get(), 13, cancellation, "bind audit entry cancellation class"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto termination =
+      entry.stream_termination_.transform([](auto value) { return std::string(rpc_audit_stream_termination_text(value)); });
+  if (auto bound = bind_optional_text(connection, insert.get(), 14, termination, "bind audit entry stream termination"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (entry.rpc_request_id_) {
+    if (sqlite3_bind_int64(insert.get(), 2, *entry.rpc_request_id_) != SQLITE_OK)
+      return std::unexpected(sqlite_error(connection, "bind audit entry request id"));
+  } else if (sqlite3_bind_null(insert.get(), 2) != SQLITE_OK) {
+    return std::unexpected(sqlite_error(connection, "bind audit entry request id"));
+  }
+  if (sqlite3_bind_int64(insert.get(), 15, to_milliseconds(entry.created_at_)) != SQLITE_OK ||
+      sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "insert RPC audit entry"));
+  if (auto committed = transaction.commit("commit RPC audit record"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return {};
+}
+
+auto rpc_audit_repository::entries() const -> std::expected<std::vector<rpc_audit_entry>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read RPC audit entries in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(
+          connection, std::format("SELECT {} FROM rpc_audit_entries ORDER BY created_at ASC, id ASC", rpc_audit_columns));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  std::vector<rpc_audit_entry> records;
+  while (true) {
+    const auto step = sqlite3_step(query.get());
+    if (step == SQLITE_DONE)
+      break;
+    if (step != SQLITE_ROW)
+      return std::unexpected(sqlite_error(connection, "read RPC audit entries"));
+    auto record = read_rpc_audit_row(query.get());
+    if (!record)
+      return std::unexpected(std::move(record.error()));
+    records.push_back(std::move(*record));
+  }
+  return records;
 }
 
 } // namespace centurion::store

@@ -7,9 +7,12 @@
 import centurion.notify;
 import centurion.store;
 import centurion.async;
+import centurion.crypto;
 
 #include <arpa/inet.h>
 #include <array>
+#include <centurion/v1/agent.pb.h>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -85,9 +88,21 @@ constexpr std::uint8_t method_answer_interaction = 18;
 constexpr std::uint8_t method_register_workspace = 19;
 constexpr std::uint8_t method_list_workspaces    = 21;
 constexpr std::uint8_t method_show_workspace     = 22;
-constexpr std::uint8_t frame_message             = 1;
-constexpr std::uint8_t frame_end                 = 2;
-constexpr std::uint8_t frame_error               = 3;
+constexpr std::uint8_t method_get_agent_turn     = 29;
+// ArtifactService loopback method bytes (ADR-0032), written from the daemon's
+// wire contract, not read out of the implementation: the `centurion.v1` proto
+// carries no method-byte numbering, so these bytes are the transport's own,
+// contiguous after the run/console/agent block in canonical order.
+constexpr std::uint8_t method_get_artifact           = 30;
+constexpr std::uint8_t method_list_artifacts         = 31;
+constexpr std::uint8_t method_download_artifact      = 32;
+constexpr std::uint8_t method_begin_artifact_upload  = 33;
+constexpr std::uint8_t method_upload_artifact        = 34;
+constexpr std::uint8_t method_get_artifact_upload    = 35;
+constexpr std::uint8_t method_commit_artifact_upload = 36;
+constexpr std::uint8_t frame_message                 = 1;
+constexpr std::uint8_t frame_end                     = 2;
+constexpr std::uint8_t frame_error                   = 3;
 
 // Fixed 64-character hex bearer token every fixture listener is configured
 // with (`tcp_listener::config::expected_token_`, task 4992). Every request
@@ -192,6 +207,32 @@ auto create_run(centurion::store::workflow_repository& repository, std::string_v
   });
   INFO((created.has_value() ? std::string_view{} : created.error().message()));
   REQUIRE(created.has_value());
+}
+
+// Give an existing run console lineage owned by a *foreign* principal, so the
+// loopback caller neither owns nor is entitled to the run. The wire-facing
+// run_service must then gate the run to a not-found projection (WatchRun task
+// 5301, GetRun task 5319) — which it can do only when the listener composition
+// passes a non-null console_repository (task 5325).
+auto link_run_to_foreign_console(const std::filesystem::path& path, std::string_view run_id) -> void {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  const auto sql     = std::format(R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01990000-0000-7000-8000-000000009080', 'principal:operator', 'open', 1, 1);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('01990000-0000-7000-8000-000000009081', '01990000-0000-7000-8000-000000009080', 1,
+        'command_request', '{{}}', 1);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('01990000-0000-7000-8000-000000009080', '{}',
+        '01990000-0000-7000-8000-000000009081', 'workflow_command', 1);
+)sql",
+                                   run_id);
+  char*      failure = nullptr;
+  INFO(sql);
+  REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, &failure) == SQLITE_OK);
+  sqlite3_free(failure);
+  sqlite3_close(raw);
 }
 
 auto commit_status_changed(centurion::store::workflow_repository& repository, std::string_view run_id,
@@ -382,6 +423,17 @@ auto get_run_payload(std::string_view run_id) -> std::string {
   std::string encoded;
   REQUIRE(request.SerializeToString(&encoded));
   return encoded;
+}
+
+// Raw (non-hex) SHA-256 of `content`, matching the `bytes` shape the artifact
+// digest carries on the wire (mirrors the helper in artifact_service_tests.cpp).
+auto digest_bytes(std::string_view content) -> std::string {
+  const auto  hex    = centurion::crypto::sha256_hex(content);
+  const auto  nibble = [](char c) -> int { return c <= '9' ? c - '0' : c - 'a' + 10; };
+  std::string raw(hex.size() / 2U, '\0');
+  for (std::size_t index = 0; index < raw.size(); ++index)
+    raw[index] = static_cast<char>((nibble(hex[index * 2U]) << 4) | nibble(hex[index * 2U + 1U]));
+  return raw;
 }
 
 auto watch_run_payload(std::string_view run_id, std::uint64_t after_sequence, bool replay_only) -> std::string {
@@ -593,7 +645,19 @@ TEST_CASE("loopback listener round-trips authorized console lifecycle queries an
   REQUIRE(health.ParseFromString(health_frame->payload_));
   REQUIRE(health.capabilities().contains("centurion.console"));
   CHECK(health.capabilities().at("centurion.console") == 1U);
+  REQUIRE(health.capabilities().contains("centurion.agent.generalized_turns"));
   REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  ::centurion::v1::GetAgentTurnRequest inspect;
+  inspect.set_console_session_id(created.session().id());
+  inspect.set_turn_id("01990000-0000-7000-8000-000000005179");
+  send_message(method_get_agent_turn, inspect);
+  auto absent_turn = read_frame(fd);
+  REQUIRE(absent_turn.has_value());
+  CHECK(absent_turn->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail absent_turn_error;
+  REQUIRE(absent_turn_error.ParseFromString(absent_turn->payload_));
+  CHECK(absent_turn_error.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
 
   ::centurion::v1::GetConsoleCommandCatalogRequest catalog_request;
   send_message(method_command_catalog, catalog_request);
@@ -999,6 +1063,62 @@ TEST_CASE("loopback listener maps a not-found GetRun to a classified error frame
   ::close(fd);
 }
 
+// Task 5325: durable guard on the fail-open console-repository branch. The
+// wire-facing listener composition must construct run_service with a non-null
+// console_repository so a run bearing foreign console lineage is gated to a
+// not-found projection on BOTH GetRun and WatchRun (which share
+// authorize_run_lineage as of task 5319). authorize_run_lineage fails open —
+// returning an ungated {} — only when _console_repository is null, which is
+// legitimate solely for the embedded single-principal and test compositions. A
+// refactor that dropped the production console_repository would silently reopen
+// that authorization bypass; this test catches it, because the gated run would
+// then be served over the wire instead of hidden.
+TEST_CASE("loopback listener gates a foreign-console run on GetRun and WatchRun through a non-null console repository",
+          "[service][tcp][listener][authorization][lineage]") {
+  fixture                    harness("listener-foreign-lineage");
+  constexpr std::string_view gated_run_id    = "01990000-0000-7000-8000-000000009010";
+  constexpr std::string_view baseline_run_id = "01990000-0000-7000-8000-000000009011";
+  create_run(*harness.writer, gated_run_id);
+  create_run(*harness.writer, baseline_run_id);
+  // Only the first run acquires console lineage, and its console is owned by a
+  // principal the loopback caller is not.
+  link_run_to_foreign_console(harness.workspace.database_path(), gated_run_id);
+
+  const int fd = connect_loopback(harness.port());
+
+  // GetRun on the foreign-lineage run is indistinguishable from an absent run.
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(gated_run_id)));
+  auto get_frame = read_frame(fd);
+  REQUIRE(get_frame.has_value());
+  REQUIRE(get_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail get_detail;
+  REQUIRE(get_detail.ParseFromString(get_frame->payload_));
+  CHECK(get_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  // WatchRun (replay-only, no console named) enforces the same gate through the
+  // shared lineage rule and never streams the run's events.
+  REQUIRE(send_request(fd, method_watch_run, watch_run_payload(gated_run_id, 0, true)));
+  auto watch_frame = read_frame(fd);
+  REQUIRE(watch_frame.has_value());
+  REQUIRE(watch_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail watch_detail;
+  REQUIRE(watch_detail.ParseFromString(watch_frame->payload_));
+  CHECK(watch_detail.code() == ::centurion::v1::ERROR_CODE_NOT_FOUND);
+
+  // Positive control: a run with no console lineage stays on the ungated baseline
+  // run surface, so the not-found projections above are the lineage gate at work,
+  // not a run the listener simply cannot serve.
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(baseline_run_id)));
+  auto baseline_frame = read_frame(fd);
+  REQUIRE(baseline_frame.has_value());
+  REQUIRE(baseline_frame->kind_ == frame_message);
+  ::centurion::v1::GetRunResponse baseline_response;
+  REQUIRE(baseline_response.ParseFromString(baseline_frame->payload_));
+  CHECK(baseline_response.run().id() == baseline_run_id);
+
+  ::close(fd);
+}
+
 TEST_CASE("loopback listener replays committed events for a replay-only WatchRun", "[service][tcp][listener]") {
   fixture                    harness("watch-replay");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000201";
@@ -1018,6 +1138,54 @@ TEST_CASE("loopback listener replays committed events for a replay-only WatchRun
   auto end = read_frame(fd);
   REQUIRE(end.has_value());
   CHECK(end->kind_ == frame_end);
+
+  ::close(fd);
+}
+
+TEST_CASE("a replay-only WatchRun outliving the unary default deadline keeps every committed event",
+          "[service][tcp][listener][watch][deadline][replay]") {
+  // The post-dispatch boundary check used to run for every non-mutating operation
+  // and replace `output` wholesale with a single `deadline_exceeded` frame. For a
+  // replay-only WatchRun that output vector holds the entire buffered event set, so
+  // a replay outliving the 30s unary default destroyed committed domain events —
+  // which ADR-0032 forbids ("no committed domain event is discarded").
+  //
+  // Two things now prevent that: the transport wires `requested_deadline_` to the
+  // stream's declared 24h maximum instead of inheriting the 30s unary default, and
+  // streaming operations are exempt from the unary boundary check entirely. The
+  // deadline arithmetic itself is asserted in run_service_tests.cpp
+  // ("canonical RPC streams keep their declared long-lived deadline") because
+  // crossing 30s of real time in this suite is not acceptable; this case pins the
+  // end-to-end invariant that the buffered set survives to the client intact.
+  fixture                    harness("watch-replay-deadline");
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000701";
+  create_run(*harness.writer, run_id);
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-0000000007b1");
+  commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+                        "01990000-0000-7000-8000-0000000007b2");
+  commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000007b3");
+
+  const int fd = connect_loopback(harness.port());
+  REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, 0, true)));
+
+  // Every committed event survives, in durable sequence order, with no gap.
+  for (std::uint64_t sequence = 1U; sequence <= 4U; ++sequence) {
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    INFO("sequence " << sequence);
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::WatchRunResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    CHECK(response.event().run_id() == run_id);
+    CHECK(response.event().sequence() == sequence);
+  }
+
+  // ...and the stream ends normally rather than in a spurious deadline error.
+  auto end = read_frame(fd);
+  REQUIRE(end.has_value());
+  CHECK(end->kind_ == frame_end);
+  CHECK(end->kind_ != frame_error);
 
   ::close(fd);
 }
@@ -1067,9 +1235,27 @@ TEST_CASE("loopback listener follows a live WatchRun to its terminal event", "[s
 
 TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committed event",
           "[service][tcp][listener][watch][backpressure][resume][security-gate]") {
+  // End-to-end guard for the committed-event-loss regression (ADR-0032). The run
+  // is durably terminal before the follow starts, so the producer reads all four
+  // events in one page; the consumer refuses a non-terminal frame while later
+  // frames are queued -- the shape that used to drop the refused event.
+  //
+  // The refusal is forced by an observable gate (`stream_output_refuse_nth_frame_`)
+  // instead of racing a large frame against a shrunken socket buffer. The old
+  // timing coincidence sometimes drained fully and never exercised the refusal, so
+  // the guard was probabilistic; forcing the second stream frame to be refused
+  // makes the refuse-then-resume path run on every invocation and the outcome
+  // deterministic. Post-fix the client sees event 1, a resumable exhaustion pinned
+  // at cursor 1, and a gap-free re-read of 2-4.
+  //
+  // Whether the producer has already set `producer_complete_` at the instant of
+  // the refusal is a server-side thread race this end-to-end test does not pin;
+  // the deterministic proof that the completion guard is overridden without losing
+  // the refused cursor lives in the bounded_stream unit tests (the
+  // "[cancel][resume][adr-0032]" cases), which gate that ordering exactly.
   fixture                    harness("watch-slow-consumer");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000401";
-  create_run(*harness.writer, run_id, std::format("{{\"padding\":\"{}\"}}", std::string(900U * 1024U, 'x')));
+  create_run(*harness.writer, run_id);
   commit_status_changed(*harness.writer, run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
                         "01990000-0000-7000-8000-0000000004a1");
   commit_status_changed(*harness.writer, run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
@@ -1082,17 +1268,19 @@ TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committe
       .notifier_                 = &harness.notifier,
       .poll_interval_            = std::chrono::milliseconds(50),
       .max_stream_output_frames_ = 1,
-      .expected_token_           = std::string(valid_token),
-      .io_executor_              = &harness.io_executor,
-      .blocking_executor_        = &harness.blocking_executor,
-      .writer_executor_          = &harness.writer_executor,
-      .console_engine_           = harness.console_engine.get(),
+      // Force the second stream frame (event sequence 2) to be refused. Event 1 is
+      // accepted, so the sink's last accepted cursor is 1 and the refused event 2
+      // is still queued behind the terminal event 4.
+      .stream_output_refuse_nth_frame_ = 2,
+      .expected_token_                 = std::string(valid_token),
+      .io_executor_                    = &harness.io_executor,
+      .blocking_executor_              = &harness.blocking_executor,
+      .writer_executor_                = &harness.writer_executor,
+      .console_engine_                 = harness.console_engine.get(),
   });
   REQUIRE(bounded.has_value());
 
-  const int fd             = connect_loopback((*bounded)->port());
-  int       receive_buffer = 4096;
-  REQUIRE(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer)) == 0);
+  const int fd = connect_loopback((*bounded)->port());
   REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, 0, false)));
 
   std::uint64_t last_accepted = 0;
@@ -1139,7 +1327,40 @@ TEST_CASE("loopback bounded WatchRun drains or resumes without losing a committe
   }
 }
 
-TEST_CASE("loopback WatchRun serialization exhaustion preserves the last delivered cursor",
+TEST_CASE("loopback enforces per-operation request bounds and safe unknown-field handling before repository access",
+          "[service][tcp][listener][rpc][bounds][unknown-fields]") {
+  fixture harness("rpc-operation-validation");
+
+  auto unknown = ::centurion::v1::GetRunRequest{};
+  unknown.GetReflection()->MutableUnknownFields(&unknown)->AddVarint(99, 1);
+  int fd = connect_loopback(harness.listener->port());
+  REQUIRE(send_request(fd, method_get_run, unknown.SerializeAsString()));
+  auto frame = read_frame(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(frame->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.message() == "request contains unknown fields");
+  ::close(fd);
+
+  fd = connect_loopback(harness.listener->port());
+  REQUIRE(send_request(fd, method_get_run, std::string(4U * 1024U + 1U, 'x')));
+  frame = read_frame(fd);
+  REQUIRE(frame.has_value());
+  REQUIRE(frame->kind_ == frame_error);
+  REQUIRE(detail.ParseFromString(frame->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+  ::close(fd);
+}
+
+// ADR-0034: an item that exceeds the serialization bound on its own is not
+// resumable. Reconnecting from the last-safe cursor re-reads the same item and
+// terminates identically, so the server must not report `resource_exhausted` and
+// promise forward progress that cannot happen. The second leg of this test
+// reconnects at the last-safe cursor and asserts the identical termination — the
+// unbounded reconnect loop the `internal` mapping exists to make visible.
+TEST_CASE("loopback WatchRun terminates an oversized item with internal and the last delivered cursor",
           "[service][tcp][listener][watch][serialization][resume]") {
   fixture                    harness("watch-serialization-bound");
   constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000402";
@@ -1151,7 +1372,7 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
   commit_completed(*harness.writer, run_id, 3, "01990000-0000-7000-8000-0000000004b3",
                    std::format("{{\"padding\":\"{}\"}}", std::string(1024U * 1024U, 'x')));
 
-  const auto assert_resumable_exhaustion = [&harness, run_id](std::uint64_t cursor, bool replay_only) {
+  const auto assert_oversized_item_termination = [&harness, run_id](std::uint64_t cursor, bool replay_only) {
     const int fd = connect_loopback(harness.port());
     REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, cursor, replay_only)));
 
@@ -1169,13 +1390,103 @@ TEST_CASE("loopback WatchRun serialization exhaustion preserves the last deliver
     REQUIRE(rejected->kind_ == frame_error);
     ::centurion::v1::ErrorDetail detail;
     REQUIRE(detail.ParseFromString(rejected->payload_));
-    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
-    CHECK(detail.message().find("resume after_sequence=3") != std::string::npos);
+    // ADR-0034: the oversized item maps to `internal`, never `resource_exhausted`
+    // (which would promise a resumable reconnect) and never `out_of_range` (which
+    // reads as a cursor fault and invites the same retry; the wire enum has no
+    // out-of-range member, so `resource_exhausted` is the live wrong answer).
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+    CHECK(detail.code() != ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+    // ADR-0032 requires a *typed* last-safe durable cursor, not a cursor formatted
+    // into the human-readable message. The message text is not the resume contract.
+    // Under `internal` the cursor is operator inspection evidence, not a resume point.
+    REQUIRE(detail.details_size() == 1);
+    ::centurion::v1::StreamCursorDetail resume;
+    REQUIRE(detail.details(0).UnpackTo(&resume));
+    CHECK(resume.stream() == "centurion.v1.RunService.WatchRun");
+    CHECK(resume.last_safe_sequence() == 3U);
     ::close(fd);
   };
 
-  assert_resumable_exhaustion(0, false);
-  assert_resumable_exhaustion(3, true);
+  assert_oversized_item_termination(0, false);
+  // Reconnecting from the reported last-safe cursor re-reads the same oversized
+  // item and terminates identically: the non-resumability ADR-0034 classifies.
+  assert_oversized_item_termination(3, true);
+}
+
+// WatchConsole (:860) and WatchModels (:979) both close the connection after a
+// replay-only stream overflows (`close_after = !replay_only || serialization_failed`
+// reduces to `serialization_failed` on the replay-only branch). WatchRun's
+// replay-only branch previously never set `close_after`, so an overflowed
+// replay-only WatchRun left the connection open — the lone disposition asymmetry
+// among the three streams. This pins the two halves of the aligned disposition:
+// a clean replay leaves the connection reusable; an overflow termination closes it.
+TEST_CASE("loopback WatchRun replay-only overflow closes the connection while a clean replay keeps it open",
+          "[service][tcp][listener][watch][replay][disposition]") {
+#if defined(__linux__)
+  // The overflow leg sends a follow-up request that races the server-initiated
+  // close; ignore SIGPIPE the way the oversized-frame test does.
+  scoped_sigpipe_ignore ignore_sigpipe;
+#endif
+  fixture harness("watch-replay-disposition");
+
+  // A clean replay-only WatchRun leaves the connection open: a follow-up GetRun on
+  // the same socket is served, proving `close_after` stayed false.
+  constexpr std::string_view clean_run_id = "01990000-0000-7000-8000-000000000801";
+  create_run(*harness.writer, clean_run_id);
+  const int clean_fd = connect_loopback(harness.port());
+  REQUIRE(send_request(clean_fd, method_watch_run, watch_run_payload(clean_run_id, 0, true)));
+  auto replayed = read_frame(clean_fd);
+  REQUIRE(replayed.has_value());
+  REQUIRE(replayed->kind_ == frame_message);
+  auto clean_end = read_frame(clean_fd);
+  REQUIRE(clean_end.has_value());
+  REQUIRE(clean_end->kind_ == frame_end);
+  REQUIRE(send_request(clean_fd, method_get_run, get_run_payload(clean_run_id)));
+  auto reused = read_frame(clean_fd);
+  REQUIRE(reused.has_value());
+  CHECK(reused->kind_ == frame_message); // connection was reused, not closed
+  ::close(clean_fd);
+
+  // An overflowing replay-only WatchRun (oversized terminal event) terminates with
+  // the typed error and then closes the connection: a follow-up GetRun on the same
+  // socket receives no frame because the peer has hung up.
+  constexpr std::string_view overflow_run_id = "01990000-0000-7000-8000-000000000802";
+  create_run(*harness.writer, overflow_run_id);
+  commit_status_changed(*harness.writer, overflow_run_id, centurion::store::run_status::pending,
+                        centurion::store::run_status::runnable, 1, "01990000-0000-7000-8000-0000000008b1");
+  commit_status_changed(*harness.writer, overflow_run_id, centurion::store::run_status::runnable,
+                        centurion::store::run_status::running, 2, "01990000-0000-7000-8000-0000000008b2");
+  commit_completed(*harness.writer, overflow_run_id, 3, "01990000-0000-7000-8000-0000000008b3",
+                   std::format("{{\"padding\":\"{}\"}}", std::string(1024U * 1024U, 'x')));
+  const int overflow_fd = connect_loopback(harness.port());
+#if defined(SO_NOSIGPIPE)
+  const int nosigpipe = 1;
+  ::setsockopt(overflow_fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+#endif
+  REQUIRE(send_request(overflow_fd, method_watch_run, watch_run_payload(overflow_run_id, 0, true)));
+
+  // The non-oversized events replay, then the oversized terminal event trips the
+  // typed termination frame.
+  std::optional<framed_response> rejected;
+  while (true) {
+    auto frame = read_frame(overflow_fd);
+    REQUIRE(frame.has_value());
+    if (frame->kind_ == frame_error) {
+      rejected = std::move(frame);
+      break;
+    }
+    REQUIRE(frame->kind_ == frame_message);
+  }
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(rejected->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INTERNAL);
+
+  // close_after is now true, so the peer closed: a follow-up request gets EOF, not a
+  // served response. An unaligned (still-open) connection would answer the GetRun.
+  static_cast<void>(send_request(overflow_fd, method_get_run, get_run_payload(overflow_run_id)));
+  auto after_close = read_frame(overflow_fd);
+  CHECK_FALSE(after_close.has_value());
+  ::close(overflow_fd);
 }
 
 TEST_CASE("loopback listener rejects an oversized frame with a classified error", "[service][tcp][listener][security-gate]") {
@@ -1223,7 +1534,7 @@ TEST_CASE("loopback listener rejects an oversized frame with a classified error"
   REQUIRE(streaming_frame.has_value());
   REQUIRE(streaming_frame->kind_ == frame_error);
   REQUIRE(detail.ParseFromString(streaming_frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
   ::close(streaming_fd);
 }
 
@@ -1239,7 +1550,7 @@ TEST_CASE("loopback listener rejects malformed protobuf and secret-bearing authe
   REQUIRE(denied->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(denied->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
   CHECK_FALSE(detail.message().contains(secret_fixture));
   CHECK_FALSE(detail.message().contains("secret-bearing-malformed-payload"));
   ::close(denied_fd);
@@ -1328,6 +1639,37 @@ TEST_CASE("loopback listener shutdown drains an active follower promptly", "[ser
   done.get();
 
   ::close(fd);
+}
+
+TEST_CASE("loopback listener shutdown observes drain progress only through published edges",
+          "[service][tcp][listener][shutdown][concurrency]") {
+  fixture                    harness("shutdown-drain-race");
+  constexpr std::string_view run_id = "01990000-0000-7000-8000-000000000502";
+  create_run(*harness.writer, run_id);
+
+  // Several connections leave the loop thread mutating its connection list and
+  // in-flight job count exactly while the shutting-down thread evaluates the
+  // drain condition. The drain state is loop-owned, so the waiter must read
+  // only the edges the loop publishes; under ThreadSanitizer a waiter that
+  // reads the loop-owned fields directly reports here.
+  std::vector<int> sockets;
+  for (int index = 0; index < 6; ++index) {
+    const int fd = connect_loopback(harness.port());
+    REQUIRE(fd >= 0);
+    sockets.push_back(fd);
+    REQUIRE(send_request(fd, index % 2 == 0 ? method_watch_run : method_get_run,
+                         index % 2 == 0 ? watch_run_payload(run_id, 0, false) : get_run_payload(run_id)));
+  }
+
+  auto done = std::async(std::launch::async, [&harness] { harness.listener->shutdown(); });
+  REQUIRE(done.wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+  done.get();
+  // Shutdown is idempotent and must not re-enter the wait once drained.
+  harness.listener->shutdown();
+
+  for (const int fd : sockets) {
+    ::close(fd);
+  }
 }
 
 TEST_CASE("loopback listener binds an ephemeral loopback port reachable only on 127.0.0.1", "[service][tcp][listener]") {
@@ -1515,7 +1857,7 @@ TEST_CASE("loopback listener rejects a call with a missing or truncated bearer t
   REQUIRE(frame->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
 
   ::close(fd);
 }
@@ -1532,7 +1874,7 @@ TEST_CASE("loopback listener rejects a call with an invalid bearer token, and th
   REQUIRE(rejected->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(rejected->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
   ::close(fd);
 
   // Authentication precedes the application service and its writer queue.
@@ -1567,7 +1909,7 @@ TEST_CASE("loopback listener requires the bearer token on every call, not just m
   REQUIRE(frame->kind_ == frame_error);
   ::centurion::v1::ErrorDetail detail;
   REQUIRE(detail.ParseFromString(frame->payload_));
-  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAUTHENTICATED);
 
   ::close(fd);
 }
@@ -1851,4 +2193,231 @@ TEST_CASE("loopback listener rejects an empty configured bearer token", "[servic
       .expected_token_ = {},
   });
   REQUIRE_FALSE(created.has_value());
+}
+
+TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/commit/download over a real socket",
+          "[service][tcp][listener][artifact]") {
+  // End-to-end proof that the ArtifactService is wire-reachable over loopback:
+  // begin -> upload (multiple client-sent chunk frames) -> commit -> metadata
+  // reads -> server-streamed download, with the downloaded bytes and digest
+  // matching what was uploaded. The lineage is created over the same wire
+  // (create console + submit a `/workflow run`) so authorization runs against a
+  // console owned by the loopback principal, exactly as a real client would.
+  constexpr std::size_t chunk_size = 256U * 1024U;
+  const std::string     content    = std::string(chunk_size, 'a') + std::string(100U, 'b');
+
+  fixture    harness("artifact-round-trip");
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+  // Read one unary reply: exactly one message frame followed by an end frame.
+  const auto read_unary = [fd](auto& response) {
+    auto message = read_frame(fd);
+    REQUIRE(message.has_value());
+    if (message->kind_ == frame_error) {
+      ::centurion::v1::ErrorDetail detail;
+      REQUIRE(detail.ParseFromString(message->payload_));
+      INFO(detail.message());
+      FAIL("unexpected error frame");
+    }
+    REQUIRE(message->kind_ == frame_message);
+    REQUIRE(response.ParseFromString(message->payload_));
+    auto end = read_frame(fd);
+    REQUIRE(end.has_value());
+    REQUIRE(end->kind_ == frame_end);
+  };
+
+  // Console + run lineage owned by the loopback principal.
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-000000006010");
+  create.set_title("artifact console");
+  send_message(method_create_console, create);
+  ::centurion::v1::CreateConsoleSessionResponse created;
+  read_unary(created);
+  const auto console_id = created.session().id();
+
+  ::centurion::v1::SubmitConsoleInputRequest submit;
+  submit.set_request_id("01990000-0000-7000-8000-000000006011");
+  submit.set_console_session_id(console_id);
+  submit.set_input(std::format("/workflow run {}", definition_id));
+  send_message(method_submit_console, submit);
+  ::centurion::v1::SubmitConsoleInputResponse submitted;
+  read_unary(submitted);
+  REQUIRE(submitted.result().input_entry().run_links_size() == 1);
+  const auto run_id = submitted.result().input_entry().run_links(0).run_id();
+
+  // Health advertises the artifact-transfer capabilities so the dispatch gate
+  // authorizes artifact calls when the confined roots are ready (task 5287).
+  ::centurion::v1::CheckRequest check;
+  send_message(method_check_health, check);
+  ::centurion::v1::CheckResponse health;
+  read_unary(health);
+  REQUIRE(health.capabilities().contains("centurion.artifacts.metadata"));
+  REQUIRE(health.capabilities().contains("centurion.artifacts.download"));
+  REQUIRE(health.capabilities().contains("centurion.artifacts.upload"));
+  CHECK(health.capabilities().at("centurion.artifacts.upload") == 1U);
+
+  // BeginArtifactUpload.
+  ::centurion::v1::BeginArtifactUploadRequest begin;
+  begin.set_request_id("01990000-0000-7000-8000-000000006012");
+  begin.set_console_session_id(console_id);
+  begin.set_run_id(run_id);
+  begin.set_kind(::centurion::v1::ARTIFACT_KIND_BINARY);
+  begin.set_media_type("application/octet-stream");
+  begin.set_size_bytes(content.size());
+  begin.mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+  begin.mutable_digest()->set_value(digest_bytes(content));
+  send_message(method_begin_artifact_upload, begin);
+  ::centurion::v1::BeginArtifactUploadResponse begun;
+  read_unary(begun);
+  const auto upload_id  = begun.upload().id();
+  const auto generation = begun.upload().generation();
+  CHECK(begun.upload().status() == ::centurion::v1::ARTIFACT_UPLOAD_STATUS_STAGING);
+
+  // UploadArtifact: the client streams the body as a sequence of exact-offset
+  // chunk frames on one connection (unary per chunk — the loopback framing does
+  // not carry a client stream; each frame is an independent call whose durable
+  // committed offset provides exactly-once, ADR-0032). Every non-final chunk is
+  // exactly the fixed chunk size.
+  for (std::uint64_t offset = 0; offset < content.size();) {
+    const auto                             length = std::min<std::uint64_t>(chunk_size, content.size() - offset);
+    ::centurion::v1::UploadArtifactRequest upload;
+    upload.set_request_id("01990000-0000-7000-8000-000000006012");
+    upload.set_console_session_id(console_id);
+    upload.set_upload_id(upload_id);
+    upload.set_generation(generation);
+    upload.set_offset(offset);
+    upload.set_data(content.substr(offset, length));
+    send_message(method_upload_artifact, upload);
+    ::centurion::v1::UploadArtifactResponse uploaded;
+    read_unary(uploaded);
+    CHECK(uploaded.upload().committed_offset() == offset + length);
+    offset += length;
+  }
+
+  // GetArtifactUpload reports the fully-staged durable offset before commit.
+  ::centurion::v1::GetArtifactUploadRequest get_upload;
+  get_upload.set_console_session_id(console_id);
+  get_upload.set_upload_id(upload_id);
+  send_message(method_get_artifact_upload, get_upload);
+  ::centurion::v1::GetArtifactUploadResponse got_upload;
+  read_unary(got_upload);
+  CHECK(got_upload.upload().committed_offset() == content.size());
+
+  // CommitArtifactUpload publishes the immutable artifact.
+  ::centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01990000-0000-7000-8000-000000006013");
+  commit.set_console_session_id(console_id);
+  commit.set_upload_id(upload_id);
+  commit.set_generation(generation);
+  send_message(method_commit_artifact_upload, commit);
+  ::centurion::v1::CommitArtifactUploadResponse committed;
+  read_unary(committed);
+  CHECK_FALSE(committed.achieved_state());
+  const auto artifact_id = committed.artifact().id();
+  CHECK(committed.artifact().size_bytes() == content.size());
+  CHECK(committed.artifact().digest().value() == digest_bytes(content));
+
+  // GetArtifact metadata read.
+  ::centurion::v1::GetArtifactRequest get_artifact;
+  get_artifact.set_console_session_id(console_id);
+  get_artifact.set_artifact_id(artifact_id);
+  send_message(method_get_artifact, get_artifact);
+  ::centurion::v1::GetArtifactResponse got_artifact;
+  read_unary(got_artifact);
+  CHECK(got_artifact.artifact().id() == artifact_id);
+  CHECK(got_artifact.artifact().size_bytes() == content.size());
+
+  // ListArtifacts includes the published artifact.
+  ::centurion::v1::ListArtifactsRequest list;
+  list.set_console_session_id(console_id);
+  list.mutable_page()->set_page_size(10);
+  list.set_run_id(run_id);
+  send_message(method_list_artifacts, list);
+  ::centurion::v1::ListArtifactsResponse listed;
+  read_unary(listed);
+  REQUIRE(listed.artifacts_size() >= 1);
+  CHECK(std::ranges::any_of(listed.artifacts(), [&](const auto& artifact) { return artifact.id() == artifact_id; }));
+
+  // Force the second download frame to be refused after the first fixed chunk.
+  // The listener must return resource_exhausted with a typed byte-offset cursor,
+  // never a clean truncated end.
+  auto bounded = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
+      .database_path_                  = harness.workspace.database_path(),
+      .port_                           = 0,
+      .notifier_                       = &harness.notifier,
+      .poll_interval_                  = std::chrono::milliseconds(50),
+      .max_stream_output_frames_       = 32,
+      .stream_output_refuse_nth_frame_ = 2,
+      .expected_token_                 = std::string(valid_token),
+      .io_executor_                    = &harness.io_executor,
+      .blocking_executor_              = &harness.blocking_executor,
+      .writer_executor_                = &harness.writer_executor,
+      .console_engine_                 = harness.console_engine.get(),
+  });
+  REQUIRE(bounded.has_value());
+
+  ::centurion::v1::DownloadArtifactRequest download;
+  download.set_console_session_id(console_id);
+  download.set_artifact_id(artifact_id);
+  download.set_offset(0);
+  std::string encoded_download;
+  REQUIRE(download.SerializeToString(&encoded_download));
+  const int bounded_fd = connect_loopback((*bounded)->port());
+  REQUIRE(send_request(bounded_fd, method_download_artifact, encoded_download));
+
+  auto first_frame = read_frame(bounded_fd);
+  REQUIRE(first_frame.has_value());
+  REQUIRE(first_frame->kind_ == frame_message);
+  ::centurion::v1::DownloadArtifactResponse first_chunk;
+  REQUIRE(first_chunk.ParseFromString(first_frame->payload_));
+  REQUIRE(first_chunk.has_chunk());
+  CHECK(first_chunk.chunk().offset() == 0U);
+  REQUIRE(first_chunk.chunk().data().size() == chunk_size);
+
+  auto refused = read_frame(bounded_fd);
+  REQUIRE(refused.has_value());
+  REQUIRE(refused->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail refusal;
+  REQUIRE(refusal.ParseFromString(refused->payload_));
+  CHECK(refusal.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+  REQUIRE(refusal.details_size() == 1);
+  ::centurion::v1::StreamCursorDetail resume;
+  REQUIRE(refusal.details(0).UnpackTo(&resume));
+  CHECK(resume.stream() == "centurion.v1.ArtifactService.DownloadArtifact");
+  CHECK(resume.last_safe_sequence() == 0U);
+  CHECK(resume.last_safe_offset() == chunk_size);
+  ::close(bounded_fd);
+
+  // Resume from the typed last-safe offset through the normal listener. The
+  // trailing bytes and terminal digest join the accepted prefix without a gap
+  // or duplicate.
+  download.set_offset(resume.last_safe_offset());
+  send_message(method_download_artifact, download);
+  std::string reassembled  = first_chunk.chunk().data();
+  bool        saw_complete = false;
+  while (true) {
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    if (frame->kind_ == frame_end)
+      break;
+    REQUIRE(frame->kind_ == frame_message);
+    ::centurion::v1::DownloadArtifactResponse response;
+    REQUIRE(response.ParseFromString(frame->payload_));
+    if (response.has_chunk()) {
+      CHECK(response.chunk().offset() == reassembled.size());
+      reassembled += response.chunk().data();
+    } else if (response.has_complete()) {
+      CHECK(response.complete().total_size_bytes() == content.size());
+      CHECK(response.complete().digest().value() == digest_bytes(content));
+      saw_complete = true;
+    }
+  }
+  CHECK(saw_complete);
+  CHECK(reassembled == content);
+
+  ::close(fd);
 }

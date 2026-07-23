@@ -2,6 +2,7 @@
 
 #include <format>
 #include <google/protobuf/util/json_util.h>
+#include <rpc_semantics.hpp>
 #include <run_service.hpp>
 #include <utility>
 
@@ -36,9 +37,15 @@ auto start_run_embedded(const start_run_input& input) -> std::expected<start_run
     return std::unexpected(std::format("invalid workflow input JSON: {}", parsed.message()));
   }
 
+  if (auto valid = service::validate_rpc_request(service::rpc_operation::start_run, request); !valid) {
+    return std::unexpected(std::string(valid.error().message()));
+  }
   auto started = service.start_run(request);
   if (!started) {
     return std::unexpected(std::string(started.error().message()));
+  }
+  if (auto valid = service::validate_rpc_response(service::rpc_operation::start_run, *started); !valid) {
+    return std::unexpected(std::string(valid.error().message()));
   }
 
   return start_run_outcome{

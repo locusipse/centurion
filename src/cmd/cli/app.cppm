@@ -85,12 +85,14 @@ export auto dispatch(const parsed_command& command, std::ostream& out, std::ostr
 /**
  * @brief Request the currently in-flight `run watch` follow loop to stop.
  *
- * This is exactly the effect a delivered SIGINT produces during `run watch`
- * (a signal-safe flag set, observed by a short-interval watcher so the follow
- * loop's stop token is requested promptly). Tests simulate SIGINT by calling
- * this directly instead of raising a real signal in-process. A call while no
- * `run watch` dispatch is in flight has no observable effect: each `run
- * watch` invocation clears the flag before it begins following.
+ * This produces the same outcome a delivered SIGINT does during `run watch`:
+ * the follow loop's stop token is requested and the loop drains promptly.
+ * Tests use this to simulate SIGINT instead of raising a real signal
+ * in-process. Unlike the real-signal path (which routes through a signal-safe
+ * flag observed by a watcher thread), this call requests the in-flight follow
+ * loop's stop source directly under a mutex, so it never races the watcher's
+ * read of that flag. A call while no `run watch` dispatch is in flight finds
+ * no active stop source and has no observable effect.
  */
 export auto request_watch_stop() -> void;
 

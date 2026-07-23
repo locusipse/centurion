@@ -1,7 +1,11 @@
 #include "tcp_listener.hpp"
 
+#include "agent_service.hpp"
+#include "artifact_readiness.hpp"
+#include "artifact_service.hpp"
 #include "console_service.hpp"
 #include "interaction_service.hpp"
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 #include "workspace_service.hpp"
 
@@ -9,6 +13,8 @@
 #include <arpa/inet.h>
 #include <array>
 #include <atomic>
+#include <centurion/v1/agent.pb.h>
+#include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -18,6 +24,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <future>
 #include <limits>
 #include <list>
@@ -33,6 +40,7 @@
 
 import centurion.async;
 import centurion.crypto;
+import centurion.daemon.bounded_stream;
 import centurion.notify;
 import centurion.store;
 
@@ -75,10 +83,131 @@ constexpr std::uint8_t method_explain_model               = 25;
 constexpr std::uint8_t method_get_console_model_selection = 26;
 constexpr std::uint8_t method_select_console_model        = 27;
 constexpr std::uint8_t method_watch_models                = 28;
-constexpr std::uint8_t frame_message                      = 1;
-constexpr std::uint8_t frame_end                          = 2;
-constexpr std::uint8_t frame_error                        = 3;
-constexpr std::size_t  maximum_serialized_response_bytes  = 1024U * 1024U;
+constexpr std::uint8_t method_get_agent_turn              = 29;
+// ArtifactService (ADR-0032) is wired onto the loopback transport contiguously
+// after the existing block, in canonical `rpc_operation` order. The `centurion.v1`
+// wire contract carries no method-byte numbering (gRPC dispatches by method name),
+// and no client-side table assigns these bytes yet — the CLI's `tcp_ingress`
+// method constants cover only the run/follow surface it drives — so this daemon
+// enum is the sole authority for the loopback bytes. UploadArtifact is a unary
+// per-chunk frame (see the routing note in `dispatch`), not a client stream.
+constexpr std::uint8_t     method_get_artifact           = 30;
+constexpr std::uint8_t     method_list_artifacts         = 31;
+constexpr std::uint8_t     method_download_artifact      = 32;
+constexpr std::uint8_t     method_begin_artifact_upload  = 33;
+constexpr std::uint8_t     method_upload_artifact        = 34;
+constexpr std::uint8_t     method_get_artifact_upload    = 35;
+constexpr std::uint8_t     method_commit_artifact_upload = 36;
+constexpr std::uint8_t     method_abort_artifact_upload  = 37;
+constexpr std::uint8_t     frame_message                 = 1;
+constexpr std::uint8_t     frame_end                     = 2;
+constexpr std::uint8_t     frame_error                   = 3;
+thread_local rpc_operation active_operation              = rpc_operation::check_health;
+
+constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_operation> {
+  switch (method) {
+  case method_start_run:
+    return rpc_operation::start_run;
+  case method_get_run:
+    return rpc_operation::get_run;
+  case method_watch_run:
+    return rpc_operation::watch_run;
+  case method_create_console:
+    return rpc_operation::create_console;
+  case method_get_console:
+    return rpc_operation::get_console;
+  case method_list_consoles:
+    return rpc_operation::list_consoles;
+  case method_close_console:
+    return rpc_operation::close_console;
+  case method_check_health:
+    return rpc_operation::check_health;
+  case method_submit_console:
+    return rpc_operation::submit_console;
+  case method_watch_console:
+    return rpc_operation::watch_console;
+  case method_command_catalog:
+    return rpc_operation::command_catalog;
+  case method_refresh_models:
+    return rpc_operation::refresh_models;
+  case method_prepare_run_follow:
+    return rpc_operation::prepare_run_follow;
+  case method_pause_run:
+    return rpc_operation::pause_run;
+  case method_resume_run:
+    return rpc_operation::resume_run;
+  case method_cancel_run:
+    return rpc_operation::cancel_run;
+  case method_list_interactions:
+    return rpc_operation::list_interactions;
+  case method_answer_interaction:
+    return rpc_operation::answer_interaction;
+  case method_register_workspace:
+    return rpc_operation::register_workspace;
+  case method_unregister_workspace:
+    return rpc_operation::unregister_workspace;
+  case method_list_workspaces:
+    return rpc_operation::list_workspaces;
+  case method_show_workspace:
+    return rpc_operation::show_workspace;
+  case method_select_workspace:
+    return rpc_operation::select_workspace;
+  case method_list_models:
+    return rpc_operation::list_models;
+  case method_explain_model:
+    return rpc_operation::explain_model;
+  case method_get_console_model_selection:
+    return rpc_operation::get_console_model_selection;
+  case method_select_console_model:
+    return rpc_operation::select_console_model;
+  case method_watch_models:
+    return rpc_operation::watch_models;
+  case method_get_agent_turn:
+    return rpc_operation::get_agent_turn;
+  case method_get_artifact:
+    return rpc_operation::get_artifact;
+  case method_list_artifacts:
+    return rpc_operation::list_artifacts;
+  case method_download_artifact:
+    return rpc_operation::download_artifact;
+  case method_begin_artifact_upload:
+    return rpc_operation::begin_artifact_upload;
+  case method_upload_artifact:
+    return rpc_operation::upload_artifact;
+  case method_get_artifact_upload:
+    return rpc_operation::get_artifact_upload;
+  case method_commit_artifact_upload:
+    return rpc_operation::commit_artifact_upload;
+  case method_abort_artifact_upload:
+    return rpc_operation::abort_artifact_upload;
+  default:
+    return std::nullopt;
+  }
+}
+
+// Every canonical `rpc_operation` must resolve to exactly one transport method
+// byte, checked at compile time so a future-added operation left unrouted (the
+// `default: nullopt` the artifact methods themselves lived under until this
+// change) fails the build instead of silently returning "unknown method". This
+// is the transport-routing counterpart to the positional binding uniqueness
+// assertion in run_service_tests.cpp (task 5307): that one proves every
+// enumerator has a canonical semantics row; this one proves every enumerator has
+// a wire method. Exactly-once also rejects two operations aliased onto one byte.
+consteval auto every_operation_routes_to_one_method() -> bool {
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+    const auto  operation   = static_cast<rpc_operation>(value);
+    std::size_t occurrences = 0U;
+    for (auto method = 1U; method <= 255U; ++method)
+      if (operation_for_method(static_cast<std::uint8_t>(method)) == operation)
+        ++occurrences;
+    if (occurrences != 1U)
+      return false;
+  }
+  return true;
+}
+
+static_assert(every_operation_routes_to_one_method(),
+              "every rpc_operation must map to exactly one loopback transport method byte");
 
 auto decode_length(const unsigned char* header) -> std::uint32_t {
   return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
@@ -111,8 +240,8 @@ auto encode_error(error_code code, std::string message) -> std::string {
 
 template <typename Message>
 auto encode_message(const Message& message) -> std::string {
-  if (message.ByteSizeLong() > maximum_serialized_response_bytes) {
-    return encode_error(error_code::resource_exhausted, "serialized response exceeds the maximum frame size");
+  if (auto valid = validate_rpc_response(active_operation, message); !valid) {
+    return encode_error(valid.error());
   }
   std::string payload;
   if (!message.SerializeToString(&payload)) {
@@ -123,7 +252,7 @@ auto encode_message(const Message& message) -> std::string {
 
 template <typename Message>
 auto encode_stream_message(const Message& message) -> std::optional<std::string> {
-  if (message.ByteSizeLong() > maximum_serialized_response_bytes) {
+  if (!validate_rpc_response(active_operation, message)) {
     return std::nullopt;
   }
   std::string payload;
@@ -131,6 +260,62 @@ auto encode_stream_message(const Message& message) -> std::optional<std::string>
     return std::nullopt;
   }
   return encode_frame(frame_message, payload);
+}
+
+/** @brief Termination classification produced by the daemon's bounded stream adapter. */
+using stream_error_code = ::centurion::daemon::stream_error_code;
+
+// ADR-0032 and ADR-0034: when a server stream terminates on an exceeded bound it
+// carries a *typed* last-safe durable cursor and discards no committed event. All
+// three server streams share this one construction so the message-string form
+// never becomes the de facto contract.
+//
+// The canonical status is selected from the `stream_error_code` discriminator,
+// never from the message text or from the mere presence of overflow evidence:
+//
+//   - `resource_exhausted` (ADR-0032) is the *resumable* queue-ceiling case. The
+//     rejected item did not fit alongside what was already queued, so a client
+//     that reconnects from the last-safe cursor with an empty queue makes forward
+//     progress. This is the guarantee clients retry on.
+//   - `internal` (ADR-0034) is the *non-resumable* oversized-item case. The item
+//     exceeds the serialization bound on its own, so every reconnect re-reads it
+//     and terminates identically. Reporting it as `resource_exhausted` would send
+//     a conforming client into an unbounded reconnect loop with zero forward
+//     progress; `out_of_range` is equally wrong because it reads as a cursor or
+//     pagination fault here and invites the same retry. `internal` states what is
+//     true: a durable record cannot be serialized within the configured ceiling,
+//     which is a deployment or item-authoring concern no client action resolves.
+//
+// The `StreamCursorDetail` payload is packed for both. Under `internal` it is
+// inspection evidence for operators only and carries no reconnect semantics.
+auto canonical_stream_status(stream_error_code code) -> error_code {
+  return code == stream_error_code::item_too_large ? error_code::internal : error_code::resource_exhausted;
+}
+
+auto stream_overflow_error(rpc_operation operation, std::uint64_t last_safe_sequence, stream_error_code code) -> error {
+  const auto status  = canonical_stream_status(code);
+  const auto message = status == error_code::internal ? "stream item exceeds the serialization bound on its own"
+                                                      : "stream item exceeds the serialization bound";
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(rpc_semantics(operation).name_));
+  cursor.set_last_safe_sequence(last_safe_sequence);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return error(status, message);
+  return error(status, message, std::move(detail));
+}
+
+auto stream_offset_overflow_error(rpc_operation operation, std::uint64_t last_safe_offset, stream_error_code code) -> error {
+  const auto status  = canonical_stream_status(code);
+  const auto message = status == error_code::internal ? "stream item exceeds the serialization bound on its own"
+                                                      : "stream item exceeds the serialization bound";
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(rpc_semantics(operation).name_));
+  cursor.set_last_safe_offset(last_safe_offset);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return error(status, message);
+  return error(status, message, std::move(detail));
 }
 
 auto is_valid_token_format(std::string_view token) -> bool {
@@ -143,12 +328,25 @@ auto is_valid_token_format(std::string_view token) -> bool {
 
 auto authenticate_frame(std::string_view expected_token, std::string_view payload) -> std::expected<std::string_view, error> {
   if (payload.size() < token_prefix_size) {
-    return std::unexpected(error(error_code::invalid_argument, "missing or truncated bearer token"));
+    return std::unexpected(error(error_code::unauthenticated, "missing or truncated bearer token"));
   }
   if (!crypto::constant_time_equal(payload.substr(0, token_prefix_size), expected_token)) {
-    return std::unexpected(error(error_code::invalid_argument, "invalid bearer token"));
+    return std::unexpected(error(error_code::unauthenticated, "invalid bearer token"));
   }
   return payload.substr(token_prefix_size);
+}
+
+template <typename Message>
+auto parse_request(Message& request, std::string_view bytes, const rpc_call_context& context) -> std::expected<void, error> {
+  if (bytes.size() > rpc_semantics(active_operation).maximum_request_bytes_)
+    return std::unexpected(error(error_code::resource_exhausted, "serialized request exceeds the operation limit"));
+  if (!request.ParseFromArray(bytes.data(), static_cast<int>(bytes.size())))
+    return std::unexpected(error(error_code::invalid_argument, "malformed request payload"));
+  if (auto valid = validate_rpc_request(active_operation, request, context); !valid)
+    return valid;
+  // The table's declared idempotency class is enforced here, once, for every
+  // method rather than re-derived per service.
+  return validate_rpc_idempotency(active_operation, request);
 }
 
 } // namespace
@@ -171,6 +369,7 @@ struct tcp_listener::impl {
     std::deque<bool>        pending_output_counted_;
     std::stop_source        stop_;
     std::atomic_size_t      pending_stream_frames_{};
+    std::size_t             stream_frames_seen_{}; // Test-only: counts stream frames offered to post_output on this connection.
     bool                    busy_{};
     bool                    writing_{};
     bool                    closing_{};
@@ -181,18 +380,27 @@ struct tcp_listener::impl {
     }
   };
 
-  config                                 configuration_;
-  console_engine*                        console_engine_{};
-  uv_tcp_t                               listener_{};
-  std::uint16_t                          port_{};
-  bool                                   loopback_only_{true};
-  std::atomic_bool                       stopping_{false};
-  std::mutex                             drain_mutex_;
-  std::condition_variable                drained_;
+  config                  configuration_;
+  console_engine*         console_engine_{};
+  uv_tcp_t                listener_{};
+  std::uint16_t           port_{};
+  bool                    loopback_only_{true};
+  std::atomic_bool        stopping_{false};
+  std::mutex              drain_mutex_;
+  std::condition_variable drained_;
+  // Loop-owned drain state. Per this class's documented threading contract,
+  // `active_jobs_`, `connections_`, and `listener_closed_` are touched only on
+  // the ADR-0002 I/O loop thread and are never read by a shutting-down thread.
   std::size_t                            active_jobs_{};
   std::list<std::unique_ptr<connection>> connections_;
   bool                                   listener_initialized_{};
   bool                                   listener_closed_{};
+  // Published drain edges guarded by `drain_mutex_`: the loop thread evaluates
+  // the loop-owned state above and latches the result here, and a waiting
+  // thread's condition predicate reads only these. This is the sole
+  // cross-thread channel for shutdown progress.
+  bool listener_closed_published_{};
+  bool drained_published_{};
 
   explicit impl(config configuration)
       : configuration_(std::move(configuration)), console_engine_(configuration_.console_engine_) {
@@ -346,6 +554,15 @@ struct tcp_listener::impl {
       return;
     }
     std::string request(*authenticated);
+    const auto  operation = operation_for_method(method);
+    if (!operation) {
+      queue_output(entry, encode_error(error_code::invalid_argument, "unknown loopback method"), true);
+      return;
+    }
+    if (request.size() > rpc_semantics(*operation).maximum_request_bytes_) {
+      queue_output(entry, encode_error(error_code::resource_exhausted, "serialized request exceeds the operation limit"), true);
+      return;
+    }
     entry.busy_ = true;
     // A live WatchRun must keep its loop-owned read watcher active while the
     // blocking follower waits, so EOF/reset cancels it without a helper
@@ -354,17 +571,16 @@ struct tcp_listener::impl {
       uv_read_stop(reinterpret_cast<uv_stream_t*>(std::addressof(entry.handle_)));
     }
     ++active_jobs_;
-    const auto mutating = method == method_start_run || method == method_create_console || method == method_close_console ||
-                          method == method_submit_console || method == method_refresh_models || method == method_pause_run ||
-                          method == method_resume_run || method == method_cancel_run || method == method_answer_interaction ||
-                          method == method_register_workspace || method == method_unregister_workspace ||
-                          method == method_select_workspace || method == method_select_console_model;
-    auto*      executor = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
-                                   : static_cast<async::executor*>(configuration_.blocking_executor_);
+    // Executor routing is derived from the canonical table rather than a parallel
+    // hand-maintained method list: `mutating_` is the single authority for whether
+    // a call may reach the serialized writer queue.
+    const auto mutating    = rpc_semantics(*operation).mutating_;
+    auto*      executor    = mutating ? static_cast<async::executor*>(configuration_.writer_executor_)
+                                      : static_cast<async::executor*>(configuration_.blocking_executor_);
+    const auto admitted_at = std::chrono::steady_clock::now();
     const auto admitted =
-        executor->try_post([this, entry_ptr = std::addressof(entry), method, request = std::move(request)]() mutable {
-          dispatch(*entry_ptr, method, std::move(request));
-        });
+        executor->try_post([this, entry_ptr = std::addressof(entry), method, request = std::move(request),
+                            admitted_at]() mutable { dispatch(*entry_ptr, method, std::move(request), admitted_at); });
     if (admitted != async::schedule_status::accepted) {
       --active_jobs_;
       entry.busy_ = false;
@@ -372,11 +588,26 @@ struct tcp_listener::impl {
     }
   }
 
-  auto dispatch(connection& entry, std::uint8_t method, std::string request_bytes) -> void {
+  auto dispatch(connection& entry, std::uint8_t method, std::string request_bytes,
+                std::chrono::steady_clock::time_point admitted_at) -> void {
     std::vector<std::string> output;
     bool                     close_after = false;
-    const auto               factory     = configuration_.database_factory_.get<store::database_connection_factory>();
-    auto                     database    = [&]() -> std::expected<store::database, store::error> {
+    active_operation                     = *operation_for_method(method);
+    // The loopback frame header carries no caller deadline, so the transport
+    // requests the deadline its operation class declares. Without this a
+    // `stream_cursor` operation would silently inherit the 30s unary default
+    // instead of its declared 24h maximum.
+    const rpc_call_context call_context{.started_at_         = admitted_at,
+                                        .requested_deadline_ = rpc_transport_deadline(active_operation),
+                                        .stop_               = entry.stop_.get_token()};
+    if (auto valid = validate_rpc_call(active_operation, call_context); !valid) {
+      output.push_back(encode_error(valid.error()));
+      close_after = true;
+    }
+    // Production dispatch mints its connection from the edge-injected factory; the
+    // path fallback serves only direct service tests that construct no factory.
+    const auto factory  = configuration_.database_factory_.get<store::database_connection_factory>();
+    auto       database = [&]() -> std::expected<store::database, store::error> {
       if (configuration_.database_factory_) {
         if (!factory)
           return std::unexpected(store::error(store::error_code::invalid_configuration, "loopback store factory is unavailable"));
@@ -384,7 +615,9 @@ struct tcp_listener::impl {
       }
       return store::database::open(store::options{.path_ = configuration_.database_path_, .create_ = false});
     }();
-    if (!database) {
+    if (!output.empty()) {
+      // A queued call cancelled or expired before dispatch never reaches a repository mutation.
+    } else if (!database) {
       output.push_back(encode_error(error_code::internal, std::string(database.error().message())));
       close_after = true;
     } else {
@@ -406,6 +639,8 @@ struct tcp_listener::impl {
                                              notifier->publish(run_id, sequence);
                                            }});
       store::workspace_repository   workspace_repository(*database);
+      store::agent_turn_repository  turn_repository(*database);
+      store::tool_call_repository   tool_repository(*database);
       store::rpc_request_repository request_repository(*database);
       run_service service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
                           [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
@@ -414,12 +649,36 @@ struct tcp_listener::impl {
                           });
       interaction_service interactions(interaction_repository, console_repository);
       workspace_service   workspaces(workspace_repository, request_repository);
-      console_service     consoles(*console_engine_);
-      const auto          principal = loopback_token_principal(configuration_.expected_token_);
-      if (method == method_start_run) {
+      agent_service       agents(turn_repository, tool_repository, repository);
+      // Advertise the artifact-transfer capabilities' readiness through the same
+      // capability probe the dispatch gate consults; the confined roots mirror the
+      // startup layout (parent of the database / "artifacts").
+      const auto      artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
+      console_service consoles(*console_engine_,
+                               artifact_capability_probe(artifact_root / "staging", artifact_root / "published"));
+      // The artifact service is obtained per connection over the same fresh SQLite
+      // handle as the other services, with the confined roots that back both the
+      // capability probe above and the daemon's startup layout. Its handlers keep
+      // their own ADR-0032 console-lineage authorization, confinement, and atomic
+      // publication — the transport only frames requests and streams responses.
+      store::artifact_repository artifact_repository(*database);
+      artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published");
+      const auto       principal = loopback_token_principal(configuration_.expected_token_);
+      // The table's declared capability key is bound to the advertised health
+      // surface before any operation reaches a repository. Operations declaring an
+      // empty capability are the baseline run/health surface and stay ungated.
+      // WatchRun and GetRun declare no capability key but are not ungated:
+      // run_service authorizes each per run against console lineage, including
+      // when the request names no console (WatchRun task 5301, GetRun task 5319
+      // closing the same asymmetry per decision 820 / ADR-0032).
+      const auto capability = authorize_rpc_capability(
+          active_operation, [&consoles](std::string_view key) { return consoles.advertised_capability(key); });
+      if (!capability) {
+        output.push_back(encode_error(capability.error()));
+      } else if (method == method_start_run) {
         start_run_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = service.start_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -428,9 +687,9 @@ struct tcp_listener::impl {
         }
       } else if (method == method_get_run) {
         get_run_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
-        } else if (auto result = service.get_run(request); !result) {
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = service.get_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));
@@ -438,8 +697,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_watch_run) {
         watch_run_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (request.replay_only()) {
           if (auto result = service.watch_run(request, principal); !result) {
             output.push_back(encode_error(result.error()));
@@ -449,9 +708,10 @@ struct tcp_listener::impl {
             for (const auto& response : *result) {
               auto encoded = encode_stream_message(response);
               if (!encoded) {
+                // Already-buffered events are retained; only the trailing end frame
+                // is replaced by the canonical typed-cursor termination.
                 output.push_back(
-                    encode_error(error_code::resource_exhausted,
-                                 std::format("run response exceeds the serialization bound; resume after_sequence={}", cursor)));
+                    encode_error(stream_overflow_error(rpc_operation::watch_run, cursor, stream_error_code::item_too_large)));
                 serialization_failed = true;
                 break;
               }
@@ -461,6 +721,14 @@ struct tcp_listener::impl {
             if (!serialization_failed) {
               output.push_back(encode_frame(frame_end, {}));
             }
+            // Align the replay-only overflow disposition with WatchConsole (:860)
+            // and WatchModels (:979), whose `close_after = !replay_only ||
+            // serialization_failed` reduces to exactly this on the replay-only
+            // branch: a clean replay leaves the connection open for reuse, while an
+            // overflow termination closes it. Previously this branch never touched
+            // `close_after`, so an overflowed replay-only WatchRun left the
+            // connection open — the lone asymmetry among the three streams.
+            close_after = serialization_failed;
           }
         } else {
           auto       accepted_cursor      = request.after_sequence();
@@ -481,10 +749,8 @@ struct tcp_listener::impl {
           if (auto result = service.follow_run(request, sink, entry.stop_.get_token(), principal); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
-                                   ? encode_error(error_code::resource_exhausted,
-                                                  std::format("run response exceeds the serialization bound; resume "
-                                                              "after_sequence={}",
-                                                              accepted_cursor))
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
+                                                                        stream_error_code::item_too_large))
                                    : encode_error(result.error()));
             }
           } else if (!entry.stop_.stop_requested()) {
@@ -494,8 +760,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_prepare_run_follow) {
         prepare_run_follow_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = service.prepare_run_follow(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -504,8 +770,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_pause_run) {
         pause_run_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = service.pause_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -514,8 +780,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_resume_run) {
         resume_run_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = service.resume_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -524,8 +790,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_cancel_run) {
         cancel_run_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = service.cancel_run(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -534,8 +800,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_list_interactions) {
         list_interactions_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = interactions.list(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -544,8 +810,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_answer_interaction) {
         answer_interaction_request request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = interactions.answer(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -554,8 +820,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_register_workspace) {
         ::centurion::v1::RegisterWorkspaceRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = workspaces.register_workspace(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -564,8 +830,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_unregister_workspace) {
         ::centurion::v1::UnregisterWorkspaceRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = workspaces.unregister_workspace(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -574,8 +840,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_list_workspaces) {
         ::centurion::v1::ListWorkspacesRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = workspaces.list_workspaces(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -584,8 +850,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_show_workspace) {
         ::centurion::v1::ShowWorkspaceRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = workspaces.show_workspace(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -594,8 +860,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_select_workspace) {
         ::centurion::v1::SelectWorkspaceRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = workspaces.select_workspace(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -604,8 +870,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_create_console) {
         ::centurion::v1::CreateConsoleSessionRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.create(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -614,8 +880,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_get_console) {
         ::centurion::v1::GetConsoleSessionRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.get(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -624,8 +890,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_list_consoles) {
         ::centurion::v1::ListConsoleSessionsRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.list(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -634,8 +900,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_close_console) {
         ::centurion::v1::CloseConsoleSessionRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.close(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -644,8 +910,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_submit_console) {
         ::centurion::v1::SubmitConsoleInputRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.submit(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -654,37 +920,68 @@ struct tcp_listener::impl {
         }
       } else if (method == method_watch_console) {
         ::centurion::v1::WatchConsoleRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else {
-          const auto sink = [this, entry_ptr = std::addressof(entry)](const ::centurion::v1::WatchConsoleResponse& response) {
-            return post_output(*entry_ptr, encode_message(response), false);
+          auto       accepted_cursor      = request.after_sequence();
+          bool       serialization_failed = false;
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_cursor,
+                                             &serialization_failed](const ::centurion::v1::WatchConsoleResponse& response) {
+            // `encode_stream_message` returns nullopt on overflow. The previous
+            // `encode_message` form emitted a mid-stream error frame and reported
+            // success, leaving the stream running past its own termination.
+            auto encoded = encode_stream_message(response);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            accepted_cursor = response.entry().sequence();
+            return true;
           };
           if (auto result = consoles.watch(request, principal, sink, entry.stop_.get_token()); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
-              output.push_back(encode_error(result.error()));
+              output.push_back(serialization_failed
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_console, accepted_cursor,
+                                                                        stream_error_code::item_too_large))
+                                   : encode_error(result.error()));
             }
+          } else if (serialization_failed) {
+            output.push_back(encode_error(
+                stream_overflow_error(rpc_operation::watch_console, accepted_cursor, stream_error_code::item_too_large)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
-          close_after = !request.replay_only();
+          close_after = !request.replay_only() || serialization_failed;
         }
       } else if (method == method_check_health) {
         ::centurion::v1::CheckRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (!request.service().empty() && request.service() != "centurion.v1.ConsoleService" &&
-                   request.service() != "centurion.v1.InteractionService" &&
+                   request.service() != "centurion.v1.AgentService" && request.service() != "centurion.v1.InteractionService" &&
                    request.service() != "centurion.v1.WorkspaceService") {
           output.push_back(encode_error(error_code::not_found, "service does not exist"));
         } else {
           output.push_back(encode_message(consoles.health()));
           output.push_back(encode_frame(frame_end, {}));
         }
+      } else if (method == method_get_agent_turn) {
+        ::centurion::v1::GetAgentTurnRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = agents.get(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
       } else if (method == method_command_catalog) {
         ::centurion::v1::GetConsoleCommandCatalogRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.command_catalog(request); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -693,8 +990,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_refresh_models) {
         ::centurion::v1::RefreshModelsRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.refresh_models(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -703,8 +1000,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_list_models) {
         ::centurion::v1::ListModelsRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.list_models(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -713,8 +1010,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_explain_model) {
         ::centurion::v1::ExplainModelRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.explain_model(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -723,8 +1020,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_get_console_model_selection) {
         ::centurion::v1::GetConsoleModelSelectionRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.current_model_selection(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -733,8 +1030,8 @@ struct tcp_listener::impl {
         }
       } else if (method == method_select_console_model) {
         ::centurion::v1::SelectConsoleModelRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else if (auto result = consoles.select_model(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
@@ -743,24 +1040,194 @@ struct tcp_listener::impl {
         }
       } else if (method == method_watch_models) {
         ::centurion::v1::WatchModelsRequest request;
-        if (!request.ParseFromString(request_bytes)) {
-          output.push_back(encode_error(error_code::invalid_argument, "malformed request payload"));
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
         } else {
-          const auto sink = [this, entry_ptr = std::addressof(entry)](const ::centurion::v1::WatchModelsResponse& response) {
+          auto       accepted_cursor      = request.after_revision();
+          bool       serialization_failed = false;
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_cursor,
+                                             &serialization_failed](const ::centurion::v1::WatchModelsResponse& response) {
+            // Previously an overflow stopped the stream silently: no error frame and
+            // no resume cursor. It now terminates canonically like the other streams.
             auto encoded = encode_stream_message(response);
-            return encoded && post_output(*entry_ptr, std::move(*encoded), false);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            accepted_cursor = response.revision().sequence();
+            return true;
           };
           if (auto result = consoles.watch_models(request, principal, sink, entry.stop_.get_token()); !result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
-              output.push_back(encode_error(result.error()));
+              output.push_back(serialization_failed
+                                   ? encode_error(stream_overflow_error(rpc_operation::watch_models, accepted_cursor,
+                                                                        stream_error_code::item_too_large))
+                                   : encode_error(result.error()));
             }
+          } else if (serialization_failed) {
+            output.push_back(encode_error(
+                stream_overflow_error(rpc_operation::watch_models, accepted_cursor, stream_error_code::item_too_large)));
           } else if (!entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
-          close_after = !request.replay_only();
+          close_after = !request.replay_only() || serialization_failed;
+        }
+      } else if (method == method_get_artifact) {
+        ::centurion::v1::GetArtifactRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.get_artifact(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_list_artifacts) {
+        ::centurion::v1::ListArtifactsRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.list_artifacts(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_download_artifact) {
+        // Server-streaming, modeled on the live WatchRun/WatchConsole path: each
+        // bounded frame is posted straight to the socket through `post_output`, and
+        // the terminal boundary is the canonical typed-cursor overflow error or a
+        // clean `frame_end`. The last-safe cursor for a download is the byte offset
+        // just past the last frame the client accepted, which is exactly the aligned
+        // offset a reconnecting client resumes from.
+        ::centurion::v1::DownloadArtifactRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else {
+          auto       accepted_offset      = request.offset();
+          bool       serialization_failed = false;
+          const auto sink                 = [this, entry_ptr = std::addressof(entry), &accepted_offset,
+                                             &serialization_failed](const ::centurion::v1::DownloadArtifactResponse& response) {
+            auto encoded = encode_stream_message(response);
+            if (!encoded) {
+              serialization_failed = true;
+              return false;
+            }
+            if (!post_output(*entry_ptr, std::move(*encoded), false)) {
+              return false;
+            }
+            if (response.has_chunk())
+              accepted_offset = response.chunk().offset() + response.chunk().data().size();
+            return true;
+          };
+          if (auto result = artifacts.download_artifact(request, sink, entry.stop_.get_token(), principal); !result) {
+            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+              output.push_back(encode_error(serialization_failed
+                                                ? stream_offset_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                               stream_error_code::item_too_large)
+                                            : result.error().code() == error_code::resource_exhausted
+                                                ? stream_offset_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                               stream_error_code::resource_exhausted)
+                                                : result.error()));
+            }
+          } else if (serialization_failed) {
+            output.push_back(encode_error(stream_offset_overflow_error(rpc_operation::download_artifact, accepted_offset,
+                                                                       stream_error_code::item_too_large)));
+          } else if (!entry.stop_.stop_requested()) {
+            output.push_back(encode_frame(frame_end, {}));
+          }
+          close_after = true;
+        }
+      } else if (method == method_begin_artifact_upload) {
+        ::centurion::v1::BeginArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.begin_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_upload_artifact) {
+        // UploadArtifact is a *unary per-chunk* frame over loopback, not a client
+        // stream. The service API accepts one generation-fenced exact-offset chunk
+        // per call and returns the flushed durable offset, so a client streams a
+        // body by sending sequential UploadArtifact frames on one connection — the
+        // existing consume/dispatch loop already re-reads the next frame after a
+        // non-close unary completion (ADR-0032 realizes exactly-once by the durable
+        // committed offset, not by a per-chunk transport frame). No new
+        // client-streaming framing layer is introduced.
+        ::centurion::v1::UploadArtifactRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.upload_artifact(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_get_artifact_upload) {
+        ::centurion::v1::GetArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.get_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_commit_artifact_upload) {
+        ::centurion::v1::CommitArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.commit_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_abort_artifact_upload) {
+        ::centurion::v1::AbortArtifactUploadRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = artifacts.abort_artifact_upload(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
         }
       } else {
         output.push_back(encode_error(error_code::invalid_argument, "unknown method tag"));
+        close_after = true;
+      }
+    }
+    // The post-dispatch boundary is a *unary* contract: a unary response may be
+    // replaced wholesale by a deadline/cancellation error because nothing has been
+    // written yet. A `stream_cursor` operation is exempt — its frames were either
+    // already posted to the socket (live) or accumulated in `output` (replay-only),
+    // and discarding them would destroy committed domain events, which ADR-0032
+    // forbids.
+    //
+    // The declared `maximum_deadline_` a stream requests via `rpc_transport_deadline`
+    // is an *admission* bound: it is checked once, above, by the initial
+    // `validate_rpc_call`, so a stream that is already past its horizon at dispatch
+    // is refused. It is deliberately NOT re-validated against `call_context` during
+    // production — the per-connection sinks capture only a cursor and the
+    // serialization flag, and the producers receive a stop token, not the context.
+    // A live stream's production lifetime is therefore bounded by caller
+    // cancellation (the stop token) and, for the streams migrated onto the bounded
+    // replay adapter (WatchConsole, and WatchRun when a notifier is attached), by
+    // that adapter's own effectively-unbounded horizon (`console_watch_horizon` /
+    // `run_watch_horizon`), which terminates with `deadline_exceeded` if ever
+    // reached. The un-migrated poll paths (WatchModels, and WatchRun without a
+    // notifier) impose no server-side production deadline beyond cancellation. In
+    // no case is the 24h transport maximum the enforced production cap; treating it
+    // as an admission bound is the honest description.
+    if (!rpc_semantics(active_operation).mutating_ && !rpc_streams(active_operation) && !entry.stop_.stop_requested()) {
+      if (auto final_boundary = validate_rpc_call(active_operation, call_context); !final_boundary) {
+        output      = {encode_error(final_boundary.error())};
         close_after = true;
       }
     }
@@ -786,6 +1253,17 @@ struct tcp_listener::impl {
   }
 
   auto post_output(connection& entry, std::string bytes, bool close_after) -> bool {
+    // Test-only deterministic backpressure. A stream's committed-event-loss
+    // regression (ADR-0032) only reproduces when a specific stream frame is
+    // refused; forcing that refusal by frame ordinal replaces the socket-buffer
+    // timing coincidence the loss test previously relied on with an observable
+    // gate, so the refuse-then-resume path is exercised on every run rather than
+    // probabilistically. Unset in production, this branch never fires.
+    ++entry.stream_frames_seen_;
+    if (configuration_.stream_output_refuse_nth_frame_ != 0U &&
+        entry.stream_frames_seen_ == configuration_.stream_output_refuse_nth_frame_) {
+      return false;
+    }
     auto pending = entry.pending_stream_frames_.load(std::memory_order_acquire);
     while (true) {
       if (pending >= configuration_.max_stream_output_frames_) {
@@ -873,11 +1351,26 @@ struct tcp_listener::impl {
     notify_if_drained();
   }
 
+  /**
+   * @brief Publish the loop thread's drain progress to any waiting shutdown.
+   *
+   * Called only on the I/O loop thread, which is the sole reader of
+   * `listener_closed_`, `connections_`, and `active_jobs_`. The evaluated
+   * edges are latched (never cleared) under `drain_mutex_` so a waiter that
+   * wakes spuriously cannot observe a retracted drain.
+   *
+   * `notify_all` runs inside the critical section deliberately: the waiter
+   * must reacquire `drain_mutex_` before it can return from `shutdown()` and
+   * let `impl` be destroyed, so the notify cannot outlive the condition
+   * variable it signals.
+   */
   auto notify_if_drained() -> void {
-    if (stopping_.load(std::memory_order_acquire) && listener_closed_ && connections_.empty() && active_jobs_ == 0U) {
-      std::scoped_lock lock(drain_mutex_);
-      drained_.notify_all();
-    }
+    const auto       closed  = listener_closed_;
+    const auto       drained = stopping_.load(std::memory_order_acquire) && closed && connections_.empty() && active_jobs_ == 0U;
+    std::scoped_lock lock(drain_mutex_);
+    listener_closed_published_ = listener_closed_published_ || closed;
+    drained_published_         = drained_published_ || drained;
+    drained_.notify_all();
   }
 
   auto shutdown() noexcept -> void {
@@ -886,7 +1379,7 @@ struct tcp_listener::impl {
     }
     configuration_.io_executor_->post([this] { stop_on_loop(); });
     std::unique_lock lock(drain_mutex_);
-    drained_.wait(lock, [this] { return listener_closed_ && connections_.empty() && active_jobs_ == 0U; });
+    drained_.wait(lock, [this] { return drained_published_; });
   }
 
   auto drain_initialization_failure() noexcept -> void {
@@ -898,7 +1391,7 @@ struct tcp_listener::impl {
     // before that queued callback ran, leaving the queued callback dangling.
     stopping_.store(true, std::memory_order_release);
     std::unique_lock lock(drain_mutex_);
-    drained_.wait(lock, [this] { return listener_closed_; });
+    drained_.wait(lock, [this] { return listener_closed_published_; });
   }
 };
 

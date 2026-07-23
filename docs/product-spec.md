@@ -4,16 +4,45 @@
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
-in [roadmap.md](roadmap.md). As of 2026-07-18 the durable kernel, authenticated
+in [roadmap.md](roadmap.md). As of 2026-07-23 the durable kernel, authenticated
 loopback run and console services, versioned bounded interactive-chat turns,
-and daemon-backed `centurion repl` and `centurion tui` clients are implemented.
+authorized artifact transfer, and daemon-backed `centurion repl` and
+`centurion tui` clients are implemented.
 The clients share one durable console contract and never execute workflows or
 models locally. The interactive path now has a reviewed exact multi-provider
 registry, durable per-console Auto or exact-pin selection, frozen turn routing,
 availability-only Auto fallback, four daemon-owned model commands, and a
-floating TUI model picker. General tools, skills, typed context/capsules,
-generalized multi-turn tool loops, workflow-profile failover, remote gRPC/TLS,
-and the complete workflow-command surface remain roadmap work.
+floating TUI model picker. Additional tool classes, skills, typed
+context/capsules, `ListAgentTurns`, `WatchAgentTurn`, remote
+gRPC/TLS, and the complete workflow-command surface remain roadmap work.
+
+[ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
+and
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)
+now accept the closing product boundaries for generalized agent work and the
+complete service plane. A generalized logical turn is daemon-owned, may span
+repeated bounded model/tool continuations, resumes only from provider-neutral
+accepted checkpoints, and may hand an `Auto` route to a compatible frozen
+candidate only at a proven safe boundary under one frozen global budget. The
+same daemon application authority supplies canonical errors, deadlines,
+cancellation, bounded replay-to-live streams, authorized artifact transfer,
+owner-only local gRPC, and default-off mutually authenticated remote gRPC.
+The additive common, generalized-turn inspection, and artifact service Protobuf
+schema and golden compatibility fixtures are delivered. Generalized-turn
+persistence, repository operations, and atomic conversational/workflow admission
+are delivered through new immutable chat version 3 and workflow-agent version 2
+definitions. Each new session freezes its context, empty or exact tool authority,
+routing candidates, global budget, deadline, logical turn, and provider-neutral
+input checkpoint before model I/O. Legacy chat versions 1/2 and workflow-agent
+version 1 retain their exact definitions and acquire no synthesized children.
+Generalized execution, owner-authorized bounded `GetAgentTurn` inspection, and
+fail-closed generalized-runtime capability readiness are implemented; the
+declared `ListAgentTurns` and `WatchAgentTurn` surfaces are not. The shared
+bounded stream infrastructure and owner-authorized `ArtifactService` are
+implemented through daemon handlers and the loopback listener, including
+resumable downloads and generation-fenced staging/publication. Secure service
+configuration, the vendored gRPC dependency, gRPC listeners, broader service
+readiness, and GAP-009/GAP-013 closure remain pending.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive

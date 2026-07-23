@@ -1,5 +1,6 @@
 #include "console_service.hpp"
 
+#include "artifact_readiness.hpp"
 #include "console_command.hpp"
 
 #include <cstdint>
@@ -11,6 +12,8 @@ namespace {
 
 auto adapter_error(console_error failure) -> error {
   switch (failure.code()) {
+  case console_error_code::unauthenticated:
+    return {error_code::unauthenticated, std::string(failure.message())};
   case console_error_code::invalid_argument:
     return {error_code::invalid_argument, std::string(failure.message())};
   case console_error_code::not_found:
@@ -316,6 +319,10 @@ auto protobuf_link(const console_run_link_value& link) -> ::centurion::v1::Conso
 } // namespace
 
 console_service::console_service(console_engine& engine) noexcept : _engine(std::addressof(engine)) {
+}
+
+console_service::console_service(console_engine& engine, rpc_capability_probe capability_extension) noexcept
+    : _engine(std::addressof(engine)), _capability_extension(std::move(capability_extension)) {
 }
 
 auto console_service::create(const ::centurion::v1::CreateConsoleSessionRequest& request, std::string_view principal)
@@ -656,14 +663,68 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
               interaction_answer != catalog.commands_.end() && interaction_answer->available_
           ? 1U
           : 0U;
-  (*response.mutable_capabilities())["centurion.workspace.registry"]  = 1U;
-  (*response.mutable_capabilities())["centurion.workspace.selection"] = 1U;
-  (*response.mutable_capabilities())["centurion.console.chat"]        = readiness.ready() ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.workspace.registry"]      = 1U;
+  (*response.mutable_capabilities())["centurion.workspace.selection"]     = 1U;
+  (*response.mutable_capabilities())["centurion.console.chat"]            = readiness.ready() ? 1U : 0U;
+  (*response.mutable_capabilities())["centurion.agent.generalized_turns"] = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {
     (*response.mutable_capabilities())[std::string("centurion.console.chat.") +
                                        std::string(chat_prerequisite_key(capability.capability_))] = capability.ready_ ? 1U : 0U;
   }
+  // Every new artifact-transfer capability advertises its readiness: 1 when its
+  // startup precondition holds, 0 when degraded (the same evidence the dispatch
+  // gate consults through advertised_capability, which fails an unmet key closed).
+  for (const auto key : {artifact_metadata_capability, artifact_download_capability, artifact_upload_capability})
+    (*response.mutable_capabilities())[std::string(key)] = advertised_capability(key).value_or(0U);
   return response;
+}
+
+auto console_service::advertised_capability(std::string_view capability) const -> std::optional<std::uint32_t> {
+  // Baseline surfaces the daemon always serves once the listener is ready; these
+  // need no store evidence, so they never touch the memoized projection.
+  if (capability == "centurion.console" || capability == "centurion.workspace.registry" ||
+      capability == "centurion.workspace.selection")
+    return 1U;
+  // The remaining console-owned keys are all derived from three probes (model
+  // catalog, chat readiness, command catalog) that each open a fresh SQLite
+  // connection. The engine memoizes them behind a short TTL, so the pre-dispatch
+  // gate pays a bounded projection cost rather than re-querying the store on every
+  // gated call — critically on the serialized writer executor. The projection is
+  // fetched lazily and only for keys that need it, so keys the console does not
+  // own (for example the artifact-transfer capabilities) never build it.
+  if (capability == "centurion.console.models_catalog" || capability == "centurion.console.models_watch" ||
+      capability == "centurion.console.models_selection")
+    return _engine->advertised_capability_readiness()->models_catalog_ready_ ? 1U : 0U;
+  if (capability == "centurion.agent.generalized_turns" || capability == "centurion.console.chat")
+    return _engine->advertised_capability_readiness()->chat_ready_ ? 1U : 0U;
+  if (capability == "centurion.console.command_catalog" || capability == "centurion.console.models_refresh" ||
+      capability == "centurion.console.workflow_list" || capability == "centurion.console.run_query" ||
+      capability == "centurion.console.run_control" || capability == "centurion.interactions" ||
+      capability == "centurion.console.session_close_command") {
+    const auto  readiness = _engine->advertised_capability_readiness();
+    const auto& catalog   = readiness->command_catalog_;
+    if (capability == "centurion.console.command_catalog")
+      return catalog.version_;
+    const auto available = [&catalog](std::string_view key) {
+      const auto entry = std::ranges::find(catalog.commands_, std::string(key), &command_descriptor::key_);
+      return entry != catalog.commands_.end() && entry->available_;
+    };
+    if (capability == "centurion.console.models_refresh")
+      return available("models.refresh") ? 1U : 0U;
+    if (capability == "centurion.console.workflow_list")
+      return available("workflow.list") ? 1U : 0U;
+    if (capability == "centurion.console.run_query")
+      return available("run.list") && available("run.show") && available("run.follow") ? 1U : 0U;
+    if (capability == "centurion.console.run_control")
+      return available("run.pause") && available("run.resume") && available("run.cancel") ? 1U : 0U;
+    if (capability == "centurion.interactions")
+      return available("interaction.list") && available("interaction.answer") ? 1U : 0U;
+    return available("session.close") ? 1U : 0U;
+  }
+  // Keys the console does not own (for example the artifact-transfer capabilities)
+  // are resolved by the injected extension probe, which fails closed by returning
+  // nullopt for anything it does not advertise.
+  return _capability_extension ? _capability_extension(capability) : std::nullopt;
 }
 
 } // namespace centurion::service

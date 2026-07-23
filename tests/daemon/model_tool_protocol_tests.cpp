@@ -135,16 +135,16 @@ TEST_CASE("fragmented OpenAI workspace tool call normalizes once into bounded ca
 
   auto normalized = centurion::daemon::normalize_openai_model_response(*response, snapshot(), definition());
   REQUIRE(normalized.has_value());
-  REQUIRE(normalized->tool_call_.has_value());
-  CHECK(normalized->tool_call_->provider_call_id_ == "provider-call-1");
-  CHECK(normalized->tool_call_->arguments_.normalized_path_ == "src/main.cpp");
-  CHECK(normalized->tool_call_->arguments_.offset_ == 0U);
-  CHECK(normalized->tool_call_->arguments_.length_ == 64U);
-  CHECK(normalized->tool_call_->canonical_arguments_json_ == R"json({"length":64,"offset":0,"path":"src/main.cpp"})json");
+  REQUIRE(normalized->tool_calls_.size() == 1U);
+  CHECK(normalized->tool_calls_.front().provider_call_id_ == "provider-call-1");
+  CHECK(normalized->tool_calls_.front().arguments_.normalized_path_ == "src/main.cpp");
+  CHECK(normalized->tool_calls_.front().arguments_.offset_ == 0U);
+  CHECK(normalized->tool_calls_.front().arguments_.length_ == 64U);
+  CHECK(normalized->tool_calls_.front().canonical_arguments_json_ == R"json({"length":64,"offset":0,"path":"src/main.cpp"})json");
 }
 
 TEST_CASE("model tool protocol fails closed for unauthorized unknown parallel mixed and malformed calls",
-          "[daemon][model][tool][security]") {
+          "[daemon][model][tool][security][SCN-1946]") {
   const auto compiled   = definition();
   const auto authorized = snapshot();
 
@@ -159,15 +159,17 @@ TEST_CASE("model tool protocol fails closed for unauthorized unknown parallel mi
     REQUIRE_FALSE(rejected.has_value());
     CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::unknown_tool);
   }
-  SECTION("parallel calls") {
+  SECTION("ordered batch") {
     auto response = tool_response();
     response.tool_calls_.push_back({.index_          = 1U,
                                     .id_             = "provider-call-2",
                                     .name_           = std::string(centurion::store::workspace_read_file_tool_name),
                                     .arguments_json_ = R"json({"path":"README.md"})json"});
-    auto rejected = centurion::daemon::normalize_openai_model_response(response, authorized, compiled);
-    REQUIRE_FALSE(rejected.has_value());
-    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::multiple_tool_calls);
+    auto normalized = centurion::daemon::normalize_openai_model_response(response, authorized, compiled);
+    REQUIRE(normalized.has_value());
+    REQUIRE(normalized->tool_calls_.size() == 2U);
+    CHECK(normalized->tool_calls_[0].provider_call_id_ == "provider-call-1");
+    CHECK(normalized->tool_calls_[1].provider_call_id_ == "provider-call-2");
   }
   SECTION("duplicate provider call identity at another index") {
     auto response = tool_response();
@@ -177,7 +179,19 @@ TEST_CASE("model tool protocol fails closed for unauthorized unknown parallel mi
                                     .arguments_json_ = R"json({"path":"README.md"})json"});
     auto rejected = centurion::daemon::normalize_openai_model_response(response, authorized, compiled);
     REQUIRE_FALSE(rejected.has_value());
-    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::multiple_tool_calls);
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::duplicate_tool_call);
+  }
+  SECTION("batch exceeds the frozen ceiling") {
+    auto lowered                                       = authorized;
+    lowered.limits_.maximum_sequential_calls_per_turn_ = 1U;
+    auto response                                      = tool_response();
+    response.tool_calls_.push_back({.index_          = 1U,
+                                    .id_             = "provider-call-2",
+                                    .name_           = std::string(centurion::store::workspace_read_file_tool_name),
+                                    .arguments_json_ = R"json({"path":"README.md"})json"});
+    auto rejected = centurion::daemon::normalize_openai_model_response(response, lowered, compiled);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::excess_tool_calls);
   }
   SECTION("mixed assistant content and tool call") {
     auto response     = tool_response();
@@ -281,6 +295,62 @@ TEST_CASE("tool request codec rejects snapshot and definition drift before provi
   CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::invalid_snapshot);
 }
 
+TEST_CASE("float-bearing tool arguments are rejected at accept and never reach the canonical byte comparison",
+          "[daemon][model][tool][security][replay]") {
+  // etc::json::minify re-serializes doubles through std::format("{}") (normalizing 1.0 -> 1),
+  // which disagrees byte-for-byte with the std::uint64_t std::format canonical that
+  // parse_arguments emits. That divergence can only cause a spurious invalid_continuation if a
+  // float ever reaches one side of the :195/:340/:341 comparisons. It cannot: the sole tool
+  // schema (workspace.read_file.v1) admits only a string path and uint64 offset/length, and
+  // parse_arguments rejects every float before any canonical payload is produced or persisted.
+  const auto authorized = snapshot();
+  const auto compiled   = definition();
+
+  SECTION("fractional offset never becomes a stored canonical argument") {
+    auto rejected = centurion::daemon::normalize_openai_model_response(
+        tool_response(std::string(centurion::store::workspace_read_file_tool_name),
+                      R"json({"offset":1.5,"path":"src/main.cpp"})json"),
+        authorized, compiled);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::invalid_arguments);
+  }
+  SECTION("integer-valued float syntax for offset is still rejected") {
+    auto rejected = centurion::daemon::normalize_openai_model_response(
+        tool_response(std::string(centurion::store::workspace_read_file_tool_name),
+                      R"json({"offset":1.0,"path":"src/main.cpp"})json"),
+        authorized, compiled);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::invalid_arguments);
+  }
+  SECTION("a float-valued out-of-schema field is rejected") {
+    auto rejected = centurion::daemon::normalize_openai_model_response(
+        tool_response(std::string(centurion::store::workspace_read_file_tool_name),
+                      R"json({"path":"src/main.cpp","temperature":0.5})json"),
+        authorized, compiled);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error() == centurion::daemon::model_tool_protocol_error::invalid_arguments);
+  }
+  SECTION("a valid integer call round-trips accept -> continuation with a byte-identical canonical payload") {
+    auto normalized = centurion::daemon::normalize_openai_model_response(
+        tool_response(std::string(centurion::store::workspace_read_file_tool_name),
+                      R"json({"length":64,"offset":0,"path":"src/main.cpp"})json"),
+        authorized, compiled);
+    REQUIRE(normalized.has_value());
+    REQUIRE(normalized->tool_calls_.size() == 1U);
+    const auto canonical = normalized->tool_calls_.front().canonical_arguments_json_;
+    CHECK(canonical == R"json({"length":64,"offset":0,"path":"src/main.cpp"})json");
+
+    // Feed the accepted canonical back through the continuation validator, which
+    // re-canonicalizes the persisted payload and compares it byte-for-byte (:414, mirroring
+    // the :195/:340/:341 sites). An integer-only canonical is stable under that round-trip.
+    auto call            = durable_call();
+    call.arguments_json_ = canonical;
+    auto messages        = centurion::daemon::model_tool_continuation(authorized, call);
+    REQUIRE(messages.has_value());
+    CHECK((*messages)[0].canonical_payload_json_ == canonical);
+  }
+}
+
 TEST_CASE("non-tool normalized responses preserve existing text stream behavior", "[daemon][model][tool][text]") {
   const centurion::model::openai_chat::response response{
       .provider_request_id_ = "request-text",
@@ -298,5 +368,5 @@ TEST_CASE("non-tool normalized responses preserve existing text stream behavior"
   CHECK(normalized->content_ == response.content_);
   CHECK(normalized->finish_reason_ == response.finish_reason_);
   CHECK(normalized->usage_.total_tokens_ == 7U);
-  CHECK_FALSE(normalized->tool_call_.has_value());
+  CHECK(normalized->tool_calls_.empty());
 }
