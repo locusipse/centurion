@@ -67,10 +67,19 @@ sequence shared by every provider and follower.
   durable read, a `high_water_source` backed by the new
   `model_registry_repository::latest_catalog_revision_sequence()`
   (`SELECT COALESCE(MAX(sequence), 0)`, no schema change), and a `replay_source`
-  backed by `catalog_revisions_after`. A private poller re-reads the durable
-  high-water on a bounded interval as a defensive fallback, so a revision
-  committed by any path that did not publish a hint is still followed within one
-  interval rather than stranded until the connection closes.
+  backed by `catalog_revisions_after`. `WatchModels` follows purely on hints,
+  with no durable poller: the catalog has a single writer (the refresh worker's
+  repository), whose post-commit hook publishes on every commit once the console
+  engine exists, so no live commit advances the durable sequence without a hint.
+  The only hint-less commits are the startup seed-reconciliation revisions, which
+  precede any follower and are observed through the subscribe-time high-water read
+  and replay, not a hint. The subscribe-before-high-water ordering closes the
+  capture gap: the subscription is registered before the high-water is read and
+  the store commits durably before it notifies, so a revision landing in that
+  window raises the follower's high-water through the live subscription rather
+  than being stranded. (`WatchConsole` retains a poller because console entries
+  have append paths that commit without publishing a hint; the catalog has exactly
+  one hinted writer, so `WatchModels` needs none.)
 
 The hint hand-off carries no authority: a hint is a lossy, best-effort wake, and
 the follower always re-reads the durable catalog. This is the same lossy-hint
@@ -117,8 +126,8 @@ follow idles on hints, never to the deadline, and never self-completes.
 
 - `WatchModels` follows live model-catalog revisions through the same bounded
   replay-to-live adapter as the other two watches, with immediate hint-driven
-  delivery and a bounded-latency durable fallback, replacing the 100 ms poll.
-  The three watch legs now share one streaming mechanism.
+  delivery, replacing the 100 ms poll. The three watch legs now share one
+  streaming mechanism.
 - The console engine's single `notify::sequence_notifier` now carries both the
   per-session console keys and the one global catalog key. The catalog's sole
   publisher is the refresh worker's repository hook, routed through the
@@ -133,6 +142,7 @@ follow idles on hints, never to the deadline, and never self-completes.
   last-safe `after_revision` cursor. Neither is a new wire contract — both are
   the ADR-0032 stream contract now reachable on this RPC — but an old client must
   handle them.
-- A follow occupies one bounded blocking-pool worker plus one transiently-joined
-  producer thread for its lifetime, exactly as ADR-0036 bounds the other two
-  watches; this ADR adds no new thread-growth vector.
+- A follow occupies one bounded blocking-pool worker, one transiently-joined
+  producer thread, and one SQLite connection (the producer's) for its lifetime,
+  exactly as ADR-0036 bounds the other two watches; this ADR adds no new
+  thread-growth or connection-growth vector.
