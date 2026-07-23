@@ -1443,9 +1443,10 @@ principal; remote admission defaults off and requires complete real-file TLS
 references plus an exact lowercase SHA-256 leaf-fingerprint authority map.
 Transport, stream, deadline, artifact, staging, connection, concurrency,
 handshake, and shutdown values have finite hard ceilings and cross-field
-validation. Launchers receive literal typed environment and read-only-file
-records rather than shell text. gRPC transports and the accepted future
-dependency remain roadmap work.
+validation. A structured launcher-projection helper renders the validated
+snapshot as literal typed environment and read-only-file records rather than
+shell text, for future launcher integrations. gRPC transports and the
+accepted future dependency remain roadmap work.
 
 ### Service boundary
 

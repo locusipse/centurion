@@ -1,19 +1,30 @@
 #include <catch2/catch_test_macros.hpp>
+#include <cstdlib>
+#include <unistd.h>
 
 import centurion.config;
 import std;
 
 namespace {
 
+// Rooted at a short, fixed directory rather than
+// std::filesystem::temp_directory_path(): on macOS that resolves to a long
+// per-session /var/folders/... path, and once a runtime socket filename is
+// appended it can exceed the 104-byte sockaddr_un.sun_path budget that
+// validate_socket() enforces at 100 bytes. "/tmp" is short on every
+// supported platform, and mkdtemp() gives atomic, race-free uniqueness
+// without needing an encoded timestamp to avoid collisions.
 class temporary_directory {
   std::filesystem::path _path;
 
 public:
-  explicit temporary_directory(std::string_view name)
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-service-plane-{}-{}", name,
-                          std::chrono::steady_clock::now().time_since_epoch().count())) {
-    std::filesystem::create_directories(_path);
+  explicit temporary_directory(std::string_view name) {
+    std::string       tmpl(std::format("/tmp/csp-{}-XXXXXX", name));
+    const char* const created = ::mkdtemp(tmpl.data());
+    if (created == nullptr) {
+      throw std::system_error(errno, std::generic_category(), "mkdtemp failed");
+    }
+    _path = tmpl;
   }
 
   ~temporary_directory() {

@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -15,14 +16,26 @@ namespace {
 
 constexpr std::string_view bearer_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+// Rooted at a short, fixed directory rather than
+// std::filesystem::temp_directory_path(): the spawned daemon resolves its
+// service-plane runtime socket beneath $HOME/.centurion/runtime/, and on
+// macOS the platform temp directory alone can push that path past the
+// 100-byte sockaddr_un.sun_path budget once "home/.centurion/runtime/
+// centuriond-v1.sock" is appended. "/tmp" is short on every supported
+// platform, and mkdtemp() gives atomic, race-free uniqueness without an
+// encoded timestamp.
 class process_workspace {
   std::filesystem::path _path;
   std::size_t           _capture_sequence{};
 
 public:
-  process_workspace()
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-process-{}", std::chrono::steady_clock::now().time_since_epoch().count())) {
+  process_workspace() {
+    std::string       tmpl("/tmp/cpt-XXXXXX");
+    const char* const created = ::mkdtemp(tmpl.data());
+    if (created == nullptr) {
+      throw std::system_error(errno, std::generic_category(), "mkdtemp failed");
+    }
+    _path = tmpl;
     std::filesystem::create_directories(config_directory());
   }
 
