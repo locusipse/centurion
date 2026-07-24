@@ -300,3 +300,156 @@ TEST_CASE("launcher projection preserves hostile path text as literal structured
   CHECK(std::ranges::all_of(projection.files_, &centurion::config::launcher_file_mount::read_only_));
   CHECK_FALSE(std::filesystem::exists(home.path() / "nope"));
 }
+
+TEST_CASE("service plane rejects a local socket path exceeding the 100-byte sockaddr_un budget",
+          "[config][service-plane][socket][error]") {
+  const temporary_directory home("socket-len");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  // A deliberately long filename under the (otherwise owner-only, valid)
+  // runtime directory: the parent directory and path shape are fine, so only
+  // the raw byte length can be responsible for the rejection.
+  const std::string long_name(120U, 'a');
+  const auto        socket = runtime / (long_name + ".sock");
+  REQUIRE(socket.native().size() > 100U);
+
+  write_file(config, std::format(
+                         R"json({{
+  "schema": 1,
+  "local": {{
+    "enabled": true,
+    "socket": "{}",
+    "principal": "local-owner",
+    "scopes": ["run.start"]
+  }}
+}})json",
+                         socket.string()));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("100 bytes") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a schema version other than 1", "[config][service-plane][validation][error]") {
+  const temporary_directory home("schema-version");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  write_file(config, R"json({"schema":2})json");
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("must be exactly 1") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a duplicate top-level JSON key", "[config][service-plane][validation][error]") {
+  const temporary_directory home("dup-key");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  write_file(config, R"json({"schema":1,"schema":1})json");
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("duplicate key") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a duplicate certificate fingerprint across two principal entries",
+          "[config][service-plane][tls][authority][error]") {
+  const temporary_directory home("dup-fingerprint");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+  const std::string         fingerprint(64U, 'a');
+
+  write_file(config, std::format(
+                         R"json({{
+  "schema": 1,
+  "remote": {{
+    "enabled": true,
+    "principals": {{
+      "{0}": {{"principal": "one@example", "scopes": ["run.start"]}},
+      "{0}": {{"principal": "two@example", "scopes": ["run.observe"]}}
+    }}
+  }}
+}})json",
+                         fingerprint));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("duplicate fingerprint") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a remote private-key file whose mode is not exactly 0600",
+          "[config][service-plane][tls][security][error]") {
+  const temporary_directory home("key-mode");
+  const auto                runtime = home.path() / "runtime";
+  const auto                roots   = home.path() / "client-ca.pem";
+  const auto                cert    = home.path() / "server.pem";
+  const auto                key     = home.path() / "server-key.pem";
+  const auto                config  = home.path() / "service-plane.json";
+  write_file(roots, "roots");
+  write_file(cert, "certificate");
+  write_file(key, "private key",
+             std::filesystem::perms::owner_read | std::filesystem::perms::owner_write | std::filesystem::perms::group_read);
+  write_file(config, remote_document(runtime, roots, cert, key));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("unsafe permissions") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a limits value that overflows its closed hard ceiling",
+          "[config][service-plane][limits][error]") {
+  const temporary_directory home("limits-ceiling");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  write_file(config, R"json({"schema":1,"limits":{"subscriber_items":5000}})json");
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("hard ceilings") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a local socket parent directory that is not owner-only",
+          "[config][service-plane][socket][security][error]") {
+  const temporary_directory home("socket-perm");
+  const auto                runtime = home.path() / "runtime";
+  const auto                shared  = home.path() / "shared";
+  const auto                config  = home.path() / "service-plane.json";
+
+  std::filesystem::create_directories(shared);
+  std::filesystem::permissions(
+      shared, std::filesystem::perms::owner_all | std::filesystem::perms::group_read | std::filesystem::perms::group_exec,
+      std::filesystem::perm_options::replace);
+
+  write_file(config, std::format(
+                         R"json({{
+  "schema": 1,
+  "local": {{
+    "enabled": true,
+    "socket": "{}",
+    "principal": "local-owner",
+    "scopes": ["run.start"]
+  }}
+}})json",
+                         (shared / "custom.sock").string()));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("owner-owned directory with mode 0700") != std::string_view::npos);
+}
+
+TEST_CASE("service plane rejects a configuration file larger than the 256 KiB cap",
+          "[config][service-plane][validation][error]") {
+  const temporary_directory home("config-size");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  // The size cap is enforced before parsing, so the payload need not be valid
+  // JSON; only its byte length matters here.
+  const std::string oversized(260U * 1024U, 'a');
+  write_file(config, oversized);
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().message().find("exceeds") != std::string_view::npos);
+}
