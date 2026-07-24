@@ -260,3 +260,16 @@ record version; rows predating these source columns remain non-reconstructable
 and fail closed on reopen. Downgrade restores the exact migration-0019 schema
 for console-authority rows and refuses when workflow or newly reconstructable
 authority would be lost.
+
+`0021_artifact_upload_commit_object_key` adds a nullable `commit_object_key`
+column to `artifact_uploads`, holding a pre-allocated published-artifact
+identity recorded when an upload enters the `committing` state. The commit path
+renames the confined staging object to the published root under this key
+outside the writer transaction (ADR-0032), so a crash after the rename but
+before the publication transaction leaves no other durable link to the renamed
+object; persisting the key lets startup reconciliation deterministically find
+that rename target and finish the interrupted publication rather than guessing.
+The column is null in every non-committing state and equals `artifact_id` once
+committed, and a CHECK constraint enforces that any present value is a
+lowercase UUIDv7-shaped 36-character string. Its downgrade drops only this
+additive reconciliation column, preserving every migration-0016 upload row.
