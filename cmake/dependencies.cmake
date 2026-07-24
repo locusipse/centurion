@@ -420,6 +420,20 @@ set(CARES_ROOT_DIR "${grpc_cares_SOURCE_DIR}")
 set(RE2_ROOT_DIR "${grpc_re2_SOURCE_DIR}")
 set(BORINGSSL_ROOT_DIR "${grpc_boringssl_SOURCE_DIR}")
 
+# re2's own CMakeLists.txt defaults RE2_BUILD_TESTING=ON, which — once gRPC's
+# module provider add_subdirectory()s it below — registers ~20 of re2's own
+# ctest targets (charclass_test, re2_test, ...). Those targets are
+# EXCLUDE_FROM_ALL and never built, so an unfiltered `ctest` reports them all
+# as phantom failures. Force the option off before re2 configures so it
+# performs no enable_testing()/add_test() of its own.
+set(RE2_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+
+# Likewise, zlib's own CMakeLists.txt defaults ZLIB_BUILD_EXAMPLES=ON, which
+# registers its own `example` ctest target (also EXCLUDE_FROM_ALL and never
+# built) once gRPC's module provider add_subdirectory()s it below. Force it
+# off for the same reason as RE2_BUILD_TESTING above.
+set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+
 CPMAddPackage(
   NAME grpc
   VERSION 1.82.1
