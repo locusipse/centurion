@@ -1,7 +1,7 @@
 {
   "version": 2,
   "algo": "xxh64",
-  "root": "fa4ddd4378acce5b",
+  "root": "eb09dcb76893918f",
   "generated_at": "",
   "entries": {
     "README.md": {
@@ -26,18 +26,18 @@
     "docs/adr/0004-container-namespace-bind.md": {
       "doc_hash": "1b26682d7169c794",
       "sources": {
-        "src/cmd/daemon/service/tcp_listener.cpp": "6e0beb0b0cf6b1bd"
+        "src/cmd/daemon/service/tcp_listener.cpp": "a3d8bc916466724e"
       },
-      "sources_hash": "950e2e9ef7856615",
-      "entry_hash": "46d153c7030cbcdb"
+      "sources_hash": "efdc10de06917aa5",
+      "entry_hash": "2fe4e28e4365b298"
     },
     "docs/adr/0005-durable-authenticated-request-ledger.md": {
       "doc_hash": "89f510ae5cf677b6",
       "sources": {
-        "src/cmd/daemon/service/run_service.cpp": "90e65febafd12a51"
+        "src/cmd/daemon/service/run_service.cpp": "b89475f15d26242d"
       },
-      "sources_hash": "fac0b2fe9d17a7c0",
-      "entry_hash": "0ebdc2a680338069"
+      "sources_hash": "7ad0a62f987544e1",
+      "entry_hash": "899fa59109148ac1"
     },
     "docs/adr/0006-container-runtime-identity.md": {
       "doc_hash": "d5d21a7579ec0b35",
@@ -82,7 +82,7 @@
       "entry_hash": "7ef08afe8e0293dc"
     },
     "docs/adr/README.md": {
-      "doc_hash": "b7ca25a3b635d17b",
+      "doc_hash": "9094f7c8062e9e74",
       "sources": {
         "docs/adr/0001-versioned-lua-activity-host.md": "7b5672a179a7177c",
         "docs/adr/0002-libuv-libcurl-runtime-topology.md": "82f5a05494d4bec9",
@@ -110,12 +110,19 @@
         "docs/adr/0024-vendored-crypto-module.md": "2475bab1ee87378f",
         "docs/adr/0025-exact-multi-provider-model-trust.md": "f1dbbfe93bdc289a",
         "docs/adr/0026-durable-console-model-selection-and-frozen-routing.md": "e82b31dd4bae20c4",
-        "docs/adr/0027-grpc-daemon-transport.md": "f573c5a390ab7436",
+        "docs/adr/0027-grpc-daemon-transport.md": "4fd2620ec3bf4652",
         "docs/adr/0028-adopt-etc-foundation-modules.md": "733d43c5309be5b7",
-        "docs/adr/0029-upstream-argpcli-declarative-arguments.md": "4d7965e5f494ebf9"
+        "docs/adr/0029-upstream-argpcli-declarative-arguments.md": "4d7965e5f494ebf9",
+        "docs/adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md": "9cc6728cf04beb28",
+        "docs/adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md": "eee2aa95e42caebd",
+        "docs/adr/0033-model-attempt-predispatch-state-boundary.md": "8b15e0b318d7312b",
+        "docs/adr/0034-non-resumable-oversized-item-stream-termination.md": "d4dc299758b60068",
+        "docs/adr/0035-watch-migration-client-contract-deltas.md": "e144a5182c16c426",
+        "docs/adr/0036-bounded-stream-producer-thread-topology.md": "4f8e3cd6ca8a3c54",
+        "docs/adr/0037-in-process-catalog-revision-notifier.md": "2fb38d66d074219d"
       },
-      "sources_hash": "8e2cb76e5a8981fa",
-      "entry_hash": "bb3608023437c634"
+      "sources_hash": "ab1f21e891710f9c",
+      "entry_hash": "afc6ef6b5caff756"
     },
     "docs/coding_style_guide.md": {
       "doc_hash": "3449fc3c13696ca5",
@@ -126,48 +133,48 @@
       "entry_hash": "3b0e1d77d1ccd6aa"
     },
     "docs/data-model.md": {
-      "doc_hash": "55770fda4b7f6631",
+      "doc_hash": "f48a1ef0e9f99bcb",
       "sources": {
-        "src/lib/store/": "385506cc55c18ef2"
+        "src/lib/store/": "0ca9585153333b55"
       },
-      "sources_hash": "3d8c9b832d2c9809",
-      "entry_hash": "b7817e7e538a5062"
+      "sources_hash": "98aff318681c1749",
+      "entry_hash": "4da9a904e942320f"
     },
     "docs/roadmap.md": {
-      "doc_hash": "9249884055d61d82",
+      "doc_hash": "5c8556729a153831",
       "sources": {
-        "tests/": "5c4f831011fc3c70"
+        "tests/": "1052eeaf597b8355"
       },
-      "sources_hash": "3976157511a965ee",
-      "entry_hash": "1cde85a917b426f9"
+      "sources_hash": "1f1be699089fa747",
+      "entry_hash": "6d2d5440a13d56b3"
     },
     "docs/tech-spec.md": {
-      "doc_hash": "244753d46de9568c",
+      "doc_hash": "3c99eabf679d1088",
       "sources": {
         "cmake/architecture.cmake": "679f0ee1f16b7d35",
-        "src/cmd/": "1ee1302ce2acf5ea",
+        "src/cmd/": "107cc377823d0364",
         "src/lib/CMakeLists.txt": "f046b49ac62364ba",
         "src/lib/activity/": "2fc22e5ddb567e46",
         "src/lib/async/": "157370f90ff31789",
         "src/lib/config/": "daa09a809164b073",
         "src/lib/http/": "c0c77f1b2317d552",
-        "src/lib/identity/": "7a9ee512ff8df906",
+        "src/lib/identity/": "54c482d46d34dce9",
         "src/lib/lua/": "b6c772cb907d010a",
         "src/lib/model/": "3a5c4b4c0cf8d261",
         "src/lib/notify/": "4bc6a550e2123f32",
-        "src/lib/protocol/": "2aabfb30d19d94d3"
+        "src/lib/protocol/": "6ebc5420aa91cb3e"
       },
-      "sources_hash": "d2674213cbdb2e20",
-      "entry_hash": "aea9f1867fe60d10"
+      "sources_hash": "61290a2cdb7fb444",
+      "entry_hash": "cc458622368dbac9"
     },
     "docs/toolchain-parity.md": {
-      "doc_hash": "e7f91372746d3788",
+      "doc_hash": "68f6f9aca7686ad1",
       "sources": {
         "CMakeLists.txt": "6e9c30705ea6af68",
         "CMakePresets.json": "5fbb9944556ff079",
         "Doxyfile.lint": "83c6cce2f95b600f",
         "cmake/dependencies.cmake": "8ed8d24b7a895475",
-        "docker/centuriond.Dockerfile": "1b6bac436969e568",
+        "docker/centuriond.Dockerfile": "b128506a6ff408a1",
         "scripts/check-compose-db-not-bind-mounted.sh": "0225c9a7718b1ff7",
         "scripts/check-compose-platform-identity.sh": "20304d6ef81e091e",
         "scripts/check-compose-port-override.sh": "29803d984724e5e5",
@@ -176,22 +183,22 @@
         "scripts/check-container-runtime-identity.sh": "b85874cc6a291635",
         "scripts/check-linux-cli-output-path.sh": "5203acb8c6a8c39b",
         "scripts/check-linux-cli-platform-gate.sh": "f7b30558a2b356c7",
-        "scripts/check-linux-container-release.sh": "f7c2365daf20ade9",
+        "scripts/check-linux-container-release.sh": "ccc65777635bdbf5",
         "scripts/check-runtime-missing-libcxx.sh": "181bb88a165b67a9",
         "scripts/check-toolchain-parity.sh": "77d53d28b031f098",
         "scripts/get_cpm.sh": "a3f2258d52943364",
         "scripts/install-container-cli.sh": "870517c8c7714425"
       },
-      "sources_hash": "a04fc9d5d194a022",
-      "entry_hash": "9795ac09b5020a26"
+      "sources_hash": "4e77a4d65a34b2f9",
+      "entry_hash": "c8c0d8752451ac56"
     },
     "docs/transport.md": {
-      "doc_hash": "15c09f1b1741e174",
+      "doc_hash": "766152266a8a4a4b",
       "sources": {
-        "src/cmd/daemon/service/": "5443269d523607b2"
+        "src/cmd/daemon/service/": "ee0d745453ee3054"
       },
-      "sources_hash": "178a07b348e351d4",
-      "entry_hash": "64bc0169fb658836"
+      "sources_hash": "531197e448e6b4b0",
+      "entry_hash": "3fe884ddaec3877d"
     },
     "docs/workflow-engine.md": {
       "doc_hash": "84410ec9f781550c",
@@ -202,7 +209,7 @@
       "entry_hash": "3b8aaa37995c3825"
     },
     "migrations/README.md": {
-      "doc_hash": "aca3fd74ccd8be0c",
+      "doc_hash": "5d23234268db4046",
       "sources": {
         "migrations/0001_workflow_core.down.sql": "7814998e8e8c9147",
         "migrations/0001_workflow_core.up.sql": "bafd05a5ef227b91",
@@ -233,35 +240,47 @@
         "migrations/0014_workflow_agent_context.down.sql": "fc0081a1381b581a",
         "migrations/0014_workflow_agent_context.up.sql": "2bfce3b7bf30b870",
         "migrations/0015_trusted_model_console_selection.down.sql": "945817afa0e6753c",
-        "migrations/0015_trusted_model_console_selection.up.sql": "ddaf5af05192f578"
+        "migrations/0015_trusted_model_console_selection.up.sql": "ddaf5af05192f578",
+        "migrations/0016_generalized_agent_turns.down.sql": "fe37c696e8a7a64c",
+        "migrations/0016_generalized_agent_turns.up.sql": "7c8bab8c105e7de2",
+        "migrations/0017_generalized_agent_admission_lineage.down.sql": "4d38892002049988",
+        "migrations/0017_generalized_agent_admission_lineage.up.sql": "df154799895b693b",
+        "migrations/0018_generalized_checkpoint_authority.down.sql": "d2ef26697a27c8dc",
+        "migrations/0018_generalized_checkpoint_authority.up.sql": "3e01ade17102cffd",
+        "migrations/0019_adapter_response_schema_snapshot.down.sql": "7eae58ee423f474a",
+        "migrations/0019_adapter_response_schema_snapshot.up.sql": "31a2b4552b33ea42",
+        "migrations/0020_reconstructable_adapter_authority.down.sql": "1dc9d5ea545eec49",
+        "migrations/0020_reconstructable_adapter_authority.up.sql": "abcd1f037f4797b5",
+        "migrations/0021_artifact_upload_commit_object_key.down.sql": "637134f85d9895a6",
+        "migrations/0021_artifact_upload_commit_object_key.up.sql": "dc287e9eadffeb3e"
       },
-      "sources_hash": "e31c2ad2e564f94c",
-      "entry_hash": "ac77894d8a68f87c"
+      "sources_hash": "fac27c1f9baf98b8",
+      "entry_hash": "1401134e574b2a30"
     },
     "protos/README.md": {
-      "doc_hash": "fec844313a6d0e0c",
+      "doc_hash": "a7eafa784169f57d",
       "sources": {
         "buf.yaml": "529ad4aa8c91cd60",
-        "protos/centurion/v1/": "c821359b5b5282cc"
+        "protos/centurion/v1/": "1bd9cdc1c5abeea0"
       },
-      "sources_hash": "fb810d38f83d23be",
-      "entry_hash": "540232cb6b9cb382"
+      "sources_hash": "3311935175590a25",
+      "entry_hash": "501b7cf7d89d4202"
     },
     "src/cmd/daemon/README.md": {
       "doc_hash": "a54d4be6e9a6ec07",
       "sources": {
-        "src/cmd/daemon/": "3d921ad300c4e46d"
+        "src/cmd/daemon/": "6ee8ea53c64a7605"
       },
-      "sources_hash": "2f7ba8727bec461b",
-      "entry_hash": "ada44729878e82e6"
+      "sources_hash": "2949830044eea668",
+      "entry_hash": "3ed796fe3da18453"
     },
     "src/cmd/daemon/engine/README.md": {
       "doc_hash": "d77b58323c4e77db",
       "sources": {
-        "src/cmd/daemon/engine/": "9cef33f072492f85"
+        "src/cmd/daemon/engine/": "a877cbe380a41ae4"
       },
-      "sources_hash": "094a0765653f6dc7",
-      "entry_hash": "d401981eca2f17cc"
+      "sources_hash": "78fd0e1cd5953c3a",
+      "entry_hash": "db402276c4d1ea0c"
     }
   },
   "nodoc": {
@@ -269,8 +288,8 @@
     "CLAUDE.md": "5c92f387c3980e7f",
     "cmake/CPM.cmake": "5e01f3854031f37e",
     "docs/documentation-guide.md": "1c16886e66a1981d",
-    "docs/gap-analysis.md": "db825ebe94acefe0",
-    "docs/product-spec.md": "62a91150bf52c757",
-    "vendor/": "2dd3fe40cb159475"
+    "docs/gap-analysis.md": "625393cdd445a4b7",
+    "docs/product-spec.md": "3da9c1492f1b2819",
+    "vendor/": "77fd6b12e15a559e"
   }
 }

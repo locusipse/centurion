@@ -44,11 +44,11 @@ restated here.
 | Bounded framing + stream-frame backpressure             | Built   | `max_frame_bytes_`, `max_stream_output_frames_` |
 | Deterministic shutdown drain                            | Built   | `shutdown()` / `notify_if_drained()` |
 | Container-namespace bind opt-in                         | Built   | ADR-0004, `bind_all_interfaces_` |
-| Full method roster (run/console/workspace/interaction/models/health) | Built | `dispatch()` ladder |
+| Full method roster (run/console/workspace/interaction/models/health/agent/artifact) | Built | `dispatch()` ladder |
 | Embedded in-process adapter (no socket)                 | Built   | `ingress.{hpp,cpp}` `start_run_embedded` |
 | Durable `(principal, request_id)` ledger on mutations   | Built   | ADR-0005 |
 | Distinct wire error code for unauthenticated/permission | Partial | maps to `invalid_argument` — the `centurion.v1.ErrorCode` enum has no dedicated value |
-| gRPC transport adapter                                  | Planned | ADR-0027 (proposed) |
+| gRPC transport adapter                                  | Planned | ADR-0032 (accepted) |
 | `service_surface` port (transport-agnostic dispatch)    | Planned | arrives with the second adapter — see [Boundary](#the-transport-boundary) |
 
 ## The invariant that shapes everything
@@ -61,7 +61,7 @@ prunes internal-linkage declarations from a module's global fragment). So the
 Protobuf-facing transport and services are **plain translation units** behind
 Protobuf-free headers, consumed by the `centurion.daemon` module. This is a
 property of Protobuf, not of the transport, so it **outlives the move to gRPC**
-(ADR-0027). Consequence: the services are Protobuf-native — they take
+(ADR-0032). Consequence: the services are Protobuf-native — they take
 `centurion::v1::*` messages directly — which is *well-suited* to a Protobuf wire
 contract and to gRPC, and is a deliberate design choice rather than debt.
 
@@ -157,9 +157,15 @@ assignments live in `tcp_listener.cpp`):
 | Interaction | `list_interactions`, `answer_interaction`* |
 | Models | `refresh_models`*, `list_models`, `explain_model`, `get_console_model_selection`, `select_console_model`*, `watch_models`† |
 | Health | `check_health` |
+| Agent | `get_agent_turn` |
+| Artifact | `get_artifact`, `list_artifacts`, `download_artifact`†, `begin_artifact_upload`*, `upload_artifact`*, `get_artifact_upload`, `commit_artifact_upload`*, `abort_artifact_upload`* |
 
 `*` mutating (routed to the writer executor). `†` streaming (keeps the read
 watcher active). All others are reads on the blocking pool.
+
+The Agent loopback surface is currently `get_agent_turn` only; `ListAgentTurns`
+and `WatchAgentTurn` exist in `agent.proto` but are not yet wired to the
+loopback transport.
 
 ### Authentication
 
@@ -246,8 +252,8 @@ address (`getsockname`), not the requested config. See ADR-0004.
 
 The transport frames and routes; it does not own application logic. The services
 are transport-agnostic — they know nothing about TCP — which is exactly what
-lets gRPC become a **sibling adapter** over the same services (ADR-0027,
-proposed). gRPC will *not* ride the libuv I/O loop (it brings its own
+lets gRPC become a **sibling adapter** over the same services (ADR-0032,
+accepted). gRPC will *not* ride the libuv I/O loop (it brings its own
 completion-queue threads); the transport-agnostic dependency core is therefore
 `{ writer executor, blocking pool, notifier, services, database connection
 factory }`, with the I/O executor being TCP-specific.
@@ -285,4 +291,6 @@ ADR-0010).
 - ADR-0004 — container-namespace bind.
 - ADR-0005 — durable authenticated request ledger.
 - ADR-0010 — command-owned application layers.
-- ADR-0027 — gRPC as the daemon transport (proposed).
+- ADR-0027 — gRPC as the daemon transport (superseded by ADR-0032).
+- ADR-0032 — canonical RPC semantics, artifact streams, and authenticated gRPC
+  transports (accepted).
