@@ -16,13 +16,12 @@ add_library(centurion::daemon_app ALIAS centurion_daemon_app)
 
 target_sources(
   centurion_daemon_app
-  PRIVATE engine.cpp engine-endpoint.cpp
+  PRIVATE engine.cpp
   PUBLIC FILE_SET
          CXX_MODULES
          FILES
          engine.cppm
          engine-core.cppm
-         engine-endpoint.cppm
          engine-error.cppm
          engine-support.cppm
          engine-supervision.cppm)

@@ -72,9 +72,12 @@ auto interaction_value(const ::centurion::v1::Interaction& interaction) -> conso
   return result;
 }
 
-auto open_service(const std::filesystem::path& path, interaction_release_signal release, const auto& operation)
+auto open_service(const database_factory_handle& database_factory, interaction_release_signal release, const auto& operation)
     -> decltype(operation(std::declval<interaction_service&>())) {
-  auto database = store::database::open({.path_ = path, .create_ = false});
+  const auto typed_factory = database_factory.get<store::database_connection_factory>();
+  if (!typed_factory)
+    return std::unexpected(console_error(console_error_code::internal, "interaction store factory is unavailable"));
+  auto database = typed_factory->open();
   if (!database)
     return std::unexpected(console_error(console_error_code::internal, "interaction store is unavailable"));
   store::interaction_repository interactions(*database);
@@ -85,13 +88,22 @@ auto open_service(const std::filesystem::path& path, interaction_release_signal 
 
 } // namespace
 
-auto make_console_interaction_operations(std::filesystem::path database_path,
+auto make_console_interaction_operations(std::filesystem::path                                database_path,
+                                         std::function<void(std::string_view, std::uint64_t)> release_signal)
+    -> console_interaction_operations {
+  const auto options = store::options{.path_ = std::move(database_path), .create_ = false};
+  return make_console_interaction_operations(
+      std::make_shared<store::database_connection_factory>(options.path_, [options] { return store::database::open(options); }),
+      std::move(release_signal));
+}
+
+auto make_console_interaction_operations(database_factory_handle                              database_factory,
                                          std::function<void(std::string_view, std::uint64_t)> release_signal)
     -> console_interaction_operations {
   auto list =
-      [database_path](const console_interaction_list_call& call) -> std::expected<console_interaction_page, console_error> {
+      [database_factory](const console_interaction_list_call& call) -> std::expected<console_interaction_page, console_error> {
     return open_service(
-        database_path, {}, [&call](interaction_service& service) -> std::expected<console_interaction_page, console_error> {
+        database_factory, {}, [&call](interaction_service& service) -> std::expected<console_interaction_page, console_error> {
           list_interactions_request request;
           request.set_console_session_id(call.console_session_id_);
           request.mutable_page()->set_page_size(call.page_size_);
@@ -108,9 +120,9 @@ auto make_console_interaction_operations(std::filesystem::path database_path,
         });
   };
   auto answer =
-      [database_path, release_signal](
+      [database_factory, release_signal](
           const console_interaction_answer_call& call) -> std::expected<console_interaction_answer_value, console_error> {
-    return open_service(database_path, release_signal,
+    return open_service(database_factory, release_signal,
                         [&call](interaction_service& service) -> std::expected<console_interaction_answer_value, console_error> {
                           answer_interaction_request request;
                           request.set_request_id(call.request_id_);

@@ -771,15 +771,25 @@ composition-root decision: the engine is daemon-private, command application
 layers remain under `src/cmd`, and `src/lib` contains command-neutral
 substrates. The engine facade now lives as a private daemon module, and the
 standalone shared engine target and its stale CLI-consumer contract have been
-removed. The facade now owns the daemon store and migration lifecycle,
-recovery, notifier-backed repositories, evaluator and activity registries,
-executors, workers, supervisors, service listener, and ordered shutdown. The
-outer daemon application retains argument parsing, healthcheck probing, signal
-handling, and engine lifetime. The daemon's Protobuf application service and
-TCP listener now live in a daemon-private target. The CLI owns only its client
-transport adapter and routes `run start`, `run show`, and `run watch`
-exclusively through the authenticated daemon protocol; it no longer links the
-store, notifier, or daemon service target.
+removed. The process edge now owns effective invocation resolution,
+healthcheck probing, `SIGINT`/`SIGTERM`, their translation into structured
+cancellation outside handler context, and a condition-variable lifetime wait
+that also wakes when a supervisor commits a terminal outcome; migrate-only
+is a distinct edge path that migrates and constructs no runtime. The
+composition root opens and migrates SQLite, closes that connection, and
+injects a database connection factory, so the engine opens only connections
+it owns and runs no migrations. The engine owns an ordered phased
+`initialize()` — open-store, seed-registries, build-repositories,
+recover-and-reconcile, register-activities, wire-supervisors,
+start-transport — plus notifier-backed repositories, evaluator and activity
+registries, executors, workers, supervisors, the transport listener, and
+reverse-order shutdown, with a failing phase releasing exactly the state
+prior phases acquired. The engine sees only an injected `std::stop_token`
+and installs no signal handler. The daemon's Protobuf application service
+and TCP listener now live in a daemon-private target. The CLI owns only its
+client transport adapter and routes `run start`, `run show`, and `run watch`
+exclusively through the authenticated daemon protocol; it no longer links
+the store, notifier, or daemon service target.
 Configure-time architecture checks now traverse the project target graph and
 reject shared-to-command dependencies, CLI-to-daemon-private dependencies, and
 CLI links to the store, workflow, activity, or model execution components. A
@@ -840,7 +850,7 @@ submission rather than exposing only an aggregate count.
 - Use fake activities and a fake model server before relying on providers.
 - Every public C++ API is documented when introduced.
 - All C++ follows the modules-first conventions in
-  [style_guide.md](style_guide.md).
+  [coding_style_guide.md](coding_style_guide.md).
 - All third-party libraries follow the repository's CPM release-archive,
   checksum, vendoring, and version-documentation convention.
 - Do not declare a milestone complete based only on happy-path demos.

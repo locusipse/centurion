@@ -17,7 +17,11 @@ import centurion.store;
 namespace centurion::daemon {
 
 auto start_run_embedded(const start_run_input& input) -> std::expected<start_run_outcome, std::string> {
-  auto database = store::database::open(store::options{.path_ = input.database_path, .create_ = false});
+  const auto factory = input.database_factory.get<store::database_connection_factory>();
+  if (!factory) {
+    return std::unexpected("embedded start store factory is unavailable");
+  }
+  auto database = factory->open();
   if (!database) {
     return std::unexpected(std::string(database.error().message()));
   }

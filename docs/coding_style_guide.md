@@ -1,8 +1,9 @@
 # C++ Style Guide
 
-The conventions for all C++ in this repository. Some are enforced by tooling
-(`.clang-format`, `.clang-tidy`); others are conventions you must follow by hand
-because no tool can check them. Each rule below notes which.
+The conventions for all C++ in this repository. `.clang-format` owns mechanical
+layout, and `.clang-tidy` enforces identifier naming. Language use, source
+ownership, module boundaries, declaration ordering, and API documentation are
+conventions that must be followed by hand.
 
 ## Formatting
 

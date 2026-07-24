@@ -69,8 +69,21 @@ auto domain_error(store::error failure) -> console_error {
   std::unreachable();
 }
 
-auto open_database(const std::filesystem::path& path) -> std::expected<store::database, console_error> {
-  auto database = store::database::open(store::options{.path_ = path, .create_ = false});
+auto path_database_factory(std::filesystem::path path) -> std::shared_ptr<store::database_connection_factory> {
+  const auto options = store::options{.path_ = std::move(path), .create_ = false};
+  return std::make_shared<store::database_connection_factory>(options.path_,
+                                                              [options] { return store::database::open(options); });
+}
+
+auto typed_factory(const database_factory_handle& factory) -> std::shared_ptr<store::database_connection_factory> {
+  return factory.get<store::database_connection_factory>();
+}
+
+auto open_database(const database_factory_handle& factory) -> std::expected<store::database, console_error> {
+  const auto typed = typed_factory(factory);
+  if (!typed)
+    return std::unexpected(console_error(console_error_code::internal, "console store factory is unavailable"));
+  auto database = typed->open();
   if (!database) {
     return std::unexpected(domain_error(std::move(database.error())));
   }
@@ -1272,7 +1285,17 @@ console_engine::console_engine(std::filesystem::path database_path, std::shared_
                                clock_source clock, console_run_control_operation control_run,
                                console_interaction_list_operation   list_interactions,
                                console_interaction_answer_operation answer_interaction)
-    : _database_path(std::move(database_path)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
+    : console_engine(path_database_factory(std::move(database_path)), std::move(chat_gate), std::move(refresh_models),
+                     std::move(authorize_model_admin), std::move(clock), std::move(control_run), std::move(list_interactions),
+                     std::move(answer_interaction)) {
+}
+
+console_engine::console_engine(database_factory_handle database_factory, std::shared_ptr<chat_prerequisite_gate> chat_gate,
+                               model_refresh_operation refresh_models, model_refresh_authorizer authorize_model_admin,
+                               clock_source clock, console_run_control_operation control_run,
+                               console_interaction_list_operation   list_interactions,
+                               console_interaction_answer_operation answer_interaction)
+    : _database_factory(std::move(database_factory)), _clock(std::move(clock)), _chat_gate(std::move(chat_gate)),
       _refresh_models(std::move(refresh_models)), _authorize_model_admin(std::move(authorize_model_admin)),
       _control_run(std::move(control_run)), _list_interactions(std::move(list_interactions)),
       _answer_interaction(std::move(answer_interaction)), _notifications(std::make_unique<notification_state>()) {
@@ -1303,7 +1326,7 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
   }
   auto workflow_list = std::ranges::find(result.commands_, std::string{"workflow.list"}, &command_descriptor::key_);
   if (workflow_list != result.commands_.end()) {
-    auto database = open_database(_database_path);
+    auto database = open_database(_database_factory);
     if (database) {
       store::workflow_repository workflows(*database);
       auto                       probe = workflows.definitions_page(std::nullopt, 1U);
@@ -1317,7 +1340,7 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
   auto run_show   = std::ranges::find(result.commands_, std::string{"run.show"}, &command_descriptor::key_);
   auto run_follow = std::ranges::find(result.commands_, std::string{"run.follow"}, &command_descriptor::key_);
   if (run_list != result.commands_.end() && run_show != result.commands_.end() && run_follow != result.commands_.end()) {
-    auto database = open_database(_database_path);
+    auto database = open_database(_database_factory);
     if (database) {
       store::console_repository consoles(*database);
       constexpr auto            probe_console = "00000000-0000-7000-8000-000000000000";
@@ -1338,7 +1361,7 @@ auto console_engine::effective_command_catalog() const -> command_catalog {
   auto run_cancel = std::ranges::find(result.commands_, std::string{"run.cancel"}, &command_descriptor::key_);
   if (_control_run && run_pause != result.commands_.end() && run_resume != result.commands_.end() &&
       run_cancel != result.commands_.end()) {
-    auto database = open_database(_database_path);
+    auto database = open_database(_database_factory);
     if (database) {
       store::run_control_repository controls(*database);
       if (auto probe = controls.probe(); probe) {
@@ -1427,7 +1450,7 @@ auto console_engine::list_models(const console_principal& principal, const list_
     else
       return std::unexpected(console_error(console_error_code::invalid_argument, "model catalog state is invalid"));
   }
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::model_registry_repository repository(*database);
@@ -1456,7 +1479,7 @@ auto console_engine::explain_model(const console_principal& principal, const exp
   if (request.historical_frozen_use_limit_ > 128U)
     return std::unexpected(
         console_error(console_error_code::resource_exhausted, "historical frozen-use limit exceeds the maximum"));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::model_registry_repository                                             repository(*database);
@@ -1501,7 +1524,7 @@ auto console_engine::current_model_selection(const console_principal& principal,
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_id(console_session_id, "console_session_id"); !valid)
     return std::unexpected(std::move(valid.error()));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::model_registry_repository repository(*database);
@@ -1526,7 +1549,7 @@ auto console_engine::select_model(const console_principal& principal, const sele
   if (pinned && (request.provider_->empty() || request.model_->empty() || request.provider_->size() > 256U ||
                  request.model_->size() > 256U || !is_valid_utf8(*request.provider_) || !is_valid_utf8(*request.model_)))
     return std::unexpected(console_error(console_error_code::invalid_argument, "model identity is invalid"));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   static crypto::uuid_v7_source identifiers;
@@ -1564,8 +1587,7 @@ auto console_engine::watch_models(const console_principal& principal, const watc
     return std::unexpected(std::move(valid.error()));
   if (!sink)
     return std::unexpected(console_error(console_error_code::invalid_argument, "model watch sink is required"));
-
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::model_registry_repository repository(*database);
@@ -1699,7 +1721,7 @@ auto console_engine::create(const console_principal& principal, const create_con
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
     return std::unexpected(std::move(valid.error()));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   static crypto::uuid_v7_source identifiers;
@@ -1741,7 +1763,7 @@ auto console_engine::get(const console_principal& principal, const get_console_r
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_id(request.console_session_id_, "console_session_id"); !valid)
     return std::unexpected(std::move(valid.error()));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::console_repository repository(*database);
@@ -1769,7 +1791,7 @@ auto console_engine::list(const console_principal& principal, const list_console
   auto offset = parse_page_token(request.page_token_);
   if (!offset)
     return std::unexpected(std::move(offset.error()));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   store::console_repository repository(*database);
@@ -1797,7 +1819,7 @@ auto console_engine::close(const console_principal& principal, const close_conso
     return std::unexpected(std::move(valid.error()));
   if (auto valid = validate_id(request.request_id_, "request_id"); !valid)
     return std::unexpected(std::move(valid.error()));
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   const auto                now = _clock();
@@ -1848,7 +1870,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
   if (!is_valid_utf8(request.input_)) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "input must be valid UTF-8"));
   }
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   const auto                now       = _clock();
@@ -2469,7 +2491,7 @@ auto console_engine::submit(const console_principal& principal, const submit_con
       wdef.key("version").value((**definition).version_);
       wdef.key("source_sha256").value((**definition).source_sha256_);
       wdef.end_object();
-      const auto workflow = wdef.finish().value_or(std::string{});
+      const auto        workflow = wdef.finish().value_or(std::string{});
       etc::json::writer wr;
       wr.begin_object();
       wr.key("catalog_version").value(daemon_command_catalog().version_);
@@ -2764,7 +2786,7 @@ auto console_engine::prepare_agent_run_context(const console_principal&         
   if (auto valid = validate_principal(principal); !valid) {
     return std::unexpected(std::move(valid.error()));
   }
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database) {
     return std::unexpected(std::move(database.error()));
   }
@@ -2839,8 +2861,7 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
   }
   const auto contract_fail = console_error(console_error_code::invalid_argument,
                                            "response activity input lacks its versioned turn/run/agent/effect contract");
-  auto schema_version_r =
-      doc->at_pointer("/schema_version").and_then([](etc::json::value v) { return v.get<std::int64_t>(); });
+  auto schema_version_r = doc->at_pointer("/schema_version").and_then([](etc::json::value v) { return v.get<std::int64_t>(); });
   if (!schema_version_r || *schema_version_r != 1)
     return std::unexpected(contract_fail);
   auto turn_id_r = doc->at_pointer("/turn_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
@@ -2869,7 +2890,7 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
       model_effect_val.at_pointer("/record_id").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
   auto effect_status_r =
       model_effect_val.at_pointer("/status").and_then([](etc::json::value v) { return v.get<std::string_view>(); });
-  auto final_r = model_effect_val.at_pointer("/final").and_then([](etc::json::value v) { return v.get<bool>(); });
+  auto final_r       = model_effect_val.at_pointer("/final").and_then([](etc::json::value v) { return v.get<bool>(); });
   auto content_val_r = model_effect_val.at_pointer("/content");
   if (!effect_record_id_r || !effect_status_r || !final_r || !content_val_r ||
       content_val_r->type() != etc::json::value_type::object || !*final_r || *effect_status_r != "response_complete") {
@@ -2877,12 +2898,12 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
         console_error_code::failed_precondition,
         "response activity requires a completed final model effect; partial, streamed, and intermediate output is forbidden"));
   }
-  const auto turn_id          = *turn_id_r;
-  const auto console_session_id = *console_session_id_r;
-  const auto input_run_id     = *input_run_id_r;
-  const auto agent_activity_id = *agent_activity_id_r;
+  const auto turn_id             = *turn_id_r;
+  const auto console_session_id  = *console_session_id_r;
+  const auto input_run_id        = *input_run_id_r;
+  const auto agent_activity_id   = *agent_activity_id_r;
   const auto response_commit_key = *response_commit_key_r;
-  const auto effect_record_id = *effect_record_id_r;
+  const auto effect_record_id    = *effect_record_id_r;
   if (!is_uuid_v7(turn_id) || !is_uuid_v7(console_session_id) || !is_uuid_v7(input_run_id) || !is_uuid_v7(agent_activity_id) ||
       !is_uuid_v7(effect_record_id) || response_commit_key.empty() || input_run_id != request.run_id_) {
     return std::unexpected(console_error(console_error_code::invalid_argument, "response activity durable lineage is invalid"));
@@ -2892,7 +2913,7 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
     return std::unexpected(console_error(console_error_code::internal, "failed to serialize model effect content"));
   }
   const auto& content_json = *content_json_r;
-  auto       database     = open_database(_database_path);
+  auto        database     = open_database(_database_factory);
   if (!database) {
     return std::unexpected(std::move(database.error()));
   }
@@ -2938,7 +2959,7 @@ auto console_engine::commit_console_response_activity(const commit_console_respo
 }
 
 auto console_engine::prompt_compilation_ready() const -> std::expected<void, console_error> {
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database) {
     return std::unexpected(std::move(database.error()));
   }
@@ -2950,7 +2971,7 @@ auto console_engine::prompt_compilation_ready() const -> std::expected<void, con
 }
 
 auto console_engine::reconcile() -> std::expected<void, console_error> {
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database)
     return std::unexpected(std::move(database.error()));
   static crypto::uuid_v7_source identifiers;
@@ -3005,7 +3026,7 @@ auto console_engine::watch(const console_principal& principal, const watch_conso
   const auto key        = console_notification_key(request.console_session_id_);
   const auto session_id = request.console_session_id_;
 
-  auto database = open_database(_database_path);
+  auto database = open_database(_database_factory);
   if (!database) {
     return std::unexpected(std::move(database.error()));
   }
@@ -3053,7 +3074,7 @@ auto console_engine::watch(const console_principal& principal, const watch_conso
         bridge->registration_  = _notifications->notifier_.subscribe_key(
             key, [hint](std::string_view, std::uint64_t sequence) { hint(sequence); });
         bridge->poller_ = std::jthread([this, hint, key, session_id, principal_id](std::stop_token poll_stop) {
-          auto database = open_database(_database_path);
+          auto database = open_database(_database_factory);
           if (!database) {
             return; // In-process hints still drive delivery; only the no-hint recheck is unavailable.
           }

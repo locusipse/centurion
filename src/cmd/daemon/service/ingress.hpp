@@ -1,5 +1,7 @@
 #pragma once
 
+#include "database_factory_handle.hpp"
+
 #include <cstdint>
 #include <expected>
 #include <filesystem>
@@ -17,15 +19,15 @@ namespace centurion::daemon {
 /**
  * @brief Parameters for starting a workflow run through the embedded service.
  *
- * The run is created against an already-migrated database by constructing a
- * `centurion::service::run_service` over a short-lived repository connection.
+ * The run is created against an already-migrated database by minting a
+ * short-lived repository connection from the injected factory.
  */
 struct start_run_input {
-  std::filesystem::path database_path;     /**< Path to the migrated SQLite database. */
-  std::string           request_id;        /**< Principal-scoped UUIDv7 idempotency key. */
-  std::string           definition_id;     /**< Identifier of an existing workflow definition. */
-  std::string           input_json{"{}"};  /**< Canonical JSON object supplied as workflow input. */
-  bool                  auto_resume{true}; /**< Whether startup recovery may resume the run. */
+  service::database_factory_handle database_factory;  /**< Checked source for the migrated SQLite connection. */
+  std::string                      request_id;        /**< Principal-scoped UUIDv7 idempotency key. */
+  std::string                      definition_id;     /**< Identifier of an existing workflow definition. */
+  std::string                      input_json{"{}"};  /**< Canonical JSON object supplied as workflow input. */
+  bool                             auto_resume{true}; /**< Whether startup recovery may resume the run. */
 };
 
 /** @brief Durable outcome of an embedded start request. */
@@ -37,7 +39,7 @@ struct start_run_outcome {
 
 /**
  * @brief Start a workflow run through the embedded Protobuf application service.
- * @param input Database path, idempotency key, definition, and workflow input.
+ * @param input Factory, idempotency key, definition, and workflow input.
  * @return Durable start outcome, or a human-readable failure message.
  */
 auto start_run_embedded(const start_run_input& input) -> std::expected<start_run_outcome, std::string>;

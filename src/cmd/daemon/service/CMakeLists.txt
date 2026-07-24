@@ -4,7 +4,7 @@
 # that currently fronts them.
 #
 # This directory is the project's one documented exception to the modules-first
-# rule in docs/style_guide.md. Generated Protocol Buffer headers do not compile
+# rule in docs/coding_style_guide.md. Generated Protocol Buffer headers do not compile
 # inside a C++ module unit on the pinned toolchain — neither an interface unit
 # nor an implementation unit — because protobuf declares `VarintParseSlowArm`
 # with internal linkage in `parse_context.h` and Clang prunes internal-linkage

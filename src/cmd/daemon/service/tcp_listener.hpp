@@ -1,5 +1,7 @@
 #pragma once
 
+#include "database_factory_handle.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -98,9 +100,10 @@ class tcp_listener {
 public:
   /** @brief Construction and runtime configuration for the loopback listener. */
   struct config {
-    std::filesystem::path     database_path_;      /**< Migrated SQLite database opened per connection. */
-    std::uint16_t             port_{};             /**< Loopback port; 0 requests an ephemeral port. */
-    notify::run_notifier*     notifier_{};         /**< Shared in-process notifier for live follow; null selects poll fallback. */
+    std::filesystem::path   database_path_; /**< Identity-only database path retained for diagnostics and direct service tests. */
+    database_factory_handle database_factory_{};   /**< Checked source for independently minted daemon connections. */
+    std::uint16_t           port_{};               /**< Loopback port; 0 requests an ephemeral port. */
+    notify::run_notifier*   notifier_{};           /**< Shared in-process notifier for live follow; null selects poll fallback. */
     std::chrono::milliseconds poll_interval_{250}; /**< Follow poll interval used only when no notifier is attached. */
     std::size_t max_frame_bytes_{8U * 1024U * 1024U}; /**< Largest accepted frame payload; larger is a classified rejection. */
     std::size_t max_stream_output_frames_{32};        /**< Maximum live responses admitted per connection but not yet written. */

@@ -15,11 +15,14 @@ authoritative for its column.
 | Product intent, goals, user journeys, success criteria      | [docs/product-spec.md](docs/product-spec.md) |
 | Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
 | Workflow replay engine (definitions, runs, evaluators, control) | [docs/workflow-engine.md](docs/workflow-engine.md) |
+| Daemon internal layout — where components live, layering, invariants | [src/cmd/daemon/README.md](src/cmd/daemon/README.md) |
+| Daemon transport — wire protocol, framing, auth, threading, streaming | [docs/transport.md](docs/transport.md)       |
 | SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |
 | Delivery sequence, current implementation status, exit gates| [docs/roadmap.md](docs/roadmap.md)           |
 | Accepted design-gap worklist (GAP-001…019) and closure      | [docs/gap-analysis.md](docs/gap-analysis.md) |
 | Recorded architecture decisions                             | [docs/adr/](docs/adr/)                       |
-| C++ style, modules, naming, documentation policy            | [docs/style_guide.md](docs/style_guide.md)   |
+| Documentation authoring — READMEs, specs, now-vs-future convention | [docs/documentation-guide.md](docs/documentation-guide.md) |
+| C++ coding style, modules, naming, in-code Doxygen policy   | [docs/coding_style_guide.md](docs/coding_style_guide.md) |
 | Migration authoring and runner rules                        | [migrations/README.md](migrations/README.md) |
 | Wire contract (`centurion.v1` Protobuf)                     | [protos/README.md](protos/README.md) + `protos/centurion/v1/` |
 | Dev model-provider stack (CLIProxyAPI)                      | `compose.yaml`, `dev/cliproxyapi/`, README   |
@@ -54,9 +57,29 @@ following the conventions in [docs/adr/README.md](docs/adr/README.md):
   rather than editing history.
 - Keep the index in `docs/adr/README.md` current when adding an ADR.
 
+## Documentation conventions
+
+All prose-documentation rules live in
+**[docs/documentation-guide.md](docs/documentation-guide.md)**. In brief:
+
+- **Document what is true but not visible** — the *why*, the *boundary*, the
+  *invariant*, the *reading order*. Mechanics belong in the code, not in prose.
+- **Placement:** one directory's contract/orientation → a **README** in that
+  directory (a map, not a manual); a cross-cutting contract or intent that spans
+  directories → a **`docs/` spec**; a significant decision → an **ADR**;
+  recoverable from the code → an in-code comment or nothing.
+- **Specs use timeless present tense for the target** plus **one status matrix**
+  (`Built` / `Partial` / `Planned` with a reference) near the top. No "currently
+  we only…" hedging in the prose; whole-future subsections may tag the heading
+  `[Planned]`.
+- **Register every README and spec** in the routing table above (or from a parent
+  doc) — an unlinked document dies unread.
+- **One source of truth per fact** — link, never duplicate. Update docs in the
+  same change as the contract/boundary/status/schema they describe.
+
 ## C++ conventions
 
-All C++ style rules live in **[docs/style_guide.md](docs/style_guide.md)** —
+All C++ style rules live in **[docs/coding_style_guide.md](docs/coding_style_guide.md)** —
 language level (C++23+), modules-first / no headers, class member layout, the
 underscore member-naming rules, and the Doxygen comment/documentation policy
 (public API documented, comments updated with the code at generation time).

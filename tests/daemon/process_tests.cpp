@@ -408,6 +408,57 @@ TEST_CASE("daemon invocation enforces its declared argument bounds", "[daemon][p
   CHECK(helped.out.find("--listen-port") != std::string::npos);
 }
 
+TEST_CASE("daemon resolves listener configuration and bearer token at the invocation edge",
+          "[daemon][process][configuration][listener]") {
+  process_workspace workspace;
+  const auto        port = reserve_port();
+
+  // Deliberately provide neither a --listen-port flag nor a token. The daemon
+  // must resolve the configured port and mint the token before constructing
+  // its engine, which accepts only those concrete values.
+  {
+    std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+    config << std::format(R"({{"port":{}}})", port);
+  }
+  const auto out_path = workspace.next_capture_path("daemon-stdout");
+  const auto err_path = workspace.next_capture_path("daemon-stderr");
+  auto daemon = spawn(CENTURION_DAEMON_BINARY,
+                      {"--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS, "--max-activities",
+                       "1", "--max-workflows", "1"},
+                      out_path, err_path, workspace.home_directory());
+
+  REQUIRE(wait_for_listener(port));
+  const auto healthcheck = run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck"});
+  CHECK(exited_successfully(healthcheck.status));
+  const auto token = read_file(workspace.config_directory() / "token");
+  REQUIRE(token.size() == bearer_token.size());
+  CHECK(std::ranges::all_of(token, [](char character) {
+    return std::isdigit(static_cast<unsigned char>(character)) || (character >= 'a' && character <= 'f');
+  }));
+}
+
+TEST_CASE("non-transport daemon invocations leave the bearer token untouched", "[daemon][process][configuration][listener]") {
+  const auto verify_no_token = [](std::initializer_list<std::string> arguments) {
+    process_workspace workspace;
+    const auto        result = run_command(workspace, CENTURION_DAEMON_BINARY, std::vector<std::string>(arguments));
+    CHECK_FALSE(std::filesystem::exists(workspace.config_directory() / "token"));
+    return result;
+  };
+
+  // A health probe resolves the configured port but never starts transport or
+  // materializes its credential, even though the listener is enabled by
+  // default.  Do not pass --no-listen: that would bypass this guard.
+  const auto healthcheck = verify_no_token({"--healthcheck"});
+  CHECK(WIFEXITED(healthcheck.status));
+  CHECK(WEXITSTATUS(healthcheck.status) == 1);
+
+  const auto migrate_only = verify_no_token({"--migrate-only"});
+  CHECK(exited_successfully(migrate_only.status));
+
+  const auto once = verify_no_token({"--once"});
+  CHECK(exited_successfully(once.status));
+}
+
 TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
           "[daemon][cli][process][signal][recovery]") {
   process_workspace workspace;

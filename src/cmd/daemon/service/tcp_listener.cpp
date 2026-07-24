@@ -604,7 +604,17 @@ struct tcp_listener::impl {
       output.push_back(encode_error(valid.error()));
       close_after = true;
     }
-    auto database = store::database::open(store::options{.path_ = configuration_.database_path_, .create_ = false});
+    // Production dispatch mints its connection from the edge-injected factory; the
+    // path fallback serves only direct service tests that construct no factory.
+    const auto factory  = configuration_.database_factory_.get<store::database_connection_factory>();
+    auto       database = [&]() -> std::expected<store::database, store::error> {
+      if (configuration_.database_factory_) {
+        if (!factory)
+          return std::unexpected(store::error(store::error_code::invalid_configuration, "loopback store factory is unavailable"));
+        return factory->open();
+      }
+      return store::database::open(store::options{.path_ = configuration_.database_path_, .create_ = false});
+    }();
     if (!output.empty()) {
       // A queued call cancelled or expired before dispatch never reaches a repository mutation.
     } else if (!database) {
@@ -1386,7 +1396,7 @@ struct tcp_listener::impl {
 };
 
 auto tcp_listener::create(config configuration) -> std::expected<std::unique_ptr<tcp_listener>, std::string> {
-  if (configuration.database_path_.empty()) {
+  if (configuration.database_path_.empty() && !configuration.database_factory_) {
     return std::unexpected(std::string("loopback listener requires a database path"));
   }
   if (configuration.max_stream_output_frames_ == 0U) {
