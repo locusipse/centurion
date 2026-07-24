@@ -224,8 +224,13 @@ migration-0016/0018 substrate, bounded generalized runtime consumer,
 service-error mapping/validation seam and shipped embedded/loopback operation
 semantics are complete. Shared bounded-stream infrastructure and authorized
 artifact transfer through the daemon/loopback plane are also complete.
-Generalized-turn list/watch operations, gRPC transport, dependency, packaging,
-and aggregate release readiness work remain pending. Secure service-plane
+Generalized-turn list/watch operations, packaging, and aggregate release
+readiness work remain pending. On the gRPC path the pinned dependency is
+vendored and the bounded completion-ownership runtime adapter — completion
+records crossing into `centurion.async` through the I/O executor, the
+structured RPC scope, and the stop-admission/cancel/drain/fence/join shutdown
+ordering of ADR-0032 — is implemented, while the in-process, Unix-socket, and
+TLS/TCP listeners and the protocol-only clients remain pending. Secure service-plane
 configuration is frozen and validated at daemon invocation assembly but does
 not advertise a transport capability before those listeners exist.
 

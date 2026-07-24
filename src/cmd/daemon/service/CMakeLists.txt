@@ -20,6 +20,10 @@
 # in this directory are ordinary module units and are here because they belong
 # to this library, not because of the exception.
 # ------------------------------------------------------------------------------
+# grpc/ owns the narrow gRPC completion-op runtime adapter target
+# (`centurion::daemon_grpc`, ADR-0032); it is the only target that links gRPC.
+add_subdirectory(grpc)
+
 add_library(centurion_daemon_service STATIC)
 add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 
