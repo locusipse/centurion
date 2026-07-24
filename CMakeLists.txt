@@ -241,6 +241,9 @@ include("${_cpm_file}")
 #   * Catch2   3.15.0      — testing       (https://github.com/catchorg/Catch2)
 #   * Abseil   20250512.1 — Protobuf support (https://github.com/abseil/abseil-cpp)
 #   * Protobuf 35.1       — service contracts (https://github.com/protocolbuffers/protobuf)
+#   * gRPC     1.82.1     — daemon RPC transport (https://github.com/grpc/grpc);
+#       reuses the Abseil and Protobuf above and vendors its own c-ares, re2,
+#       zlib, and BoringSSL at gRPC 1.82.1's tested commits (ADR-0032/0027)
 #   * Botan    3.12.0     — cryptographic primitives (https://botan.randombit.net)
 #   * uuidv7-h 0.1.6      — UUIDv7 generation (https://github.com/LiosK/uuidv7-h)
 #   * etc      0.2.0      — foundation modules (https://github.com/locumipsum/etc)

@@ -719,6 +719,7 @@ needed once vendored.
 | [Catch2](https://github.com/catchorg/Catch2)           | 3.15.0     | Testing          |
 | [Abseil](https://github.com/abseil/abseil-cpp)         | 20250512.1 | Protobuf support |
 | [Protocol Buffers](https://github.com/protocolbuffers/protobuf) | 35.1 | Service contracts |
+| [gRPC](https://github.com/grpc/grpc)                   | 1.82.1     | Daemon RPC transport |
 | [Botan](https://botan.randombit.net)                   | 3.12.0     | Cryptographic primitives |
 | [uuidv7-h](https://github.com/LiosK/uuidv7-h)          | 0.1.6      | UUIDv7 generation |
 | [etc](https://github.com/locumipsum/etc)               | 0.2.0      | Foundation modules |
@@ -726,6 +727,14 @@ needed once vendored.
 etc is a private repository; vendoring or upgrading it requires an authorized
 GitHub token (`GITHUB_TOKEN=$(gh auth token) cmake --preset debug`). Ordinary
 builds read the committed `vendor/etc` tree and need no token (ADR-0028).
+
+gRPC reuses the Abseil and Protobuf above rather than building a second copy,
+and brings its own transitive dependencies — c-ares, re2, zlib, and BoringSSL
+(its TLS stack) — pinned to the commits gRPC 1.82.1 is tested against. Because
+the gRPC source archive carries none of its git submodules, those four are
+vendored as separate committed archives and its proto-only submodules
+(googleapis, xds, envoy-api, protoc-gen-validate, cel-spec) are committed under
+`vendor/grpc/*/third_party/`, so builds stay hermetic (ADR-0032, ADR-0027).
 
 Botan is vendored as its pristine release archive; a minimized amalgamation
 (SHA-256/384, base64, hex, system CSPRNG only) is generated from it at

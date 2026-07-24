@@ -35,6 +35,7 @@ set_tests_properties(
 
 add_subdirectory(architecture)
 add_subdirectory(protocol)
+add_subdirectory(grpc_vendor)
 
 add_subdirectory(config)
 add_subdirectory(crypto)

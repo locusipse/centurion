@@ -98,7 +98,10 @@ Current set: **spdlog 1.17.0** (logging, consumed only via `etc::log`),
 **simdjson 4.6.4** (JSON, consumed only via `etc::json`),
 **SQLite 3.53.3** (durable store), **Catch2 3.15.0** (testing), **Abseil
 20250512.1** (Protocol Buffers support), **Protocol Buffers 35.1** (service
-contracts and C++ generation), **Botan 3.12.0** (cryptographic primitives,
+contracts and C++ generation), **gRPC 1.82.1** (daemon RPC transport per
+ADR-0032/0027; reuses the vendored Abseil and Protobuf and vendors its own
+c-ares, re2, zlib, and BoringSSL at gRPC 1.82.1's tested commits), **Botan
+3.12.0** (cryptographic primitives,
 consumed only via `centurion::crypto`; minimized amalgamation generated at
 configure time by upstream `configure.py` — see ADR-0024), **uuidv7-h
 0.1.6** (UUIDv7 generation, also wrapped by `centurion::crypto`), and

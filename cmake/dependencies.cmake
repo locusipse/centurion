@@ -344,3 +344,101 @@ CPMAddPackage(
     "protobuf_INSTALL OFF"
     "protobuf_LOCAL_DEPENDENCIES_ONLY ON"
     "protobuf_WITH_ZLIB OFF")
+
+# ------------------------------------------------------------------------------
+# gRPC — the daemon RPC transport (ADR-0032, superseding ADR-0027).
+# https://github.com/grpc/grpc
+#
+# gRPC reuses the Abseil and Protobuf already vendored above — never a second
+# copy — and pulls c-ares, re2, zlib, and a TLS stack (BoringSSL) of its own.
+# The GitHub *source archive* carries none of gRPC's git submodules, so those
+# four transitive libraries are vendored here as pinned CPM archives
+# (DOWNLOAD_ONLY, extracted+committed under vendor/) at exactly the commits
+# gRPC 1.82.1 is tested against (bazel/grpc_deps.bzl), then handed to gRPC's own
+# CMake through its "module" providers and "*_ROOT_DIR" knobs. gRPC's remaining
+# submodules are proto-only (googleapis, xds, envoy-api, protoc-gen-validate,
+# cel-spec); gRPC's own download-archives step fetches them into the committed
+# vendor/grpc tree on first configure, so every later configure is hermetic.
+#
+# Reuse wiring:
+#   * Abseil   — gRPC's cmake/abseil-cpp.cmake short-circuits on the existing
+#                absl::strings target, so it is reused with no provider work.
+#   * Protobuf — gRPC_PROTOBUF_PROVIDER=package; find_package(Protobuf CONFIG)
+#                resolves to the in-tree build via CPM's package redirect, and
+#                the existing protobuf::libprotobuf/libprotoc/protoc targets are
+#                linked directly. No second protoc or libprotobuf is built.
+#   * zlib / c-ares / re2 / BoringSSL — gRPC_*_PROVIDER=module against the
+#                vendored *_ROOT_DIR sources below (add_subdirectory, no
+#                find_package, no system libraries).
+#
+# gRPC/proto generated headers cannot compile inside a C++ module unit on the
+# pinned toolchain, so only non-module TUs may include them (ADR-0027).
+CPMAddPackage(
+  NAME grpc_zlib
+  VERSION 1.3.0.1-f1f503d
+  URL https://github.com/madler/zlib/archive/f1f503da85d52e56aae11557b4d79a42bcaa2b86.tar.gz
+  URL_HASH SHA256=da8937719bb6e9600a671f320934c0db3b8020c9c30fecda60b5a5ebdc9a1ea0
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+CPMAddPackage(
+  NAME grpc_cares
+  VERSION 1.34.5-d3a507e
+  URL https://github.com/c-ares/c-ares/archive/d3a507e920e7af18a5efb7f9f1d8044ed4750013.tar.gz
+  URL_HASH SHA256=cd1968cd09d384a5c553c82bf53ba458e47e9bfcdc253a3627f1b36ea6f814e2
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+CPMAddPackage(
+  NAME grpc_re2
+  VERSION 2022-04-01
+  URL https://github.com/google/re2/archive/2022-04-01.tar.gz
+  URL_HASH SHA256=1ae8ccfdb1066a731bba6ee0881baad5efd2cd661acd9569b689f2586e1a50e9
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+CPMAddPackage(
+  NAME grpc_boringssl
+  VERSION 0.0.0-2b44a37
+  URL https://github.com/google/boringssl/archive/2b44a3701a4788e1ef866ddc7f143060a3d196c9.tar.gz
+  URL_HASH SHA256=bacdc92ab6ee2e1b1047638ca0c830247bdf6f62be55081be0e319cfa3478719
+  DOWNLOAD_ONLY YES
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES)
+
+# Point gRPC's "module" providers at the vendored transitive sources (its own
+# submodule directories in the source archive are empty). These are ordinary
+# variables read by gRPC's cmake/{zlib,cares,re2,ssl}.cmake before it
+# add_subdirectory()s each dependency.
+set(ZLIB_ROOT_DIR "${grpc_zlib_SOURCE_DIR}")
+set(CARES_ROOT_DIR "${grpc_cares_SOURCE_DIR}")
+set(RE2_ROOT_DIR "${grpc_re2_SOURCE_DIR}")
+set(BORINGSSL_ROOT_DIR "${grpc_boringssl_SOURCE_DIR}")
+
+CPMAddPackage(
+  NAME grpc
+  VERSION 1.82.1
+  URL https://github.com/grpc/grpc/archive/refs/tags/v1.82.1.tar.gz
+  URL_HASH SHA256=d74186d8fa221cc7f07ec2db970098302559f73612f6cf340cfe754848c4fc29
+  EXCLUDE_FROM_ALL YES
+  SYSTEM YES
+  OPTIONS
+    "gRPC_BUILD_TESTS OFF"
+    "gRPC_INSTALL OFF"
+    "gRPC_BUILD_CODEGEN ON"
+    "gRPC_BUILD_GRPC_CPP_PLUGIN ON"
+    "gRPC_BUILD_GRPC_CSHARP_PLUGIN OFF"
+    "gRPC_BUILD_GRPC_NODE_PLUGIN OFF"
+    "gRPC_BUILD_GRPC_OBJECTIVE_C_PLUGIN OFF"
+    "gRPC_BUILD_GRPC_PHP_PLUGIN OFF"
+    "gRPC_BUILD_GRPC_PYTHON_PLUGIN OFF"
+    "gRPC_BUILD_GRPC_RUBY_PLUGIN OFF"
+    "gRPC_ABSL_PROVIDER package"
+    "gRPC_PROTOBUF_PROVIDER package"
+    "gRPC_ZLIB_PROVIDER module"
+    "gRPC_CARES_PROVIDER module"
+    "gRPC_RE2_PROVIDER module"
+    "gRPC_SSL_PROVIDER module")
