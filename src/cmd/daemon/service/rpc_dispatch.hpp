@@ -1,0 +1,79 @@
+#pragma once
+
+#include "rpc_semantics.hpp"
+#include "run_service.hpp"
+
+#include <expected>
+#include <string_view>
+#include <vector>
+
+// This header includes `run_service.hpp` (generated Protobuf types) and is
+// therefore a plain-translation-unit-only boundary, exactly like `run_service`
+// and `tcp_listener`: no C++ module unit may include it on the pinned
+// toolchain. Its implementation (rpc_dispatch.cpp) is a plain translation unit.
+
+namespace centurion::service {
+
+/**
+ * @brief The single application-dispatch boundary every RPC transport routes through.
+ *
+ * ADR-0032 ("One application authority and one semantic contract") requires
+ * that the embedded, in-process gRPC, Unix-socket gRPC, and TLS/TCP gRPC
+ * adapters all invoke the *same* application operations behind the *same*
+ * canonical gate sequence. These free functions are that one sequence:
+ *
+ *   validate_rpc_call -> authorize_rpc_capability -> validate_rpc_request ->
+ *   validate_rpc_idempotency -> run_service.<operation> -> validate_rpc_response
+ *
+ * They own no durable state transition — `run_service` remains the sole owner
+ * of workflow transitions, authorization, request-ledger decisions, and
+ * persistence. A transport adapter that calls these functions is a compatibility
+ * adapter over the one application authority, never a second one. The loopback
+ * `tcp_listener` inlines an identical sequence (it predates this extraction);
+ * new transports share this boundary so semantic drift between transports is
+ * impossible by construction.
+ */
+
+/** @brief Normalized transport-independent gate inputs shared by every adapter. */
+struct rpc_gate_context {
+  rpc_call_context     call_{};                                /**< Deadline/cancellation call context. */
+  std::string_view     principal_{run_service::embedded_principal}; /**< Authenticated caller identity; the trusted embedded principal by default. */
+  rpc_capability_probe capability_probe_{};                    /**< Advertised-capability resolver; an empty probe disables the capability gate. */
+};
+
+/**
+ * @brief Route a StartRun call through the canonical gate sequence and the one application authority.
+ * @param service Owning run service.
+ * @param request Parsed StartRun request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The validated StartRun response, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_start_run(run_service& service, const start_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<start_run_response, error>;
+
+/**
+ * @brief Route a GetRun call through the canonical gate sequence and the one application authority.
+ * @param service Owning run service.
+ * @param request Parsed GetRun request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The validated GetRun response, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_get_run(run_service& service, const get_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<get_run_response, error>;
+
+/**
+ * @brief Route a replay WatchRun call through the canonical gate sequence and the one application authority.
+ *
+ * The request's `replay_only` flag is honored by `run_service::watch_run`; the
+ * bounded ordered replay vector is validated element-by-element against the
+ * per-item response ceiling, mirroring the unary response gate.
+ *
+ * @param service Owning run service.
+ * @param request Parsed WatchRun request.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return The ordered replay responses, or the first canonical failure the gate sequence produced.
+ */
+[[nodiscard]] auto dispatch_watch_run(run_service& service, const watch_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<std::vector<watch_run_response>, error>;
+
+} // namespace centurion::service

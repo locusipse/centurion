@@ -20,16 +20,12 @@
 # in this directory are ordinary module units and are here because they belong
 # to this library, not because of the exception.
 # ------------------------------------------------------------------------------
-# grpc/ owns the narrow gRPC completion-op runtime adapter target
-# (`centurion::daemon_grpc`, ADR-0032); it is the only target that links gRPC.
-add_subdirectory(grpc)
-
 add_library(centurion_daemon_service STATIC)
 add_library(centurion::daemon_service ALIAS centurion_daemon_service)
 
 target_sources(
   centurion_daemon_service
-  PRIVATE agent_service.cpp artifact_readiness.cpp artifact_service.cpp chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp rpc_audit.cpp rpc_semantics.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
+  PRIVATE agent_service.cpp artifact_readiness.cpp artifact_service.cpp chat_prerequisites.cpp console_command.cpp console_engine.cpp console_service.cpp embedded_reference.cpp ingress.cpp interaction_console_bridge.cpp interaction_service.cpp rpc_audit.cpp rpc_dispatch.cpp rpc_semantics.cpp run_control_console_bridge.cpp run_service.cpp tcp_listener.cpp workspace_read.cpp workspace_service.cpp
   PUBLIC FILE_SET CXX_MODULES FILES bounded_stream.cppm workspace_read.cppm replay_follow.cppm
   PUBLIC FILE_SET
          HEADERS
@@ -44,10 +40,12 @@ target_sources(
          console_command.hpp
          console_engine.hpp
          console_service.hpp
+         embedded_reference.hpp
          ingress.hpp
          interaction_console_bridge.hpp
          interaction_service.hpp
          rpc_audit.hpp
+         rpc_dispatch.hpp
          rpc_semantics.hpp
          run_control_console_bridge.hpp
          run_service.hpp
@@ -61,3 +59,15 @@ target_link_libraries(
   PUBLIC centurion_protocol_generated
   PRIVATE centurion::crypto centurion::identity centurion::model centurion::options centurion::warnings
           centurion::store centurion::notify centurion::async etc::json uv_a)
+
+# grpc/ owns the narrow gRPC transport targets (ADR-0032); they are the only
+# targets that link gRPC. It is added last so its in-process listener subtarget
+# can link `centurion::daemon_service` (defined above) for the shared
+# `rpc_dispatch` application boundary and `run_service`.
+#
+#   * grpc/          — `centurion::daemon_grpc`, the completion-op runtime
+#                      adapter (task 5290); names no gRPC service type.
+#   * grpc/inprocess — `centurion::daemon_grpc_inprocess`, the in-process gRPC
+#                      RunService adapter (task 5291) that routes through the
+#                      shared `rpc_dispatch` boundary and the completion runtime.
+add_subdirectory(grpc)
