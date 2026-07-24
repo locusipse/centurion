@@ -74,6 +74,11 @@ dependencies.
 - **Source form:** release **archives only** (`URL` + `URL_HASH SHA256=...`).
   Never git trees/tags — no `GIT_REPOSITORY`, no submodules. Pinned and
   integrity-checked.
+- **Transitive-dependency exception:** a transitive dependency of a vendored
+  library that publishes no tagged releases (e.g. BoringSSL) may be pinned by
+  a commit- or date-based source archive plus `URL_HASH SHA256=...` instead;
+  the bans on `GIT_REPOSITORY`/submodules/`FetchContent`/`find_package` still
+  apply.
 - **Location:** everything is cached under `vendor/` (via `CPM_SOURCE_CACHE`,
   set in the top-level `CMakeLists.txt`) and **committed**. Builds are hermetic:
   once a dep is vendored, configuring touches no network.

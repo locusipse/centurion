@@ -357,8 +357,10 @@ CPMAddPackage(
 # gRPC 1.82.1 is tested against (bazel/grpc_deps.bzl), then handed to gRPC's own
 # CMake through its "module" providers and "*_ROOT_DIR" knobs. gRPC's remaining
 # submodules are proto-only (googleapis, xds, envoy-api, protoc-gen-validate,
-# cel-spec); gRPC's own download-archives step fetches them into the committed
-# vendor/grpc tree on first configure, so every later configure is hermetic.
+# cel-spec); gRPC's own download-archives step populates them under
+# vendor/grpc. The committed vendor/grpc tree already carries that output, so
+# ordinary configures read it and touch no network; only a clean re-vendor
+# (an empty/missing vendor/grpc) makes that step perform a one-time fetch.
 #
 # Reuse wiring:
 #   * Abseil   — gRPC's cmake/abseil-cpp.cmake short-circuits on the existing
