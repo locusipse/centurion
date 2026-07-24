@@ -117,7 +117,7 @@ auto valid_identity(std::string_view value) -> bool {
   }
   return std::ranges::all_of(value, [](unsigned char character) {
     return std::isalnum(character) != 0 || character == '.' || character == '_' || character == '-' || character == ':' ||
-           character == '/' || character == '@' || character == '*';
+           character == '/' || character == '@';
   });
 }
 
@@ -208,15 +208,6 @@ auto validate_socket(const std::filesystem::path& socket) -> std::expected<void,
   if (const auto directory = validate_owner_only_directory(socket.parent_path(), "service_plane.local socket parent");
       !directory) {
     return directory;
-  }
-
-  std::error_code file_error;
-  const auto      status = std::filesystem::symlink_status(socket, file_error);
-  if (file_error && file_error != std::errc::no_such_file_or_directory) {
-    return invalid(std::format("service_plane.local: cannot inspect socket {}: {}", socket.string(), file_error.message()));
-  }
-  if (!file_error && status.type() != std::filesystem::file_type::not_found) {
-    return invalid(std::format("service_plane.local: socket path {} already exists", socket.string()));
   }
   return {};
 }

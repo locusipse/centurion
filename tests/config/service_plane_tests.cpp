@@ -203,6 +203,75 @@ TEST_CASE("service plane rejects noncanonical fingerprints and symlinked secret 
   }
 }
 
+TEST_CASE("service plane accepts a local socket path that already exists as a file",
+          "[config][service-plane][socket]") {
+  const temporary_directory home("stale-socket");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  std::filesystem::create_directories(runtime);
+  std::filesystem::permissions(runtime, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+  const auto socket = runtime / "custom.sock";
+  write_file(socket, "stale");
+
+  write_file(config, std::format(
+                          R"json({{
+  "schema": 1,
+  "local": {{
+    "enabled": true,
+    "socket": "{}",
+    "principal": "local-owner",
+    "scopes": ["run.start"]
+  }}
+}})json",
+                          socket.string()));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE(snapshot.has_value());
+  CHECK(snapshot->local_.socket_ == socket);
+}
+
+TEST_CASE("service plane rejects '*' in principal and scope identifiers",
+          "[config][service-plane][identity][error]") {
+  const temporary_directory home("wildcard");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  SECTION("wildcard principal is rejected") {
+    write_file(config, std::format(
+                            R"json({{
+  "schema": 1,
+  "local": {{
+    "enabled": true,
+    "socket": "{}",
+    "principal": "*",
+    "scopes": ["run.start"]
+  }}
+}})json",
+                            (runtime / "wildcard.sock").string()));
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().code() == centurion::config::error_code::invalid_configuration);
+  }
+
+  SECTION("wildcard scope is rejected") {
+    write_file(config, std::format(
+                            R"json({{
+  "schema": 1,
+  "local": {{
+    "enabled": true,
+    "socket": "{}",
+    "principal": "local-owner",
+    "scopes": ["*"]
+  }}
+}})json",
+                            (runtime / "wildcard.sock").string()));
+    const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+    REQUIRE_FALSE(snapshot.has_value());
+    CHECK(snapshot.error().code() == centurion::config::error_code::invalid_configuration);
+  }
+}
+
 TEST_CASE("launcher projection preserves hostile path text as literal structured values",
           "[config][service-plane][launcher][injection]") {
   const temporary_directory home("launcher");
