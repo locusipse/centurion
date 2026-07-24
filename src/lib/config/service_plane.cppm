@@ -15,9 +15,9 @@ export struct certificate_principal {
 
 /** @brief Owner-only Unix listener policy frozen for one daemon process. */
 export struct unix_service_listener {
-  bool                     enabled_{true};                 /**< Whether the local Unix listener is admitted. */
-  std::filesystem::path    socket_;                        /**< Instance-specific socket beneath an owner-only directory. */
-  std::string              principal_{"local-owner"};      /**< Explicit principal assigned to the local owner. */
+  bool                     enabled_{true};                /**< Whether the local Unix listener is admitted. */
+  std::filesystem::path    socket_;                       /**< Instance-specific socket beneath an owner-only directory. */
+  std::string              principal_{"local-owner"};     /**< Explicit principal assigned to the local owner. */
   std::vector<std::string> scopes_{"centurion.local.v1"}; /**< Explicit local authority, interpreted per method. */
 };
 
@@ -25,10 +25,10 @@ export struct unix_service_listener {
 export struct remote_service_listener {
   bool                               enabled_{false}; /**< Remote admission is disabled unless the complete policy validates. */
   std::string                        bind_;           /**< Explicit TCP bind in `host:port` or `[ipv6]:port` form. */
-  std::filesystem::path              trust_roots_;   /**< Real readable client trust-root file. */
-  std::filesystem::path              certificate_;   /**< Real readable server leaf-chain file. */
-  std::filesystem::path              private_key_;   /**< Real owner-only server private-key file. */
-  std::vector<certificate_principal> principals_;    /**< Exact leaf-fingerprint authority map. */
+  std::filesystem::path              trust_roots_;    /**< Real readable client trust-root file. */
+  std::filesystem::path              certificate_;    /**< Real readable server leaf-chain file. */
+  std::filesystem::path              private_key_;    /**< Real owner-only server private-key file. */
+  std::vector<certificate_principal> principals_;     /**< Exact leaf-fingerprint authority map. */
 };
 
 /**
@@ -39,22 +39,22 @@ export struct remote_service_listener {
  * hard ceilings and cross-field relationships before a snapshot is returned.
  */
 export struct service_plane_limits {
-  std::size_t               unary_request_bytes_{1U * 1024U * 1024U};    /**< Maximum unary request bytes. */
-  std::size_t               unary_response_bytes_{4U * 1024U * 1024U};   /**< Maximum unary response bytes. */
-  std::size_t               stream_message_bytes_{1U * 1024U * 1024U};   /**< Maximum one stream message. */
-  std::size_t               subscriber_items_{128U};                     /**< Per-subscriber queued item ceiling. */
+  std::size_t               unary_request_bytes_{1U * 1024U * 1024U};   /**< Maximum unary request bytes. */
+  std::size_t               unary_response_bytes_{4U * 1024U * 1024U};  /**< Maximum unary response bytes. */
+  std::size_t               stream_message_bytes_{1U * 1024U * 1024U};  /**< Maximum one stream message. */
+  std::size_t               subscriber_items_{128U};                    /**< Per-subscriber queued item ceiling. */
   std::size_t               subscriber_bytes_{8U * 1024U * 1024U};      /**< Per-subscriber queued serialized bytes. */
-  std::chrono::milliseconds keepalive_interval_{15'000};                 /**< Non-mutating stream keepalive interval. */
-  std::chrono::milliseconds default_deadline_{30'000};                   /**< Default RPC deadline. */
-  std::chrono::milliseconds maximum_deadline_{300'000};                  /**< Maximum accepted RPC deadline. */
+  std::chrono::milliseconds keepalive_interval_{15'000};                /**< Non-mutating stream keepalive interval. */
+  std::chrono::milliseconds default_deadline_{30'000};                  /**< Default RPC deadline. */
+  std::chrono::milliseconds maximum_deadline_{300'000};                 /**< Maximum accepted RPC deadline. */
   std::size_t               artifact_chunk_bytes_{256U * 1024U};        /**< Exact artifact chunk ceiling. */
   std::uint64_t             artifact_total_bytes_{64U * 1024U * 1024U}; /**< Maximum published object bytes. */
-  std::size_t               staging_uploads_{32U};                       /**< Concurrent durable staging-record ceiling. */
-  std::chrono::milliseconds staging_ttl_{86'400'000};                    /**< Staging expiry after 24 hours. */
-  std::chrono::milliseconds handshake_timeout_{10'000};                  /**< TLS/local handshake timeout. */
-  std::size_t               connections_{128U};                          /**< Concurrent accepted-connection ceiling. */
-  std::size_t               concurrent_rpcs_{256U};                      /**< Concurrent active RPC ceiling. */
-  std::chrono::milliseconds shutdown_drain_{10'000};                     /**< Controlled-restart drain deadline. */
+  std::size_t               staging_uploads_{32U};                      /**< Concurrent durable staging-record ceiling. */
+  std::chrono::milliseconds staging_ttl_{86'400'000};                   /**< Staging expiry after 24 hours. */
+  std::chrono::milliseconds handshake_timeout_{10'000};                 /**< TLS/local handshake timeout. */
+  std::size_t               connections_{128U};                         /**< Concurrent accepted-connection ceiling. */
+  std::size_t               concurrent_rpcs_{256U};                     /**< Concurrent active RPC ceiling. */
+  std::chrono::milliseconds shutdown_drain_{10'000};                    /**< Controlled-restart drain deadline. */
 };
 
 /** @brief Immutable-by-convention restart snapshot assembled before readiness. */
@@ -67,8 +67,8 @@ export struct service_plane_snapshot {
 
 /** @brief One literal read-only file mount for a launcher implementation. */
 export struct launcher_file_mount {
-  std::filesystem::path source_;         /**< Host path passed literally to the launcher API. */
-  std::filesystem::path target_;         /**< Process/container path passed literally to the launcher API. */
+  std::filesystem::path source_;          /**< Host path passed literally to the launcher API. */
+  std::filesystem::path target_;          /**< Process/container path passed literally to the launcher API. */
   bool                  read_only_{true}; /**< The projection never grants writes to configuration or TLS material. */
 };
 
@@ -103,8 +103,7 @@ export struct service_plane_launcher_projection {
  * @param runtime_directory Owner-only directory containing the default Unix socket.
  * @return Frozen snapshot, or a classified startup configuration error.
  */
-export auto load_service_plane_snapshot(const std::filesystem::path& config_file,
-                                        const std::filesystem::path& runtime_directory)
+export auto load_service_plane_snapshot(const std::filesystem::path& config_file, const std::filesystem::path& runtime_directory)
     -> std::expected<service_plane_snapshot, error>;
 
 /**
@@ -113,8 +112,8 @@ export auto load_service_plane_snapshot(const std::filesystem::path& config_file
  * @param fingerprint Canonical digest emitted by the TLS adapter.
  * @return Matching authority, or `nullptr`; no case-folding, punctuation removal, prefix, subject, or issuer matching occurs.
  */
-export [[nodiscard]] auto find_certificate_principal(const service_plane_snapshot& snapshot, std::string_view fingerprint)
-    noexcept -> const certificate_principal*;
+export [[nodiscard]] auto find_certificate_principal(const service_plane_snapshot& snapshot,
+                                                     std::string_view fingerprint) noexcept -> const certificate_principal*;
 
 /**
  * @brief Project validated service policy into literal launcher fields.

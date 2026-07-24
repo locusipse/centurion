@@ -12,10 +12,10 @@ namespace centurion::config {
 namespace {
 
 constexpr std::size_t max_configuration_bytes = 256U * 1024U;
-constexpr std::size_t max_principals           = 256U;
-constexpr std::size_t max_scopes               = 64U;
-constexpr std::size_t max_identity_bytes       = 128U;
-constexpr std::size_t max_bind_bytes           = 512U;
+constexpr std::size_t max_principals          = 256U;
+constexpr std::size_t max_scopes              = 64U;
+constexpr std::size_t max_identity_bytes      = 128U;
+constexpr std::size_t max_bind_bytes          = 512U;
 
 auto invalid(std::string message) -> std::unexpected<error> {
   return std::unexpected(error(error_code::invalid_configuration, std::move(message)));
@@ -157,8 +157,9 @@ auto is_canonical_fingerprint(std::string_view value) -> bool {
 }
 
 auto validate_bind(std::string_view bind) -> bool {
-  if (bind.empty() || bind.size() > max_bind_bytes ||
-      std::ranges::any_of(bind, [](unsigned char character) { return std::iscntrl(character) != 0 || std::isspace(character) != 0; })) {
+  if (bind.empty() || bind.size() > max_bind_bytes || std::ranges::any_of(bind, [](unsigned char character) {
+        return std::iscntrl(character) != 0 || std::isspace(character) != 0;
+      })) {
     return false;
   }
   const auto colon = bind.rfind(':');
@@ -175,7 +176,7 @@ auto validate_bind(std::string_view bind) -> bool {
 
 auto validate_owner_only_directory(const std::filesystem::path& directory, std::string_view context)
     -> std::expected<void, error> {
-  struct stat metadata {};
+  struct stat metadata{};
   if (::lstat(directory.c_str(), &metadata) != 0) {
     return invalid(std::format("{} {} cannot be inspected", context, directory.string()));
   }
@@ -189,14 +190,13 @@ auto ensure_default_runtime_directory(const std::filesystem::path& directory) ->
   std::error_code file_error;
   std::filesystem::create_directories(directory, file_error);
   if (file_error) {
-    return invalid(std::format("service_plane.local: cannot create runtime directory {}: {}", directory.string(),
-                               file_error.message()));
+    return invalid(
+        std::format("service_plane.local: cannot create runtime directory {}: {}", directory.string(), file_error.message()));
   }
-  std::filesystem::permissions(directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace,
-                               file_error);
+  std::filesystem::permissions(directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, file_error);
   if (file_error) {
-    return invalid(std::format("service_plane.local: cannot protect runtime directory {}: {}", directory.string(),
-                               file_error.message()));
+    return invalid(
+        std::format("service_plane.local: cannot protect runtime directory {}: {}", directory.string(), file_error.message()));
   }
   return validate_owner_only_directory(directory, "service_plane.local runtime directory");
 }
@@ -205,7 +205,8 @@ auto validate_socket(const std::filesystem::path& socket) -> std::expected<void,
   if (!socket.is_absolute() || socket.filename().empty() || socket.native().size() > 100U) {
     return invalid("service_plane.local: socket must be an absolute Unix path no longer than 100 bytes");
   }
-  if (const auto directory = validate_owner_only_directory(socket.parent_path(), "service_plane.local socket parent"); !directory) {
+  if (const auto directory = validate_owner_only_directory(socket.parent_path(), "service_plane.local socket parent");
+      !directory) {
     return directory;
   }
 
@@ -225,13 +226,13 @@ auto validate_reference(const std::filesystem::path& path, bool private_key, std
   if (!path.is_absolute() || path.empty()) {
     return invalid(std::format("service_plane.remote: {} must be an absolute path", label));
   }
-  struct stat metadata {};
+  struct stat metadata{};
   if (::lstat(path.c_str(), &metadata) != 0) {
     return invalid(std::format("service_plane.remote: {} {} cannot be inspected", label, path.string()));
   }
   if (!S_ISREG(metadata.st_mode) || metadata.st_nlink != 1 || metadata.st_uid != ::geteuid()) {
-    return invalid(std::format("service_plane.remote: {} {} must be a uniquely linked owner-owned regular file", label,
-                               path.string()));
+    return invalid(
+        std::format("service_plane.remote: {} {} must be a uniquely linked owner-owned regular file", label, path.string()));
   }
   if ((metadata.st_mode & 0022) != 0 || (private_key && (metadata.st_mode & 0777) != 0600)) {
     return invalid(std::format("service_plane.remote: {} {} has unsafe permissions", label, path.string()));
@@ -260,8 +261,8 @@ auto parse_principals(const etc::json::object& remote) -> std::expected<std::vec
   result.reserve(mappings->size());
   for (const auto& mapping : *mappings) {
     if (!is_canonical_fingerprint(mapping.key_)) {
-      return invalid(std::format("service_plane.remote: fingerprint \"{}\" must be exactly 64 lowercase hex characters",
-                                 mapping.key_));
+      return invalid(
+          std::format("service_plane.remote: fingerprint \"{}\" must be exactly 64 lowercase hex characters", mapping.key_));
     }
     if (std::ranges::any_of(result, [&](const auto& existing) { return existing.fingerprint_ == mapping.key_; })) {
       return invalid(std::format("service_plane.remote: duplicate fingerprint \"{}\"", mapping.key_));
@@ -283,8 +284,8 @@ auto parse_principals(const etc::json::object& remote) -> std::expected<std::vec
       return std::unexpected(scopes.error());
     }
     if (!*principal || !valid_identity(**principal) || !*scopes) {
-      return invalid(std::format("service_plane.remote: fingerprint \"{}\" requires a valid principal and nonempty scopes",
-                                 mapping.key_));
+      return invalid(
+          std::format("service_plane.remote: fingerprint \"{}\" requires a valid principal and nonempty scopes", mapping.key_));
     }
     result.push_back(certificate_principal{
         .fingerprint_ = std::string(mapping.key_), .principal_ = std::move(**principal), .scopes_ = std::move(**scopes)});
@@ -292,16 +293,12 @@ auto parse_principals(const etc::json::object& remote) -> std::expected<std::vec
   return result;
 }
 
-auto assign_size(const etc::json::object& object, std::string_view key, std::size_t& target)
-    -> std::expected<void, error> {
+auto assign_size(const etc::json::object& object, std::string_view key, std::size_t& target) -> std::expected<void, error> {
   auto value = read_positive_integer(object, key, "service_plane.limits");
   if (!value) {
     return std::unexpected(value.error());
   }
   if (*value) {
-    if (**value > std::numeric_limits<std::size_t>::max()) {
-      return invalid(std::format("service_plane.limits: \"{}\" does not fit this platform", key));
-    }
     target = static_cast<std::size_t>(**value);
   }
   return {};
@@ -331,7 +328,7 @@ auto parse_limits(const etc::json::object& root, service_plane_limits& limits) -
     return {};
   }
   constexpr std::array keys{
-      std::string_view{"unary_request_bytes"},   std::string_view{"unary_response_bytes"},
+      std::string_view{"unary_request_bytes"},  std::string_view{"unary_response_bytes"},
       std::string_view{"stream_message_bytes"}, std::string_view{"subscriber_items"},
       std::string_view{"subscriber_bytes"},     std::string_view{"keepalive_interval_ms"},
       std::string_view{"default_deadline_ms"},  std::string_view{"maximum_deadline_ms"},
@@ -397,18 +394,18 @@ auto parse_limits(const etc::json::object& root, service_plane_limits& limits) -
 }
 
 auto validate_limits(const service_plane_limits& limits) -> std::expected<void, error> {
-  constexpr std::size_t   max_message       = 16U * 1024U * 1024U;
-  constexpr std::size_t   max_queue_items   = 4096U;
-  constexpr std::size_t   max_queue_bytes   = 64U * 1024U * 1024U;
-  constexpr std::uint64_t max_artifact      = 4ULL * 1024ULL * 1024ULL * 1024ULL;
-  constexpr std::size_t   max_staging       = 1024U;
-  constexpr std::size_t   max_connections   = 4096U;
-  constexpr std::size_t   max_rpcs          = 16'384U;
-  constexpr auto          max_keepalive     = std::chrono::minutes{10};
-  constexpr auto          max_deadline      = std::chrono::hours{1};
-  constexpr auto          max_staging_ttl   = std::chrono::hours{168};
-  constexpr auto          max_handshake     = std::chrono::minutes{2};
-  constexpr auto          max_shutdown      = std::chrono::minutes{5};
+  constexpr std::size_t   max_message     = 16U * 1024U * 1024U;
+  constexpr std::size_t   max_queue_items = 4096U;
+  constexpr std::size_t   max_queue_bytes = 64U * 1024U * 1024U;
+  constexpr std::uint64_t max_artifact    = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+  constexpr std::size_t   max_staging     = 1024U;
+  constexpr std::size_t   max_connections = 4096U;
+  constexpr std::size_t   max_rpcs        = 16'384U;
+  constexpr auto          max_keepalive   = std::chrono::minutes{10};
+  constexpr auto          max_deadline    = std::chrono::hours{1};
+  constexpr auto          max_staging_ttl = std::chrono::hours{168};
+  constexpr auto          max_handshake   = std::chrono::minutes{2};
+  constexpr auto          max_shutdown    = std::chrono::minutes{5};
 
   if (limits.unary_request_bytes_ > max_message || limits.unary_response_bytes_ > max_message ||
       limits.stream_message_bytes_ > max_message || limits.subscriber_items_ > max_queue_items ||
@@ -416,8 +413,8 @@ auto validate_limits(const service_plane_limits& limits) -> std::expected<void, 
       limits.default_deadline_ > max_deadline || limits.maximum_deadline_ > max_deadline ||
       limits.artifact_chunk_bytes_ > max_message || limits.artifact_total_bytes_ > max_artifact ||
       limits.staging_uploads_ > max_staging || limits.staging_ttl_ > max_staging_ttl ||
-      limits.handshake_timeout_ > max_handshake || limits.connections_ > max_connections ||
-      limits.concurrent_rpcs_ > max_rpcs || limits.shutdown_drain_ > max_shutdown) {
+      limits.handshake_timeout_ > max_handshake || limits.connections_ > max_connections || limits.concurrent_rpcs_ > max_rpcs ||
+      limits.shutdown_drain_ > max_shutdown) {
     return invalid("service_plane.limits: one or more values exceed the closed hard ceilings");
   }
   if (limits.default_deadline_ > limits.maximum_deadline_) {
@@ -426,8 +423,7 @@ auto validate_limits(const service_plane_limits& limits) -> std::expected<void, 
   if (limits.subscriber_bytes_ < limits.stream_message_bytes_) {
     return invalid("service_plane.limits: subscriber_bytes must admit one maximum stream message");
   }
-  if (limits.artifact_chunk_bytes_ > limits.stream_message_bytes_ ||
-      limits.artifact_chunk_bytes_ > limits.unary_request_bytes_ ||
+  if (limits.artifact_chunk_bytes_ > limits.stream_message_bytes_ || limits.artifact_chunk_bytes_ > limits.unary_request_bytes_ ||
       limits.artifact_total_bytes_ < limits.artifact_chunk_bytes_) {
     return invalid("service_plane.limits: artifact chunk/total limits are inconsistent with message limits");
   }
@@ -544,8 +540,8 @@ auto parse_remote(const etc::json::object& root, remote_service_listener& remote
   if (!remote.enabled_ && !has_material) {
     return {};
   }
-  if (!validate_bind(remote.bind_) || remote.trust_roots_.empty() || remote.certificate_.empty() ||
-      remote.private_key_.empty() || remote.principals_.empty()) {
+  if (!validate_bind(remote.bind_) || remote.trust_roots_.empty() || remote.certificate_.empty() || remote.private_key_.empty() ||
+      remote.principals_.empty()) {
     return invalid("service_plane.remote: enabled or staged remote policy must be complete");
   }
   if (const auto valid = validate_reference(remote.trust_roots_, false, "trust_roots"); !valid) {
@@ -559,8 +555,7 @@ auto parse_remote(const etc::json::object& root, remote_service_listener& remote
 
 } // namespace
 
-auto load_service_plane_snapshot(const std::filesystem::path& config_file,
-                                 const std::filesystem::path& runtime_directory)
+auto load_service_plane_snapshot(const std::filesystem::path& config_file, const std::filesystem::path& runtime_directory)
     -> std::expected<service_plane_snapshot, error> {
   service_plane_snapshot snapshot;
   snapshot.local_.socket_ = runtime_directory / "centuriond-v1.sock";
@@ -586,8 +581,7 @@ auto load_service_plane_snapshot(const std::filesystem::path& config_file,
   }
   const auto size = std::filesystem::file_size(config_file, file_error);
   if (file_error || size > max_configuration_bytes) {
-    return invalid(std::format("{} exceeds the {} byte configuration ceiling", config_file.string(),
-                               max_configuration_bytes));
+    return invalid(std::format("{} exceeds the {} byte configuration ceiling", config_file.string(), max_configuration_bytes));
   }
   std::ifstream input(config_file, std::ios::binary);
   if (!input) {
@@ -640,24 +634,21 @@ auto load_service_plane_snapshot(const std::filesystem::path& config_file,
 
 auto find_certificate_principal(const service_plane_snapshot& snapshot, std::string_view fingerprint) noexcept
     -> const certificate_principal* {
-  const auto found =
-      std::ranges::find(snapshot.remote_.principals_, fingerprint, &certificate_principal::fingerprint_);
+  const auto found = std::ranges::find(snapshot.remote_.principals_, fingerprint, &certificate_principal::fingerprint_);
   return found == snapshot.remote_.principals_.end() ? nullptr : std::addressof(*found);
 }
 
 auto project_service_plane_launcher(const service_plane_snapshot& snapshot, const std::filesystem::path& config_file)
     -> service_plane_launcher_projection {
   service_plane_launcher_projection projection{
-      .files_ = {{.source_ = config_file, .target_ = config_file, .read_only_ = true}},
+      .files_       = {{.source_ = config_file, .target_ = config_file, .read_only_ = true}},
       .environment_ = {{.name_ = "CENTURION_SERVICE_PLANE_CONFIG", .value_ = config_file.string()}},
   };
   if (snapshot.remote_.enabled_) {
-    for (const auto& path :
-         {std::cref(snapshot.remote_.trust_roots_), std::cref(snapshot.remote_.certificate_),
-          std::cref(snapshot.remote_.private_key_)}) {
+    for (const auto& path : {std::cref(snapshot.remote_.trust_roots_), std::cref(snapshot.remote_.certificate_),
+                             std::cref(snapshot.remote_.private_key_)}) {
       if (std::ranges::none_of(projection.files_, [&](const auto& file) { return file.source_ == path.get(); })) {
-        projection.files_.push_back(
-            launcher_file_mount{.source_ = path.get(), .target_ = path.get(), .read_only_ = true});
+        projection.files_.push_back(launcher_file_mount{.source_ = path.get(), .target_ = path.get(), .read_only_ = true});
       }
     }
   }
