@@ -66,8 +66,8 @@ lineage, cancellation fences, accepted result publication, adapter snapshots,
 checkpoint-only handoff, and global ceilings. Workflow-agent version 2 selects
 its immutable `workflow.agent.default` candidate set from the active qualified
 generation at workflow admission and never reads the console model selection;
-version 1 remains on its recorded legacy path. Artifact transfer, configuration,
-and production gRPC transport remain unimplemented. Generalized runtime
+version 1 remains on its recorded legacy path. Restart-bound service-plane
+configuration is implemented; production gRPC transport remains unimplemented. Generalized runtime
 readiness and capability publication are implemented; broader service
 capabilities remain gated.
 Every delivered generalized-turn writer also compares its expected turn fence
@@ -142,8 +142,11 @@ container daemon, fake provider, CLI/TUI selection, one read-tool continuation,
 client loss, daemon restart, exact durable reuse, retention, removal, and
 non-chat command seams; host-native daemon coverage executes the same tool
 against a read-only root. The credential-free final release matrix is green.
-Configuration parsing and any stronger launcher provenance remain unavailable,
-so health does not advertise the tool capability.
+The closed restart-bound service-plane configuration grammar now validates
+owner-only Unix defaults, default-off complete mutual-TLS policy, exact
+certificate fingerprints, hard resource ceilings, and a structured launcher
+projection. Stronger cryptographic launcher provenance remains unavailable, so
+health does not advertise the tool capability.
 
 Detailed SQLite entities are defined in [data-model.md](data-model.md). Product
 intent and user journeys are defined in [product-spec.md](product-spec.md). The
@@ -1433,8 +1436,17 @@ owned-console and linked-run authority, exact run or active-console workspace
 authority, a 64 MiB total-object ceiling, fixed 256 KiB chunks, overflow-safe
 offset arithmetic, digest verification, owner-only roots, and typed resumable
 download backpressure. Loopback routing and artifact capability readiness use
-those same operations. gRPC transports, secure configuration, and the accepted
-future dependency remain roadmap work.
+those same operations. The daemon now snapshots a closed version-1
+`service-plane.json` policy before readiness: an absent file creates an
+owner-only runtime directory and enables only the explicit local Unix
+principal; remote admission defaults off and requires complete real-file TLS
+references plus an exact lowercase SHA-256 leaf-fingerprint authority map.
+Transport, stream, deadline, artifact, staging, connection, concurrency,
+handshake, and shutdown values have finite hard ceilings and cross-field
+validation. A structured launcher-projection helper renders the validated
+snapshot as literal typed environment and read-only-file records rather than
+shell text, for future launcher integrations. gRPC transports and the
+accepted future dependency remain roadmap work.
 
 ### Service boundary
 

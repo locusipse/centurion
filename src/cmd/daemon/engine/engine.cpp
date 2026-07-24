@@ -2886,6 +2886,7 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
       .model_base_url_             = std::move(configuration.model_base_url_),
       .trusted_http_hostnames_     = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_              = std::move(configuration.model_api_key_),
+      .service_plane_              = std::move(configuration.service_plane_),
       .model_child_fault_          = to_engine_model_child_fault(configuration.model_child_fault_),
       .model_http_fetch_           = std::move(configuration.model_http_fetch_),
       .tool_turn_fault_hook_       = std::move(configuration.tool_turn_fault_hook_),

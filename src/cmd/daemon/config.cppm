@@ -262,6 +262,12 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
     return std::unexpected(parse_exit{
         .help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
   }
+  const auto service_plane = cfg::load_service_plane_snapshot(layout->service_plane_, layout->runtime_);
+  if (!service_plane) {
+    return std::unexpected(parse_exit{
+        .help_ = false, .message_ = std::format("load service-plane configuration: {}", service_plane.error().message())});
+  }
+  configuration.service_plane_ = *service_plane;
 
   ecfg::builder<daemon_schema> assembling;
   const auto apply = [](std::expected<void, ecfg::error> applied) -> std::optional<parse_exit> {

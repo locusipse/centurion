@@ -19,7 +19,7 @@ persistence, runtime supervision, capability probes, and owner-authorized
 `GetAgentTurn` consumer described below are also delivered. Shared bounded
 streams and owner-authorized artifact bytes are delivered through daemon
 handlers and the loopback listener; generalized-turn list/watch operations,
-gRPC listeners, configuration, vendored gRPC source, transport readiness, and
+gRPC listeners, vendored gRPC source, transport readiness, and
 aggregate release proof remain pending. GAP-009 and GAP-013 remain open. The
 canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
@@ -206,9 +206,13 @@ The accepted decisions are implemented only through later gated slices:
    reconciliation, metadata, and resumable download operations are implemented
    and readiness-gated. Artifact roots fail closed unless owner-controlled and
    owner-only.
-6. Add restart-bound secure service configuration, vendor the accepted gRPC
-   archive, integrate completion ownership, and deliver in-process, Unix, and
-   optional mutual-TLS transports and protocol-only clients.
+6. **Restart-bound secure service configuration complete:** one closed startup
+   snapshot provides owner-only Unix defaults, default-off complete mutual-TLS
+   policy, exact leaf-fingerprint authority, bounded transport/resource limits,
+   and a structured launcher projection with no shell evaluation. Vendor the
+   accepted gRPC archive, integrate completion ownership, and deliver
+   in-process, Unix, and optional mutual-TLS transports and protocol-only
+   clients.
 7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
@@ -221,7 +225,9 @@ service-error mapping/validation seam and shipped embedded/loopback operation
 semantics are complete. Shared bounded-stream infrastructure and authorized
 artifact transfer through the daemon/loopback plane are also complete.
 Generalized-turn list/watch operations, gRPC transport, dependency, packaging,
-and aggregate release readiness work remain pending.
+and aggregate release readiness work remain pending. Secure service-plane
+configuration is frozen and validated at daemon invocation assembly but does
+not advertise a transport capability before those listeners exist.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and
