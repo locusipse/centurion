@@ -3000,19 +3000,43 @@ auto run(configuration configuration) -> std::expected<void, std::string> {
       .agent_turn_clock_           = std::move(configuration.agent_turn_clock_),
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
   });
+  // Continuous-mode termination handlers are installed BEFORE initialize() rather
+  // than after it. initialize() brings every listener to an accepting state — the
+  // loopback TCP adapter first, then the composed ADR-0032 in-process/Unix/remote
+  // listeners — so the daemon is externally observable as "ready" (a supervisor's
+  // readiness probe connects) well before initialize() returns. If the handlers
+  // were installed only after initialize(), a SIGTERM delivered in that window
+  // would hit the default disposition and kill the process (WIFSIGNALED, signal
+  // 15) instead of driving the cooperative listener-first drain. The handler only
+  // sets a volatile sig_atomic_t flag, so installing it this early is safe; a
+  // signal that lands during initialize() sets the flag, initialize() runs to
+  // completion, and the poll loop immediately observes it and shuts down cleanly.
+  const bool             continuous = configuration.mode_ == run_mode::continuous;
+  using signal_handler              = void (*)(int);
+  signal_handler previous_interrupt = SIG_DFL;
+  signal_handler previous_terminate = SIG_DFL;
+  if (continuous) {
+    shutdown_requested = 0;
+    previous_interrupt = std::signal(SIGINT, handle_shutdown_signal);
+    previous_terminate = std::signal(SIGTERM, handle_shutdown_signal);
+  }
+  const auto restore_signals = [&] {
+    if (continuous) {
+      std::signal(SIGINT, previous_interrupt);
+      std::signal(SIGTERM, previous_terminate);
+    }
+  };
+
   if (auto initialized = runtime.initialize(); !initialized) {
+    restore_signals();
     return std::unexpected(std::string(initialized.error().message()));
   }
 
-  if (configuration.mode_ == run_mode::continuous) {
-    shutdown_requested            = 0;
-    const auto previous_interrupt = std::signal(SIGINT, handle_shutdown_signal);
-    const auto previous_terminate = std::signal(SIGTERM, handle_shutdown_signal);
+  if (continuous) {
     while (shutdown_requested == 0 && !configuration.shutdown_token_.stop_requested() && runtime.running()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    std::signal(SIGINT, previous_interrupt);
-    std::signal(SIGTERM, previous_terminate);
+    restore_signals();
   }
   if (auto stopped = runtime.shutdown(); !stopped) {
     return std::unexpected(std::string(stopped.error().message()));
