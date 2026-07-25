@@ -155,6 +155,53 @@ public:
   }
 };
 
+class listening_socket {
+  int           _fd{-1};
+  std::uint16_t _port{};
+
+public:
+  explicit listening_socket(std::string_view host) {
+    if (host == "::1") {
+      _fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+      REQUIRE(_fd >= 0);
+      ::sockaddr_in6 address{};
+      address.sin6_family = AF_INET6;
+      REQUIRE(::inet_pton(AF_INET6, host.data(), &address.sin6_addr) == 1);
+      address.sin6_port = 0;
+      REQUIRE(::bind(_fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+      REQUIRE(::listen(_fd, 1) == 0);
+      ::socklen_t size = sizeof(address);
+      REQUIRE(::getsockname(_fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
+      _port = ntohs(address.sin6_port);
+      return;
+    }
+    _fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(_fd >= 0);
+    ::sockaddr_in address{};
+    address.sin_family = AF_INET;
+    REQUIRE(::inet_pton(AF_INET, host.data(), &address.sin_addr) == 1);
+    address.sin_port = 0;
+    REQUIRE(::bind(_fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(_fd, 1) == 0);
+    ::socklen_t size = sizeof(address);
+    REQUIRE(::getsockname(_fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
+    _port = ntohs(address.sin_port);
+  }
+
+  ~listening_socket() {
+    if (_fd >= 0) {
+      ::close(_fd);
+    }
+  }
+
+  listening_socket(const listening_socket&)                    = delete;
+  auto operator=(const listening_socket&) -> listening_socket& = delete;
+
+  [[nodiscard]] auto port() const -> std::uint16_t {
+    return _port;
+  }
+};
+
 struct command_result {
   int         status{};
   std::string out;
@@ -262,6 +309,30 @@ auto configure_endpoint(process_workspace& workspace, std::uint16_t port) -> voi
   std::filesystem::permissions(workspace.config_directory() / "token",
                                std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
                                std::filesystem::perm_options::replace);
+}
+
+auto write_private_file(const std::filesystem::path& path, std::string_view contents) -> void {
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  REQUIRE(output);
+  output << contents;
+  output.close();
+  std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace);
+}
+
+auto configure_remote_healthcheck(process_workspace& workspace, std::uint16_t remote_port) -> void {
+  const auto trust_roots = workspace.config_directory() / "trust-roots.pem";
+  const auto certificate = workspace.config_directory() / "certificate.pem";
+  const auto private_key = workspace.config_directory() / "private-key.pem";
+  write_private_file(trust_roots, "test trust roots\n");
+  write_private_file(certificate, "test certificate\n");
+  write_private_file(private_key, "test private key\n");
+  const std::string policy =
+      R"json({"schema":1,"local":{"enabled":false},"remote":{"enabled":true,"bind":"[::1]:)json" + std::to_string(remote_port) +
+      R"json(","trust_roots":")json" + trust_roots.string() + R"json(","certificate":")json" + certificate.string() +
+      R"json(","private_key":")json" + private_key.string() +
+      R"json(","principals":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"principal":"remote-healthcheck-test","scopes":["centurion.remote.v1"]}}}})json";
+  write_private_file(workspace.config_directory() / "service-plane.json", policy);
 }
 
 auto start_daemon(process_workspace& workspace, std::uint16_t port) -> child_process {
@@ -419,6 +490,22 @@ TEST_CASE("daemon invocation enforces its declared argument bounds", "[daemon][p
   CHECK(exited_successfully(helped.status));
   CHECK(helped.out.find("centuriond") != std::string::npos);
   CHECK(helped.out.find("--listen-port") != std::string::npos);
+}
+
+TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[daemon][process][healthcheck][service-plane]") {
+  process_workspace workspace;
+  listening_socket  loopback("127.0.0.1");
+  listening_socket  remote("::1");
+  configure_remote_healthcheck(workspace, remote.port());
+
+  // The remote socket deliberately uses IPv6 at a different port. A probe
+  // hard-coded to 127.0.0.1 at the remote port fails; a probe of the configured
+  // remote bind succeeds while the ordinary loopback probe remains independently
+  // required.
+  const auto result =
+      run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
+  INFO(result.err);
+  CHECK(exited_successfully(result.status));
 }
 
 TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
