@@ -44,6 +44,12 @@ if(TARGET centurion_daemon_grpc_inprocess)
   add_subdirectory(grpc_inprocess)
 endif()
 
+# The owner-only Unix-socket listener harness needs the daemon service + Unix
+# adapter targets, which exist only when the daemon is built.
+if(TARGET centurion_daemon_grpc_unix)
+  add_subdirectory(grpc_unix)
+endif()
+
 add_subdirectory(config)
 add_subdirectory(crypto)
 add_subdirectory(store)

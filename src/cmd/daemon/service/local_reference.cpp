@@ -1,0 +1,82 @@
+#include "local_reference.hpp"
+
+#include "rpc_dispatch.hpp"
+#include "run_service.hpp"
+
+#include <string>
+#include <utility>
+
+import centurion.notify;
+import centurion.store;
+
+// Plain (non-module) translation unit: like `embedded_reference.cpp` and
+// `ingress.cpp` it freely `import centurion.store` and reaches the generated
+// Protobuf types through run_service.hpp, which do not compile inside a
+// named-module unit on the pinned toolchain (see CMakeLists.txt). It lives in
+// `centurion::daemon_service` beside `embedded_reference` so its `run_service`
+// construction shares the same store-type module attachment as the rest of the
+// service layer.
+//
+// The *local* RunService reference adapter differs from the embedded one in
+// exactly one respect: it presents an EXPLICIT authenticated principal (mapped
+// by the Unix listener from its frozen `unix_service_listener` policy) rather
+// than the trusted embedded principal. Everything else — the DB open, the
+// minimal `run_service` composition, and the routing through the one shared
+// `centurion::service::dispatch_*` boundary — is identical, so the local
+// transport cannot diverge in semantics, applied limits, or canonical errors
+// from any other transport. The principal is the only authentication input;
+// per-method/per-target authorization stays inside `run_service`.
+
+namespace centurion::daemon {
+
+namespace {
+
+namespace cs = centurion::service;
+
+/** @brief Build the shared gate context presenting an explicit authenticated principal. */
+auto local_gate(cs::rpc_operation operation, std::string_view principal) -> cs::rpc_gate_context {
+  return cs::rpc_gate_context{
+      .call_             = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
+                                                .requested_deadline_ = cs::rpc_transport_deadline(operation),
+                                                .stop_               = {}},
+      .principal_        = principal,
+      .capability_probe_ = {},
+  };
+}
+
+} // namespace
+
+auto local_start_run(const std::filesystem::path& database_path, const cs::start_run_request& request, std::string_view principal)
+    -> std::expected<cs::start_run_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository repository(*database);
+  cs::run_service            service(repository);
+  return cs::dispatch_start_run(service, request, local_gate(cs::rpc_operation::start_run, principal));
+}
+
+auto local_get_run(const std::filesystem::path& database_path, const cs::get_run_request& request, std::string_view principal)
+    -> std::expected<cs::get_run_response, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository repository(*database);
+  cs::run_service            service(repository);
+  return cs::dispatch_get_run(service, request, local_gate(cs::rpc_operation::get_run, principal));
+}
+
+auto local_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, std::string_view principal)
+    -> std::expected<std::vector<cs::watch_run_response>, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository repository(*database);
+  cs::run_service            service(repository);
+  return cs::dispatch_watch_run(service, request, local_gate(cs::rpc_operation::watch_run, principal));
+}
+
+} // namespace centurion::daemon
