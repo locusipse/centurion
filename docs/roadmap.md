@@ -229,10 +229,15 @@ readiness work remain pending. On the gRPC path the pinned dependency is
 vendored and the bounded completion-ownership runtime adapter — completion
 records crossing into `centurion.async` through the I/O executor, the
 structured RPC scope, and the stop-admission/cancel/drain/fence/join shutdown
-ordering of ADR-0032 — is implemented, while the in-process, Unix-socket, and
-TLS/TCP listeners and the protocol-only clients remain pending. Secure service-plane
-configuration is frozen and validated at daemon invocation assembly but does
-not advertise a transport capability before those listeners exist.
+ordering of ADR-0032 — is implemented. The in-process, owner-only Unix-socket,
+and optional TLS/TCP mutual-authentication listeners are implemented over that
+runtime and the shared `dispatch_*` boundary; the remote TLS listener is
+disabled by default and admits a caller only against a complete mutual-TLS
+policy and an exact leaf-fingerprint→principal map, failing closed on any absent,
+malformed, untrusted, expired, or unmapped certificate. The protocol-only clients
+remain pending. Secure service-plane configuration is frozen and validated at
+daemon invocation assembly but does not advertise a transport capability before
+those clients and the daemon's listener composition land.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

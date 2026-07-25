@@ -28,7 +28,7 @@ trust boundary, not a network one.
 - **Toolchain boundary.** gRPC and Protobuf headers cannot compile inside a C++
   module unit on the pinned toolchain, so the adapter is a plain header
   (`inprocess_server.hpp`, gRPC-free) plus a plain `.cpp` that owns the gRPC and
-  generated-stub include boundary — the same pattern as `../../tcp_listener` and
+  generated-stub include boundary — the same pattern as `../unix`, `../tls`, and
   the daemon `ingress` bridge.
 - **Codegen.** Only the `RunService` gRPC *service* stub is generated here
   (`grpc_cpp_plugin`); the message types are reused from

@@ -46,3 +46,9 @@ add_subdirectory(inprocess)
 # runtime and shared dispatch boundary, and reuses the generated RunService gRPC
 # stub target defined by inprocess/ — so it is added after it.
 add_subdirectory(unix)
+
+# The optional remote TLS/TCP listener (task 5293) is the sibling of the Unix
+# listener: it builds on the same completion runtime and shared dispatch boundary
+# and reuses the generated RunService gRPC stub target defined by inprocess/, so
+# it is added after it too.
+add_subdirectory(tls)

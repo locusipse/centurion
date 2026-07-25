@@ -15,7 +15,7 @@
 // translation unit that owns the async `RunService` server bound to an
 // owner-only Unix-domain socket, its completion queue, and the routing through
 // the shared `centurion::service::dispatch_*` boundary — the same header-
-// boundary pattern the in-process adapter and `tcp_listener` use.
+// boundary pattern the in-process adapter and the TLS/TCP listener (../tls) use.
 
 namespace centurion::async {
 class io_executor;

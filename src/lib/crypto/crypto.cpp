@@ -34,6 +34,17 @@ auto base64_encode(std::string_view bytes) -> std::string {
   return Botan::base64_encode(as_bytes(bytes).data(), bytes.size());
 }
 
+auto base64_decode(std::string_view text) -> std::string {
+  try {
+    const auto decoded = Botan::base64_decode(text, /*ignore_ws=*/true);
+    return std::string(reinterpret_cast<const char*>(decoded.data()), decoded.size());
+  } catch (const std::exception&) {
+    // Botan throws Botan::Invalid_Argument on malformed input; a fail-closed
+    // caller treats an empty result as "no decodable bytes".
+    return {};
+  }
+}
+
 auto constant_time_equal(std::string_view left, std::string_view right) noexcept -> bool {
   if (left.size() != right.size()) {
     return false;

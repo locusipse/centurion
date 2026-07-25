@@ -66,6 +66,27 @@ TEST_CASE("base64_encode round-trips arbitrary bytes", "[crypto]") {
   CHECK(crypto::base64_encode(bytes) == "AP8QgH8=");
 }
 
+TEST_CASE("base64_decode matches RFC 4648 test vectors", "[crypto]") {
+  CHECK(crypto::base64_decode("") == "");
+  CHECK(crypto::base64_decode("Zg==") == "f");
+  CHECK(crypto::base64_decode("Zm8=") == "fo");
+  CHECK(crypto::base64_decode("Zm9v") == "foo");
+  CHECK(crypto::base64_decode("Zm9vYmFy") == "foobar");
+}
+
+TEST_CASE("base64_decode round-trips arbitrary bytes and ignores whitespace", "[crypto]") {
+  const auto bytes = std::string("\x00\xff\x10\x80\x7f", 5U);
+  CHECK(crypto::base64_decode(crypto::base64_encode(bytes)) == bytes);
+  // A PEM body carries line breaks; they are ignored on decode.
+  CHECK(crypto::base64_decode("Zm9v\nYmFy\n") == "foobar");
+}
+
+TEST_CASE("base64_decode fails closed on malformed input", "[crypto]") {
+  // Non-base64 characters yield no bytes rather than throwing, so a fail-closed
+  // caller treats the empty result as a rejection.
+  CHECK(crypto::base64_decode("@@@not-base64@@@").empty());
+}
+
 TEST_CASE("constant_time_equal compares content and length", "[crypto]") {
   CHECK(crypto::constant_time_equal("", ""));
   CHECK(crypto::constant_time_equal("same-token", "same-token"));
