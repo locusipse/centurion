@@ -18,6 +18,7 @@
 // same header-boundary pattern the in-process and Unix-socket adapters use.
 
 namespace centurion::async {
+class executor;
 class io_executor;
 class blocking_executor;
 } // namespace centurion::async
@@ -90,9 +91,12 @@ public:
      */
     const ::centurion::config::service_plane_snapshot* snapshot_{};
     std::filesystem::path                              database_path_; /**< Migrated SQLite database opened per call. */
-    async::io_executor*       io_executor_{};       /**< Daemon-owned libuv I/O executor; must outlive the listener. */
-    async::blocking_executor* blocking_executor_{}; /**< Bounded synchronous service/store executor; must outlive the listener. */
-    std::size_t               max_inflight_{256};   /**< Bounded concurrently admitted completion records. */
+    async::io_executor* io_executor_{}; /**< Daemon-owned libuv I/O executor; must outlive the listener. */
+    async::blocking_executor*
+        blocking_executor_{}; /**< Bounded synchronous read executor for non-mutating RPCs; must outlive the listener. */
+    async::executor* writer_executor_{}; /**< Daemon-owned serialized writer queue; every mutating RPC's durable commit runs here
+                                            (ADR-0032). Must outlive the listener. */
+    std::size_t               max_inflight_{256};    /**< Bounded concurrently admitted completion records. */
     std::chrono::milliseconds drain_deadline_{5000}; /**< Time active RPC coroutines are given to finish at shutdown. */
   };
 

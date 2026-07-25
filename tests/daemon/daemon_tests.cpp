@@ -8,9 +8,12 @@
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <csignal>
+#include <cstring>
 #include <netinet/in.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -23,6 +26,7 @@
 import centurion.daemon;
 import centurion.daemon.model;
 import centurion.async;
+import centurion.config;
 import centurion.http;
 import centurion.notify;
 import centurion.store;
@@ -2349,6 +2353,161 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
   REQUIRE(outcome.has_value());
   INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
   CHECK(outcome->has_value());
+}
+
+// A short owner-only runtime directory under /tmp for the composed Unix socket.
+// macOS $TMPDIR paths overflow the ~104-byte sun_path limit once the socket name
+// is appended, so the socket lives under a deliberately short /tmp prefix that is
+// chmod 0700 (the owner-only parent the Unix listener requires before readiness).
+struct composed_runtime {
+  std::filesystem::path dir;
+
+  composed_runtime()
+      : dir(std::filesystem::path("/tmp") /
+            std::format("cu-daemon-{}-{}", ::getpid(), std::chrono::steady_clock::now().time_since_epoch().count())) {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+  }
+
+  ~composed_runtime() {
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+  }
+
+  [[nodiscard]] auto socket() const -> std::filesystem::path {
+    return dir / "centuriond-v1.sock";
+  }
+
+  composed_runtime(const composed_runtime&)                    = delete;
+  auto operator=(const composed_runtime&) -> composed_runtime& = delete;
+};
+
+auto unix_socket_accepts(const std::filesystem::path& socket) -> bool {
+  const auto& native = socket.native();
+  if (native.empty() || native.size() >= sizeof(::sockaddr_un{}.sun_path)) {
+    return false;
+  }
+  ::sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  std::memcpy(address.sun_path, native.c_str(), native.size());
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  const bool connected = ::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0;
+  ::close(fd);
+  return connected;
+}
+
+auto composed_service_plane(const std::filesystem::path& socket) -> centurion::config::service_plane_snapshot {
+  centurion::config::service_plane_snapshot snapshot; // defaults: local enabled, remote off
+  snapshot.local_.enabled_   = true;
+  snapshot.local_.socket_    = socket;
+  snapshot.local_.principal_ = "local-owner";
+  snapshot.local_.scopes_    = {"centurion.local.v1"};
+  return snapshot;
+}
+
+TEST_CASE("continuous daemon composes and hosts the service-plane Unix listener beside the loopback adapter",
+          "[daemon][service-plane][composition][integration]") {
+  daemon_workspace workspace;
+  composed_runtime runtime;
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+
+  constexpr std::uint16_t                         test_port = 47981;
+  std::mutex                                      outcome_mutex;
+  std::optional<std::expected<void, std::string>> outcome;
+  std::jthread                                    daemon([&](std::stop_token token) {
+    auto             result = centurion::daemon::run(centurion::daemon::configuration{
+        .database_path_            = workspace.database_path(),
+        .mode_                     = centurion::daemon::run_mode::continuous,
+        .max_activity_concurrency_ = 1,
+        .activity_poll_interval_   = std::chrono::milliseconds(1),
+        .shutdown_token_           = token,
+        .enable_listener_          = true,
+        .listener_port_            = test_port,
+        .listener_token_           = std::string(tcp_test_token),
+        .service_plane_            = composed_service_plane(runtime.socket()),
+    });
+    std::scoped_lock lock(outcome_mutex);
+    outcome = std::move(result);
+  });
+
+  // Readiness is the composed set: the loopback TCP port and the owner-only Unix
+  // socket must both accept before the daemon is serving. Poll briefly for the
+  // Unix socket to appear (bind happens during initialize()).
+  const int loopback = tcp_connect(test_port);
+  REQUIRE(loopback >= 0);
+  ::close(loopback);
+
+  bool unix_ready = false;
+  for (int attempt = 0; attempt < 200 && !unix_ready; ++attempt) {
+    unix_ready = unix_socket_accepts(runtime.socket());
+    if (!unix_ready) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  CHECK(unix_ready);
+
+  // The composed Unix socket is owner-only beneath the owner-only runtime dir.
+  struct stat metadata{};
+  REQUIRE(::lstat(runtime.socket().c_str(), &metadata) == 0);
+  CHECK(S_ISSOCK(metadata.st_mode));
+  CHECK((metadata.st_mode & 0077) == 0);
+
+  // Clean multi-listener drain: shutdown tears every composed listener down in the
+  // listener-first window before executors/repositories die.
+  daemon.request_stop();
+  daemon.join();
+
+  std::scoped_lock lock(outcome_mutex);
+  REQUIRE(outcome.has_value());
+  INFO((outcome->has_value() ? std::string_view{} : outcome->error()));
+  CHECK(outcome->has_value());
+  // A clean shutdown removes the owned socket.
+  CHECK_FALSE(std::filesystem::exists(runtime.socket()));
+}
+
+TEST_CASE("daemon startup fails before readiness when a composed listener's config is unsafe",
+          "[daemon][service-plane][composition][fail-before-ready]") {
+  daemon_workspace workspace;
+  composed_runtime runtime;
+  // Widen the runtime directory to world access: an unsafe owner-only parent that
+  // the Unix listener must reject before the daemon can become ready.
+  std::filesystem::permissions(runtime.dir, std::filesystem::perms::all, std::filesystem::perm_options::replace);
+
+  REQUIRE(centurion::daemon::run(centurion::daemon::configuration{
+                                     .database_path_ = workspace.database_path(),
+                                     .mode_          = centurion::daemon::run_mode::migrate_only,
+                                 })
+              .has_value());
+
+  // Composition happens in continuous mode; an already-stopped token means that
+  // even if (contrary to the invariant under test) startup were to SUCCEED, the
+  // run loop exits immediately rather than blocking — so a broken invariant is a
+  // failed assertion here, never a hung test.
+  std::stop_source stopped;
+  stopped.request_stop();
+
+  // initialize() constructs the composed listeners before it reports ready, so a
+  // listener that cannot bind safely fails startup here — run() returns an error
+  // and no socket is left behind (ADR-0032: config errors fail before readiness).
+  auto result = centurion::daemon::run(centurion::daemon::configuration{
+      .database_path_   = workspace.database_path(),
+      .mode_            = centurion::daemon::run_mode::continuous,
+      .shutdown_token_  = stopped.get_token(),
+      .enable_listener_ = true,
+      .listener_port_   = 47982,
+      .listener_token_  = std::string(tcp_test_token),
+      .service_plane_   = composed_service_plane(runtime.socket()),
+  });
+  REQUIRE_FALSE(result.has_value());
+  CHECK_FALSE(std::filesystem::exists(runtime.socket()));
 }
 
 TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower",

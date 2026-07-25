@@ -19,6 +19,7 @@ cli_invoked=$tmp/cli-invoked
 mkdir -p "$fixture/scripts" "$fixture/packaging/installed" "$fixture/docker" "$home" "$fake_bin"
 cp "$repo_root/scripts/install.sh" "$fixture/scripts/install.sh"
 cp "$repo_root/packaging/installed/compose.yaml" "$fixture/packaging/installed/compose.yaml"
+cp "$repo_root/packaging/installed/compose.remote-tls.yaml" "$fixture/packaging/installed/compose.remote-tls.yaml"
 cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
   "$fixture/packaging/installed/cli-proxy-api-config.yaml"
 cp "$repo_root/packaging/installed/centurion-stack" \
@@ -353,6 +354,7 @@ release=$home/.centurion/releases/$revision
 test -x "$release/bin/centurion"
 test -x "$release/bin/centurion-stack"
 test -f "$release/compose.yaml"
+test -f "$release/compose.remote-tls.yaml"
 test -f "$release/release.env"
 test "$(readlink "$home/.centurion/current")" = "releases/$revision"
 test "$(readlink "$home/.centurion/bin")" = "current/bin"
@@ -377,7 +379,7 @@ assert stat.S_IMODE((root / "token").stat().st_mode) == 0o600
 digest_document = json.loads((release / "release-digests.json").read_text())
 assert digest_document["directories"] == ["bin", "lib"]
 assert set(digest_document["assets"]) == {
-    "bin/centurion", "bin/centurion-stack", "compose.yaml", "release.env", "release.json"
+    "bin/centurion", "bin/centurion-stack", "compose.yaml", "compose.remote-tls.yaml", "release.env", "release.json"
 }
 assert (release / "lib").is_dir()
 PY

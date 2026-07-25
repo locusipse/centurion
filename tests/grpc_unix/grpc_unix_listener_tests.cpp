@@ -257,6 +257,7 @@ struct listener_harness {
   std::filesystem::path                              database_path;
   casync::io_executor                                io;
   casync::blocking_executor                          blocking;
+  casync::thread_executor                            writer; // serialized writer queue; outlives the listener's shutdown
   std::unique_ptr<cdaemon::unix_listener>            listener;
   std::shared_ptr<grpc::Channel>                     channel;
   std::unique_ptr<::centurion::v1::RunService::Stub> stub;
@@ -270,6 +271,7 @@ struct listener_harness {
         .database_path_     = database_path,
         .io_executor_       = &io,
         .blocking_executor_ = &blocking,
+        .writer_executor_   = &writer,
     });
     INFO((created.has_value() ? std::string{} : created.error()));
     REQUIRE(created.has_value());
@@ -294,6 +296,27 @@ auto socket_is_owner_only(const std::filesystem::path& socket) -> bool {
     return false;
   }
   return S_ISSOCK(metadata.st_mode) && metadata.st_uid == ::geteuid() && (metadata.st_mode & 0077) == 0;
+}
+
+// Bind AND listen a real AF_UNIX socket, keeping the fd open so a peer connect()
+// succeeds: a live socket, exactly as a competing daemon that won a bind race
+// would own. Returns the listening fd for the caller to close.
+auto open_live_socket(const std::filesystem::path& path) -> int {
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  REQUIRE(fd >= 0);
+  ::sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  const auto& native = path.native();
+  REQUIRE(native.size() < sizeof(address.sun_path));
+  std::memcpy(address.sun_path, native.c_str(), native.size());
+  REQUIRE(::bind(fd, reinterpret_cast<::sockaddr*>(&address), sizeof(address)) == 0);
+  REQUIRE(::listen(fd, 1) == 0);
+  return fd;
+}
+
+auto path_is_socket(const std::filesystem::path& path) -> bool {
+  struct stat metadata{};
+  return ::lstat(path.c_str(), &metadata) == 0 && S_ISSOCK(metadata.st_mode);
 }
 
 } // namespace
@@ -383,6 +406,7 @@ TEST_CASE("unix listener recovers a stale socket left by an unclean exit", "[grp
 
   casync::io_executor       io;
   casync::blocking_executor blocking;
+  casync::thread_executor   writer;
   auto                      created = cdaemon::unix_listener::create({
       .socket_            = socket,
       .principal_         = std::string(mapped_principal),
@@ -390,6 +414,7 @@ TEST_CASE("unix listener recovers a stale socket left by an unclean exit", "[grp
       .database_path_     = database_path,
       .io_executor_       = &io,
       .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
   });
   // The leftover stale socket was unlinked and the listener rebound cleanly with
   // no operator intervention.
@@ -416,6 +441,7 @@ TEST_CASE("unix listener refuses to stomp a second daemon on the same socket", "
 
   casync::io_executor       io;
   casync::blocking_executor blocking;
+  casync::thread_executor   writer;
   auto                      second = cdaemon::unix_listener::create({
       .socket_            = first.listener->socket_path(),
       .principal_         = std::string(mapped_principal),
@@ -423,6 +449,7 @@ TEST_CASE("unix listener refuses to stomp a second daemon on the same socket", "
       .database_path_     = first.database_path,
       .io_executor_       = &io,
       .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
   });
   REQUIRE_FALSE(second.has_value());
   CHECK(second.error().find("another daemon instance") != std::string::npos);
@@ -446,6 +473,7 @@ TEST_CASE("unix listener rejects an overly-permissive parent directory before re
 
   casync::io_executor       io;
   casync::blocking_executor blocking;
+  casync::thread_executor   writer;
   auto                      created = cdaemon::unix_listener::create({
       .socket_            = runtime.socket(),
       .principal_         = std::string(mapped_principal),
@@ -453,6 +481,7 @@ TEST_CASE("unix listener rejects an overly-permissive parent directory before re
       .database_path_     = database_path,
       .io_executor_       = &io,
       .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
   });
   REQUIRE_FALSE(created.has_value());
   CHECK(created.error().find("mode 0700") != std::string::npos);
@@ -474,6 +503,7 @@ TEST_CASE("unix listener refuses to replace a non-socket file at its path", "[gr
 
   casync::io_executor       io;
   casync::blocking_executor blocking;
+  casync::thread_executor   writer;
   auto                      created = cdaemon::unix_listener::create({
       .socket_            = socket,
       .principal_         = std::string(mapped_principal),
@@ -481,11 +511,44 @@ TEST_CASE("unix listener refuses to replace a non-socket file at its path", "[gr
       .database_path_     = database_path,
       .io_executor_       = &io,
       .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
   });
   REQUIRE_FALSE(created.has_value());
   CHECK(created.error().find("non-socket") != std::string::npos);
   // The foreign file was left untouched, never stomped.
   CHECK(std::filesystem::is_regular_file(socket));
+}
+
+TEST_CASE("bind-failure cleanup never unlinks a foreign live socket but clears a stale one", "[grpc][unix][recovery]") {
+  // Task 5504: on a failed bind this process owns no live socket at the path.
+  // The failure-path cleanup must remove only a stale/own-dead socket, never a
+  // competing daemon's now-live socket won in the decision-835 bind-race window.
+  SECTION("a live foreign socket is left in place") {
+    temp_runtime runtime;
+    const auto   socket = runtime.socket();
+    const int    live   = open_live_socket(socket);
+
+    // A losing binder's cleanup runs against the winner's live socket: it must
+    // NOT be removed — the socket file is left in place for the live owner.
+    CHECK_FALSE(cdaemon::unlink_socket_after_failed_bind(socket));
+    CHECK(path_is_socket(socket));
+
+    ::close(live);
+  }
+
+  SECTION("a stale socket left by this process is cleared") {
+    temp_runtime runtime;
+    const auto   socket = runtime.socket();
+    leave_stale_socket(socket); // bound then closed: file present, nobody answers
+
+    CHECK(cdaemon::unlink_socket_after_failed_bind(socket));
+    CHECK_FALSE(std::filesystem::exists(socket));
+  }
+
+  SECTION("an absent path is a no-op") {
+    temp_runtime runtime;
+    CHECK_FALSE(cdaemon::unlink_socket_after_failed_bind(runtime.socket()));
+  }
 }
 
 TEST_CASE("unix listener requires an explicit non-empty principal mapping", "[grpc][unix][owner-only]") {
@@ -495,6 +558,7 @@ TEST_CASE("unix listener requires an explicit non-empty principal mapping", "[gr
 
   casync::io_executor       io;
   casync::blocking_executor blocking;
+  casync::thread_executor   writer;
 
   auto missing_principal = cdaemon::unix_listener::create({
       .socket_            = runtime.socket(),
@@ -503,6 +567,7 @@ TEST_CASE("unix listener requires an explicit non-empty principal mapping", "[gr
       .database_path_     = database_path,
       .io_executor_       = &io,
       .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
   });
   REQUIRE_FALSE(missing_principal.has_value());
   CHECK(missing_principal.error().find("principal") != std::string::npos);
@@ -514,6 +579,7 @@ TEST_CASE("unix listener requires an explicit non-empty principal mapping", "[gr
       .database_path_     = database_path,
       .io_executor_       = &io,
       .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
   });
   REQUIRE_FALSE(missing_scopes.has_value());
   CHECK(missing_scopes.error().find("scope") != std::string::npos);

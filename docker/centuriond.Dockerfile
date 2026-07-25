@@ -295,12 +295,17 @@ COPY docker/centuriond-entrypoint.sh /usr/local/bin/centuriond-entrypoint
 # The daemon-owned SQLite database lives in a Docker named volume mounted at
 # this path by compose.yaml (ADR-0003: never bind-mounted to the host); this
 # stage only ensures the mount point exists so a fresh named volume attaches
-# cleanly.
-RUN mkdir -p /home/centurion/.centurion /var/lib/centuriond \
+# cleanly. /home/centurion/.centurion/runtime is the stable ADR-0032
+# service-plane runtime directory: the composed owner-only Unix gRPC listener
+# binds its socket (centuriond-v1.sock) there, and compose.yaml mounts a second
+# daemon-owned named volume at it for the same never-bind-mounted reason (a Unix
+# socket does not survive the virtiofs boundary). centuriond-entrypoint takes
+# exclusive ownership of both volume mount points before the daemon binds.
+RUN mkdir -p /home/centurion/.centurion/runtime /var/lib/centuriond \
     && printf '%s\n' centurion-installed-file-bind-root-v1 \
        >/home/centurion/.centurion/.centurion-image-config-root-v1 \
     && chmod 0444 /home/centurion/.centurion/.centurion-image-config-root-v1 \
-    && chmod 0700 /home/centurion/.centurion /var/lib/centuriond \
+    && chmod 0700 /home/centurion/.centurion /home/centurion/.centurion/runtime /var/lib/centuriond \
     && chmod 0755 /usr/local/bin/centuriond-entrypoint
 
 ENV HOME=/home/centurion

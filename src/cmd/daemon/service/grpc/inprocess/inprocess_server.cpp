@@ -2,6 +2,7 @@
 
 #include "embedded_reference.hpp"
 #include "rpc_dispatch.hpp"
+#include "run.grpc.pb.h"
 #include "run_service.hpp"
 
 #include <atomic>
@@ -18,8 +19,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#include "run.grpc.pb.h"
 
 import centurion.async;
 import centurion.daemon.grpc_runtime;
@@ -77,10 +76,10 @@ auto to_status_code(cs::error_code code) noexcept -> ::grpc::StatusCode {
 
 /** @brief The blocking dispatch result, normalized for a gRPC terminal status. */
 struct gate_outcome {
-  bool               ok_{};                              /**< True when the response message was populated. */
-  ::grpc::StatusCode code_{::grpc::StatusCode::OK};      /**< Mapped gRPC status code on failure. */
-  std::string        message_;                           /**< Canonical diagnostic on failure. */
-  std::string        error_details_;                     /**< Serialized canonical `ErrorDetail` on failure. */
+  bool               ok_{};                         /**< True when the response message was populated. */
+  ::grpc::StatusCode code_{::grpc::StatusCode::OK}; /**< Mapped gRPC status code on failure. */
+  std::string        message_;                      /**< Canonical diagnostic on failure. */
+  std::string        error_details_;                /**< Serialized canonical `ErrorDetail` on failure. */
 };
 
 auto failure_outcome(const cs::error& failure) -> gate_outcome {
@@ -106,21 +105,31 @@ auto success_outcome() -> gate_outcome {
 }
 
 /**
- * @brief Await a synchronous job on the bounded blocking pool, resuming on the I/O executor.
+ * @brief Await a synchronous job on a daemon executor, resuming on the I/O executor.
  *
  * The coroutine is suspended while the job runs, so the referenced request and
  * response frame locals are accessed by exactly one thread at a time. The
  * continuation is always posted back through the coroutine's own executor (the
- * libuv I/O loop), never resumed inline on a blocking worker.
+ * libuv I/O loop), never resumed inline on the worker that ran the job.
+ *
+ * The target is `async::executor` (base) rather than the blocking pool
+ * specifically: non-mutating RPCs run on the bounded blocking pool, while a
+ * mutating RPC's durable commit runs on the daemon's serialized writer queue
+ * (ADR-0032 "SQLite mutations use the serialized writer queue"). A mutation
+ * supplies `on_saturation_`, so a saturated/stopped writer queue yields a
+ * classified outcome instead of running the durable commit off-queue — a
+ * mutation is never executed outside the one serialized writer.
  */
 template <typename Fn>
 class blocking_invoke {
-  casync::blocking_executor*                _executor;
-  Fn                                        _fn;
-  std::optional<std::invoke_result_t<Fn&>>  _result;
+  casync::executor*                        _executor;
+  Fn                                       _fn;
+  std::optional<std::invoke_result_t<Fn&>> _on_saturation;
+  std::optional<std::invoke_result_t<Fn&>> _result;
 
 public:
-  blocking_invoke(casync::blocking_executor* executor, Fn fn) : _executor(executor), _fn(std::move(fn)) {
+  blocking_invoke(casync::executor* executor, Fn fn, std::optional<std::invoke_result_t<Fn&>> on_saturation = std::nullopt)
+      : _executor(executor), _fn(std::move(fn)), _on_saturation(std::move(on_saturation)) {
   }
 
   [[nodiscard]] auto await_ready() const noexcept -> bool {
@@ -134,18 +143,33 @@ public:
       _result.emplace(_fn());
       io->post([continuation] { continuation.resume(); });
     };
-    if (_executor->try_post(job) != casync::schedule_status::accepted) {
-      // Bounded blocking pool saturated or stopped: run inline so the coroutine
-      // still makes progress. A documented overload degradation, never the
-      // steady path — the daemon budgets the pool for its admitted concurrency.
-      job();
+    if (_executor->try_post(job) == casync::schedule_status::accepted) {
+      return;
     }
+    if (_on_saturation.has_value()) {
+      // Serialized-writer discipline (ADR-0032): a mutation is never run off the
+      // writer queue. On a saturated/stopped queue, surface the classified
+      // outcome instead of executing the durable commit inline on the I/O thread.
+      _result = std::move(_on_saturation);
+      io->post([continuation] { continuation.resume(); });
+      return;
+    }
+    // Non-mutating degradation path: the bounded blocking pool is saturated or
+    // stopped, so run inline on the I/O thread. A documented overload
+    // degradation, never the steady path — the daemon budgets the pool for its
+    // admitted concurrency, and a read runs safely on its own SQLite handle.
+    job();
   }
 
   auto await_resume() -> std::invoke_result_t<Fn&> {
     return std::move(*_result);
   }
 };
+
+/** @brief The classified outcome returned when the serialized writer queue cannot admit a mutation. */
+auto writer_saturated_outcome() -> gate_outcome {
+  return failure_outcome(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"));
+}
 
 } // namespace
 
@@ -159,14 +183,14 @@ public:
 // boundary and cannot diverge.
 // ---------------------------------------------------------------------------
 struct inprocess_server::impl {
-  config                                                    cfg_;
+  config                                                     cfg_;
   std::unique_ptr<::centurion::v1::RunService::AsyncService> service_;
-  std::unique_ptr<::grpc::ServerCompletionQueue>            server_cq_;
-  std::unique_ptr<::grpc::Server>                           server_;
-  std::shared_ptr<::grpc::Channel>                          channel_;
-  std::unique_ptr<completion_adapter>                       adapter_;
-  std::jthread                                              drain_;
-  std::atomic_bool                                          shutdown_started_{};
+  std::unique_ptr<::grpc::ServerCompletionQueue>             server_cq_;
+  std::unique_ptr<::grpc::Server>                            server_;
+  std::shared_ptr<::grpc::Channel>                           channel_;
+  std::unique_ptr<completion_adapter>                        adapter_;
+  std::jthread                                               drain_;
+  std::atomic_bool                                           shutdown_started_{};
 
   /** @brief Accept one StartRun call, re-arm the acceptor, dispatch, and answer. */
   auto serve_start_run() -> casync::task<void> {
@@ -174,9 +198,9 @@ struct inprocess_server::impl {
     if (!accept) {
       co_return; // admission closed: shutdown began
     }
-    ::grpc::ServerContext                                                    context;
-    cs::start_run_request                                                    request;
-    ::grpc::ServerAsyncResponseWriter<cs::start_run_response>                responder(&context);
+    ::grpc::ServerContext                                     context;
+    cs::start_run_request                                     request;
+    ::grpc::ServerAsyncResponseWriter<cs::start_run_response> responder(&context);
     service_->RequestStartRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
     // Cancellation is disabled on every gRPC wait: the pending tag stays valid
     // for gRPC until it is delivered, so the ServerContext/responder frame is
@@ -188,14 +212,19 @@ struct inprocess_server::impl {
     }
     adapter_->spawn_rpc(serve_start_run()); // preserve concurrency for the next call
     cs::start_run_response response;
-    const gate_outcome     outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
-      auto result = embedded_start_run(cfg_.database_path_, request);
-      if (!result) {
-        return failure_outcome(result.error());
-      }
-      response = std::move(*result);
-      return success_outcome();
-    });
+    // StartRun is a mutation: its durable commit runs on the daemon's serialized
+    // writer queue (ADR-0032), never on the multi-threaded blocking pool.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = embedded_start_run(cfg_.database_path_, request);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
     auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
@@ -210,8 +239,8 @@ struct inprocess_server::impl {
     if (!accept) {
       co_return;
     }
-    ::grpc::ServerContext                                  context;
-    cs::get_run_request                                   request;
+    ::grpc::ServerContext                                   context;
+    cs::get_run_request                                     request;
     ::grpc::ServerAsyncResponseWriter<cs::get_run_response> responder(&context);
     service_->RequestGetRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
     if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
@@ -227,7 +256,7 @@ struct inprocess_server::impl {
       response = std::move(*result);
       return success_outcome();
     });
-    auto finish = adapter_->begin_operation();
+    auto                 finish  = adapter_->begin_operation();
     if (!finish) {
       co_return;
     }
@@ -241,7 +270,7 @@ struct inprocess_server::impl {
     if (!accept) {
       co_return;
     }
-    ::grpc::ServerContext                              context;
+    ::grpc::ServerContext                             context;
     cs::watch_run_request                             request;
     ::grpc::ServerAsyncWriter<cs::watch_run_response> writer(&context);
     service_->RequestWatchRun(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
@@ -287,8 +316,7 @@ struct inprocess_server::impl {
     //    accept/write/finish tags are delivered (ok=false) via the drain thread,
     //    so every awaiting RPC coroutine resumes and unwinds without tearing
     //    down a ServerContext under an outstanding gRPC operation.
-    server_->Shutdown(std::chrono::system_clock::now() +
-                      std::chrono::milliseconds(cfg_.drain_deadline_));
+    server_->Shutdown(std::chrono::system_clock::now() + std::chrono::milliseconds(cfg_.drain_deadline_));
     // 2. Reuse the 5290 ordering: stop adapter admission, request cancellation,
     //    drain active RPC coroutines within the deadline, fence late producers,
     //    join the structured scope, then run the poller-join hook
@@ -307,6 +335,9 @@ auto inprocess_server::create(config configuration) -> std::expected<std::unique
   if (configuration.blocking_executor_ == nullptr) {
     return std::unexpected(std::string("in-process gRPC server requires the daemon's blocking executor"));
   }
+  if (configuration.writer_executor_ == nullptr) {
+    return std::unexpected(std::string("in-process gRPC server requires the daemon's serialized writer executor"));
+  }
   if (configuration.max_inflight_ == 0) {
     return std::unexpected(std::string("in-process gRPC server requires a non-zero in-flight record capacity"));
   }
@@ -314,8 +345,7 @@ auto inprocess_server::create(config configuration) -> std::expected<std::unique
   auto self  = std::make_unique<impl>();
   self->cfg_ = std::move(configuration);
 
-  auto adapter = completion_adapter::create(
-      {.io_executor_ = self->cfg_.io_executor_, .max_inflight_ = self->cfg_.max_inflight_});
+  auto adapter = completion_adapter::create({.io_executor_ = self->cfg_.io_executor_, .max_inflight_ = self->cfg_.max_inflight_});
   if (!adapter) {
     return std::unexpected(adapter.error());
   }

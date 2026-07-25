@@ -22,6 +22,7 @@ class Channel;
 } // namespace grpc
 
 namespace centurion::async {
+class executor;
 class io_executor;
 class blocking_executor;
 } // namespace centurion::async
@@ -61,11 +62,14 @@ class inprocess_server {
 public:
   /** @brief Construction and runtime configuration for the in-process listener. */
   struct config {
-    std::filesystem::path database_path_;               /**< Migrated SQLite database opened per call. */
-    async::io_executor*   io_executor_{};               /**< Daemon-owned libuv I/O executor; must outlive the server. */
-    async::blocking_executor* blocking_executor_{};     /**< Bounded synchronous service/store executor; must outlive the server. */
-    std::size_t               max_inflight_{256};        /**< Bounded concurrently admitted completion records. */
-    std::chrono::milliseconds drain_deadline_{5000};     /**< Time active RPC coroutines are given to finish at shutdown. */
+    std::filesystem::path database_path_; /**< Migrated SQLite database opened per call. */
+    async::io_executor*   io_executor_{}; /**< Daemon-owned libuv I/O executor; must outlive the server. */
+    async::blocking_executor*
+        blocking_executor_{};            /**< Bounded synchronous read executor for non-mutating RPCs; must outlive the server. */
+    async::executor* writer_executor_{}; /**< Daemon-owned serialized writer queue; every mutating RPC's durable commit runs here
+                                            (ADR-0032). Must outlive the server. */
+    std::size_t               max_inflight_{256};    /**< Bounded concurrently admitted completion records. */
+    std::chrono::milliseconds drain_deadline_{5000}; /**< Time active RPC coroutines are given to finish at shutdown. */
   };
 
   /**

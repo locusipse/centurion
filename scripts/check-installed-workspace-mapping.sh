@@ -23,10 +23,17 @@ chmod 0700 "$home" "$root" "$root/releases" "$release" "$root/cli-proxy-api" \
 chmod 0755 "$release/bin" "$release/lib"
 cp "$repo_root/packaging/installed/centurion-stack" "$release/bin/centurion-stack"
 cp "$repo_root/packaging/installed/compose.yaml" "$release/compose.yaml"
+cp "$repo_root/packaging/installed/compose.remote-tls.yaml" "$release/compose.remote-tls.yaml"
 cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" "$root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$root/config"
 printf '%064d\n' 0 >"$root/token"
-chmod 0600 "$root/config" "$root/token" "$root/cli-proxy-api/config.yaml"
+printf '%s\n' '{"schema":1,"remote":{"enabled":false}}' >"$root/service-plane.json"
+: >"$root/service-plane-trust-roots.pem"
+: >"$root/service-plane-certificate.pem"
+: >"$root/service-plane-private-key.pem"
+chmod 0600 "$root/config" "$root/token" "$root/service-plane.json" \
+  "$root/service-plane-trust-roots.pem" "$root/service-plane-certificate.pem" \
+  "$root/service-plane-private-key.pem" "$root/cli-proxy-api/config.yaml"
 ln -s "releases/$revision" "$root/current"
 ln -s current/bin "$root/bin"
 
@@ -150,7 +157,7 @@ PY
 esac
 EOF
 chmod 0755 "$release/bin/centurion" "$release/bin/centurion-stack" "$fake_bin/uname" "$fake_bin/id" "$fake_bin/docker"
-chmod 0644 "$release/compose.yaml"
+chmod 0644 "$release/compose.yaml" "$release/compose.remote-tls.yaml"
 
 cat >"$release/release.env" <<EOF
 CENTURION_RELEASE_REVISION=$revision

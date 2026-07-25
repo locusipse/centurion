@@ -18,6 +18,7 @@
 // boundary pattern the in-process adapter and the TLS/TCP listener (../tls) use.
 
 namespace centurion::async {
+class executor;
 class io_executor;
 class blocking_executor;
 } // namespace centurion::async
@@ -72,13 +73,16 @@ class unix_listener {
 public:
   /** @brief Construction and runtime configuration for the owner-only Unix listener. */
   struct config {
-    std::filesystem::path     socket_;              /**< Instance-fixed socket beneath the owner-only runtime directory. */
-    std::string               principal_;           /**< Explicit authenticated principal for the mapped local identity. */
-    std::vector<std::string>  scopes_;              /**< Explicit local authority carried with the principal. */
-    std::filesystem::path     database_path_;       /**< Migrated SQLite database opened per call. */
-    async::io_executor*       io_executor_{};       /**< Daemon-owned libuv I/O executor; must outlive the listener. */
-    async::blocking_executor* blocking_executor_{}; /**< Bounded synchronous service/store executor; must outlive the listener. */
-    std::size_t               max_inflight_{256};   /**< Bounded concurrently admitted completion records. */
+    std::filesystem::path    socket_;        /**< Instance-fixed socket beneath the owner-only runtime directory. */
+    std::string              principal_;     /**< Explicit authenticated principal for the mapped local identity. */
+    std::vector<std::string> scopes_;        /**< Explicit local authority carried with the principal. */
+    std::filesystem::path    database_path_; /**< Migrated SQLite database opened per call. */
+    async::io_executor*      io_executor_{}; /**< Daemon-owned libuv I/O executor; must outlive the listener. */
+    async::blocking_executor*
+        blocking_executor_{}; /**< Bounded synchronous read executor for non-mutating RPCs; must outlive the listener. */
+    async::executor* writer_executor_{}; /**< Daemon-owned serialized writer queue; every mutating RPC's durable commit runs here
+                                            (ADR-0032). Must outlive the listener. */
+    std::size_t               max_inflight_{256};    /**< Bounded concurrently admitted completion records. */
     std::chrono::milliseconds drain_deadline_{5000}; /**< Time active RPC coroutines are given to finish at shutdown. */
   };
 
@@ -124,5 +128,24 @@ private:
 
   explicit unix_listener(std::unique_ptr<impl> implementation) noexcept;
 };
+
+/**
+ * @brief Clean up a socket left after THIS process's bind attempt failed — unless a foreign daemon is live on it (task 5504, decision 835).
+ *
+ * A failed bind means this process never established a live listener at the path,
+ * so the file present is either its own leftover, a stale file, or — in the
+ * accepted decision-835 bind-race window — the now-live socket of a competing
+ * daemon that won the bind after this process's pre-bind probe. Unconditionally
+ * unlinking would let the losing binder delete the winner's live socket. This
+ * removes the path only when it is a socket with no live listener answering;
+ * a live foreign listener, a non-socket path, an absent path, or an
+ * unclassifiable probe leaves the filesystem untouched.
+ *
+ * @param socket Absolute socket path from the failed bind attempt.
+ * @return `true` only when a stale socket was removed.
+ * @note Exposed for the owner-only listener's own bind-failure path and its
+ *       focused decision-835/5504 test; it is not part of the serving surface.
+ */
+[[nodiscard]] auto unlink_socket_after_failed_bind(const std::filesystem::path& socket) noexcept -> bool;
 
 } // namespace centurion::daemon

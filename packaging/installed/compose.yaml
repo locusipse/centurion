@@ -61,6 +61,42 @@ services:
       - type: bind
         source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/token
         target: /home/centurion/.centurion/token
+      # The installed launcher validates these individual, owner-owned files.
+      # Keeping the policy references inside this fixed container namespace lets
+      # an opted-in remote mTLS listener use the same frozen policy on Linux and
+      # Docker Desktop without exposing the complete installation directory.
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane.json
+        target: /home/centurion/.centurion/service-plane.json
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane-trust-roots.pem
+        target: /home/centurion/.centurion/service-plane-trust-roots.pem
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane-certificate.pem
+        target: /home/centurion/.centurion/service-plane-certificate.pem
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane-private-key.pem
+        target: /home/centurion/.centurion/service-plane-private-key.pem
+        read_only: true
+      # ADR-0032 service-plane runtime directory. The daemon composes an
+      # owner-only Unix gRPC listener that binds its socket at
+      # ~/.centurion/runtime/centuriond-v1.sock. Like the database, this is a
+      # daemon-owned named volume, never a host bind: a Unix socket does not
+      # survive the Docker Desktop virtiofs boundary, and the installed bundle
+      # mounts config/token as individual files (files mode) rather than the
+      # ~/.centurion directory, so there is no host directory for the socket in
+      # any case. The named volume is Compose-project-scoped, giving the fixed
+      # `centurion` project one stable runtime dir and the test seam
+      # (CENTURION_TEST_COMPOSE_PROJECT) an isolated one. centuriond-entrypoint
+      # gives the mapped daemon identity exclusive 0700 ownership before it
+      # binds; the --healthcheck probes the composed listener for readiness.
+      - type: volume
+        source: centuriond-runtime
+        target: /home/centurion/.centurion/runtime
 
 volumes:
   centuriond-db:
+  centuriond-runtime:

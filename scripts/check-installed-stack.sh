@@ -49,7 +49,7 @@ def require(condition: bool, message: str) -> None:
         raise SystemExit(1)
 
 
-for asset in ("centurion-stack", "compose.yaml", "cli-proxy-api-config.yaml"):
+for asset in ("centurion-stack", "compose.yaml", "compose.remote-tls.yaml", "cli-proxy-api-config.yaml"):
     require(asset in installer, f"installer does not consume installed asset {asset}")
 
 require('daemon_tag=centuriond:local-$revision' in installer,
@@ -99,6 +99,10 @@ require('--project-name "$project"' in launcher and
         "launcher no longer pins the stable centurion Compose project")
 require("compose down" in launcher and "compose down -v" not in launcher,
         "ordinary down may remove persistent volumes")
+require('compose.remote-tls.yaml' in launcher and 'remote_tls_enabled' in launcher,
+        "remote TLS publication is not an explicitly policy-selected Compose overlay")
+require('CENTURION_REMOTE_TLS_PORT' not in compose,
+        "base installed Compose reserves a remote TLS port for local-only installs")
 require("DELETE CENTURION AUTH LOGS AND DATABASE" in launcher,
         "destructive purge no longer requires its exact confirmation")
 require("--codex-login" in launcher and "--claude-login" in launcher and
