@@ -50,6 +50,12 @@ if(TARGET centurion_daemon_grpc_unix)
   add_subdirectory(grpc_unix)
 endif()
 
+# The optional remote TLS/TCP listener harness needs the daemon service + TLS
+# adapter targets, which exist only when the daemon is built.
+if(TARGET centurion_daemon_grpc_tls)
+  add_subdirectory(grpc_tls)
+endif()
+
 add_subdirectory(config)
 add_subdirectory(crypto)
 add_subdirectory(store)

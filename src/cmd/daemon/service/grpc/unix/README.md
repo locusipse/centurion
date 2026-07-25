@@ -42,7 +42,7 @@ owner.
   module unit on the pinned toolchain, so the adapter is a plain header
   (`unix_listener.hpp`, gRPC-free) plus a plain `.cpp` that owns the gRPC and
   generated-stub include boundary — the same pattern as `../inprocess` and
-  `../../tcp_listener`.
+  `../tls`.
 - **Codegen reuse.** The generated `RunService` gRPC service stub
   (`centurion_run_grpc_generated`) is produced once by the sibling `../inprocess`
   subdir and reused here, so nothing is compiled twice and there is no ODR
