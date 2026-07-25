@@ -41,3 +41,8 @@ target_link_libraries(
 # The concrete in-process listener (task 5291) builds on this runtime target and
 # on the shared `rpc_dispatch` application boundary in `centurion::daemon_service`.
 add_subdirectory(inprocess)
+
+# The owner-only Unix-socket listener (task 5292) builds on the same completion
+# runtime and shared dispatch boundary, and reuses the generated RunService gRPC
+# stub target defined by inprocess/ — so it is added after it.
+add_subdirectory(unix)

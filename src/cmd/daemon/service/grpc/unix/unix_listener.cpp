@@ -1,0 +1,539 @@
+#include "unix_listener.hpp"
+
+#include "centurion/v1/run.grpc.pb.h"
+#include "local_reference.hpp"
+#include "rpc_dispatch.hpp"
+#include "run_service.hpp"
+
+#include <atomic>
+#include <cerrno>
+#include <chrono>
+#include <coroutine>
+#include <cstddef>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <functional>
+#include <grpcpp/grpcpp.h>
+#include <grpcpp/server_builder.h>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+import centurion.async;
+import centurion.daemon.grpc_runtime;
+
+// Plain (non-module) translation unit. It owns the gRPC and Protobuf include
+// boundary (which cannot compile inside a C++ module unit on the pinned
+// toolchain — see ../../CMakeLists.txt), bridges gRPC completion-queue events
+// into the task-5290 `completion_adapter`, and routes every RPC through the
+// shared `centurion::service::dispatch_*` boundary onto the one owning
+// `run_service`, presenting the EXPLICIT local principal mapped from the frozen
+// `unix_service_listener` policy. It never owns a workflow transition or
+// persistence projection.
+//
+// The gRPC completion/shutdown handling is intentionally identical to the
+// in-process adapter (task 5291) — the two transports share the ADR-0032
+// completion-ownership discipline. What is unique here is the owner-only,
+// stale-recovering Unix-socket bind (ADR-0032 "Transport parity, identity, and
+// secure configuration" + decision 835).
+
+namespace centurion::daemon {
+
+namespace casync = centurion::async;
+namespace cs     = centurion::service;
+
+// ---------------------------------------------------------------------------
+// gRPC-facing normalization helpers (transport mapping only; no application
+// state). Identical to the in-process adapter: the canonical `ErrorDetail` is
+// carried verbatim in the gRPC status' error-details field so any transport
+// reproduces the identical normalized error, independent of the coarser gRPC
+// status code.
+// ---------------------------------------------------------------------------
+namespace {
+
+auto to_status_code(cs::error_code code) noexcept -> ::grpc::StatusCode {
+  switch (code) {
+  case cs::error_code::unauthenticated:
+    return ::grpc::StatusCode::UNAUTHENTICATED;
+  case cs::error_code::permission_denied:
+    return ::grpc::StatusCode::PERMISSION_DENIED;
+  case cs::error_code::invalid_argument:
+    return ::grpc::StatusCode::INVALID_ARGUMENT;
+  case cs::error_code::not_found:
+    return ::grpc::StatusCode::NOT_FOUND;
+  case cs::error_code::already_exists:
+    return ::grpc::StatusCode::ALREADY_EXISTS;
+  case cs::error_code::conflict:
+  case cs::error_code::aborted:
+    return ::grpc::StatusCode::ABORTED;
+  case cs::error_code::failed_precondition:
+    return ::grpc::StatusCode::FAILED_PRECONDITION;
+  case cs::error_code::resource_exhausted:
+    return ::grpc::StatusCode::RESOURCE_EXHAUSTED;
+  case cs::error_code::unavailable:
+    return ::grpc::StatusCode::UNAVAILABLE;
+  case cs::error_code::deadline_exceeded:
+    return ::grpc::StatusCode::DEADLINE_EXCEEDED;
+  case cs::error_code::cancelled:
+    return ::grpc::StatusCode::CANCELLED;
+  case cs::error_code::internal:
+    return ::grpc::StatusCode::INTERNAL;
+  }
+  return ::grpc::StatusCode::INTERNAL;
+}
+
+/** @brief The blocking dispatch result, normalized for a gRPC terminal status. */
+struct gate_outcome {
+  bool               ok_{};
+  ::grpc::StatusCode code_{::grpc::StatusCode::OK};
+  std::string        message_;
+  std::string        error_details_;
+};
+
+auto failure_outcome(const cs::error& failure) -> gate_outcome {
+  return gate_outcome{
+      .ok_            = false,
+      .code_          = to_status_code(failure.code()),
+      .message_       = std::string(failure.message()),
+      .error_details_ = failure.detail().SerializeAsString(),
+  };
+}
+
+auto to_grpc_status(const gate_outcome& outcome) -> ::grpc::Status {
+  if (outcome.ok_) {
+    return ::grpc::Status::OK;
+  }
+  return ::grpc::Status(outcome.code_, outcome.message_, outcome.error_details_);
+}
+
+auto success_outcome() -> gate_outcome {
+  gate_outcome outcome;
+  outcome.ok_ = true;
+  return outcome;
+}
+
+/**
+ * @brief Await a synchronous job on the bounded blocking pool, resuming on the I/O executor.
+ *
+ * Identical to the in-process adapter: the coroutine is suspended while the job
+ * runs, the referenced request/response frame is touched by one thread at a
+ * time, and the continuation always resumes through the coroutine's own executor
+ * (the libuv I/O loop), never inline on a blocking worker.
+ */
+template <typename Fn>
+class blocking_invoke {
+  casync::blocking_executor*               _executor;
+  Fn                                       _fn;
+  std::optional<std::invoke_result_t<Fn&>> _result;
+
+public:
+  blocking_invoke(casync::blocking_executor* executor, Fn fn) : _executor(executor), _fn(std::move(fn)) {
+  }
+
+  [[nodiscard]] auto await_ready() const noexcept -> bool {
+    return false;
+  }
+
+  template <typename Promise>
+  auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+    auto* io  = std::addressof(continuation.promise().current_executor());
+    auto  job = [this, continuation, io]() mutable {
+      _result.emplace(_fn());
+      io->post([continuation] { continuation.resume(); });
+    };
+    if (_executor->try_post(job) != casync::schedule_status::accepted) {
+      job();
+    }
+  }
+
+  auto await_resume() -> std::invoke_result_t<Fn&> {
+    return std::move(*_result);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Owner-only + stale-socket bind-time recovery (ADR-0032 "Transport parity,
+// identity, and secure configuration" + decision 835). These operate purely on
+// the filesystem and a probe connection; they run before any server is built so
+// an unsafe or contended path fails before readiness.
+// ---------------------------------------------------------------------------
+
+/** @brief Require the socket's parent directory to be an owner-owned mode-0700 directory. */
+auto validate_owner_only_parent(const std::filesystem::path& directory) -> std::expected<void, std::string> {
+  struct stat metadata{};
+  if (::lstat(directory.c_str(), &metadata) != 0) {
+    return std::unexpected(std::format("unix listener: socket parent {} cannot be inspected", directory.string()));
+  }
+  if (!S_ISDIR(metadata.st_mode) || metadata.st_uid != ::geteuid() || (metadata.st_mode & 0777) != 0700) {
+    return std::unexpected(
+        std::format("unix listener: socket parent {} must be an owner-owned directory with mode 0700", directory.string()));
+  }
+  return {};
+}
+
+/**
+ * @brief Probe whether a live listener answers on an existing socket path.
+ * @return `true` when a peer accepts the connection, `false` when the socket is
+ *         stale (nobody is listening), or a failure string for an unclassifiable
+ *         probe error.
+ */
+auto socket_has_live_listener(const std::filesystem::path& socket) -> std::expected<bool, std::string> {
+  const auto&   native = socket.native();
+  ::sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  if (native.size() >= sizeof(address.sun_path)) {
+    return std::unexpected(std::format("unix listener: socket path {} exceeds the platform limit", socket.string()));
+  }
+  std::memcpy(address.sun_path, native.c_str(), native.size());
+
+  const int probe = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (probe < 0) {
+    return std::unexpected(std::format("unix listener: cannot create probe socket: {}", std::strerror(errno)));
+  }
+  const int result      = ::connect(probe, reinterpret_cast<::sockaddr*>(&address), sizeof(address));
+  const int probe_errno = errno;
+  ::close(probe);
+
+  if (result == 0) {
+    return true; // another instance is answering
+  }
+  if (probe_errno == ECONNREFUSED || probe_errno == ENOENT) {
+    return false; // stale: bound file with no live listener, or vanished mid-probe
+  }
+  return std::unexpected(std::format("unix listener: cannot probe socket {}: {}", socket.string(), std::strerror(probe_errno)));
+}
+
+/**
+ * @brief Validate the parent directory and clear any stale socket before binding.
+ *
+ * connect() → refused/ENOENT ⇒ stale ⇒ unlink; connect() → answered ⇒ another
+ * instance ⇒ fail; lstat ENOENT ⇒ bind fresh. A foreign-owned or non-socket path
+ * is refused, never replaced.
+ */
+auto prepare_socket_path(const std::filesystem::path& socket) -> std::expected<void, std::string> {
+  if (!socket.is_absolute() || socket.filename().empty()) {
+    return std::unexpected(std::format("unix listener: socket {} must be an absolute path with a filename", socket.string()));
+  }
+  if (auto parent = validate_owner_only_parent(socket.parent_path()); !parent) {
+    return parent;
+  }
+
+  struct stat metadata{};
+  if (::lstat(socket.c_str(), &metadata) != 0) {
+    if (errno == ENOENT) {
+      return {}; // bind fresh
+    }
+    return std::unexpected(
+        std::format("unix listener: socket {} cannot be inspected: {}", socket.string(), std::strerror(errno)));
+  }
+  if (!S_ISSOCK(metadata.st_mode)) {
+    return std::unexpected(std::format("unix listener: refusing to replace non-socket file at {}", socket.string()));
+  }
+  if (metadata.st_uid != ::geteuid()) {
+    return std::unexpected(std::format("unix listener: refusing to replace socket {} owned by another user", socket.string()));
+  }
+
+  auto live = socket_has_live_listener(socket);
+  if (!live) {
+    return std::unexpected(live.error());
+  }
+  if (*live) {
+    return std::unexpected(std::format("unix listener: another daemon instance is already listening on {}", socket.string()));
+  }
+  if (::unlink(socket.c_str()) != 0 && errno != ENOENT) {
+    return std::unexpected(
+        std::format("unix listener: cannot unlink stale socket {}: {}", socket.string(), std::strerror(errno)));
+  }
+  return {};
+}
+
+/** @brief Restrict the freshly bound socket to owner-only access and verify the result. */
+auto enforce_socket_owner_only(const std::filesystem::path& socket) -> std::expected<void, std::string> {
+  if (::chmod(socket.c_str(), S_IRUSR | S_IWUSR) != 0) {
+    return std::unexpected(
+        std::format("unix listener: cannot restrict socket {} to owner-only: {}", socket.string(), std::strerror(errno)));
+  }
+  struct stat metadata{};
+  if (::lstat(socket.c_str(), &metadata) != 0) {
+    return std::unexpected(
+        std::format("unix listener: bound socket {} cannot be inspected: {}", socket.string(), std::strerror(errno)));
+  }
+  if (!S_ISSOCK(metadata.st_mode) || metadata.st_uid != ::geteuid() || (metadata.st_mode & 0077) != 0) {
+    return std::unexpected(std::format("unix listener: bound socket {} is not owner-only", socket.string()));
+  }
+  return {};
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Listener implementation. The gRPC handlers invoke the local reference adapter
+// (local_start_run / local_get_run / local_watch_run, declared in
+// local_reference.hpp and owned by centurion::daemon_service) with the mapped
+// principal, so this transport routes through the one shared dispatch boundary
+// and cannot diverge from the embedded or in-process transports.
+// ---------------------------------------------------------------------------
+struct unix_listener::impl {
+  config                                                     cfg_;
+  std::unique_ptr<::centurion::v1::RunService::AsyncService> service_;
+  std::unique_ptr<::grpc::ServerCompletionQueue>             server_cq_;
+  std::unique_ptr<::grpc::Server>                            server_;
+  std::unique_ptr<completion_adapter>                        adapter_;
+  std::jthread                                               drain_;
+  std::atomic_bool                                           shutdown_started_{};
+
+  /** @brief Accept one StartRun call, re-arm the acceptor, dispatch under the mapped principal, and answer. */
+  auto serve_start_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return; // admission closed: shutdown began
+    }
+    ::grpc::ServerContext                                     context;
+    cs::start_run_request                                     request;
+    ::grpc::ServerAsyncResponseWriter<cs::start_run_response> responder(&context);
+    service_->RequestStartRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return; // server shutting down
+    }
+    adapter_->spawn_rpc(serve_start_run()); // preserve concurrency for the next call
+    cs::start_run_response response;
+    const gate_outcome     outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto                   finish  = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one GetRun call, re-arm the acceptor, dispatch under the mapped principal, and answer. */
+  auto serve_get_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                   context;
+    cs::get_run_request                                     request;
+    ::grpc::ServerAsyncResponseWriter<cs::get_run_response> responder(&context);
+    service_->RequestGetRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_get_run());
+    cs::get_run_response response;
+    const gate_outcome   outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = local_get_run(cfg_.database_path_, request, cfg_.principal_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto                 finish  = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one WatchRun call, re-arm, replay the bounded event vector in order, and finish. */
+  auto serve_watch_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                             context;
+    cs::watch_run_request                             request;
+    ::grpc::ServerAsyncWriter<cs::watch_run_response> writer(&context);
+    service_->RequestWatchRun(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_watch_run());
+    std::vector<cs::watch_run_response> events;
+    const gate_outcome                  outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events] {
+      auto result = local_watch_run(cfg_.database_path_, request, cfg_.principal_);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      events = std::move(*result);
+      return success_outcome();
+    });
+    if (outcome.ok_) {
+      for (const auto& event : events) {
+        auto write = adapter_->begin_operation();
+        if (!write) {
+          co_return;
+        }
+        writer.Write(event, write->tag());
+        if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) {
+          co_return; // client is gone or shutdown began; do not attempt Finish
+        }
+      }
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Perform the ADR-0032 shutdown ordering, then unlink the owned socket; idempotent. */
+  auto do_shutdown() noexcept -> void {
+    if (shutdown_started_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    // 1. Stop admission and cancel in-flight calls at the gRPC boundary. Pending
+    //    accept/write/finish tags are delivered (ok=false) via the drain thread,
+    //    so every awaiting RPC coroutine resumes and unwinds without tearing down
+    //    a ServerContext under an outstanding gRPC operation.
+    if (server_) {
+      server_->Shutdown(std::chrono::system_clock::now() + std::chrono::milliseconds(cfg_.drain_deadline_));
+    }
+    // 2. Reuse the 5290 ordering: stop adapter admission, request cancellation,
+    //    drain active RPC coroutines within the deadline, fence late producers,
+    //    join the structured scope, then run the poller-join hook
+    //    (server_cq_->Shutdown() + join the drain thread).
+    if (adapter_) {
+      adapter_->shutdown(cfg_.drain_deadline_);
+    }
+    // 3. The listener owns the socket file for its lifetime; remove it so a clean
+    //    shutdown leaves no path behind. An unclean exit is instead recovered at
+    //    the next start's bind-time probe (decision 835).
+    if (!cfg_.socket_.empty()) {
+      ::unlink(cfg_.socket_.c_str());
+    }
+  }
+};
+
+unix_listener::unix_listener(std::unique_ptr<impl> implementation) noexcept : _impl(std::move(implementation)) {
+}
+
+auto unix_listener::create(config configuration) -> std::expected<std::unique_ptr<unix_listener>, std::string> {
+  if (configuration.io_executor_ == nullptr) {
+    return std::unexpected(std::string("unix listener requires the daemon's I/O executor"));
+  }
+  if (configuration.blocking_executor_ == nullptr) {
+    return std::unexpected(std::string("unix listener requires the daemon's blocking executor"));
+  }
+  if (configuration.max_inflight_ == 0) {
+    return std::unexpected(std::string("unix listener requires a non-zero in-flight record capacity"));
+  }
+  // Explicit local-principal mapping: the configured local identity maps to
+  // exactly one non-empty principal with at least one declared scope. An empty
+  // or absent mapping fails before readiness rather than serving an ambiguous
+  // authority. Filesystem access to the socket is never identity; this fixed
+  // mapping is.
+  if (configuration.principal_.empty()) {
+    return std::unexpected(std::string("unix listener requires an explicit non-empty local principal"));
+  }
+  if (configuration.scopes_.empty()) {
+    return std::unexpected(std::string("unix listener requires at least one explicit local scope"));
+  }
+
+  // Owner-only validation + bind-time stale-socket recovery, before any server
+  // is built, so an unsafe or contended path fails before readiness.
+  if (auto prepared = prepare_socket_path(configuration.socket_); !prepared) {
+    return std::unexpected(prepared.error());
+  }
+
+  auto self  = std::make_unique<impl>();
+  self->cfg_ = std::move(configuration);
+
+  auto adapter = completion_adapter::create({.io_executor_ = self->cfg_.io_executor_, .max_inflight_ = self->cfg_.max_inflight_});
+  if (!adapter) {
+    return std::unexpected(adapter.error());
+  }
+  self->adapter_ = std::move(*adapter);
+  self->service_ = std::make_unique<::centurion::v1::RunService::AsyncService>();
+
+  const std::string     target = std::format("unix:{}", self->cfg_.socket_.string());
+  int                   bound  = 0;
+  ::grpc::ServerBuilder builder;
+  builder.AddListeningPort(target, ::grpc::InsecureServerCredentials(), &bound);
+  builder.RegisterService(self->service_.get());
+  self->server_cq_ = builder.AddCompletionQueue();
+  self->server_    = builder.BuildAndStart();
+  if (!self->server_ || bound == 0) {
+    // BuildAndStart may have partially created the completion queue; drain it so
+    // its destruction is safe, and clear any socket we managed to create.
+    if (self->server_cq_) {
+      self->server_cq_->Shutdown();
+      void* tag          = nullptr;
+      bool  delivered_ok = false;
+      while (self->server_cq_->Next(&tag, &delivered_ok)) {
+      }
+    }
+    ::unlink(self->cfg_.socket_.c_str());
+    return std::unexpected(std::format("unix listener: failed to bind owner-only socket {}", self->cfg_.socket_.string()));
+  }
+
+  // Restrict the freshly bound socket to owner-only and verify it before the
+  // listener is announced ready. The parent directory (validated above) is the
+  // primary boundary; this is defense in depth.
+  if (auto restricted = enforce_socket_owner_only(self->cfg_.socket_); !restricted) {
+    self->server_->Shutdown(std::chrono::system_clock::now());
+    self->server_cq_->Shutdown();
+    void* tag          = nullptr;
+    bool  delivered_ok = false;
+    while (self->server_cq_->Next(&tag, &delivered_ok)) {
+    }
+    ::unlink(self->cfg_.socket_.c_str());
+    return std::unexpected(restricted.error());
+  }
+
+  auto* raw = self.get();
+  // The completion-queue drain thread owns no application state and never blocks
+  // on database work: it only forwards each (tag, ok) into the bounded adapter.
+  self->drain_ = std::jthread([raw] {
+    void* tag          = nullptr;
+    bool  delivered_ok = false;
+    while (raw->server_cq_->Next(&tag, &delivered_ok)) {
+      raw->adapter_->deliver(tag, delivered_ok);
+    }
+  });
+  self->adapter_->attach_poller_join([raw] {
+    raw->server_cq_->Shutdown();
+    if (raw->drain_.joinable()) {
+      raw->drain_.join();
+    }
+  });
+
+  // Arm one acceptor per served RunService method on the I/O executor.
+  raw->adapter_->spawn_rpc(raw->serve_start_run());
+  raw->adapter_->spawn_rpc(raw->serve_get_run());
+  raw->adapter_->spawn_rpc(raw->serve_watch_run());
+
+  return std::unique_ptr<unix_listener>(new unix_listener(std::move(self)));
+}
+
+unix_listener::~unix_listener() {
+  _impl->do_shutdown();
+}
+
+auto unix_listener::socket_path() const -> const std::filesystem::path& {
+  return _impl->cfg_.socket_;
+}
+
+auto unix_listener::shutdown() noexcept -> void {
+  _impl->do_shutdown();
+}
+
+} // namespace centurion::daemon

@@ -1,0 +1,520 @@
+// Scenario 1967 — "Happy path: a local Unix socket authenticates an explicit
+// principal" (task 5292, ADR-0032 "Transport parity, identity, and secure
+// configuration" + "gRPC completion and shutdown ownership" + decision 835).
+//
+// This harness drives a real gRPC client stub over an owner-only Unix-domain
+// socket against the async `unix_listener`, and asserts the four properties the
+// task owns:
+//
+//   * the daemon creates an owner-only socket beneath an owner-only directory,
+//     maps the configured local identity to exactly one authenticated principal,
+//     and serves the canonical StartRun / GetRun / WatchRun operations;
+//   * bind-time stale-socket recovery (decision 835): a leftover socket whose
+//     peer no longer answers is unlinked and rebound cleanly — the restart-after-
+//     unclean-exit case;
+//   * reject-second-daemon: with a live listener answering on the path, a second
+//     bind FAILS rather than stomping the first;
+//   * owner-only enforcement: an overly-permissive parent directory, or a
+//     foreign/non-socket path, fails before readiness (never replacing it).
+//
+// The explicit-principal mapping is proved structurally: the request-ledger is
+// scoped by principal, so a StartRun admitted over the socket replays under the
+// *same* mapped principal and creates a *distinct* run under any other — filesystem
+// access to the socket is not identity. Every path routes through the ONE shared
+// `centurion::service::dispatch_*` boundary onto the ONE owning `run_service`, so
+// the Unix transport is a compatibility adapter over the one authority.
+
+#include "embedded_reference.hpp"
+#include "local_reference.hpp"
+#include "rpc_dispatch.hpp"
+#include "run_service.hpp"
+#include "unix_listener.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+import centurion.async;
+import centurion.store;
+
+#include "centurion/v1/run.grpc.pb.h"
+
+#include <atomic>
+#include <centurion/v1/common.pb.h>
+#include <centurion/v1/run.pb.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <google/protobuf/util/message_differencer.h>
+#include <grpcpp/create_channel.h>
+#include <grpcpp/grpcpp.h>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <system_error>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+namespace cs      = centurion::service;
+namespace cstore  = centurion::store;
+namespace casync  = centurion::async;
+namespace cdaemon = centurion::daemon;
+
+using ::google::protobuf::util::MessageDifferencer;
+
+constexpr std::string_view definition_id    = "01990000-0000-7000-8000-0000000000e1";
+constexpr std::string_view stream_run_id    = "01990000-0000-7000-8000-0000000000e2";
+constexpr std::string_view stream_run_ev    = "01990000-0000-7000-8000-0000000000e0";
+constexpr std::string_view mapped_principal = "local-owner";
+
+auto next_counter() -> unsigned {
+  static std::atomic<unsigned> counter{0};
+  return counter.fetch_add(1, std::memory_order_relaxed);
+}
+
+// A short owner-only runtime directory under /tmp. macOS $TMPDIR paths are long
+// enough to overflow the ~104-byte sun_path limit once the socket name is
+// appended, so the socket lives under a deliberately short /tmp prefix.
+struct temp_runtime {
+  std::filesystem::path dir;
+
+  temp_runtime() : dir(std::filesystem::path("/tmp") / std::format("cu-{}-{}", ::getpid(), next_counter())) {
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+  }
+
+  ~temp_runtime() {
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+  }
+
+  [[nodiscard]] auto socket() const -> std::filesystem::path {
+    return dir / "centuriond-v1.sock";
+  }
+
+  temp_runtime(const temp_runtime&)                    = delete;
+  auto operator=(const temp_runtime&) -> temp_runtime& = delete;
+};
+
+auto fixed_time() -> cstore::timestamp {
+  return cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123));
+}
+
+auto message_equal(const ::google::protobuf::Message& lhs, const ::google::protobuf::Message& rhs) -> bool {
+  return MessageDifferencer::Equals(lhs, rhs);
+}
+
+auto migrate(cstore::database& connection) -> void {
+  auto migrations = cstore::migrator::load(CENTURION_MIGRATIONS);
+  INFO((migrations.has_value() ? std::string_view{} : migrations.error().message()));
+  REQUIRE(migrations.has_value());
+  auto applied = migrations->run(connection);
+  INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
+  REQUIRE(applied.has_value());
+}
+
+auto insert_definition(cstore::workflow_repository& repository) -> void {
+  auto inserted = repository.insert_definition(cstore::workflow_definition{
+      .id_                    = std::string(definition_id),
+      .name_                  = "grpc-unix",
+      .version_               = 1,
+      .source_                = "return workflow.complete({ ok = true })\n",
+      .source_sha256_         = std::string(64, 'd'),
+      .lua_version_           = "5.5",
+      .engine_version_        = "1",
+      .capabilities_json_     = "{}",
+      .default_policy_json_   = "{}",
+      .origin_                = cstore::workflow_origin::builtin,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = fixed_time(),
+  });
+  INFO((inserted.has_value() ? std::string_view{} : inserted.error().message()));
+  REQUIRE(inserted.has_value());
+}
+
+auto create_run(cstore::workflow_repository& repository, std::string_view run_id, std::string_view event_id) -> void {
+  auto created = repository.create_run(cstore::new_workflow_run{
+      .id_                    = std::string(run_id),
+      .definition_id_         = std::string(definition_id),
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = std::string(event_id),
+      .correlation_id_        = std::string(run_id),
+      .started_payload_json_  = "{}",
+      .created_at_            = fixed_time(),
+  });
+  INFO((created.has_value() ? std::string_view{} : created.error().message()));
+  REQUIRE(created.has_value());
+}
+
+auto commit_status_changed(cstore::workflow_repository& repository, std::string_view run_id, cstore::run_status from,
+                           cstore::run_status to, std::uint64_t expected_seq, std::string_view event_id) -> void {
+  auto result = repository.transition_run(cstore::run_transition{
+      .run_id_             = std::string(run_id),
+      .expected_status_    = from,
+      .expected_sequence_  = expected_seq,
+      .target_status_      = to,
+      .result_json_        = std::nullopt,
+      .error_json_         = std::nullopt,
+      .event_id_           = std::string(event_id),
+      .event_type_         = "workflow.status_changed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = std::string(run_id),
+      .payload_json_       = "{}",
+      .created_at_         = fixed_time() + std::chrono::milliseconds(static_cast<int>(expected_seq)),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error().message()));
+  REQUIRE(result.has_value());
+}
+
+auto commit_completed(cstore::workflow_repository& repository, std::string_view run_id, std::uint64_t expected_seq,
+                      std::string_view event_id) -> void {
+  auto result = repository.transition_run(cstore::run_transition{
+      .run_id_             = std::string(run_id),
+      .expected_status_    = cstore::run_status::running,
+      .expected_sequence_  = expected_seq,
+      .target_status_      = cstore::run_status::completed,
+      .result_json_        = R"json({"ok":true})json",
+      .error_json_         = std::nullopt,
+      .event_id_           = std::string(event_id),
+      .event_type_         = "workflow.completed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = std::string(run_id),
+      .payload_json_       = R"json({"result":{"ok":true}})json",
+      .created_at_         = fixed_time() + std::chrono::milliseconds(static_cast<int>(expected_seq) + 10),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error().message()));
+  REQUIRE(result.has_value());
+}
+
+auto make_start_request(std::string request_id) -> cs::start_run_request {
+  cs::start_run_request request;
+  request.set_request_id(std::move(request_id));
+  request.set_workflow_definition_id(std::string(definition_id));
+  (*request.mutable_input()->mutable_fields())["goal"].set_string_value("unix");
+  request.set_auto_resume(true);
+  return request;
+}
+
+// Seed a migrated database with one definition and one completed run with an
+// ordered event history for the stream scenario.
+auto seed_database(const std::filesystem::path& database_path) -> void {
+  auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
+  REQUIRE(database.has_value());
+  migrate(*database);
+  cstore::workflow_repository repository(*database);
+  insert_definition(repository);
+  create_run(repository, stream_run_id, stream_run_ev);
+  commit_status_changed(repository, stream_run_id, cstore::run_status::pending, cstore::run_status::runnable, 1,
+                        "01990000-0000-7000-8000-0000000000e3");
+  commit_status_changed(repository, stream_run_id, cstore::run_status::runnable, cstore::run_status::running, 2,
+                        "01990000-0000-7000-8000-0000000000e4");
+  commit_completed(repository, stream_run_id, 3, "01990000-0000-7000-8000-0000000000e5");
+}
+
+// Create a stale socket file: a bound AF_UNIX socket that is closed without any
+// listener, so a subsequent connect() is refused. This is exactly what an
+// unclean daemon exit leaves behind on the version-fixed socket path.
+auto leave_stale_socket(const std::filesystem::path& path) -> void {
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  REQUIRE(fd >= 0);
+  ::sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  const auto& native = path.native();
+  REQUIRE(native.size() < sizeof(address.sun_path));
+  std::memcpy(address.sun_path, native.c_str(), native.size());
+  REQUIRE(::bind(fd, reinterpret_cast<::sockaddr*>(&address), sizeof(address)) == 0);
+  ::close(fd); // no listen()/accept(): the file remains but nobody answers
+  REQUIRE(std::filesystem::exists(path));
+}
+
+// The whole harness: one migrated database, one running Unix listener, and a
+// synchronous client stub over a real `unix:` channel. Declaration order fixes a
+// safe teardown: the stub/channel are released before the listener shuts down,
+// and the listener shuts down (joining every gRPC-owned thread) before its
+// executors.
+struct listener_harness {
+  temp_runtime                                       runtime;
+  std::filesystem::path                              database_path;
+  casync::io_executor                                io;
+  casync::blocking_executor                          blocking;
+  std::unique_ptr<cdaemon::unix_listener>            listener;
+  std::shared_ptr<grpc::Channel>                     channel;
+  std::unique_ptr<::centurion::v1::RunService::Stub> stub;
+
+  listener_harness() : database_path(runtime.dir / "state.db") {
+    seed_database(database_path);
+    auto created = cdaemon::unix_listener::create({
+        .socket_            = runtime.socket(),
+        .principal_         = std::string(mapped_principal),
+        .scopes_            = {"centurion.local.v1"},
+        .database_path_     = database_path,
+        .io_executor_       = &io,
+        .blocking_executor_ = &blocking,
+    });
+    INFO((created.has_value() ? std::string{} : created.error()));
+    REQUIRE(created.has_value());
+    listener = std::move(*created);
+    channel  = grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+    stub     = ::centurion::v1::RunService::NewStub(channel);
+  }
+
+  ~listener_harness() {
+    stub.reset();
+    channel.reset();
+    listener.reset();
+  }
+
+  listener_harness(const listener_harness&)                    = delete;
+  auto operator=(const listener_harness&) -> listener_harness& = delete;
+};
+
+auto socket_is_owner_only(const std::filesystem::path& socket) -> bool {
+  struct stat metadata{};
+  if (::lstat(socket.c_str(), &metadata) != 0) {
+    return false;
+  }
+  return S_ISSOCK(metadata.st_mode) && metadata.st_uid == ::geteuid() && (metadata.st_mode & 0077) == 0;
+}
+
+} // namespace
+
+TEST_CASE("unix listener serves canonical operations under the explicit mapped principal", "[grpc][unix][happy]") {
+  listener_harness harness;
+
+  // The socket the daemon created is owner-only beneath an owner-only directory.
+  CHECK(socket_is_owner_only(harness.listener->socket_path()));
+
+  const auto request = make_start_request("01990000-0000-7000-8000-000000000a01");
+
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse grpc_response;
+  const auto                        status = harness.stub->StartRun(&context, request, &grpc_response);
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+  const auto run_id = grpc_response.run().id();
+  CHECK_FALSE(run_id.empty());
+
+  // GetRun over the same socket returns the run the mapped principal created.
+  ::centurion::v1::GetRunRequest get;
+  get.set_run_id(run_id);
+  grpc::ClientContext             get_context;
+  ::centurion::v1::GetRunResponse got;
+  const auto                      get_status = harness.stub->GetRun(&get_context, get, &got);
+  INFO(get_status.error_message());
+  REQUIRE(get_status.ok());
+  CHECK(got.run().id() == run_id);
+
+  SECTION("the socket authenticated the configured principal, not filesystem access") {
+    // The request-ledger is scoped by principal: replaying the identical request
+    // id under the SAME mapped principal returns the SAME durable run...
+    auto replay = cdaemon::local_start_run(harness.database_path, request, mapped_principal);
+    REQUIRE(replay.has_value());
+    CHECK(replay->run().id() == run_id);
+
+    // ...while the trusted embedded principal (a different identity) creates a
+    // DISTINCT run for the same request id. The socket therefore mapped exactly
+    // the configured `local-owner`, proving fs access is not the identity.
+    auto other = cdaemon::embedded_start_run(harness.database_path, request);
+    REQUIRE(other.has_value());
+    CHECK(other->run().id() != run_id);
+  }
+}
+
+TEST_CASE("unix listener replays a stream in order under the mapped principal", "[grpc][unix][happy]") {
+  listener_harness harness;
+
+  ::centurion::v1::WatchRunRequest request;
+  request.set_run_id(std::string(stream_run_id));
+  request.set_after_sequence(0);
+  request.set_replay_only(true);
+
+  auto embedded = cdaemon::local_watch_run(harness.database_path, request, mapped_principal);
+  REQUIRE(embedded.has_value());
+  REQUIRE_FALSE(embedded->empty());
+
+  grpc::ClientContext                            context;
+  auto                                           reader = harness.stub->WatchRun(&context, request);
+  std::vector<::centurion::v1::WatchRunResponse> streamed;
+  ::centurion::v1::WatchRunResponse              message;
+  while (reader->Read(&message)) {
+    streamed.push_back(message);
+  }
+  const auto status = reader->Finish();
+  INFO(status.error_message());
+  REQUIRE(status.ok());
+
+  REQUIRE(streamed.size() == embedded->size());
+  std::uint64_t previous = 0;
+  for (std::size_t index = 0; index < streamed.size(); ++index) {
+    CHECK(message_equal((*embedded)[index], streamed[index]));
+    const auto sequence = streamed[index].event().sequence();
+    CHECK(sequence > previous);
+    previous = sequence;
+  }
+}
+
+TEST_CASE("unix listener recovers a stale socket left by an unclean exit", "[grpc][unix][recovery]") {
+  temp_runtime runtime;
+  const auto   socket = runtime.socket();
+  leave_stale_socket(socket);
+
+  const auto database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  auto                      created = cdaemon::unix_listener::create({
+      .socket_            = socket,
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+  });
+  // The leftover stale socket was unlinked and the listener rebound cleanly with
+  // no operator intervention.
+  INFO((created.has_value() ? std::string{} : created.error()));
+  REQUIRE(created.has_value());
+  CHECK(socket_is_owner_only((*created)->socket_path()));
+
+  auto                channel = grpc::CreateChannel(std::format("unix:{}", socket.string()), grpc::InsecureChannelCredentials());
+  auto                stub    = ::centurion::v1::RunService::NewStub(channel);
+  const auto          request = make_start_request("01990000-0000-7000-8000-000000000b01");
+  grpc::ClientContext context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  CHECK(status.ok());
+
+  stub.reset();
+  channel.reset();
+  created->reset();
+}
+
+TEST_CASE("unix listener refuses to stomp a second daemon on the same socket", "[grpc][unix][recovery]") {
+  listener_harness first; // a live listener answering on the path
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  auto                      second = cdaemon::unix_listener::create({
+      .socket_            = first.listener->socket_path(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = first.database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+  });
+  REQUIRE_FALSE(second.has_value());
+  CHECK(second.error().find("another daemon instance") != std::string::npos);
+
+  // The first listener was not stomped: it still serves.
+  const auto                        request = make_start_request("01990000-0000-7000-8000-000000000c01");
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto                        status = first.stub->StartRun(&context, request, &response);
+  INFO(status.error_message());
+  CHECK(status.ok());
+}
+
+TEST_CASE("unix listener rejects an overly-permissive parent directory before readiness", "[grpc][unix][owner-only]") {
+  temp_runtime runtime;
+  // Widen the runtime directory to group/world access: an unsafe parent.
+  std::filesystem::permissions(runtime.dir, std::filesystem::perms::all, std::filesystem::perm_options::replace);
+
+  const auto database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  auto                      created = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+  });
+  REQUIRE_FALSE(created.has_value());
+  CHECK(created.error().find("mode 0700") != std::string::npos);
+  // Nothing was bound.
+  CHECK_FALSE(std::filesystem::exists(runtime.socket()));
+}
+
+TEST_CASE("unix listener refuses to replace a non-socket file at its path", "[grpc][unix][owner-only]") {
+  temp_runtime runtime;
+  const auto   socket = runtime.socket();
+  {
+    std::ofstream intruder(socket);
+    intruder << "not a socket";
+  }
+  REQUIRE(std::filesystem::is_regular_file(socket));
+
+  const auto database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  auto                      created = cdaemon::unix_listener::create({
+      .socket_            = socket,
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+  });
+  REQUIRE_FALSE(created.has_value());
+  CHECK(created.error().find("non-socket") != std::string::npos);
+  // The foreign file was left untouched, never stomped.
+  CHECK(std::filesystem::is_regular_file(socket));
+}
+
+TEST_CASE("unix listener requires an explicit non-empty principal mapping", "[grpc][unix][owner-only]") {
+  temp_runtime runtime;
+  const auto   database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+
+  auto missing_principal = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = "",
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+  });
+  REQUIRE_FALSE(missing_principal.has_value());
+  CHECK(missing_principal.error().find("principal") != std::string::npos);
+
+  auto missing_scopes = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+  });
+  REQUIRE_FALSE(missing_scopes.has_value());
+  CHECK(missing_scopes.error().find("scope") != std::string::npos);
+}
