@@ -95,6 +95,35 @@ for other in volumes:
         )
         sys.exit(1)
 
+# ADR-0032 service-plane runtime directory holds the composed owner-only Unix
+# listener's socket. It has the same never-bind-mounted requirement as the
+# database: a Unix socket does not survive the Docker Desktop virtiofs boundary,
+# and a host-shared path would collide between two stacks. A per-project named
+# volume keeps the socket on a real filesystem and isolated across instances.
+runtime_target = "/home/centurion/.centurion/runtime"
+runtime_matches = [v for v in volumes if v.get("target") == runtime_target]
+if len(runtime_matches) != 1:
+    print(f"error: expected exactly one mount at {runtime_target}, found {len(runtime_matches)}: {runtime_matches}", file=sys.stderr)
+    sys.exit(1)
+runtime_mount = runtime_matches[0]
+if runtime_mount.get("type") != "volume":
+    print(
+        f"MISMATCH: {runtime_target} is mounted as type={runtime_mount.get('type')!r} "
+        f"(source={runtime_mount.get('source')!r}) — the service-plane socket must live in a "
+        "Docker named volume, never a host bind mount (a Unix socket does not survive virtiofs, "
+        "and a shared host path collides between instances).",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+if runtime_mount.get("source") != "centuriond-runtime":
+    print(
+        f"MISMATCH: expected the named volume 'centuriond-runtime' at {runtime_target}, "
+        f"found {runtime_mount.get('source')!r}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
 print(f"OK: {db_target} is the named volume 'centuriond-db' — never a host bind mount.")
+print(f"OK: {runtime_target} is the named volume 'centuriond-runtime' — never a host bind mount.")
 print("OK: real Compose model canonicalizes 018317 and publishes only API port 18317 for CLIProxyAPI.")
 PY

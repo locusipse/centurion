@@ -18,9 +18,14 @@ descriptor compatibility fixtures have now landed. The bounded M2/M3
 persistence, runtime supervision, capability probes, and owner-authorized
 `GetAgentTurn` consumer described below are also delivered. Shared bounded
 streams and owner-authorized artifact bytes are delivered through daemon
-handlers and the loopback listener; generalized-turn list/watch operations,
-gRPC listeners, vendored gRPC source, transport readiness, and
-aggregate release proof remain pending. GAP-009 and GAP-013 remain open. The
+handlers and the loopback listener. The gRPC source is vendored and the daemon
+now composes and hosts the in-process, owner-only Unix, and default-off
+mutual-TLS listeners from the frozen snapshot behind readiness, with packaging
+that gives a deployed daemon a persistent, owner-only runtime-directory named
+volume for the Unix socket and a `centuriond --healthcheck` probe over the
+composed listeners. Generalized-turn list/watch operations, protocol-only
+transport clients, transport-capability advertisement, and aggregate release
+proof remain pending. GAP-009 and GAP-013 remain open. The
 canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
@@ -102,8 +107,15 @@ attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
 terminal lineage after reopen. The canonical
 `centurion.agent.generalized_turns` capability is advertised only while every
 executable chat-runtime prerequisite probe succeeds. Artifact and bounded-stream
-readiness are delivered on the daemon/loopback plane; gRPC transport, packaging,
-and release readiness remain absent. The declared
+readiness are delivered on the daemon/loopback plane. The daemon now also
+composes and hosts the ADR-0032 gRPC listeners from the frozen service-plane
+snapshot — the in-process transport always, the owner-only Unix listener when
+its local policy is enabled, and the remote mutual-TLS listener only when remote
+admission is opted into — and the packaged stack gives a deployed daemon a
+persistent, owner-only runtime-directory named volume for the Unix socket plus a
+`centuriond --healthcheck` readiness probe over every composed listener. The
+protocol-only clients, transport-capability advertisement, and aggregate release
+readiness remain pending. The declared
 `ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
@@ -224,7 +236,7 @@ migration-0016/0018 substrate, bounded generalized runtime consumer,
 service-error mapping/validation seam and shipped embedded/loopback operation
 semantics are complete. Shared bounded-stream infrastructure and authorized
 artifact transfer through the daemon/loopback plane are also complete.
-Generalized-turn list/watch operations, packaging, and aggregate release
+Generalized-turn list/watch operations and aggregate release
 readiness work remain pending. On the gRPC path the pinned dependency is
 vendored and the bounded completion-ownership runtime adapter — completion
 records crossing into `centurion.async` through the I/O executor, the
@@ -234,10 +246,22 @@ and optional TLS/TCP mutual-authentication listeners are implemented over that
 runtime and the shared `dispatch_*` boundary; the remote TLS listener is
 disabled by default and admits a caller only against a complete mutual-TLS
 policy and an exact leaf-fingerprint→principal map, failing closed on any absent,
-malformed, untrusted, expired, or unmapped certificate. The protocol-only clients
+malformed, untrusted, expired, or unmapped certificate. The daemon now composes
+and hosts that listener set from the frozen snapshot behind readiness: the
+in-process transport always, the Unix listener when its local policy is enabled,
+and the remote TLS listener only under opted-in remote admission, with each
+create failure aborting startup before readiness and every listener torn down in
+the listener-first shutdown window. `centuriond --healthcheck` probes the
+composed Unix socket and, when enabled, the TLS bind alongside the loopback
+port. The packaged stack matches that composition: a persistent, owner-only
+runtime-directory named volume carries the Unix socket on a real filesystem
+(never a host bind, so it survives neither the virtiofs boundary nor a
+cross-instance path collision), the daemon entrypoint takes exclusive ownership
+of that directory before the daemon binds, and Compose scopes the volume and the
+host port per project for multi-instance isolation. The protocol-only clients
 remain pending. Secure service-plane configuration is frozen and validated at
 daemon invocation assembly but does not advertise a transport capability before
-those clients and the daemon's listener composition land.
+those clients land.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

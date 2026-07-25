@@ -118,6 +118,14 @@ def mount_at(service: dict, target: str) -> dict:
 
 db_mount = mount_at(daemon, "/var/lib/centuriond")
 require(db_mount.get("type") == "volume" and db_mount.get("source") == "centuriond-db", "daemon database is not the stable named volume")
+
+# ADR-0032 service-plane runtime directory: the composed owner-only Unix
+# listener's socket lives on a daemon-owned named volume, never a host bind (a
+# Unix socket does not survive the virtiofs boundary), keeping the socket path
+# stable and isolated per Compose project.
+runtime_mount = mount_at(daemon, "/home/centurion/.centurion/runtime")
+require(runtime_mount.get("type") == "volume" and runtime_mount.get("source") == "centuriond-runtime",
+        "daemon service-plane runtime directory is not the stable named volume")
 expected_daemon_mounts = {
     "/home/centurion/.centurion/config": (install_root / "config", True),
     "/home/centurion/.centurion/token": (install_root / "token", False),
@@ -174,6 +182,7 @@ seed = config_seed.read_text(encoding="utf-8")
 require('auth-dir: "/home/cliproxyapi/.cli-proxy-api"' in seed, "CLIProxyAPI seed does not use the absolute auth mount")
 require("~/.cli-proxy-api" not in seed, "CLIProxyAPI seed relies on tilde expansion")
 
+print("OK: daemon service-plane runtime directory is the never-bind-mounted named volume 'centuriond-runtime'")
 print("OK: installed Compose resolves from a synthetic checkout-independent root")
 print("OK: daemon uses the supplied exact image reference and release metadata")
 print("OK: installed services contain no build definitions or checkout bind paths")
