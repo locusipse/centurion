@@ -57,8 +57,12 @@ openssl x509 -req -days 1 \
   -CAkey "$tmp/service-plane-ca-key.pem" -CAcreateserial \
   -out "$tmp/service-plane-client-certificate.pem" >/dev/null 2>&1
 remote_principal_fingerprint=$(openssl x509 -in "$tmp/service-plane-client-certificate.pem" -outform DER | openssl dgst -sha256 -r | awk '{print $1}')
-chmod 0600 "$install_root/service-plane-private-key.pem"
 printf '%s\n' "{\"schema\":1,\"remote\":{\"enabled\":true,\"bind\":\"127.0.0.1:7443\",\"trust_roots\":\"/home/centurion/.centurion/service-plane-trust-roots.pem\",\"certificate\":\"/home/centurion/.centurion/service-plane-certificate.pem\",\"private_key\":\"/home/centurion/.centurion/service-plane-private-key.pem\",\"principals\":{\"$remote_principal_fingerprint\":{\"principal\":\"installed-fixture-client\",\"scopes\":[\"run.start\",\"artifact.read\"]}}}}" >"$install_root/service-plane.json"
+chmod 0600 \
+  "$install_root/service-plane.json" \
+  "$install_root/service-plane-trust-roots.pem" \
+  "$install_root/service-plane-certificate.pem" \
+  "$install_root/service-plane-private-key.pem"
 
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 config_json=$(
@@ -81,6 +85,7 @@ config_json=$(
 python3 - "$config_json" "$repo_root" "$user_home" "$install_root" "$config_seed" "$remote_principal_fingerprint" <<'PY'
 import json
 import pathlib
+import stat
 import sys
 
 config = json.loads(sys.argv[1])
@@ -177,6 +182,14 @@ for target, (source, read_only) in expected_daemon_mounts.items():
             f"{target} has the wrong write policy")
 
 remote_policy = json.loads((install_root / "service-plane.json").read_text(encoding="utf-8")).get("remote", {})
+for path in (
+    install_root / "service-plane.json",
+    install_root / "service-plane-trust-roots.pem",
+    install_root / "service-plane-certificate.pem",
+    install_root / "service-plane-private-key.pem",
+):
+    require(stat.S_IMODE(path.stat().st_mode) == 0o600,
+            f"remote fixture file {path.name} must have mode 0600")
 require(remote_policy.get("enabled") is True, "fixture does not enable the remote listener")
 require(remote_policy.get("bind") == "127.0.0.1:7443", "remote fixture omits its explicit bind")
 require(
