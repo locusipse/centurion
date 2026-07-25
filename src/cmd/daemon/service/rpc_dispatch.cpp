@@ -1,0 +1,89 @@
+#include "rpc_dispatch.hpp"
+
+#include <utility>
+
+// Plain (non-module) translation unit: it freely includes the generated
+// Protobuf types reachable through run_service.hpp, which do not compile inside
+// a named-module unit on the pinned toolchain (see service/CMakeLists.txt).
+
+namespace centurion::service {
+
+namespace {
+
+/**
+ * @brief Run the transport-independent pre-dispatch gate sequence for one operation.
+ * @param operation Canonical operation identity.
+ * @param request Parsed canonical request.
+ * @param gate Shared call context, principal, and capability probe.
+ * @return Empty on success, or the first canonical failure.
+ * @note The order — call validity, capability authorization, request validation,
+ *       declared idempotency class — is identical to the loopback transport's
+ *       inline sequence so no transport can admit a call another transport rejects.
+ */
+auto run_pre_dispatch_gates(rpc_operation operation, const ::google::protobuf::Message& request, const rpc_gate_context& gate)
+    -> std::expected<void, error> {
+  if (auto valid = validate_rpc_call(operation, gate.call_); !valid) {
+    return std::unexpected(valid.error());
+  }
+  if (auto valid = authorize_rpc_capability(operation, gate.capability_probe_); !valid) {
+    return std::unexpected(valid.error());
+  }
+  if (auto valid = validate_rpc_request(operation, request, gate.call_); !valid) {
+    return std::unexpected(valid.error());
+  }
+  return validate_rpc_idempotency(operation, request);
+}
+
+} // namespace
+
+auto dispatch_start_run(run_service& service, const start_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<start_run_response, error> {
+  constexpr auto operation = rpc_operation::start_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return std::unexpected(gated.error());
+  }
+  auto response = service.start_run(request, gate.principal_);
+  if (!response) {
+    return std::unexpected(response.error());
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return std::unexpected(valid.error());
+  }
+  return response;
+}
+
+auto dispatch_get_run(run_service& service, const get_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<get_run_response, error> {
+  constexpr auto operation = rpc_operation::get_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return std::unexpected(gated.error());
+  }
+  auto response = service.get_run(request, gate.principal_);
+  if (!response) {
+    return std::unexpected(response.error());
+  }
+  if (auto valid = validate_rpc_response(operation, *response); !valid) {
+    return std::unexpected(valid.error());
+  }
+  return response;
+}
+
+auto dispatch_watch_run(run_service& service, const watch_run_request& request, const rpc_gate_context& gate)
+    -> std::expected<std::vector<watch_run_response>, error> {
+  constexpr auto operation = rpc_operation::watch_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return std::unexpected(gated.error());
+  }
+  auto responses = service.watch_run(request, gate.principal_);
+  if (!responses) {
+    return std::unexpected(responses.error());
+  }
+  for (const auto& response : *responses) {
+    if (auto valid = validate_rpc_response(operation, response); !valid) {
+      return std::unexpected(valid.error());
+    }
+  }
+  return responses;
+}
+
+} // namespace centurion::service

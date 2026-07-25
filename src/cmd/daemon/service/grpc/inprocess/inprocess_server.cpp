@@ -1,0 +1,371 @@
+#include "inprocess_server.hpp"
+
+#include "embedded_reference.hpp"
+#include "rpc_dispatch.hpp"
+#include "run_service.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <coroutine>
+#include <cstddef>
+#include <filesystem>
+#include <functional>
+#include <grpcpp/grpcpp.h>
+#include <grpcpp/server_builder.h>
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "run.grpc.pb.h"
+
+import centurion.async;
+import centurion.daemon.grpc_runtime;
+
+// Plain (non-module) translation unit. It owns the gRPC and Protobuf include
+// boundary (which cannot compile inside a C++ module unit on the pinned
+// toolchain — see ../../CMakeLists.txt), bridges gRPC completion-queue events
+// into the task-5290 `completion_adapter`, and routes every RPC through the
+// shared `centurion::service::dispatch_*` boundary onto the one owning
+// `run_service`. It never owns a workflow transition or persistence projection.
+
+namespace centurion::daemon {
+
+namespace casync = centurion::async;
+namespace cs     = centurion::service;
+
+// ---------------------------------------------------------------------------
+// gRPC-facing normalization helpers (transport mapping only; no application
+// state). The canonical `ErrorDetail` is carried verbatim in the gRPC status'
+// error-details field so any transport reproduces the identical normalized
+// error, independent of the coarser gRPC status code.
+// ---------------------------------------------------------------------------
+namespace {
+
+auto to_status_code(cs::error_code code) noexcept -> ::grpc::StatusCode {
+  switch (code) {
+  case cs::error_code::unauthenticated:
+    return ::grpc::StatusCode::UNAUTHENTICATED;
+  case cs::error_code::permission_denied:
+    return ::grpc::StatusCode::PERMISSION_DENIED;
+  case cs::error_code::invalid_argument:
+    return ::grpc::StatusCode::INVALID_ARGUMENT;
+  case cs::error_code::not_found:
+    return ::grpc::StatusCode::NOT_FOUND;
+  case cs::error_code::already_exists:
+    return ::grpc::StatusCode::ALREADY_EXISTS;
+  case cs::error_code::conflict:
+  case cs::error_code::aborted:
+    return ::grpc::StatusCode::ABORTED;
+  case cs::error_code::failed_precondition:
+    return ::grpc::StatusCode::FAILED_PRECONDITION;
+  case cs::error_code::resource_exhausted:
+    return ::grpc::StatusCode::RESOURCE_EXHAUSTED;
+  case cs::error_code::unavailable:
+    return ::grpc::StatusCode::UNAVAILABLE;
+  case cs::error_code::deadline_exceeded:
+    return ::grpc::StatusCode::DEADLINE_EXCEEDED;
+  case cs::error_code::cancelled:
+    return ::grpc::StatusCode::CANCELLED;
+  case cs::error_code::internal:
+    return ::grpc::StatusCode::INTERNAL;
+  }
+  return ::grpc::StatusCode::INTERNAL;
+}
+
+/** @brief The blocking dispatch result, normalized for a gRPC terminal status. */
+struct gate_outcome {
+  bool               ok_{};                              /**< True when the response message was populated. */
+  ::grpc::StatusCode code_{::grpc::StatusCode::OK};      /**< Mapped gRPC status code on failure. */
+  std::string        message_;                           /**< Canonical diagnostic on failure. */
+  std::string        error_details_;                     /**< Serialized canonical `ErrorDetail` on failure. */
+};
+
+auto failure_outcome(const cs::error& failure) -> gate_outcome {
+  return gate_outcome{
+      .ok_            = false,
+      .code_          = to_status_code(failure.code()),
+      .message_       = std::string(failure.message()),
+      .error_details_ = failure.detail().SerializeAsString(),
+  };
+}
+
+auto to_grpc_status(const gate_outcome& outcome) -> ::grpc::Status {
+  if (outcome.ok_) {
+    return ::grpc::Status::OK;
+  }
+  return ::grpc::Status(outcome.code_, outcome.message_, outcome.error_details_);
+}
+
+auto success_outcome() -> gate_outcome {
+  gate_outcome outcome;
+  outcome.ok_ = true;
+  return outcome;
+}
+
+/**
+ * @brief Await a synchronous job on the bounded blocking pool, resuming on the I/O executor.
+ *
+ * The coroutine is suspended while the job runs, so the referenced request and
+ * response frame locals are accessed by exactly one thread at a time. The
+ * continuation is always posted back through the coroutine's own executor (the
+ * libuv I/O loop), never resumed inline on a blocking worker.
+ */
+template <typename Fn>
+class blocking_invoke {
+  casync::blocking_executor*                _executor;
+  Fn                                        _fn;
+  std::optional<std::invoke_result_t<Fn&>>  _result;
+
+public:
+  blocking_invoke(casync::blocking_executor* executor, Fn fn) : _executor(executor), _fn(std::move(fn)) {
+  }
+
+  [[nodiscard]] auto await_ready() const noexcept -> bool {
+    return false;
+  }
+
+  template <typename Promise>
+  auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+    auto* io  = std::addressof(continuation.promise().current_executor());
+    auto  job = [this, continuation, io]() mutable {
+      _result.emplace(_fn());
+      io->post([continuation] { continuation.resume(); });
+    };
+    if (_executor->try_post(job) != casync::schedule_status::accepted) {
+      // Bounded blocking pool saturated or stopped: run inline so the coroutine
+      // still makes progress. A documented overload degradation, never the
+      // steady path — the daemon budgets the pool for its admitted concurrency.
+      job();
+    }
+  }
+
+  auto await_resume() -> std::invoke_result_t<Fn&> {
+    return std::move(*_result);
+  }
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Server implementation.
+//
+// The in-process gRPC handlers invoke the embedded reference adapter
+// (embedded_start_run / embedded_get_run / embedded_watch_run, declared in
+// embedded_reference.hpp and owned by centurion::daemon_service) on the server
+// side, so the embedded and in-process transports route through one shared
+// boundary and cannot diverge.
+// ---------------------------------------------------------------------------
+struct inprocess_server::impl {
+  config                                                    cfg_;
+  std::unique_ptr<::centurion::v1::RunService::AsyncService> service_;
+  std::unique_ptr<::grpc::ServerCompletionQueue>            server_cq_;
+  std::unique_ptr<::grpc::Server>                           server_;
+  std::shared_ptr<::grpc::Channel>                          channel_;
+  std::unique_ptr<completion_adapter>                       adapter_;
+  std::jthread                                              drain_;
+  std::atomic_bool                                          shutdown_started_{};
+
+  /** @brief Accept one StartRun call, re-arm the acceptor, dispatch, and answer. */
+  auto serve_start_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return; // admission closed: shutdown began
+    }
+    ::grpc::ServerContext                                                    context;
+    cs::start_run_request                                                    request;
+    ::grpc::ServerAsyncResponseWriter<cs::start_run_response>                responder(&context);
+    service_->RequestStartRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    // Cancellation is disabled on every gRPC wait: the pending tag stays valid
+    // for gRPC until it is delivered, so the ServerContext/responder frame is
+    // never torn down under an outstanding operation. `server_->Shutdown()`
+    // delivers pending tags with ok=false, which is how a wait unblocks at
+    // shutdown instead of via structured cancellation.
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return; // server shutting down
+    }
+    adapter_->spawn_rpc(serve_start_run()); // preserve concurrency for the next call
+    cs::start_run_response response;
+    const gate_outcome     outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = embedded_start_run(cfg_.database_path_, request);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one GetRun call, re-arm the acceptor, dispatch, and answer. */
+  auto serve_get_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                                  context;
+    cs::get_run_request                                   request;
+    ::grpc::ServerAsyncResponseWriter<cs::get_run_response> responder(&context);
+    service_->RequestGetRun(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_get_run());
+    cs::get_run_response response;
+    const gate_outcome   outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
+      auto result = embedded_get_run(cfg_.database_path_, request);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      response = std::move(*result);
+      return success_outcome();
+    });
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept one WatchRun call, re-arm, replay the bounded event vector in order, and finish. */
+  auto serve_watch_run() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) {
+      co_return;
+    }
+    ::grpc::ServerContext                              context;
+    cs::watch_run_request                             request;
+    ::grpc::ServerAsyncWriter<cs::watch_run_response> writer(&context);
+    service_->RequestWatchRun(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) {
+      co_return;
+    }
+    adapter_->spawn_rpc(serve_watch_run());
+    std::vector<cs::watch_run_response> events;
+    const gate_outcome                  outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events] {
+      auto result = embedded_watch_run(cfg_.database_path_, request);
+      if (!result) {
+        return failure_outcome(result.error());
+      }
+      events = std::move(*result);
+      return success_outcome();
+    });
+    if (outcome.ok_) {
+      for (const auto& event : events) {
+        auto write = adapter_->begin_operation();
+        if (!write) {
+          co_return;
+        }
+        writer.Write(event, write->tag());
+        if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) {
+          co_return; // client is gone or shutdown began; do not attempt Finish
+        }
+      }
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) {
+      co_return;
+    }
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Perform the ADR-0032 shutdown ordering; idempotent. */
+  auto do_shutdown() noexcept -> void {
+    if (shutdown_started_.exchange(true, std::memory_order_acq_rel)) {
+      return;
+    }
+    // 1. Stop admission and cancel in-flight calls at the gRPC boundary. Pending
+    //    accept/write/finish tags are delivered (ok=false) via the drain thread,
+    //    so every awaiting RPC coroutine resumes and unwinds without tearing
+    //    down a ServerContext under an outstanding gRPC operation.
+    server_->Shutdown(std::chrono::system_clock::now() +
+                      std::chrono::milliseconds(cfg_.drain_deadline_));
+    // 2. Reuse the 5290 ordering: stop adapter admission, request cancellation,
+    //    drain active RPC coroutines within the deadline, fence late producers,
+    //    join the structured scope, then run the poller-join hook
+    //    (server_cq_->Shutdown() + join the drain thread).
+    adapter_->shutdown(cfg_.drain_deadline_);
+  }
+};
+
+inprocess_server::inprocess_server(std::unique_ptr<impl> implementation) noexcept : _impl(std::move(implementation)) {
+}
+
+auto inprocess_server::create(config configuration) -> std::expected<std::unique_ptr<inprocess_server>, std::string> {
+  if (configuration.io_executor_ == nullptr) {
+    return std::unexpected(std::string("in-process gRPC server requires the daemon's I/O executor"));
+  }
+  if (configuration.blocking_executor_ == nullptr) {
+    return std::unexpected(std::string("in-process gRPC server requires the daemon's blocking executor"));
+  }
+  if (configuration.max_inflight_ == 0) {
+    return std::unexpected(std::string("in-process gRPC server requires a non-zero in-flight record capacity"));
+  }
+
+  auto self  = std::make_unique<impl>();
+  self->cfg_ = std::move(configuration);
+
+  auto adapter = completion_adapter::create(
+      {.io_executor_ = self->cfg_.io_executor_, .max_inflight_ = self->cfg_.max_inflight_});
+  if (!adapter) {
+    return std::unexpected(adapter.error());
+  }
+  self->adapter_ = std::move(*adapter);
+  self->service_ = std::make_unique<::centurion::v1::RunService::AsyncService>();
+
+  ::grpc::ServerBuilder builder;
+  builder.RegisterService(self->service_.get());
+  self->server_cq_ = builder.AddCompletionQueue();
+  self->server_    = builder.BuildAndStart();
+  if (!self->server_) {
+    return std::unexpected(std::string("in-process gRPC server failed to start"));
+  }
+  self->channel_ = self->server_->InProcessChannel(::grpc::ChannelArguments{});
+
+  auto* raw = self.get();
+  // The completion-queue drain thread owns no application state and never blocks
+  // on database work: it only forwards each (tag, ok) into the bounded adapter.
+  self->drain_ = std::jthread([raw] {
+    void* tag          = nullptr;
+    bool  delivered_ok = false;
+    while (raw->server_cq_->Next(&tag, &delivered_ok)) {
+      raw->adapter_->deliver(tag, delivered_ok);
+    }
+  });
+  self->adapter_->attach_poller_join([raw] {
+    raw->server_cq_->Shutdown();
+    if (raw->drain_.joinable()) {
+      raw->drain_.join();
+    }
+  });
+
+  // Arm one acceptor per served RunService method on the I/O executor.
+  raw->adapter_->spawn_rpc(raw->serve_start_run());
+  raw->adapter_->spawn_rpc(raw->serve_get_run());
+  raw->adapter_->spawn_rpc(raw->serve_watch_run());
+
+  return std::unique_ptr<inprocess_server>(new inprocess_server(std::move(self)));
+}
+
+inprocess_server::~inprocess_server() {
+  _impl->do_shutdown();
+}
+
+auto inprocess_server::in_process_channel() -> std::shared_ptr<grpc::Channel> {
+  return _impl->channel_;
+}
+
+auto inprocess_server::shutdown() noexcept -> void {
+  _impl->do_shutdown();
+}
+
+} // namespace centurion::daemon

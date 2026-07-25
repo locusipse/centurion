@@ -37,3 +37,7 @@ target_link_libraries(
   centurion_daemon_grpc
   PUBLIC centurion::async
   PRIVATE grpc++ centurion::options centurion::warnings)
+
+# The concrete in-process listener (task 5291) builds on this runtime target and
+# on the shared `rpc_dispatch` application boundary in `centurion::daemon_service`.
+add_subdirectory(inprocess)

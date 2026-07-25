@@ -38,6 +38,12 @@ add_subdirectory(protocol)
 add_subdirectory(grpc_vendor)
 add_subdirectory(grpc_runtime)
 
+# The in-process gRPC parity harness needs the daemon service + adapter targets,
+# which exist only when the daemon is built.
+if(TARGET centurion_daemon_grpc_inprocess)
+  add_subdirectory(grpc_inprocess)
+endif()
+
 add_subdirectory(config)
 add_subdirectory(crypto)
 add_subdirectory(store)
