@@ -23,6 +23,21 @@
 //     repeated request id replays the same durable run, whichever transport
 //     created it first);
 //   * WatchRun stream event ordering is identical (same events, same order).
+//
+// One ADR-0032 parity dimension is deliberately NOT asserted here: the redacted
+// RPC audit record (ADR-0032 "Transport parity, identity, and secure
+// configuration"). Audit parity is out of reach at this adapter's scope, not
+// merely unwritten: `centurion::service::rpc_audit_recorder` is presently wired
+// to NO transport — the shared `dispatch_*` boundary, the loopback tcp_listener,
+// and the embedded reference all route without recording an audit entry. Because
+// ADR-0032 fixes ONE application authority, audit recording must be a property of
+// that shared boundary (so every transport emits an identical redacted entry),
+// not something the in-process adapter bolts on unilaterally — doing so would
+// make it the second application contract the ADR forbids. Wiring the recorder
+// into the shared boundary is a cross-transport change (embedded + loopback +
+// in-process + unix + tls) belonging to its own task; once it lands, audit-record
+// parity becomes assertable in exactly this harness by comparing the durable
+// redacted entries the two transports produce.
 
 #include "embedded_reference.hpp"
 #include "inprocess_server.hpp"
