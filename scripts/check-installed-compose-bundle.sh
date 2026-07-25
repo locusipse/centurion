@@ -16,6 +16,10 @@ command -v python3 >/dev/null 2>&1 || {
   echo "error: python3 not found on PATH" >&2
   exit 2
 }
+command -v openssl >/dev/null 2>&1 || {
+  echo "error: openssl not found on PATH" >&2
+  exit 2
+}
 
 user_home=$tmp/home
 install_root=$user_home/.centurion
@@ -26,10 +30,35 @@ mkdir -p \
 cp "$config_seed" "$install_root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$install_root/config"
 printf '%064d\n' 0 >"$install_root/token"
-printf '%s\n' '{"schema":1,"remote":{"enabled":true,"trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$install_root/service-plane.json"
-printf 'trust roots\n' >"$install_root/service-plane-trust-roots.pem"
-printf 'certificate\n' >"$install_root/service-plane-certificate.pem"
-printf 'private key\n' >"$install_root/service-plane-private-key.pem"
+
+# Keep this remote-enabled fixture daemon-valid: the remote listener requires
+# a concrete bind, mutually authenticated TLS material, and an exact client
+# leaf-fingerprint-to-principal authority mapping.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -subj '/CN=centurion-installed-fixture-ca' \
+  -keyout "$tmp/service-plane-ca-key.pem" \
+  -out "$install_root/service-plane-trust-roots.pem" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes \
+  -subj '/CN=centurion-installed-fixture-server' \
+  -keyout "$install_root/service-plane-private-key.pem" \
+  -out "$tmp/service-plane-server.csr" >/dev/null 2>&1
+openssl x509 -req -days 1 \
+  -in "$tmp/service-plane-server.csr" \
+  -CA "$install_root/service-plane-trust-roots.pem" \
+  -CAkey "$tmp/service-plane-ca-key.pem" -CAcreateserial \
+  -out "$install_root/service-plane-certificate.pem" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes \
+  -subj '/CN=centurion-installed-fixture-client' \
+  -keyout "$tmp/service-plane-client-key.pem" \
+  -out "$tmp/service-plane-client.csr" >/dev/null 2>&1
+openssl x509 -req -days 1 \
+  -in "$tmp/service-plane-client.csr" \
+  -CA "$install_root/service-plane-trust-roots.pem" \
+  -CAkey "$tmp/service-plane-ca-key.pem" -CAcreateserial \
+  -out "$tmp/service-plane-client-certificate.pem" >/dev/null 2>&1
+remote_principal_fingerprint=$(openssl x509 -in "$tmp/service-plane-client-certificate.pem" -outform DER | openssl dgst -sha256 -r | awk '{print $1}')
+chmod 0600 "$install_root/service-plane-private-key.pem"
+printf '%s\n' "{\"schema\":1,\"remote\":{\"enabled\":true,\"bind\":\"127.0.0.1:7443\",\"trust_roots\":\"/home/centurion/.centurion/service-plane-trust-roots.pem\",\"certificate\":\"/home/centurion/.centurion/service-plane-certificate.pem\",\"private_key\":\"/home/centurion/.centurion/service-plane-private-key.pem\",\"principals\":{\"$remote_principal_fingerprint\":{\"principal\":\"installed-fixture-client\",\"scopes\":[\"run.start\",\"artifact.read\"]}}}}" >"$install_root/service-plane.json"
 
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 config_json=$(
@@ -49,7 +78,7 @@ config_json=$(
       --file "$compose_file" config --format json
 )
 
-python3 - "$config_json" "$repo_root" "$user_home" "$install_root" "$config_seed" <<'PY'
+python3 - "$config_json" "$repo_root" "$user_home" "$install_root" "$config_seed" "$remote_principal_fingerprint" <<'PY'
 import json
 import pathlib
 import sys
@@ -59,6 +88,7 @@ repo_root = pathlib.Path(sys.argv[2]).resolve()
 user_home = pathlib.Path(sys.argv[3]).resolve()
 install_root = pathlib.Path(sys.argv[4]).resolve()
 config_seed = pathlib.Path(sys.argv[5])
+remote_principal_fingerprint = sys.argv[6]
 
 
 def fail(message: str) -> None:
@@ -145,6 +175,26 @@ for target, (source, read_only) in expected_daemon_mounts.items():
             f"{target} has the wrong installed source")
     require(bool(mount.get("read_only", False)) is read_only,
             f"{target} has the wrong write policy")
+
+remote_policy = json.loads((install_root / "service-plane.json").read_text(encoding="utf-8")).get("remote", {})
+require(remote_policy.get("enabled") is True, "fixture does not enable the remote listener")
+require(remote_policy.get("bind") == "127.0.0.1:7443", "remote fixture omits its explicit bind")
+require(
+    {name: remote_policy.get(name) for name in ("trust_roots", "certificate", "private_key")}
+    == {
+        "trust_roots": "/home/centurion/.centurion/service-plane-trust-roots.pem",
+        "certificate": "/home/centurion/.centurion/service-plane-certificate.pem",
+        "private_key": "/home/centurion/.centurion/service-plane-private-key.pem",
+    },
+    "remote fixture does not use the literal mounted TLS paths",
+)
+principals = remote_policy.get("principals", {})
+require(set(principals) == {remote_principal_fingerprint}, "remote fixture lacks the exact client certificate authority")
+require(
+    principals[remote_principal_fingerprint]
+    == {"principal": "installed-fixture-client", "scopes": ["run.start", "artifact.read"]},
+    "remote fixture authority does not grant the expected principal and scopes",
+)
 
 expected_proxy_mounts = {
     "/CLIProxyAPI/config.yaml": (install_root / "cli-proxy-api/config.yaml", True),
