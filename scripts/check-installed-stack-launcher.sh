@@ -37,7 +37,7 @@ cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
 chmod 0600 "$root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$root/config"
 printf '%064d\n' 0 >"$root/token"
-printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"127.0.0.1:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"0.0.0.0:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
 : >"$root/service-plane-trust-roots.pem"
 : >"$root/service-plane-certificate.pem"
 : >"$root/service-plane-private-key.pem"
@@ -339,9 +339,9 @@ grep -F 'compose-env platform=darwin uid=1000 gid=1000 proxy_uid=1000 proxy_gid=
 grep -F 'compose-env remote_tls_port=7744' "$docker_log" >/dev/null
 grep -F -- "--project-name centurion-verify-" "$docker_log" | grep -F ' up --no-start --no-deps centuriond' >/dev/null
 grep -F -- "--project-name centurion-verify-" "$docker_log" | grep -F ' down --volumes --remove-orphans' >/dev/null
-grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml create --force-recreate" "$docker_log" >/dev/null
+grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml --file $release/compose.remote-tls.yaml create --force-recreate" "$docker_log" >/dev/null
 grep -F "inspect --format {{.Image}} fixture-candidate" "$docker_log" >/dev/null
-grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml start" "$docker_log" >/dev/null
+grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml --file $release/compose.remote-tls.yaml start" "$docker_log" >/dev/null
 create_line=$(grep -n ' create --force-recreate$' "$docker_log" | cut -d: -f1)
 inspect_line=$(grep -n '^inspect --format .*fixture-candidate$' "$docker_log" | cut -d: -f1)
 start_line=$(grep -n ' start$' "$docker_log" | cut -d: -f1)
@@ -359,7 +359,20 @@ if grep -F -- "--file $release/compose.remote-tls.yaml" "$docker_log" >/dev/null
 fi
 grep -F 'compose-env remote_tls_port=' "$docker_log" >/dev/null
 printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"127.0.0.1:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+: >"$docker_log"
+if run_launcher status >"$tmp/remote-loopback.out" 2>&1; then
+  echo "remote loopback policy unexpectedly reached Compose" >&2
+  exit 1
+fi
+grep -F 'installed remote TLS listener must bind 0.0.0.0 inside the container' \
+  "$tmp/remote-loopback.out" >/dev/null
+if grep -F -- '--project-name' "$docker_log" >/dev/null; then
+  echo "remote loopback policy reached an operational Compose command" >&2
+  exit 1
+fi
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"0.0.0.0:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
 echo "OK: local-only policy selects no remote TLS Compose overlay or host port"
+echo "OK: remote-enabled installed policy requires a container-reachable 0.0.0.0 bind"
 
 set_release_platform linux
 : >"$docker_log"
@@ -588,7 +601,7 @@ if CLIPROXYAPI_PORT=47932 run_launcher status >"$tmp/colliding-ports.out" 2>&1; 
   echo "colliding proxy and daemon ports unexpectedly reached Compose" >&2
   exit 1
 fi
-grep -F 'CLIProxyAPI API, daemon, and remote TLS host ports must be distinct' \
+grep -F 'CLIProxyAPI API and daemon host ports must be distinct' \
   "$tmp/colliding-ports.out" >/dev/null
 test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
 unset CLIPROXYAPI_PORT
@@ -600,7 +613,7 @@ if CENTURION_PORT=047932 CLIPROXYAPI_PORT=47932 \
   echo "equivalent decimal proxy and daemon port spellings unexpectedly reached Compose" >&2
   exit 1
 fi
-grep -F 'CLIProxyAPI API, daemon, and remote TLS host ports must be distinct' \
+grep -F 'CLIProxyAPI API and daemon host ports must be distinct' \
   "$tmp/canonical-colliding-ports.out" >/dev/null
 test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
 unset CENTURION_PORT CLIPROXYAPI_PORT

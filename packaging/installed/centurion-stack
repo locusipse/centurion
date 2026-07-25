@@ -450,10 +450,15 @@ if remote is not None:
             fail(f"{service_plane_path}: remote \"bind\" must end in a TCP port from 1 through 65535")
         remote_enabled = True
         remote_port = int(port_text)
-print(port, "true" if remote_enabled else "false", remote_port or "")
+        remote_bind = bind
+    else:
+        remote_bind = ""
+else:
+    remote_bind = ""
+print(port, "true" if remote_enabled else "false", remote_port or "", remote_bind)
 PY
 )
-IFS=' ' read -r published_port remote_tls_enabled remote_tls_port <<EOF
+IFS=' ' read -r published_port remote_tls_enabled remote_tls_port remote_tls_bind <<EOF
 $listener_ports
 EOF
 [ -n "$published_port" ] && [ -n "$remote_tls_enabled" ] ||
@@ -480,6 +485,8 @@ case $remote_tls_enabled in
   true)
     [ -n "$remote_tls_port" ] || fail "remote TLS policy returned no listener port"
     remote_tls_port=$(validate_tcp_port remote_tls_port "$remote_tls_port")
+    [ "$remote_tls_bind" = "0.0.0.0:$remote_tls_port" ] ||
+      fail "installed remote TLS listener must bind 0.0.0.0 inside the container"
     if [ "$proxy_port" = "$remote_tls_port" ] || [ "$published_port" = "$remote_tls_port" ]; then
       fail "CLIProxyAPI API, daemon, and remote TLS host ports must be distinct"
     fi
