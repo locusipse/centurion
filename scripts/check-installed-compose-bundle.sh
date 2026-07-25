@@ -77,6 +77,7 @@ config_json=$(
   CENTURION_CLIPROXYAPI_UID=1234 \
   CENTURION_CLIPROXYAPI_GID=5678 \
   CENTURION_PUBLISHED_PORT=49123 \
+  CENTURION_REMOTE_TLS_PORT=7443 \
   CLIPROXYAPI_PORT=028317 \
     docker compose --project-directory "$install_root" \
       --file "$compose_file" config --format json
@@ -245,8 +246,9 @@ for service_name, service in services.items():
 
 daemon_ports = daemon.get("ports", [])
 require(
-    any(port.get("host_ip") == "127.0.0.1" and int(port.get("published")) == 49123 and int(port.get("target")) == 47932 for port in daemon_ports),
-    "daemon port is not host-loopback 49123 to fixed internal 47932",
+    {(port.get("host_ip"), int(port.get("published")), int(port.get("target"))) for port in daemon_ports}
+    == {("127.0.0.1", 49123, 47932), ("127.0.0.1", 7443, 7443)},
+    "daemon ports are not the isolated loopback daemon and configured remote TLS mappings",
 )
 
 seed = config_seed.read_text(encoding="utf-8")
@@ -257,7 +259,7 @@ print("OK: daemon service-plane runtime directory is the never-bind-mounted name
 print("OK: installed Compose resolves from a synthetic checkout-independent root")
 print("OK: daemon uses the supplied exact image reference and release metadata")
 print("OK: installed services contain no build definitions or checkout bind paths")
-print("OK: daemon database, file-only config/token binds, ports, and non-root identity preserve their contracts")
+print("OK: daemon database, file-only config/token binds, isolated daemon/remote TLS ports, and non-root identity preserve their contracts")
 print("OK: remote-enabled service-plane policy and each mTLS reference use literal read-only installed binds")
 print("OK: CLIProxyAPI config/auth/log binds use stable host state with exclusive credential ownership")
 print("OK: CLIProxyAPI persistently publishes only one dedicated API port")

@@ -366,15 +366,39 @@ EOF
 [ -n "$release_dir" ] && [ -n "$revision" ] && [ -n "$daemon_image_id" ] && [ -n "$daemon_image_tag" ] ||
   fail "selected release preflight returned incomplete metadata"
 
-published_port=$(CENTURION_CONFIG_FILE=$install_root/config python3 - <<'PY'
+listener_ports=$(CENTURION_CONFIG_FILE=$install_root/config \
+  CENTURION_SERVICE_PLANE_FILE=$install_root/service-plane.json python3 - <<'PY'
 import json, os, pathlib, stat, sys
 path = pathlib.Path(os.environ["CENTURION_CONFIG_FILE"])
+service_plane_path = pathlib.Path(os.environ["CENTURION_SERVICE_PLANE_FILE"])
 port = 47932
+remote_port = 7443
 class JsonObject(list): pass
 def reject_json_constant(value):
     raise ValueError(f"non-standard numeric constant {value} is not valid JSON")
 def fail(message):
     print(f"centurion-stack error: {message}", file=sys.stderr); raise SystemExit(64)
+def read_object(path, label):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(descriptor)
+            path_info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(path_info.st_mode)
+                    or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600
+                    or (info.st_dev, info.st_ino) != (path_info.st_dev, path_info.st_ino)):
+                fail(f"{path} must be a uniquely linked, owner-owned mode 0600 regular file")
+            with os.fdopen(descriptor, encoding="utf-8", closefd=False) as policy_file:
+                pairs = json.load(policy_file, object_pairs_hook=JsonObject,
+                                  parse_constant=reject_json_constant)
+        finally:
+            os.close(descriptor)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        fail(f"failed to parse {path}: {error}")
+    if not isinstance(pairs, JsonObject): fail(f"{path}: root must be a JSON object")
+    if len({key for key, _ in pairs}) != len(pairs): fail(f"{path}: duplicate keys are ambiguous")
+    return dict(pairs)
 if path.exists():
     try:
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -406,9 +430,31 @@ if environment_port:
     if not environment_port.isascii() or not environment_port.isdecimal() or not 1 <= int(environment_port) <= 65535:
         fail(f"CENTURION_PORT={environment_port} is not a valid TCP port (1-65535)")
     port = int(environment_port)
-print(port)
+policy = read_object(service_plane_path, "service-plane policy")
+remote = policy.get("remote")
+if remote is not None:
+    if not isinstance(remote, JsonObject): fail(f"{service_plane_path}: \"remote\" must be a JSON object")
+    if len({key for key, _ in remote}) != len(remote): fail(f"{service_plane_path}: remote duplicate keys are ambiguous")
+    remote = dict(remote)
+    enabled = remote.get("enabled", False)
+    if not isinstance(enabled, bool): fail(f"{service_plane_path}: remote \"enabled\" must be a JSON boolean")
+    if enabled:
+        bind = remote.get("bind")
+        if not isinstance(bind, str): fail(f"{service_plane_path}: enabled remote listener requires a string \"bind\"")
+        separator = bind.rfind(":")
+        port_text = bind[separator + 1:] if separator > 0 else ""
+        if (not port_text.isascii() or not port_text.isdecimal()
+                or not 1 <= int(port_text) <= 65535):
+            fail(f"{service_plane_path}: remote \"bind\" must end in a TCP port from 1 through 65535")
+        remote_port = int(port_text)
+print(port, remote_port)
 PY
 )
+IFS=' ' read -r published_port remote_tls_port <<EOF
+$listener_ports
+EOF
+[ -n "$published_port" ] && [ -n "$remote_tls_port" ] ||
+  fail "listener-port projection returned incomplete metadata"
 
 validate_tcp_port() {
   variable=$1 value=$2
@@ -424,8 +470,9 @@ validate_tcp_port() {
 }
 
 proxy_port=$(validate_tcp_port CLIPROXYAPI_PORT "${CLIPROXYAPI_PORT:-18317}")
-if [ "$proxy_port" = "$published_port" ]; then
-  fail "CLIProxyAPI API and daemon host ports must be distinct"
+if [ "$proxy_port" = "$published_port" ] || [ "$proxy_port" = "$remote_tls_port" ] ||
+   [ "$published_port" = "$remote_tls_port" ]; then
+  fail "CLIProxyAPI API, daemon, and remote TLS host ports must be distinct"
 fi
 
 compose_project() {
@@ -435,10 +482,12 @@ compose_project() {
   CENTURION_RELEASE_REVISION=$revision; CENTURION_HOST_PLATFORM=$host_platform
   CENTURION_HOST_UID=$host_uid; CENTURION_HOST_GID=$host_gid
   CENTURION_CLIPROXYAPI_UID=$proxy_uid; CENTURION_CLIPROXYAPI_GID=$proxy_gid
-  CENTURION_PUBLISHED_PORT=$published_port; CLIPROXYAPI_PORT=$proxy_port
+  CENTURION_PUBLISHED_PORT=$published_port; CENTURION_REMOTE_TLS_PORT=$remote_tls_port
+  CLIPROXYAPI_PORT=$proxy_port
   export CENTURION_INSTALL_ROOT CENTURION_USER_HOME CENTURIOND_IMAGE_ID CENTURIOND_IMAGE_TAG \
     CENTURION_RELEASE_REVISION CENTURION_HOST_PLATFORM CENTURION_HOST_UID CENTURION_HOST_GID \
-    CENTURION_CLIPROXYAPI_UID CENTURION_CLIPROXYAPI_GID CENTURION_PUBLISHED_PORT CLIPROXYAPI_PORT
+    CENTURION_CLIPROXYAPI_UID CENTURION_CLIPROXYAPI_GID CENTURION_PUBLISHED_PORT \
+    CENTURION_REMOTE_TLS_PORT CLIPROXYAPI_PORT
     if [ -f "$install_root/workspaces/compose.json" ]; then
       docker_compose --compatibility=false --project-name "$project" \
         --project-directory "$install_root" \

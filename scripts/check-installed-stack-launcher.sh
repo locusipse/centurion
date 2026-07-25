@@ -36,7 +36,7 @@ cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
 chmod 0600 "$root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$root/config"
 printf '%064d\n' 0 >"$root/token"
-printf '%s\n' '{"schema":1,"remote":{"enabled":true,"trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"127.0.0.1:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
 : >"$root/service-plane-trust-roots.pem"
 : >"$root/service-plane-certificate.pem"
 : >"$root/service-plane-private-key.pem"
@@ -200,6 +200,7 @@ case "${1:-} ${2:-}" in
       "${CENTURION_HOST_PLATFORM:?}" "${CENTURION_HOST_UID:?}" \
       "${CENTURION_HOST_GID:?}" "${CENTURION_CLIPROXYAPI_UID:?}" \
       "${CENTURION_CLIPROXYAPI_GID:?}" >>"$log"
+    printf 'compose-env remote_tls_port=%s\n' "${CENTURION_REMOTE_TLS_PORT:?}" >>"$log"
     case "$*" in
       *" create --no-deps "*)
         echo "unsupported create --no-deps invocation reached fake Compose" >&2
@@ -334,6 +335,7 @@ case $candidate_name in
   *) echo "verification container did not use the bounded Compose-v2 name: $candidate_name" >&2; exit 1 ;;
 esac
 grep -F 'compose-env platform=darwin uid=1000 gid=1000 proxy_uid=1000 proxy_gid=1000' "$docker_log" >/dev/null
+grep -F 'compose-env remote_tls_port=7744' "$docker_log" >/dev/null
 grep -F -- "--project-name centurion-verify-" "$docker_log" | grep -F ' up --no-start --no-deps centuriond' >/dev/null
 grep -F -- "--project-name centurion-verify-" "$docker_log" | grep -F ' down --volumes --remove-orphans' >/dev/null
 grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml create --force-recreate" "$docker_log" >/dev/null
@@ -573,7 +575,7 @@ if CLIPROXYAPI_PORT=47932 run_launcher status >"$tmp/colliding-ports.out" 2>&1; 
   echo "colliding proxy and daemon ports unexpectedly reached Compose" >&2
   exit 1
 fi
-grep -F 'CLIProxyAPI API and daemon host ports must be distinct' \
+grep -F 'CLIProxyAPI API, daemon, and remote TLS host ports must be distinct' \
   "$tmp/colliding-ports.out" >/dev/null
 test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
 unset CLIPROXYAPI_PORT
@@ -585,7 +587,7 @@ if CENTURION_PORT=047932 CLIPROXYAPI_PORT=47932 \
   echo "equivalent decimal proxy and daemon port spellings unexpectedly reached Compose" >&2
   exit 1
 fi
-grep -F 'CLIProxyAPI API and daemon host ports must be distinct' \
+grep -F 'CLIProxyAPI API, daemon, and remote TLS host ports must be distinct' \
   "$tmp/canonical-colliding-ports.out" >/dev/null
 test -z "$(grep -F -- '--project-name' "$docker_log" || :)"
 unset CENTURION_PORT CLIPROXYAPI_PORT
