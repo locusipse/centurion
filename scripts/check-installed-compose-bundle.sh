@@ -26,6 +26,10 @@ mkdir -p \
 cp "$config_seed" "$install_root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$install_root/config"
 printf '%064d\n' 0 >"$install_root/token"
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$install_root/service-plane.json"
+printf 'trust roots\n' >"$install_root/service-plane-trust-roots.pem"
+printf 'certificate\n' >"$install_root/service-plane-certificate.pem"
+printf 'private key\n' >"$install_root/service-plane-private-key.pem"
 
 image_id=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 config_json=$(
@@ -129,6 +133,10 @@ require(runtime_mount.get("type") == "volume" and runtime_mount.get("source") ==
 expected_daemon_mounts = {
     "/home/centurion/.centurion/config": (install_root / "config", True),
     "/home/centurion/.centurion/token": (install_root / "token", False),
+    "/home/centurion/.centurion/service-plane.json": (install_root / "service-plane.json", True),
+    "/home/centurion/.centurion/service-plane-trust-roots.pem": (install_root / "service-plane-trust-roots.pem", True),
+    "/home/centurion/.centurion/service-plane-certificate.pem": (install_root / "service-plane-certificate.pem", True),
+    "/home/centurion/.centurion/service-plane-private-key.pem": (install_root / "service-plane-private-key.pem", True),
 }
 for target, (source, read_only) in expected_daemon_mounts.items():
     mount = mount_at(daemon, target)
@@ -187,6 +195,7 @@ print("OK: installed Compose resolves from a synthetic checkout-independent root
 print("OK: daemon uses the supplied exact image reference and release metadata")
 print("OK: installed services contain no build definitions or checkout bind paths")
 print("OK: daemon database, file-only config/token binds, ports, and non-root identity preserve their contracts")
+print("OK: remote-enabled service-plane policy and each mTLS reference use literal read-only installed binds")
 print("OK: CLIProxyAPI config/auth/log binds use stable host state with exclusive credential ownership")
 print("OK: CLIProxyAPI persistently publishes only one dedicated API port")
 PY

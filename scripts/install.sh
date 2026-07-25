@@ -439,7 +439,10 @@ PY
 
 # The installed stack uses file-only daemon binds so CLIProxyAPI credentials in
 # the same dot-directory are never visible to centuriond. Materialize and
-# validate both bind sources atomically before any image build or release swap.
+# validate the daemon configuration, token, and fixed service-plane policy
+# files atomically before any image build or release swap. Empty credential
+# placeholders preserve the default-off policy while giving an opted-in mTLS
+# policy stable container paths to reference.
 CENTURION_DAEMON_STATE_ROOT=$install_root \
   CENTURION_DAEMON_STATE_TEMP=.daemon-state-seed.$$ python3 - <<'PY'
 import json
@@ -545,6 +548,13 @@ def validate_token():
         fail(f"{root / 'token'} must contain exactly 64 lowercase hexadecimal characters")
     return True
 
+def validate_service_plane_file(name):
+    descriptor = open_validated(name, 0o600)
+    if descriptor is None:
+        return False
+    os.close(descriptor)
+    return True
+
 def publish(name, contents, validator):
     temporary = f"{temporary_prefix}.{name}.{secrets.token_hex(8)}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -577,6 +587,13 @@ try:
         publish("config", b"{}\n", validate_config)
     if not validate_token():
         publish("token", (secrets.token_hex(32) + "\n").encode("ascii"), validate_token)
+    if not validate_service_plane_file("service-plane.json"):
+        publish("service-plane.json", b'{"schema":1,"remote":{"enabled":false}}\n',
+                lambda: validate_service_plane_file("service-plane.json"))
+    for name in ("service-plane-trust-roots.pem", "service-plane-certificate.pem",
+                 "service-plane-private-key.pem"):
+        if not validate_service_plane_file(name):
+            publish(name, b"", lambda name=name: validate_service_plane_file(name))
 finally:
     os.close(root_fd)
 PY

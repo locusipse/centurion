@@ -36,7 +36,13 @@ cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
 chmod 0600 "$root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$root/config"
 printf '%064d\n' 0 >"$root/token"
-chmod 0600 "$root/config" "$root/token"
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+: >"$root/service-plane-trust-roots.pem"
+: >"$root/service-plane-certificate.pem"
+: >"$root/service-plane-private-key.pem"
+chmod 0600 "$root/config" "$root/token" "$root/service-plane.json" \
+  "$root/service-plane-trust-roots.pem" "$root/service-plane-certificate.pem" \
+  "$root/service-plane-private-key.pem"
 ln -s "releases/$revision" "$root/current"
 ln -s "current/bin" "$root/bin"
 

@@ -61,6 +61,26 @@ services:
       - type: bind
         source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/token
         target: /home/centurion/.centurion/token
+      # The installed launcher validates these individual, owner-owned files.
+      # Keeping the policy references inside this fixed container namespace lets
+      # an opted-in remote mTLS listener use the same frozen policy on Linux and
+      # Docker Desktop without exposing the complete installation directory.
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane.json
+        target: /home/centurion/.centurion/service-plane.json
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane-trust-roots.pem
+        target: /home/centurion/.centurion/service-plane-trust-roots.pem
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane-certificate.pem
+        target: /home/centurion/.centurion/service-plane-certificate.pem
+        read_only: true
+      - type: bind
+        source: ${CENTURION_INSTALL_ROOT:?launcher must supply the absolute installation root}/service-plane-private-key.pem
+        target: /home/centurion/.centurion/service-plane-private-key.pem
+        read_only: true
       # ADR-0032 service-plane runtime directory. The daemon composes an
       # owner-only Unix gRPC listener that binds its socket at
       # ~/.centurion/runtime/centuriond-v1.sock. Like the database, this is a
