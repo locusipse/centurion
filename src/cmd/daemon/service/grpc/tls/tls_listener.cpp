@@ -155,21 +155,29 @@ auto read_reference(const std::filesystem::path& path) -> std::optional<std::str
 }
 
 /**
- * @brief Await a synchronous job on the bounded blocking pool, resuming on the I/O executor.
+ * @brief Await a synchronous job on a daemon executor, resuming on the I/O executor.
  *
  * Identical to the Unix and in-process adapters: the coroutine is suspended while
  * the job runs, the referenced request/response frame is touched by one thread at
  * a time, and the continuation always resumes through the coroutine's own executor
- * (the libuv I/O loop), never inline on a blocking worker.
+ * (the libuv I/O loop), never inline on the worker that ran the job.
+ *
+ * The target is `async::executor` (base): non-mutating RPCs run on the bounded
+ * blocking pool, while a mutating RPC's durable commit runs on the daemon's
+ * serialized writer queue (ADR-0032). A mutation supplies `on_saturation_`, so a
+ * saturated/stopped writer queue yields a classified outcome instead of running
+ * the durable commit off-queue.
  */
 template <typename Fn>
 class blocking_invoke {
-  casync::blocking_executor*               _executor;
+  casync::executor*                        _executor;
   Fn                                       _fn;
+  std::optional<std::invoke_result_t<Fn&>> _on_saturation;
   std::optional<std::invoke_result_t<Fn&>> _result;
 
 public:
-  blocking_invoke(casync::blocking_executor* executor, Fn fn) : _executor(executor), _fn(std::move(fn)) {
+  blocking_invoke(casync::executor* executor, Fn fn, std::optional<std::invoke_result_t<Fn&>> on_saturation = std::nullopt)
+      : _executor(executor), _fn(std::move(fn)), _on_saturation(std::move(on_saturation)) {
   }
 
   [[nodiscard]] auto await_ready() const noexcept -> bool {
@@ -183,15 +191,29 @@ public:
       _result.emplace(_fn());
       io->post([continuation] { continuation.resume(); });
     };
-    if (_executor->try_post(job) != casync::schedule_status::accepted) {
-      job();
+    if (_executor->try_post(job) == casync::schedule_status::accepted) {
+      return;
     }
+    if (_on_saturation.has_value()) {
+      // Serialized-writer discipline (ADR-0032): a mutation is never run off the
+      // writer queue. Surface the classified outcome instead of committing inline.
+      _result = std::move(_on_saturation);
+      io->post([continuation] { continuation.resume(); });
+      return;
+    }
+    // Non-mutating degradation path: run inline so the coroutine still progresses.
+    job();
   }
 
   auto await_resume() -> std::invoke_result_t<Fn&> {
     return std::move(*_result);
   }
 };
+
+/** @brief The classified outcome returned when the serialized writer queue cannot admit a mutation. */
+auto writer_saturated_outcome() -> gate_outcome {
+  return failure_outcome(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"));
+}
 
 } // namespace
 
@@ -259,14 +281,19 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome(); // reject before any domain mutation
     } else {
       const std::string mapped = principal->principal_;
-      outcome                  = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, mapped] {
-        auto result = local_start_run(cfg_.database_path_, request, mapped);
-        if (!result) {
-          return failure_outcome(result.error());
-        }
-        response = std::move(*result);
-        return success_outcome();
-      });
+      // StartRun is a mutation: its durable commit runs on the daemon's
+      // serialized writer queue (ADR-0032), never on the blocking pool.
+      outcome = co_await blocking_invoke(
+          cfg_.writer_executor_,
+          [this, &request, &response, mapped] {
+            auto result = local_start_run(cfg_.database_path_, request, mapped);
+            if (!result) {
+              return failure_outcome(result.error());
+            }
+            response = std::move(*result);
+            return success_outcome();
+          },
+          writer_saturated_outcome());
     }
     auto finish = adapter_->begin_operation();
     if (!finish) {
@@ -416,6 +443,12 @@ auto tls_listener::create(config configuration) -> std::expected<std::unique_ptr
   // remote policy validates; when it does not, NO TCP bind is performed at all.
   if (!remote_admission_enabled(*configuration.snapshot_)) {
     return std::unexpected(std::string("tls listener: remote admission is disabled; no TCP bind performed"));
+  }
+
+  // A live listener admits mutations, which must reach the daemon's one
+  // serialized writer queue (ADR-0032); refuse to bind without it.
+  if (configuration.writer_executor_ == nullptr) {
+    return std::unexpected(std::string("tls listener requires the daemon's serialized writer executor"));
   }
 
   const auto& remote = configuration.snapshot_->remote_;

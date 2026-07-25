@@ -49,10 +49,15 @@
 import centurion.async;
 import centurion.store;
 
+#include "centurion/v1/run.grpc.pb.h"
+
+#include <atomic>
 #include <centurion/v1/common.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <google/protobuf/util/message_differencer.h>
@@ -61,9 +66,8 @@ import centurion.store;
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
-
-#include "centurion/v1/run.grpc.pb.h"
 
 namespace {
 
@@ -85,6 +89,41 @@ auto fixed_time() -> cstore::timestamp {
 auto message_equal(const ::google::protobuf::Message& lhs, const ::google::protobuf::Message& rhs) -> bool {
   return MessageDifferencer::Equals(lhs, rhs);
 }
+
+// A pass-through executor that counts admissions and forwards to a real inner
+// executor. It lets a test observe which executor a listener routes an RPC to:
+// a mutation must be admitted to the serialized writer queue, a read must not
+// (ADR-0032 "SQLite mutations use the serialized writer queue").
+class recording_executor final : public casync::executor {
+  casync::executor*        _inner;
+  std::atomic<std::size_t> _posts{0};
+
+public:
+  explicit recording_executor(casync::executor* inner) : _inner(inner) {
+  }
+
+  [[nodiscard]] auto posts() const -> std::size_t {
+    return _posts.load(std::memory_order_acquire);
+  }
+
+  auto try_post(casync::work_item work) -> casync::schedule_status override {
+    _posts.fetch_add(1, std::memory_order_acq_rel);
+    return _inner->try_post(std::move(work));
+  }
+
+  auto try_post_at(std::chrono::steady_clock::time_point deadline, casync::work_item work)
+      -> std::expected<casync::timer_registration, casync::schedule_status> override {
+    return _inner->try_post_at(deadline, std::move(work));
+  }
+
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override {
+    return _inner->now();
+  }
+
+  auto run_one() -> bool override {
+    return _inner->run_one();
+  }
+};
 
 // --- database fixture --------------------------------------------------------
 
@@ -196,12 +235,13 @@ auto make_start_request(std::string request_id) -> cs::start_run_request {
 // safe teardown: the stub/channel are released before the server shuts down, and
 // the server shuts down (joining every gRPC-owned thread) before its executors.
 struct parity_harness {
-  std::filesystem::path                     directory;
-  std::filesystem::path                     database_path;
-  casync::io_executor                       io;
-  casync::blocking_executor                 blocking;
-  std::unique_ptr<cdaemon::inprocess_server> server;
-  std::shared_ptr<grpc::Channel>            channel;
+  std::filesystem::path                              directory;
+  std::filesystem::path                              database_path;
+  casync::io_executor                                io;
+  casync::blocking_executor                          blocking;
+  casync::thread_executor                            writer; // declared before `server` so it outlives the server's shutdown
+  std::unique_ptr<cdaemon::inprocess_server>         server;
+  std::shared_ptr<grpc::Channel>                     channel;
   std::unique_ptr<::centurion::v1::RunService::Stub> stub;
 
   parity_harness()
@@ -224,7 +264,7 @@ struct parity_harness {
       commit_completed(repository, stream_run_id, 3, "01990000-0000-7000-8000-0000000000f4");
     }
     auto created = cdaemon::inprocess_server::create(
-        {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking});
+        {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking, .writer_executor_ = &writer});
     INFO((created.has_value() ? std::string{} : created.error()));
     REQUIRE(created.has_value());
     server  = std::move(*created);
@@ -261,9 +301,9 @@ TEST_CASE("in-process gRPC StartRun mutation and request-ledger replay match the
   auto embedded = cdaemon::embedded_start_run(harness.database_path, request);
   REQUIRE(embedded.has_value());
 
-  grpc::ClientContext            context;
+  grpc::ClientContext               context;
   ::centurion::v1::StartRunResponse grpc_response;
-  const auto                     status = harness.stub->StartRun(&context, request, &grpc_response);
+  const auto                        status = harness.stub->StartRun(&context, request, &grpc_response);
   INFO(status.error_message());
   REQUIRE(status.ok());
 
@@ -273,7 +313,7 @@ TEST_CASE("in-process gRPC StartRun mutation and request-ledger replay match the
   CHECK(message_equal(*embedded, grpc_response));
 
   SECTION("the gRPC transport can create and the embedded adapter replays it") {
-    const auto second = make_start_request("01990000-0000-7000-8000-000000000a02");
+    const auto                        second = make_start_request("01990000-0000-7000-8000-000000000a02");
     grpc::ClientContext               second_context;
     ::centurion::v1::StartRunResponse grpc_created;
     const auto                        created = harness.stub->StartRun(&second_context, second, &grpc_created);
@@ -289,7 +329,7 @@ TEST_CASE("in-process gRPC GetRun read matches the embedded adapter", "[grpc][in
   parity_harness harness;
 
   // Establish a durable run first.
-  const auto start = make_start_request("01990000-0000-7000-8000-000000000b01");
+  const auto start   = make_start_request("01990000-0000-7000-8000-000000000b01");
   auto       started = cdaemon::embedded_start_run(harness.database_path, start);
   REQUIRE(started.has_value());
   const auto run_id = started->run().id();
@@ -377,6 +417,98 @@ TEST_CASE("in-process gRPC applies the same request-size limit as the embedded a
   REQUIRE(grpc_detail.ParseFromString(status.error_details()));
   CHECK(message_equal(embedded.error().detail(), grpc_detail));
   CHECK(grpc_detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+}
+
+TEST_CASE("in-process gRPC server refuses to start without the serialized writer executor", "[grpc][inprocess][writer-queue]") {
+  // The mutating RPC path (StartRun) requires the daemon's one serialized writer
+  // executor; a null writer cannot serialize durable commits, so the server must
+  // fail closed rather than admit mutations off-queue (follow-up 5500).
+  const auto directory     = std::filesystem::temp_directory_path() / "centurion-grpc-inprocess-nowriter";
+  const auto database_path = directory / "state.db";
+  std::filesystem::create_directories(directory);
+  {
+    auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
+    REQUIRE(database.has_value());
+    migrate(*database);
+  }
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  auto                      created = cdaemon::inprocess_server::create(
+      {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking, .writer_executor_ = nullptr});
+  CHECK_FALSE(created.has_value());
+
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}
+
+TEST_CASE("in-process gRPC routes a StartRun mutation to the serialized writer queue and a GetRun read off it",
+          "[grpc][inprocess][writer-queue]") {
+  // Prove the routing directly: the mutating StartRun is admitted to the writer
+  // executor, the non-mutating GetRun is not (it runs on the blocking pool). The
+  // writer executor is the daemon's single serialized thread_executor, so every
+  // admitted mutation is serialized through the one writer queue (ADR-0032,
+  // follow-up 5500). No second application authority exists: both RPCs still
+  // route through the one shared embedded dispatch boundary onto run_service.
+  const auto directory     = std::filesystem::temp_directory_path() / "centurion-grpc-inprocess-routing";
+  const auto database_path = directory / "state.db";
+  std::filesystem::create_directories(directory);
+  {
+    auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
+    REQUIRE(database.has_value());
+    migrate(*database);
+    cstore::workflow_repository repository(*database);
+    insert_definition(repository);
+  }
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  casync::thread_executor   writer_backend;
+  recording_executor        writer(&writer_backend);
+
+  auto created = cdaemon::inprocess_server::create(
+      {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking, .writer_executor_ = &writer});
+  REQUIRE(created.has_value());
+  auto server  = std::move(*created);
+  auto channel = server->in_process_channel();
+  auto stub    = ::centurion::v1::RunService::NewStub(channel);
+
+  // A StartRun mutation must be admitted to the recording writer executor.
+  const auto start = make_start_request("01990000-0000-7000-8000-000000000e01");
+  {
+    grpc::ClientContext               context;
+    ::centurion::v1::StartRunResponse response;
+    const auto                        status = stub->StartRun(&context, start, &response);
+    INFO(status.error_message());
+    REQUIRE(status.ok());
+  }
+  const auto writer_posts_after_mutation = writer.posts();
+  CHECK(writer_posts_after_mutation >= 1);
+
+  // A GetRun read must NOT touch the writer executor — it runs on the blocking pool.
+  const auto run_id = [&] {
+    grpc::ClientContext               context;
+    ::centurion::v1::StartRunResponse response;
+    // Replay the same request id to fetch the run id without another mutation path.
+    REQUIRE(stub->StartRun(&context, start, &response).ok());
+    return response.run().id();
+  }();
+  const auto writer_posts_before_read = writer.posts();
+  {
+    ::centurion::v1::GetRunRequest request;
+    request.set_run_id(run_id);
+    grpc::ClientContext             context;
+    ::centurion::v1::GetRunResponse response;
+    const auto                      status = stub->GetRun(&context, request, &response);
+    INFO(status.error_message());
+    REQUIRE(status.ok());
+  }
+  CHECK(writer.posts() == writer_posts_before_read);
+
+  stub.reset();
+  channel.reset();
+  server.reset();
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
 }
 
 TEST_CASE("in-process gRPC WatchRun replay streams the same events in the same order as the embedded adapter",

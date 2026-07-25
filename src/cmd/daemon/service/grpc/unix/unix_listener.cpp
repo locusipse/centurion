@@ -121,21 +121,29 @@ auto success_outcome() -> gate_outcome {
 }
 
 /**
- * @brief Await a synchronous job on the bounded blocking pool, resuming on the I/O executor.
+ * @brief Await a synchronous job on a daemon executor, resuming on the I/O executor.
  *
  * Identical to the in-process adapter: the coroutine is suspended while the job
  * runs, the referenced request/response frame is touched by one thread at a
  * time, and the continuation always resumes through the coroutine's own executor
- * (the libuv I/O loop), never inline on a blocking worker.
+ * (the libuv I/O loop), never inline on the worker that ran the job.
+ *
+ * The target is `async::executor` (base): non-mutating RPCs run on the bounded
+ * blocking pool, while a mutating RPC's durable commit runs on the daemon's
+ * serialized writer queue (ADR-0032). A mutation supplies `on_saturation_`, so a
+ * saturated/stopped writer queue yields a classified outcome instead of running
+ * the durable commit off-queue.
  */
 template <typename Fn>
 class blocking_invoke {
-  casync::blocking_executor*               _executor;
+  casync::executor*                        _executor;
   Fn                                       _fn;
+  std::optional<std::invoke_result_t<Fn&>> _on_saturation;
   std::optional<std::invoke_result_t<Fn&>> _result;
 
 public:
-  blocking_invoke(casync::blocking_executor* executor, Fn fn) : _executor(executor), _fn(std::move(fn)) {
+  blocking_invoke(casync::executor* executor, Fn fn, std::optional<std::invoke_result_t<Fn&>> on_saturation = std::nullopt)
+      : _executor(executor), _fn(std::move(fn)), _on_saturation(std::move(on_saturation)) {
   }
 
   [[nodiscard]] auto await_ready() const noexcept -> bool {
@@ -149,15 +157,29 @@ public:
       _result.emplace(_fn());
       io->post([continuation] { continuation.resume(); });
     };
-    if (_executor->try_post(job) != casync::schedule_status::accepted) {
-      job();
+    if (_executor->try_post(job) == casync::schedule_status::accepted) {
+      return;
     }
+    if (_on_saturation.has_value()) {
+      // Serialized-writer discipline (ADR-0032): a mutation is never run off the
+      // writer queue. Surface the classified outcome instead of committing inline.
+      _result = std::move(_on_saturation);
+      io->post([continuation] { continuation.resume(); });
+      return;
+    }
+    // Non-mutating degradation path: run inline so the coroutine still progresses.
+    job();
   }
 
   auto await_resume() -> std::invoke_result_t<Fn&> {
     return std::move(*_result);
   }
 };
+
+/** @brief The classified outcome returned when the serialized writer queue cannot admit a mutation. */
+auto writer_saturated_outcome() -> gate_outcome {
+  return failure_outcome(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"));
+}
 
 // ---------------------------------------------------------------------------
 // Owner-only + stale-socket bind-time recovery (ADR-0032 "Transport parity,
@@ -274,6 +296,27 @@ auto enforce_socket_owner_only(const std::filesystem::path& socket) -> std::expe
 
 } // namespace
 
+auto unlink_socket_after_failed_bind(const std::filesystem::path& socket) noexcept -> bool {
+  // This process failed to bind, so it owns no live socket at this path. Inspect
+  // what is there: a live listener answering means a competing daemon won the
+  // bind race (decision 835) and owns the socket now — leave it. Only a socket
+  // with no live listener (this process's own leftover, or a stale file) is safe
+  // to remove; a non-socket path, an absent path, or an unclassifiable probe is
+  // never touched.
+  struct stat metadata{};
+  if (::lstat(socket.c_str(), &metadata) != 0) {
+    return false; // absent or uninspectable: nothing to remove
+  }
+  if (!S_ISSOCK(metadata.st_mode)) {
+    return false; // never remove a non-socket path this process did not create
+  }
+  const auto live = socket_has_live_listener(socket);
+  if (!live || *live) {
+    return false; // an unclassifiable probe, or a live foreign listener: leave it
+  }
+  return ::unlink(socket.c_str()) == 0;
+}
+
 // ---------------------------------------------------------------------------
 // Listener implementation. The gRPC handlers invoke the local reference adapter
 // (local_start_run / local_get_run / local_watch_run, declared in
@@ -305,15 +348,20 @@ struct unix_listener::impl {
     }
     adapter_->spawn_rpc(serve_start_run()); // preserve concurrency for the next call
     cs::start_run_response response;
-    const gate_outcome     outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
-      auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_);
-      if (!result) {
-        return failure_outcome(result.error());
-      }
-      response = std::move(*result);
-      return success_outcome();
-    });
-    auto                   finish  = adapter_->begin_operation();
+    // StartRun is a mutation: its durable commit runs on the daemon's serialized
+    // writer queue (ADR-0032), never on the multi-threaded blocking pool.
+    const gate_outcome outcome = co_await blocking_invoke(
+        cfg_.writer_executor_,
+        [this, &request, &response] {
+          auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_);
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          response = std::move(*result);
+          return success_outcome();
+        },
+        writer_saturated_outcome());
+    auto finish = adapter_->begin_operation();
     if (!finish) {
       co_return;
     }
@@ -433,6 +481,9 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
   if (configuration.blocking_executor_ == nullptr) {
     return std::unexpected(std::string("unix listener requires the daemon's blocking executor"));
   }
+  if (configuration.writer_executor_ == nullptr) {
+    return std::unexpected(std::string("unix listener requires the daemon's serialized writer executor"));
+  }
   if (configuration.max_inflight_ == 0) {
     return std::unexpected(std::string("unix listener requires a non-zero in-flight record capacity"));
   }
@@ -473,7 +524,10 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
   self->server_    = builder.BuildAndStart();
   if (!self->server_ || bound == 0) {
     // BuildAndStart may have partially created the completion queue; drain it so
-    // its destruction is safe, and clear any socket we managed to create.
+    // its destruction is safe, and clear only a socket this failed bind left
+    // behind. A competing daemon may have won the bind between prepare_socket_path
+    // and here (the accepted decision-835 TOCTOU); its now-live socket must never
+    // be unlinked by this losing binder (task 5504).
     if (self->server_cq_) {
       self->server_cq_->Shutdown();
       void* tag          = nullptr;
@@ -481,7 +535,7 @@ auto unix_listener::create(config configuration) -> std::expected<std::unique_pt
       while (self->server_cq_->Next(&tag, &delivered_ok)) {
       }
     }
-    ::unlink(self->cfg_.socket_.c_str());
+    static_cast<void>(unlink_socket_after_failed_bind(self->cfg_.socket_));
     return std::unexpected(std::format("unix listener: failed to bind owner-only socket {}", self->cfg_.socket_.string()));
   }
 
