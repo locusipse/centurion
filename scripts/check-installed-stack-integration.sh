@@ -262,6 +262,7 @@ prepare_fixture() {
   mkdir -p "$fixture/scripts" "$fixture/packaging/installed" "$fixture/docker"
   cp "$repo_root/scripts/install.sh" "$fixture/scripts/install.sh"
   cp "$repo_root/packaging/installed/compose.yaml" "$fixture/packaging/installed/compose.yaml"
+  cp "$repo_root/packaging/installed/compose.remote-tls.yaml" "$fixture/packaging/installed/compose.remote-tls.yaml"
   cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
     "$fixture/packaging/installed/cli-proxy-api-config.yaml"
   cp "$repo_root/packaging/installed/centurion-stack" \
@@ -395,7 +396,7 @@ for revision in revisions:
     digest_path = release / "release-digests.json"
     digest_document = json.loads(digest_path.read_text(encoding="utf-8"))
     for relative in (
-            "bin/centurion", "bin/centurion-stack", "compose.yaml",
+            "bin/centurion", "bin/centurion-stack", "compose.yaml", "compose.remote-tls.yaml",
             "release.env", "release.json"):
         asset = release / relative
         assert asset.is_file() and not asset.is_symlink()

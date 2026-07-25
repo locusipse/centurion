@@ -35,10 +35,6 @@ services:
       - centurion-cli-proxy-api
     ports:
       - "127.0.0.1:${CENTURION_PUBLISHED_PORT:-47932}:47932"
-      # The installed launcher validates this target from the frozen remote
-      # mTLS policy.  Keep the host side loopback-only: enabling remote TLS
-      # must not turn the installed stack into a LAN listener.
-      - "127.0.0.1:${CENTURION_REMOTE_TLS_PORT:-7443}:${CENTURION_REMOTE_TLS_PORT:-7443}"
     environment:
       CENTURION_HOST_PLATFORM: ${CENTURION_HOST_PLATFORM:?launcher must supply linux or darwin}
       CENTURION_HOST_UID: ${CENTURION_HOST_UID:?launcher must supply the daemon uid}

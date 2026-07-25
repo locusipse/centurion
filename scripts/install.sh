@@ -631,6 +631,7 @@ required = {
     "bin/centurion": True,
     "bin/centurion-stack": True,
     "compose.yaml": False,
+    "compose.remote-tls.yaml": False,
     "release.env": False,
     "release.json": False,
     "release-digests.json": False,
@@ -810,8 +811,9 @@ PY
     fail "installed stack launcher source is missing or unsafe: $launcher_source"
   cp "$launcher_source" "$stage/bin/centurion-stack"
   cp "$repo_root/packaging/installed/compose.yaml" "$stage/compose.yaml"
+  cp "$repo_root/packaging/installed/compose.remote-tls.yaml" "$stage/compose.remote-tls.yaml"
   chmod 0755 "$stage/bin/centurion" "$stage/bin/centurion-stack"
-  chmod 0644 "$stage/compose.yaml"
+  chmod 0644 "$stage/compose.yaml" "$stage/compose.remote-tls.yaml"
 
   cat >"$stage/release.env" <<EOF
 CENTURION_RELEASE_REVISION=$revision

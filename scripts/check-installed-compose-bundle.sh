@@ -83,18 +83,38 @@ config_json=$(
       --file "$compose_file" config --format json
 )
 
-python3 - "$config_json" "$repo_root" "$user_home" "$install_root" "$config_seed" "$remote_principal_fingerprint" <<'PY'
+remote_config_json=$(
+  CENTURION_INSTALL_ROOT=$install_root \
+  CENTURION_USER_HOME=$user_home \
+  CENTURIOND_IMAGE_ID=$image_id \
+  CENTURIOND_IMAGE_TAG=centuriond:local-deadbeef \
+  CENTURION_RELEASE_REVISION=deadbeef \
+  CENTURION_HOST_PLATFORM=linux \
+  CENTURION_HOST_UID=1234 \
+  CENTURION_HOST_GID=5678 \
+  CENTURION_CLIPROXYAPI_UID=1234 \
+  CENTURION_CLIPROXYAPI_GID=5678 \
+  CENTURION_PUBLISHED_PORT=49123 \
+  CENTURION_REMOTE_TLS_PORT=7443 \
+  CLIPROXYAPI_PORT=028317 \
+    docker compose --project-directory "$install_root" \
+      --file "$compose_file" \
+      --file "$repo_root/packaging/installed/compose.remote-tls.yaml" config --format json
+)
+
+python3 - "$config_json" "$remote_config_json" "$repo_root" "$user_home" "$install_root" "$config_seed" "$remote_principal_fingerprint" <<'PY'
 import json
 import pathlib
 import stat
 import sys
 
 config = json.loads(sys.argv[1])
-repo_root = pathlib.Path(sys.argv[2]).resolve()
-user_home = pathlib.Path(sys.argv[3]).resolve()
-install_root = pathlib.Path(sys.argv[4]).resolve()
-config_seed = pathlib.Path(sys.argv[5])
-remote_principal_fingerprint = sys.argv[6]
+remote_config = json.loads(sys.argv[2])
+repo_root = pathlib.Path(sys.argv[3]).resolve()
+user_home = pathlib.Path(sys.argv[4]).resolve()
+install_root = pathlib.Path(sys.argv[5]).resolve()
+config_seed = pathlib.Path(sys.argv[6])
+remote_principal_fingerprint = sys.argv[7]
 
 
 def fail(message: str) -> None:
@@ -247,8 +267,15 @@ for service_name, service in services.items():
 daemon_ports = daemon.get("ports", [])
 require(
     {(port.get("host_ip"), int(port.get("published")), int(port.get("target"))) for port in daemon_ports}
+    == {("127.0.0.1", 49123, 47932)},
+    "local-only daemon Compose configuration publishes a remote TLS port",
+)
+remote_daemon = remote_config.get("services", {}).get("centuriond", {})
+remote_ports = remote_daemon.get("ports", [])
+require(
+    {(port.get("host_ip"), int(port.get("published")), int(port.get("target"))) for port in remote_ports}
     == {("127.0.0.1", 49123, 47932), ("127.0.0.1", 7443, 7443)},
-    "daemon ports are not the isolated loopback daemon and configured remote TLS mappings",
+    "remote-TLS overlay does not publish exactly the validated loopback port",
 )
 
 seed = config_seed.read_text(encoding="utf-8")
@@ -259,7 +286,7 @@ print("OK: daemon service-plane runtime directory is the never-bind-mounted name
 print("OK: installed Compose resolves from a synthetic checkout-independent root")
 print("OK: daemon uses the supplied exact image reference and release metadata")
 print("OK: installed services contain no build definitions or checkout bind paths")
-print("OK: daemon database, file-only config/token binds, isolated daemon/remote TLS ports, and non-root identity preserve their contracts")
+print("OK: local-only Compose publishes only the daemon port; the remote-TLS overlay adds its validated loopback port")
 print("OK: remote-enabled service-plane policy and each mTLS reference use literal read-only installed binds")
 print("OK: CLIProxyAPI config/auth/log binds use stable host state with exclusive credential ownership")
 print("OK: CLIProxyAPI persistently publishes only one dedicated API port")

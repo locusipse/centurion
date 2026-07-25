@@ -203,6 +203,7 @@ release = root / target
 required = {
     "bin/centurion": True, "bin/centurion-stack": True,
     "compose.yaml": False, "release.env": False,
+    "compose.remote-tls.yaml": False,
     "release.json": False, "release-digests.json": False,
 }
 for relative, executable in required.items():
@@ -372,7 +373,8 @@ import json, os, pathlib, stat, sys
 path = pathlib.Path(os.environ["CENTURION_CONFIG_FILE"])
 service_plane_path = pathlib.Path(os.environ["CENTURION_SERVICE_PLANE_FILE"])
 port = 47932
-remote_port = 7443
+remote_enabled = False
+remote_port = None
 class JsonObject(list): pass
 def reject_json_constant(value):
     raise ValueError(f"non-standard numeric constant {value} is not valid JSON")
@@ -446,14 +448,15 @@ if remote is not None:
         if (not port_text.isascii() or not port_text.isdecimal()
                 or not 1 <= int(port_text) <= 65535):
             fail(f"{service_plane_path}: remote \"bind\" must end in a TCP port from 1 through 65535")
+        remote_enabled = True
         remote_port = int(port_text)
-print(port, remote_port)
+print(port, "true" if remote_enabled else "false", remote_port or "")
 PY
 )
-IFS=' ' read -r published_port remote_tls_port <<EOF
+IFS=' ' read -r published_port remote_tls_enabled remote_tls_port <<EOF
 $listener_ports
 EOF
-[ -n "$published_port" ] && [ -n "$remote_tls_port" ] ||
+[ -n "$published_port" ] && [ -n "$remote_tls_enabled" ] ||
   fail "listener-port projection returned incomplete metadata"
 
 validate_tcp_port() {
@@ -470,10 +473,20 @@ validate_tcp_port() {
 }
 
 proxy_port=$(validate_tcp_port CLIPROXYAPI_PORT "${CLIPROXYAPI_PORT:-18317}")
-if [ "$proxy_port" = "$published_port" ] || [ "$proxy_port" = "$remote_tls_port" ] ||
-   [ "$published_port" = "$remote_tls_port" ]; then
-  fail "CLIProxyAPI API, daemon, and remote TLS host ports must be distinct"
+if [ "$proxy_port" = "$published_port" ]; then
+  fail "CLIProxyAPI API and daemon host ports must be distinct"
 fi
+case $remote_tls_enabled in
+  true)
+    [ -n "$remote_tls_port" ] || fail "remote TLS policy returned no listener port"
+    remote_tls_port=$(validate_tcp_port remote_tls_port "$remote_tls_port")
+    if [ "$proxy_port" = "$remote_tls_port" ] || [ "$published_port" = "$remote_tls_port" ]; then
+      fail "CLIProxyAPI API, daemon, and remote TLS host ports must be distinct"
+    fi
+    ;;
+  false) remote_tls_port= ;;
+  *) fail "remote TLS policy returned an invalid enabled state" ;;
+esac
 
 compose_project() {
   project=$1; shift
@@ -488,7 +501,18 @@ compose_project() {
     CENTURION_RELEASE_REVISION CENTURION_HOST_PLATFORM CENTURION_HOST_UID CENTURION_HOST_GID \
     CENTURION_CLIPROXYAPI_UID CENTURION_CLIPROXYAPI_GID CENTURION_PUBLISHED_PORT \
     CENTURION_REMOTE_TLS_PORT CLIPROXYAPI_PORT
-    if [ -f "$install_root/workspaces/compose.json" ]; then
+    if [ "$remote_tls_enabled" = true ] && [ -f "$install_root/workspaces/compose.json" ]; then
+      docker_compose --compatibility=false --project-name "$project" \
+        --project-directory "$install_root" \
+        --file "$release_dir/compose.yaml" \
+        --file "$release_dir/compose.remote-tls.yaml" \
+        --file "$install_root/workspaces/compose.json" "$@"
+    elif [ "$remote_tls_enabled" = true ]; then
+      docker_compose --compatibility=false --project-name "$project" \
+        --project-directory "$install_root" \
+        --file "$release_dir/compose.yaml" \
+        --file "$release_dir/compose.remote-tls.yaml" "$@"
+    elif [ -f "$install_root/workspaces/compose.json" ]; then
       docker_compose --compatibility=false --project-name "$project" \
         --project-directory "$install_root" \
         --file "$release_dir/compose.yaml" \

@@ -28,9 +28,10 @@ chmod 0700 "$home" "$root" "$root/releases" "$release" \
 chmod 0755 "$release/bin" "$release/lib"
 cp "$repo_root/packaging/installed/centurion-stack" "$release/bin/centurion-stack"
 cp "$repo_root/packaging/installed/compose.yaml" "$release/compose.yaml"
+cp "$repo_root/packaging/installed/compose.remote-tls.yaml" "$release/compose.remote-tls.yaml"
 printf '#!/bin/sh\nexit 2\n' >"$release/bin/centurion"
 chmod 0755 "$release/bin/centurion" "$release/bin/centurion-stack"
-chmod 0644 "$release/compose.yaml"
+chmod 0644 "$release/compose.yaml" "$release/compose.remote-tls.yaml"
 cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
   "$root/cli-proxy-api/config.yaml"
 chmod 0600 "$root/cli-proxy-api/config.yaml"
@@ -200,7 +201,7 @@ case "${1:-} ${2:-}" in
       "${CENTURION_HOST_PLATFORM:?}" "${CENTURION_HOST_UID:?}" \
       "${CENTURION_HOST_GID:?}" "${CENTURION_CLIPROXYAPI_UID:?}" \
       "${CENTURION_CLIPROXYAPI_GID:?}" >>"$log"
-    printf 'compose-env remote_tls_port=%s\n' "${CENTURION_REMOTE_TLS_PORT:?}" >>"$log"
+    printf 'compose-env remote_tls_port=%s\n' "${CENTURION_REMOTE_TLS_PORT-}" >>"$log"
     case "$*" in
       *" create --no-deps "*)
         echo "unsupported create --no-deps invocation reached fake Compose" >&2
@@ -347,6 +348,18 @@ start_line=$(grep -n ' start$' "$docker_log" | cut -d: -f1)
 test "$inspect_line" -lt "$create_line" && test "$create_line" -lt "$start_line"
 echo "OK: up verifies an isolated candidate before replacing and starting the installed stack"
 echo "OK: inherited Compose project/file/profile/path/compatibility selectors are stripped"
+
+# Default local-only policy must not select or reserve the remote-TLS overlay.
+printf '%s\n' '{"schema":1,"remote":{"enabled":false}}' >"$root/service-plane.json"
+: >"$docker_log"
+run_launcher status
+if grep -F -- "--file $release/compose.remote-tls.yaml" "$docker_log" >/dev/null; then
+  echo "local-only policy unexpectedly selected the remote TLS Compose overlay" >&2
+  exit 1
+fi
+grep -F 'compose-env remote_tls_port=' "$docker_log" >/dev/null
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"127.0.0.1:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+echo "OK: local-only policy selects no remote TLS Compose overlay or host port"
 
 set_release_platform linux
 : >"$docker_log"
