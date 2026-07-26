@@ -100,6 +100,7 @@ canonical_containers=$(docker ps --all --quiet --filter label=com.docker.compose
 # install.sh observes real committed input even while the orchestrator owns an
 # intentionally uncommitted barrel in the operator checkout.
 python3 - "$repo_root" "$fixture" <<'PY'
+import os
 import pathlib
 import shutil
 import subprocess
@@ -113,9 +114,16 @@ for raw in listed.split(b"\0"):
     if not raw:
         continue
     relative = pathlib.Path(raw.decode())
+    source_path = source / relative
     destination = target / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source / relative, destination)
+    # Git records symlinks as links, including links to directories. Preserve
+    # their target text instead of letting copy2 dereference them into the
+    # isolated fixture (or fail when the target is a directory).
+    if source_path.is_symlink():
+        destination.symlink_to(os.readlink(source_path))
+        continue
+    shutil.copy2(source_path, destination)
 
 # The repository's legacy unanchored build-* ignore pattern also matches
 # Botan's upstream src/build-data directory. Preserve that required vendored
