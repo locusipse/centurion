@@ -374,6 +374,18 @@ def _main() -> None:
     parser.add_argument("--port", default=0, type=int)
     parser.add_argument("--ready-file", type=pathlib.Path)
     parser.add_argument(
+        "--watchdog-fd",
+        action="append",
+        default=[],
+        type=int,
+        help="exit when any inherited launcher watchdog pipe reaches EOF",
+    )
+    parser.add_argument(
+        "--exit-notify-fd",
+        type=int,
+        help="an inherited descriptor retained until this fake exits",
+    )
+    parser.add_argument(
         "--allow-non-loopback",
         action="store_true",
         help="permit a container-network bind; use only in an isolated test namespace",
@@ -395,18 +407,20 @@ def _main() -> None:
         )
         temporary.replace(arguments.ready_file)
 
-    # Test launchers commonly inherit CTest's captured stdout/stderr.  If one
+    # Test launchers commonly inherit CTest's captured stdout/stderr. If one
     # crashes, its C++ RAII cleanup cannot reap this fake, which would keep
-    # those descriptors open and make CTest wait forever for EOF.  The fake is
-    # never useful after its original parent exits, so terminate it promptly.
-    parent_pid = os.getppid()
-
-    def exit_when_parent_dies() -> None:
-        while os.getppid() == parent_pid:
-            time.sleep(0.05)
+    # those descriptors open and make CTest wait forever for EOF. A launcher
+    # owns each pipe's write end exclusively, so EOF identifies that original
+    # launcher without relying on a numeric PID that the OS could recycle.
+    def exit_when_watchdog_closes(watchdog_fd: int) -> None:
+        while os.read(watchdog_fd, 1):
+            pass
         os._exit(0)
 
-    threading.Thread(target=exit_when_parent_dies, daemon=True).start()
+    for watchdog_fd in arguments.watchdog_fd:
+        threading.Thread(
+            target=exit_when_watchdog_closes, args=(watchdog_fd,), daemon=True
+        ).start()
     try:
         server.serve_forever()
     finally:
