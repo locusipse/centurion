@@ -184,6 +184,14 @@ for entry in "$data_dir"/* "$data_dir"/.[!.]* "$data_dir"/..?*; do
       [ -f "$entry" ] || fail "unexpected database file type: $entry"
       chown "$runtime_uid:$runtime_gid" "$entry"
       ;;
+    artifacts)
+      # Artifact staging and publication roots are created beside the durable
+      # database by the daemon before it becomes ready. A healthcheck re-enters
+      # this entrypoint, so admit only that real directory; its children remain
+      # subject to the daemon's owner-only artifact-root validation.
+      [ -d "$entry" ] || fail "artifact root must be a real directory: $entry"
+      chown "$runtime_uid:$runtime_gid" "$entry"
+      ;;
     *) fail "unexpected entry in daemon-owned database volume: $entry" ;;
   esac
 done
