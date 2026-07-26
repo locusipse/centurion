@@ -113,9 +113,16 @@ for raw in listed.split(b"\0"):
     if not raw:
         continue
     relative = pathlib.Path(raw.decode())
+    source_path = source / relative
     destination = target / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source / relative, destination)
+    # Git records symlinks as links, including links to directories. Preserve
+    # their target text instead of letting copy2 dereference them into the
+    # isolated fixture (or fail when the target is a directory).
+    if source_path.is_symlink():
+        destination.symlink_to(source_path.readlink())
+        continue
+    shutil.copy2(source_path, destination)
 
 # The repository's legacy unanchored build-* ignore pattern also matches
 # Botan's upstream src/build-data directory. Preserve that required vendored
