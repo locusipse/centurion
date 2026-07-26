@@ -12,6 +12,15 @@ add_subdirectory(service)
 add_subdirectory(model)
 add_subdirectory(engine)
 
+add_library(centurion_daemon_healthcheck STATIC)
+add_library(centurion::daemon_healthcheck ALIAS centurion_daemon_healthcheck)
+
+target_sources(
+  centurion_daemon_healthcheck
+  PUBLIC FILE_SET CXX_MODULES FILES healthcheck.cppm)
+
+set_target_properties(centurion_daemon_healthcheck PROPERTIES CXX_MODULE_STD ON)
+
 add_executable(centuriond main.cpp)
 
 # The daemon's configuration policy (schema + invocation assembly) is a module
@@ -28,7 +37,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 
 target_link_libraries(
   centuriond
-  PRIVATE centurion::daemon_app
+  PRIVATE centurion::daemon_app centurion::daemon_healthcheck
           etc::argpcli
           centurion::config
           etc::config

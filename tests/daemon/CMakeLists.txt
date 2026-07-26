@@ -83,7 +83,7 @@ target_compile_definitions(
 
 target_link_libraries(
   centurion_daemon_process_tests
-  PRIVATE centurion::store centurion::options centurion::warnings
+  PRIVATE centurion::daemon_healthcheck centurion::store centurion::options centurion::warnings
           Catch2::Catch2WithMain centurion_catch2_compat)
 
 add_dependencies(centurion_daemon_process_tests centuriond centurion-cli)

@@ -5,6 +5,7 @@
 // consumed by this binary and the tests.
 #include <arpa/inet.h>
 #include <cstring>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -13,6 +14,7 @@
 import centurion.config;
 import centurion.daemon;
 import centurion.daemon.config;
+import centurion.daemon.healthcheck;
 import etc.log;
 import centurion.protocol;
 import std;
@@ -23,17 +25,27 @@ namespace cfg = centurion::config;
 
 using centurion::daemon::configuration;
 
-auto probe_listener(std::uint16_t port) -> bool {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  if (fd < 0) {
+auto probe_listener(std::string_view host, std::uint16_t port) -> bool {
+  ::addrinfo hints{};
+  hints.ai_family   = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  std::string host_text(host);
+  std::string port_text = std::to_string(port);
+  ::addrinfo* resolved  = nullptr;
+  if (::getaddrinfo(host_text.c_str(), port_text.c_str(), &hints, &resolved) != 0) {
     return false;
   }
-  ::sockaddr_in address{};
-  address.sin_family      = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port        = htons(port);
-  const auto connected    = ::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0;
-  ::close(fd);
+
+  bool connected = false;
+  for (auto* candidate = resolved; candidate != nullptr && !connected; candidate = candidate->ai_next) {
+    const int fd = ::socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
+    if (fd < 0) {
+      continue;
+    }
+    connected = ::connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0;
+    ::close(fd);
+  }
+  ::freeaddrinfo(resolved);
   return connected;
 }
 
@@ -57,30 +69,6 @@ auto probe_unix(const std::filesystem::path& socket) -> bool {
   return connected;
 }
 
-// Parse the port of a `host:port` / `[ipv6]:port` bind. Returns nullopt for an
-// unparseable bind or an ephemeral `:0`, whose real port a separate healthcheck
-// process cannot know and therefore does not probe.
-auto bind_port(std::string_view bind) -> std::optional<std::uint16_t> {
-  const auto colon = bind.rfind(':');
-  if (colon == std::string_view::npos || colon + 1 >= bind.size()) {
-    return std::nullopt;
-  }
-  std::uint32_t value = 0;
-  for (const char digit : bind.substr(colon + 1)) {
-    if (digit < '0' || digit > '9') {
-      return std::nullopt;
-    }
-    value = value * 10 + static_cast<std::uint32_t>(digit - '0');
-    if (value > 65535U) {
-      return std::nullopt;
-    }
-  }
-  if (value == 0) {
-    return std::nullopt;
-  }
-  return static_cast<std::uint16_t>(value);
-}
-
 // Socket-accept probe against an already-running daemon's composed listener set
 // (task daemon-healthcheck / ADR-0032): the compose healthcheck depends on this
 // exit code. The daemon is ready only when every admitted listener — loopback
@@ -90,7 +78,7 @@ auto bind_port(std::string_view bind) -> std::optional<std::uint16_t> {
 // exactly what the daemon bound.
 auto run_healthcheck(const configuration& configuration) -> int {
   const std::uint16_t port = configuration.listener_port_.value_or(cfg::default_endpoint_port);
-  if (!probe_listener(port)) {
+  if (!probe_listener("127.0.0.1", port)) {
     etc::log::error("centuriond failed: loopback TCP listener on 127.0.0.1:{} did not accept a connection", port);
     return 1;
   }
@@ -108,13 +96,17 @@ auto run_healthcheck(const configuration& configuration) -> int {
   }
 
   if (compose && service_plane.remote_.enabled_) {
-    if (const auto remote_port = bind_port(service_plane.remote_.bind_)) {
-      if (!probe_listener(*remote_port)) {
-        etc::log::error("centuriond failed: remote TLS listener on {} did not accept a connection", service_plane.remote_.bind_);
-        return 1;
-      }
-      etc::log::info("healthcheck: remote TLS listener on {} is accepting", service_plane.remote_.bind_);
+    const auto remote = centurion::daemon::remote_probe_endpoint(service_plane.remote_.bind_);
+    if (!remote) {
+      etc::log::error("centuriond failed: remote TLS listener bind {} cannot be converted to a healthcheck probe endpoint",
+                      service_plane.remote_.bind_);
+      return 1;
     }
+    if (!probe_listener(remote->host_, remote->port_)) {
+      etc::log::error("centuriond failed: remote TLS listener on {} did not accept a connection", service_plane.remote_.bind_);
+      return 1;
+    }
+    etc::log::info("healthcheck: remote TLS listener on {} is accepting", service_plane.remote_.bind_);
   }
 
   etc::log::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", port);
