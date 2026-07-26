@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 import centurion.store;
+import centurion.daemon.healthcheck;
 import std;
 
 namespace {
@@ -508,29 +509,19 @@ TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[
   CHECK(exited_successfully(result.status));
 }
 
-TEST_CASE("daemon healthcheck maps wildcard remote TLS binds to loopback", "[daemon][process][healthcheck][service-plane]") {
+TEST_CASE("daemon healthcheck converts wildcard remote TLS binds to loopback", "[daemon][process][healthcheck][service-plane]") {
   SECTION("IPv4 wildcard maps to IPv4 loopback") {
-    process_workspace workspace;
-    listening_socket  loopback("127.0.0.1");
-    listening_socket  remote("0.0.0.0");
-    configure_remote_healthcheck(workspace, std::format("0.0.0.0:{}", remote.port()));
-
-    const auto result =
-        run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
-    INFO(result.err);
-    CHECK(exited_successfully(result.status));
+    const auto endpoint = centurion::daemon::remote_probe_endpoint("0.0.0.0:7443");
+    REQUIRE(endpoint);
+    CHECK(endpoint->host_ == "127.0.0.1");
+    CHECK(endpoint->port_ == 7443);
   }
 
   SECTION("IPv6 wildcard maps to IPv6 loopback") {
-    process_workspace workspace;
-    listening_socket  loopback("127.0.0.1");
-    listening_socket  remote("::");
-    configure_remote_healthcheck(workspace, std::format("[::]:{}", remote.port()));
-
-    const auto result =
-        run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
-    INFO(result.err);
-    CHECK(exited_successfully(result.status));
+    const auto endpoint = centurion::daemon::remote_probe_endpoint("[::]:7443");
+    REQUIRE(endpoint);
+    CHECK(endpoint->host_ == "::1");
+    CHECK(endpoint->port_ == 7443);
   }
 }
 

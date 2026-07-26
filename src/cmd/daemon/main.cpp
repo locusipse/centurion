@@ -14,6 +14,7 @@
 import centurion.config;
 import centurion.daemon;
 import centurion.daemon.config;
+import centurion.daemon.healthcheck;
 import etc.log;
 import centurion.protocol;
 import std;
@@ -68,56 +69,6 @@ auto probe_unix(const std::filesystem::path& socket) -> bool {
   return connected;
 }
 
-// Parse the port of a `host:port` / `[ipv6]:port` bind. Returns nullopt for an
-// unparseable bind or an ephemeral `:0`, whose real port a separate healthcheck
-// process cannot know and therefore does not probe.
-struct listener_endpoint {
-  std::string   host_;
-  std::uint16_t port_{};
-};
-
-auto bind_endpoint(std::string_view bind) -> std::optional<listener_endpoint> {
-  const auto colon = bind.rfind(':');
-  if (colon == std::string_view::npos || colon + 1 >= bind.size()) {
-    return std::nullopt;
-  }
-  auto host = bind.substr(0, colon);
-  if (host.empty()) {
-    return std::nullopt;
-  }
-  if (host.front() == '[') {
-    if (host.size() < 3U || host.back() != ']') {
-      return std::nullopt;
-    }
-    host.remove_prefix(1U);
-    host.remove_suffix(1U);
-  } else if (host.find(':') != std::string_view::npos) {
-    return std::nullopt;
-  }
-  std::uint32_t value = 0;
-  for (const char digit : bind.substr(colon + 1)) {
-    if (digit < '0' || digit > '9') {
-      return std::nullopt;
-    }
-    value = value * 10 + static_cast<std::uint32_t>(digit - '0');
-    if (value > 65535U) {
-      return std::nullopt;
-    }
-  }
-  if (value == 0) {
-    return std::nullopt;
-  }
-  // A wildcard is a bind-only address, not a useful connect destination. Probe
-  // its corresponding loopback address so wildcard and local-only readiness
-  // retain their established socket-accept behavior.
-  if (host == "0.0.0.0") {
-    host = "127.0.0.1";
-  } else if (host == "::") {
-    host = "::1";
-  }
-  return listener_endpoint{.host_ = std::string(host), .port_ = static_cast<std::uint16_t>(value)};
-}
-
 // Socket-accept probe against an already-running daemon's composed listener set
 // (task daemon-healthcheck / ADR-0032): the compose healthcheck depends on this
 // exit code. The daemon is ready only when every admitted listener — loopback
@@ -145,7 +96,7 @@ auto run_healthcheck(const configuration& configuration) -> int {
   }
 
   if (compose && service_plane.remote_.enabled_) {
-    const auto remote = bind_endpoint(service_plane.remote_.bind_);
+    const auto remote = centurion::daemon::remote_probe_endpoint(service_plane.remote_.bind_);
     if (!remote) {
       etc::log::error("centuriond failed: remote TLS listener bind {} cannot be converted to a healthcheck probe endpoint",
                       service_plane.remote_.bind_);
