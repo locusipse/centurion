@@ -145,13 +145,17 @@ auto run_healthcheck(const configuration& configuration) -> int {
   }
 
   if (compose && service_plane.remote_.enabled_) {
-    if (const auto remote = bind_endpoint(service_plane.remote_.bind_)) {
-      if (!probe_listener(remote->host_, remote->port_)) {
-        etc::log::error("centuriond failed: remote TLS listener on {} did not accept a connection", service_plane.remote_.bind_);
-        return 1;
-      }
-      etc::log::info("healthcheck: remote TLS listener on {} is accepting", service_plane.remote_.bind_);
+    const auto remote = bind_endpoint(service_plane.remote_.bind_);
+    if (!remote) {
+      etc::log::error("centuriond failed: remote TLS listener bind {} cannot be converted to a healthcheck probe endpoint",
+                      service_plane.remote_.bind_);
+      return 1;
     }
+    if (!probe_listener(remote->host_, remote->port_)) {
+      etc::log::error("centuriond failed: remote TLS listener on {} did not accept a connection", service_plane.remote_.bind_);
+      return 1;
+    }
+    etc::log::info("healthcheck: remote TLS listener on {} is accepting", service_plane.remote_.bind_);
   }
 
   etc::log::info("healthcheck: loopback TCP listener on 127.0.0.1:{} is accepting", port);

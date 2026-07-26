@@ -161,7 +161,7 @@ class listening_socket {
 
 public:
   explicit listening_socket(std::string_view host) {
-    if (host == "::1") {
+    if (host == "::1" || host == "::") {
       _fd = ::socket(AF_INET6, SOCK_STREAM, 0);
       REQUIRE(_fd >= 0);
       ::sockaddr_in6 address{};
@@ -320,7 +320,7 @@ auto write_private_file(const std::filesystem::path& path, std::string_view cont
                                std::filesystem::perm_options::replace);
 }
 
-auto configure_remote_healthcheck(process_workspace& workspace, std::uint16_t remote_port) -> void {
+auto configure_remote_healthcheck(process_workspace& workspace, std::string_view remote_bind) -> void {
   const auto trust_roots = workspace.config_directory() / "trust-roots.pem";
   const auto certificate = workspace.config_directory() / "certificate.pem";
   const auto private_key = workspace.config_directory() / "private-key.pem";
@@ -328,7 +328,7 @@ auto configure_remote_healthcheck(process_workspace& workspace, std::uint16_t re
   write_private_file(certificate, "test certificate\n");
   write_private_file(private_key, "test private key\n");
   const std::string policy =
-      R"json({"schema":1,"local":{"enabled":false},"remote":{"enabled":true,"bind":"[::1]:)json" + std::to_string(remote_port) +
+      R"json({"schema":1,"local":{"enabled":false},"remote":{"enabled":true,"bind":")json" + std::string(remote_bind) +
       R"json(","trust_roots":")json" + trust_roots.string() + R"json(","certificate":")json" + certificate.string() +
       R"json(","private_key":")json" + private_key.string() +
       R"json(","principals":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"principal":"remote-healthcheck-test","scopes":["centurion.remote.v1"]}}}})json";
@@ -496,7 +496,7 @@ TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[
   process_workspace workspace;
   listening_socket  loopback("127.0.0.1");
   listening_socket  remote("::1");
-  configure_remote_healthcheck(workspace, remote.port());
+  configure_remote_healthcheck(workspace, std::format("[::1]:{}", remote.port()));
 
   // The remote socket deliberately uses IPv6 at a different port. A probe
   // hard-coded to 127.0.0.1 at the remote port fails; a probe of the configured
@@ -506,6 +506,45 @@ TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[
       run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
   INFO(result.err);
   CHECK(exited_successfully(result.status));
+}
+
+TEST_CASE("daemon healthcheck maps wildcard remote TLS binds to loopback", "[daemon][process][healthcheck][service-plane]") {
+  SECTION("IPv4 wildcard maps to IPv4 loopback") {
+    process_workspace workspace;
+    listening_socket  loopback("127.0.0.1");
+    listening_socket  remote("0.0.0.0");
+    configure_remote_healthcheck(workspace, std::format("0.0.0.0:{}", remote.port()));
+
+    const auto result =
+        run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
+    INFO(result.err);
+    CHECK(exited_successfully(result.status));
+  }
+
+  SECTION("IPv6 wildcard maps to IPv6 loopback") {
+    process_workspace workspace;
+    listening_socket  loopback("127.0.0.1");
+    listening_socket  remote("::");
+    configure_remote_healthcheck(workspace, std::format("[::]:{}", remote.port()));
+
+    const auto result =
+        run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
+    INFO(result.err);
+    CHECK(exited_successfully(result.status));
+  }
+}
+
+TEST_CASE("daemon healthcheck fails when an enabled remote bind cannot form a probe endpoint",
+          "[daemon][process][healthcheck][service-plane]") {
+  process_workspace workspace;
+  listening_socket  loopback("127.0.0.1");
+  configure_remote_healthcheck(workspace, std::format("::1:{}", loopback.port()));
+
+  const auto result =
+      run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
+  INFO(result.err);
+  CHECK_FALSE(exited_successfully(result.status));
+  CHECK(result.err.find("cannot be converted to a healthcheck probe endpoint") != std::string::npos);
 }
 
 TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
