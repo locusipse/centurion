@@ -394,6 +394,19 @@ def _main() -> None:
             json.dumps({"base_url": server.base_url}), encoding="utf-8"
         )
         temporary.replace(arguments.ready_file)
+
+    # Test launchers commonly inherit CTest's captured stdout/stderr.  If one
+    # crashes, its C++ RAII cleanup cannot reap this fake, which would keep
+    # those descriptors open and make CTest wait forever for EOF.  The fake is
+    # never useful after its original parent exits, so terminate it promptly.
+    parent_pid = os.getppid()
+
+    def exit_when_parent_dies() -> None:
+        while os.getppid() == parent_pid:
+            time.sleep(0.05)
+        os._exit(0)
+
+    threading.Thread(target=exit_when_parent_dies, daemon=True).start()
     try:
         server.serve_forever()
     finally:

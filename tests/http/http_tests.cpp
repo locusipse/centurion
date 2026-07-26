@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -58,6 +59,10 @@ public:
 
   [[nodiscard]] auto base_url() const -> std::string_view {
     return _base_url;
+  }
+
+  [[nodiscard]] auto pid() const -> pid_t {
+    return _pid;
   }
 
 private:
@@ -174,6 +179,17 @@ auto consume_sse(centurion::http::client& client, centurion::http::request reque
     co_return;
   }
   std::ranges::move(*final_events, std::back_inserter(capture.events_));
+}
+
+auto fake_exited(pid_t pid, std::chrono::milliseconds timeout) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (::kill(pid, 0) == -1 && errno == ESRCH) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return ::kill(pid, 0) == -1 && errno == ESRCH;
 }
 
 } // namespace
@@ -518,4 +534,39 @@ TEST_CASE("incremental SSE framing consumes a streamed CLIProxyAPI completion", 
   REQUIRE(capture.events_.size() == 2U);
   CHECK(capture.events_[0].data_ == R"json({"choices":[{"delta":{"content":"hello"}}]})json");
   CHECK(capture.events_[1].data_ == "[DONE]");
+}
+
+TEST_CASE("the CLIProxyAPI fake exits when its launcher crashes", "[http][lifecycle][crash]") {
+  int launcher_to_test[2]{};
+  REQUIRE(::pipe(launcher_to_test) == 0);
+  const auto launcher = ::fork();
+  REQUIRE(launcher >= 0);
+  if (launcher == 0) {
+    ::close(launcher_to_test[0]);
+    try {
+      fake_server fake("models_and_stream.json");
+      const auto  pid = fake.pid();
+      if (::write(launcher_to_test[1], std::addressof(pid), sizeof(pid)) != static_cast<ssize_t>(sizeof(pid))) {
+        std::_Exit(1);
+      }
+      ::raise(SIGSEGV);
+      std::_Exit(1);
+    } catch (...) {
+      std::_Exit(1);
+    }
+  }
+  ::close(launcher_to_test[1]);
+  pid_t fake_pid{};
+  REQUIRE(::read(launcher_to_test[0], std::addressof(fake_pid), sizeof(fake_pid)) == static_cast<ssize_t>(sizeof(fake_pid)));
+  ::close(launcher_to_test[0]);
+
+  int status{};
+  REQUIRE(::waitpid(launcher, std::addressof(status), 0) == launcher);
+  REQUIRE(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGSEGV);
+
+  if (!fake_exited(fake_pid, std::chrono::seconds(3))) {
+    static_cast<void>(::kill(fake_pid, SIGKILL));
+  }
+  CHECK(fake_exited(fake_pid, std::chrono::seconds(1)));
 }
