@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <csignal>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,6 +27,16 @@ public:
     int        watchdog[2]{};
     if (::pipe(watchdog) != 0) {
       throw std::runtime_error("failed to create fake CLIProxyAPI watchdog pipe");
+    }
+    const auto reader_flags            = ::fcntl(watchdog[0], F_GETFD);
+    const auto writer_flags            = ::fcntl(watchdog[1], F_GETFD);
+    const auto configured_writer       = writer_flags >= 0 && ::fcntl(watchdog[1], F_SETFD, writer_flags | FD_CLOEXEC) == 0;
+    const auto configured_writer_flags = configured_writer ? ::fcntl(watchdog[1], F_GETFD) : -1;
+    if (reader_flags < 0 || writer_flags < 0 || (reader_flags & FD_CLOEXEC) != 0 || !configured_writer ||
+        configured_writer_flags < 0 || (configured_writer_flags & FD_CLOEXEC) == 0) {
+      ::close(watchdog[0]);
+      ::close(watchdog[1]);
+      throw std::runtime_error("failed to configure fake CLIProxyAPI watchdog descriptor inheritance");
     }
     _pid = ::fork();
     if (_pid == 0) {
