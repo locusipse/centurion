@@ -79,6 +79,38 @@ auto next_counter() -> unsigned {
   return counter.fetch_add(1, std::memory_order_relaxed);
 }
 
+// A writer queue that refuses every admission. This proves the Unix listener's
+// own dispatch coroutine does not fall back to an independently opened SQLite
+// connection when its serialized writer queue is saturated. The in-process
+// test covers that adapter's distinct coroutine; Unix has a separate listener
+// implementation and therefore needs this transport-specific parity check.
+class saturated_executor final : public casync::executor {
+  std::atomic<std::size_t> _posts{0};
+
+public:
+  [[nodiscard]] auto posts() const -> std::size_t {
+    return _posts.load(std::memory_order_acquire);
+  }
+
+  auto try_post(casync::work_item) -> casync::schedule_status override {
+    _posts.fetch_add(1, std::memory_order_acq_rel);
+    return casync::schedule_status::saturated;
+  }
+
+  auto try_post_at(std::chrono::steady_clock::time_point, casync::work_item)
+      -> std::expected<casync::timer_registration, casync::schedule_status> override {
+    return std::unexpected(casync::schedule_status::saturated);
+  }
+
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override {
+    return std::chrono::steady_clock::now();
+  }
+
+  auto run_one() -> bool override {
+    return false;
+  }
+};
+
 // A short owner-only runtime directory under /tmp. macOS $TMPDIR paths are long
 // enough to overflow the ~104-byte sun_path limit once the socket name is
 // appended, so the socket lives under a deliberately short /tmp prefix.
@@ -361,6 +393,52 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
     REQUIRE(other.has_value());
     CHECK(other->run().id() != run_id);
   }
+}
+
+TEST_CASE("unix listener fails a StartRun with resource exhaustion when the serialized writer queue is saturated",
+          "[grpc][unix][writer-queue]") {
+  // This is deliberately not a copy of the in-process test: Unix owns a
+  // separate listener-local blocking_invoke coroutine. A rejected writer post
+  // must return the canonical error, not run local_start_run off-queue and
+  // commit through a fresh SQLite connection.
+  temp_runtime runtime;
+  const auto   database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  saturated_executor        writer;
+  auto                      created = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
+  });
+  INFO((created.has_value() ? std::string{} : created.error()));
+  REQUIRE(created.has_value());
+  auto listener = std::move(*created);
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto stub = ::centurion::v1::RunService::NewStub(channel);
+
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto status = stub->StartRun(&context, make_start_request("01990000-0000-7000-8000-000000000a02"), &response);
+
+  REQUIRE_FALSE(status.ok());
+  CHECK(status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
+  CHECK(writer.posts() == 1);
+  CHECK(response.run().id().empty());
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(status.error_details()));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+
+  stub.reset();
+  channel.reset();
+  listener.reset();
 }
 
 TEST_CASE("unix listener replays a stream in order under the mapped principal", "[grpc][unix][happy]") {
