@@ -125,6 +125,36 @@ public:
   }
 };
 
+// A writer queue that refuses every admission. It proves a mutation never
+// falls back to an independently opened SQLite connection when the daemon's
+// serialized writer queue is full.
+class saturated_executor final : public casync::executor {
+  std::atomic<std::size_t> _posts{0};
+
+public:
+  [[nodiscard]] auto posts() const -> std::size_t {
+    return _posts.load(std::memory_order_acquire);
+  }
+
+  auto try_post(casync::work_item) -> casync::schedule_status override {
+    _posts.fetch_add(1, std::memory_order_acq_rel);
+    return casync::schedule_status::saturated;
+  }
+
+  auto try_post_at(std::chrono::steady_clock::time_point, casync::work_item)
+      -> std::expected<casync::timer_registration, casync::schedule_status> override {
+    return std::unexpected(casync::schedule_status::saturated);
+  }
+
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override {
+    return std::chrono::steady_clock::now();
+  }
+
+  auto run_one() -> bool override {
+    return false;
+  }
+};
+
 // --- database fixture --------------------------------------------------------
 
 auto migrate(cstore::database& connection) -> void {
@@ -503,6 +533,52 @@ TEST_CASE("in-process gRPC routes a StartRun mutation to the serialized writer q
     REQUIRE(status.ok());
   }
   CHECK(writer.posts() == writer_posts_before_read);
+
+  stub.reset();
+  channel.reset();
+  server.reset();
+  std::error_code ignored;
+  std::filesystem::remove_all(directory, ignored);
+}
+
+TEST_CASE("in-process gRPC fails a StartRun with resource exhaustion when the serialized writer queue is saturated",
+          "[grpc][inprocess][writer-queue]") {
+  // The only permitted mutation route is the daemon's serialized writer queue.
+  // If that queue cannot admit work, StartRun must surface the canonical
+  // RESOURCE_EXHAUSTED result; executing embedded_start_run on any other thread
+  // or a fresh SQLite connection would incorrectly succeed.
+  const auto directory     = std::filesystem::temp_directory_path() / "centurion-grpc-inprocess-writer-saturated";
+  const auto database_path = directory / "state.db";
+  std::filesystem::create_directories(directory);
+  {
+    auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
+    REQUIRE(database.has_value());
+    migrate(*database);
+    cstore::workflow_repository repository(*database);
+    insert_definition(repository);
+  }
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  saturated_executor        writer;
+  auto                      created = cdaemon::inprocess_server::create(
+      {.database_path_ = database_path, .io_executor_ = &io, .blocking_executor_ = &blocking, .writer_executor_ = &writer});
+  REQUIRE(created.has_value());
+  auto server  = std::move(*created);
+  auto channel = server->in_process_channel();
+  auto stub    = ::centurion::v1::RunService::NewStub(channel);
+
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  const auto status = stub->StartRun(&context, make_start_request("01990000-0000-7000-8000-000000000e02"), &response);
+
+  REQUIRE_FALSE(status.ok());
+  CHECK(status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
+  CHECK(writer.posts() == 1);
+  CHECK(response.run().id().empty());
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(status.error_details()));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
 
   stub.reset();
   channel.reset();
