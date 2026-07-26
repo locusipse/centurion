@@ -10,8 +10,8 @@ namespace centurion::daemon {
 
 /** @brief A parsed TCP endpoint used by the healthcheck socket-accept probe. */
 export struct healthcheck_endpoint {
-  std::string   host_;
-  std::uint16_t port_{};
+  std::string   host_;   /**< @brief Connectable hostname or loopback address. */
+  std::uint16_t port_{}; /**< @brief TCP port for the healthcheck probe. */
 };
 
 /**
