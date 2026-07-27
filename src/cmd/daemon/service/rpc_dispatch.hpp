@@ -5,6 +5,7 @@
 #include "run_service.hpp"
 
 #include <expected>
+#include <functional>
 #include <stop_token>
 #include <string_view>
 #include <vector>
@@ -45,6 +46,28 @@ struct rpc_gate_context {
   audit_transport      audit_transport_{audit_transport::embedded}; /**< Normalized ingress transport; never application authority. */
 };
 
+/** @brief Adapter-owned observation of a completed replay before its one audit record is committed. */
+using watch_run_terminal_observer =
+    std::function<std::expected<void, error>(const std::vector<watch_run_response>& responses)>;
+
+/**
+ * @brief Construct ADR-0034's typed, non-resumable WatchRun item termination.
+ * @param last_safe_sequence Durable cursor immediately before the rejected response.
+ * @return Canonical `internal` error carrying `StreamCursorDetail` inspection evidence.
+ */
+[[nodiscard]] auto watch_run_item_too_large_error(std::uint64_t last_safe_sequence) -> error;
+
+/**
+ * @brief Persist the single allowed WatchRun audit outcome after adapter observation.
+ *
+ * Dispatch records refusal and application failures itself. A successful replay is
+ * intentionally handed to its adapter so response-bound validation and
+ * serialization can determine the terminal status before this one record is
+ * appended; adapters never gain application or persistence authority.
+ */
+[[nodiscard]] auto record_watch_run_outcome(const rpc_gate_context& gate, const std::expected<void, error>& outcome)
+    -> std::expected<void, error>;
+
 /**
  * @brief Route a StartRun call through the canonical gate sequence and the one application authority.
  * @param service Owning run service.
@@ -69,8 +92,9 @@ struct rpc_gate_context {
  * @brief Route a replay WatchRun call through the canonical gate sequence and the one application authority.
  *
  * The request's `replay_only` flag is honored by `run_service::watch_run`; the
- * bounded ordered replay vector is validated element-by-element against the
- * per-item response ceiling, mirroring the unary response gate.
+ * bounded ordered replay vector is handed to the adapter for per-item response
+ * validation and serialization. The adapter records that observed terminal
+ * outcome through `record_watch_run_outcome` exactly once.
  *
  * @param service Owning run service.
  * @param request Parsed WatchRun request.

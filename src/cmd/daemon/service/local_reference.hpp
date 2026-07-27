@@ -7,6 +7,7 @@
 
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <string_view>
 #include <vector>
 
@@ -59,10 +60,12 @@ namespace centurion::daemon {
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical WatchRun request (replay_only honored by the service).
  * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param observer Adapter-provided response-bound observation before the single audit outcome is persisted.
  * @return The ordered replay responses, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request,
-                                   std::string_view principal, service::audit_transport transport = service::audit_transport::unix)
+                                   std::string_view principal, service::audit_transport transport = service::audit_transport::unix,
+                                   service::watch_run_terminal_observer observer = {})
     -> std::expected<std::vector<service::watch_run_response>, service::error>;
 
 } // namespace centurion::daemon

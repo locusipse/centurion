@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "centurion/v1/common.pb.h"
+
 // Plain (non-module) translation unit: it freely includes the generated
 // Protobuf types reachable through run_service.hpp, which do not compile inside
 // a named-module unit on the pinned toolchain (see service/CMakeLists.txt).
@@ -54,6 +56,26 @@ auto run_pre_dispatch_gates(rpc_operation operation, const ::google::protobuf::M
 
 } // namespace
 
+auto watch_run_item_too_large_error(std::uint64_t last_safe_sequence) -> error {
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(rpc_semantics(rpc_operation::watch_run).name_));
+  cursor.set_last_safe_sequence(last_safe_sequence);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return error(error_code::internal, "stream item exceeds the serialization bound on its own");
+  return error(error_code::internal, "stream item exceeds the serialization bound on its own", std::move(detail));
+}
+
+auto record_watch_run_outcome(const rpc_gate_context& gate, const std::expected<void, error>& outcome)
+    -> std::expected<void, error> {
+  if (gate.audit_recorder_ == nullptr)
+    return {};
+  const rpc_audit_recorder::call call{.operation_ = rpc_operation::watch_run,
+                                      .principal_ = gate.principal_,
+                                      .transport_ = gate.audit_transport_};
+  return gate.audit_recorder_->record_completed(call, outcome);
+}
+
 auto dispatch_start_run(run_service& service, const start_run_request& request, const rpc_gate_context& gate)
     -> std::expected<start_run_response, error> {
   constexpr auto operation = rpc_operation::start_run;
@@ -103,7 +125,7 @@ auto dispatch_watch_run(run_service& service, const watch_run_request& request, 
   // an oversized-item termination. Validating the complete replay here would
   // replace that non-resumable boundary with an untyped resource-exhausted
   // failure before the adapter can classify it.
-  return record_outcome(operation, gate, std::move(responses));
+  return responses;
 }
 
 auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink, std::stop_token stop,
@@ -112,7 +134,11 @@ auto dispatch_follow_run(run_service& service, const watch_run_request& request,
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
     return record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())));
   }
-  return record_outcome(operation, gate, service.follow_run(request, sink, stop, gate.principal_));
+  // Like replay WatchRun, the adapter's sink can reject a response after the
+  // application has produced it. Leave the one successful/admitted outcome for
+  // the adapter to observe and record, preserving the single audit record's
+  // terminal truth without giving the adapter application authority.
+  return service.follow_run(request, sink, stop, gate.principal_);
 }
 
 } // namespace centurion::service

@@ -71,7 +71,8 @@ auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_
   return cs::dispatch_get_run(service, request, embedded_gate(cs::rpc_operation::get_run, audit, transport));
 }
 
-auto embedded_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, cs::audit_transport transport)
+auto embedded_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, cs::audit_transport transport,
+                        cs::watch_run_terminal_observer observer)
     -> std::expected<std::vector<cs::watch_run_response>, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
@@ -81,7 +82,16 @@ auto embedded_watch_run(const std::filesystem::path& database_path, const cs::wa
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  return cs::dispatch_watch_run(service, request, embedded_gate(cs::rpc_operation::watch_run, audit, transport));
+  const auto gate   = embedded_gate(cs::rpc_operation::watch_run, audit, transport);
+  auto       result = cs::dispatch_watch_run(service, request, gate);
+  if (!result)
+    return result;
+  const auto outcome = observer ? observer(*result) : std::expected<void, cs::error>{};
+  if (auto recorded = cs::record_watch_run_outcome(gate, outcome); !recorded)
+    return std::unexpected(recorded.error());
+  if (!outcome)
+    return std::unexpected(outcome.error());
+  return result;
 }
 
 } // namespace centurion::daemon

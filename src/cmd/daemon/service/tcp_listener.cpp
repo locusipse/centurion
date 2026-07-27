@@ -726,6 +726,14 @@ struct tcp_listener::impl {
             if (!serialization_failed) {
               output.push_back(encode_frame(frame_end, {}));
             }
+            const auto terminal = serialization_failed
+                                      ? std::expected<void, error>(std::unexpected(stream_overflow_error(
+                                            rpc_operation::watch_run, cursor, stream_error_code::item_too_large)))
+                                      : std::expected<void, error>{};
+            if (auto recorded = record_watch_run_outcome(gate, terminal); !recorded) {
+              output.push_back(encode_error(recorded.error()));
+              close_after = true;
+            }
             // Align the replay-only overflow disposition with WatchConsole (:860)
             // and WatchModels (:979), whose `close_after = !replay_only ||
             // serialization_failed` reduces to exactly this on the replay-only
@@ -751,7 +759,17 @@ struct tcp_listener::impl {
             accepted_cursor = response.event().sequence();
             return true;
           };
-          if (auto result = dispatch_follow_run(service, request, sink, entry.stop_.get_token(), gate); !result) {
+          auto result = dispatch_follow_run(service, request, sink, entry.stop_.get_token(), gate);
+          const auto terminal = !result
+                                    ? std::expected<void, error>(std::unexpected(
+                                          serialization_failed
+                                              ? stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
+                                                                      stream_error_code::item_too_large)
+                                              : result.error()))
+                                    : std::expected<void, error>{};
+          if (auto recorded = record_watch_run_outcome(gate, terminal); !recorded) {
+            output.push_back(encode_error(recorded.error()));
+          } else if (!result) {
             if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
                                    ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
