@@ -51,6 +51,7 @@ import centurion.store;
 #include <grpcpp/create_channel.h>
 #include <grpcpp/grpcpp.h>
 #include <memory>
+#include <sqlite3.h>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -151,6 +152,45 @@ auto migrate(cstore::database& connection) -> void {
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
+}
+
+// Query the closed listener's database through an independent read-only handle.
+// The saturation case has one seeded run, so the caller can prove no StartRun
+// mutation escaped the rejected writer-queue admission.
+auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int64_t {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return result;
+}
+
+auto start_run_ledger_count(const std::filesystem::path& path, std::string_view request_id) -> std::int64_t {
+  constexpr std::string_view sql = R"sql(
+SELECT count(*)
+FROM rpc_requests
+WHERE principal = ?1
+  AND request_id = ?2
+  AND service = 'centurion.v1.RunService'
+  AND method = 'StartRun';
+)sql";
+
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 1, mapped_principal.data(), static_cast<int>(mapped_principal.size()), SQLITE_TRANSIENT) ==
+          SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 2, request_id.data(), static_cast<int>(request_id.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return result;
 }
 
 auto insert_definition(cstore::workflow_repository& repository) -> void {
@@ -426,7 +466,8 @@ TEST_CASE("unix listener fails a StartRun with resource exhaustion when the seri
 
   grpc::ClientContext               context;
   ::centurion::v1::StartRunResponse response;
-  const auto status = stub->StartRun(&context, make_start_request("01990000-0000-7000-8000-000000000a02"), &response);
+  constexpr std::string_view        request_id = "01990000-0000-7000-8000-000000000a02";
+  const auto                        status     = stub->StartRun(&context, make_start_request(std::string(request_id)), &response);
 
   REQUIRE_FALSE(status.ok());
   CHECK(status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
@@ -439,6 +480,12 @@ TEST_CASE("unix listener fails a StartRun with resource exhaustion when the seri
   stub.reset();
   channel.reset();
   listener.reset();
+
+  // Read only after the listener has joined its gRPC-owned threads. The seeded
+  // database contains exactly one run, and rejected admission must leave no
+  // ledger row for this authenticated StartRun identity.
+  CHECK(scalar(database_path, "SELECT count(*) FROM workflow_runs;") == 1);
+  CHECK(start_run_ledger_count(database_path, request_id) == 0);
 }
 
 TEST_CASE("unix listener replays a stream in order under the mapped principal", "[grpc][unix][happy]") {
