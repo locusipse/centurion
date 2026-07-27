@@ -98,12 +98,11 @@ auto dispatch_watch_run(run_service& service, const watch_run_request& request, 
     return record_outcome(operation, gate,
                           std::expected<std::vector<watch_run_response>, error>(std::unexpected(responses.error())));
   }
-  for (const auto& response : *responses) {
-    if (auto valid = validate_rpc_response(operation, response); !valid) {
-      return record_outcome(operation, gate,
-                            std::expected<std::vector<watch_run_response>, error>(std::unexpected(valid.error())));
-    }
-  }
+  // A stream adapter validates and serializes each response independently so it
+  // can retain already-delivered frames and attach its typed last-safe cursor to
+  // an oversized-item termination. Validating the complete replay here would
+  // replace that non-resumable boundary with an untyped resource-exhausted
+  // failure before the adapter can classify it.
   return record_outcome(operation, gate, std::move(responses));
 }
 
