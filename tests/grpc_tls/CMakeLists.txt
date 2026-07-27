@@ -5,8 +5,8 @@
 # Proves the fail-closed negatives the TLS listener owns — default-off admission,
 # exact leaf-fingerprint→principal mapping (and every near-miss rejection), and
 # redacted audit material — at the transport-free identity seam plus the listener's
-# default-off gate. The seam is gRPC-free, so these are deterministic and need no
-# live TLS handshake or test PKI.
+# default-off gate. Its committed test-only PKI also drives the real listener
+# through TLS 1.3 mutual-authentication handshakes.
 
 add_executable(centurion_grpc_tls_listener_tests grpc_tls_listener_tests.cpp)
 
@@ -19,6 +19,11 @@ target_link_libraries(
   PRIVATE centurion::daemon_grpc_tls centurion::daemon_service centurion_run_grpc_generated
           centurion::config centurion::crypto centurion::store centurion::async centurion::notify
           grpc++ centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+
+target_compile_definitions(
+  centurion_grpc_tls_listener_tests
+  PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations"
+          CENTURION_TLS_TEST_PKI="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/pki")
 
 catch_discover_tests(
   centurion_grpc_tls_listener_tests

@@ -24,26 +24,33 @@
 // validity (an untrusted, expired, or absent client certificate is refused at the
 // handshake, before RPC dispatch), and our layer only fingerprints the leaf DER
 // and maps it. So DER byte stand-ins exercise the exact fingerprint→principal path
-// faithfully, without a bespoke test PKI. The one property that needs a live mTLS
-// handshake — that the listener's per-call handler wires a resolved principal into
-// the shared `dispatch_*` boundary — is the same wiring the Unix listener exercises
-// end-to-end in scenario 1967 and is structurally identical here.
+// faithfully. The committed test-only PKI below additionally drives the live TLS
+// 1.3 listener and proves its configured mutual-authentication credential policy.
 
 #include "tls_identity.hpp"
 #include "tls_listener.hpp"
+
+#include "centurion/v1/run.grpc.pb.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.async;
 import centurion.config;
 import centurion.crypto;
+import centurion.store;
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <grpcpp/grpcpp.h>
+#include <grpcpp/security/credentials.h>
+#include <grpcpp/security/tls_certificate_provider.h>
+#include <grpcpp/security/tls_credentials_options.h>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -56,6 +63,8 @@ namespace casync  = centurion::async;
 namespace ccfg    = centurion::config;
 namespace ccrypto = centurion::crypto;
 namespace cdaemon = centurion::daemon;
+namespace cstore  = centurion::store;
+namespace gtls    = grpc::experimental;
 
 auto next_counter() -> unsigned {
   static unsigned counter = 0;
@@ -118,7 +127,122 @@ struct temp_dir {
   auto operator=(const temp_dir&) -> temp_dir& = delete;
 };
 
+auto fixture(std::string_view name) -> std::filesystem::path {
+  return std::filesystem::path(CENTURION_TLS_TEST_PKI) / name;
+}
+
+auto read_fixture(std::string_view name) -> std::string {
+  std::ifstream stream(fixture(name), std::ios::binary);
+  REQUIRE(stream.good());
+  return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+}
+
+auto migrate(cstore::database& connection) -> void {
+  auto migrations = cstore::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  auto applied = migrations->run(connection);
+  REQUIRE(applied.has_value());
+}
+
+auto tls_credentials(std::string_view certificate = {}, std::string_view private_key = {}) -> std::shared_ptr<grpc::ChannelCredentials> {
+  auto provider = std::make_shared<gtls::InMemoryCertificateProvider>();
+  REQUIRE(provider->UpdateRoot(read_fixture("trusted-ca.pem")).ok());
+  if (!certificate.empty()) {
+    std::vector<gtls::IdentityKeyOrSignerCertPair> identity{{.private_key = read_fixture(private_key),
+                                                              .certificate_chain = read_fixture(certificate)}};
+    REQUIRE(provider->UpdateIdentityKeyCertPair(std::move(identity)).ok());
+  }
+  gtls::TlsChannelCredentialsOptions options;
+  options.set_root_certificate_provider(provider);
+  if (!certificate.empty()) {
+    options.set_identity_certificate_provider(provider);
+  }
+  options.set_min_tls_version(TLS1_3);
+  options.set_max_tls_version(TLS1_3);
+  return gtls::TlsCredentials(options);
+}
+
+struct live_tls_harness {
+  temp_dir                              runtime;
+  std::filesystem::path                 database_path{runtime.dir / "state.db"};
+  casync::io_executor                   io;
+  casync::blocking_executor             blocking;
+  casync::thread_executor               writer;
+  ccfg::service_plane_snapshot          snapshot;
+  std::unique_ptr<cdaemon::tls_listener> listener;
+
+  live_tls_harness() {
+    auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
+    REQUIRE(database.has_value());
+    migrate(*database);
+    snapshot.remote_.enabled_     = true;
+    snapshot.remote_.bind_        = "127.0.0.1:0";
+    snapshot.remote_.trust_roots_ = fixture("trusted-ca.pem");
+    snapshot.remote_.certificate_ = fixture("server.pem");
+    snapshot.remote_.private_key_ = fixture("server.key");
+    const auto fingerprint = cdaemon::leaf_der_fingerprint(read_fixture("mapped-client.pem"));
+    REQUIRE_FALSE(fingerprint.empty());
+    snapshot.remote_.principals_ = {principal(fingerprint, "tls-mapped-client")};
+    auto created = cdaemon::tls_listener::create({
+        .snapshot_          = &snapshot,
+        .database_path_     = database_path,
+        .io_executor_       = &io,
+        .blocking_executor_ = &blocking,
+        .writer_executor_   = &writer,
+    });
+    INFO((created.has_value() ? std::string{} : created.error()));
+    REQUIRE(created.has_value());
+    listener = std::move(*created);
+  }
+
+  auto call(std::shared_ptr<grpc::ChannelCredentials> credentials, std::string_view authority = "localhost") -> grpc::Status {
+    grpc::ChannelArguments arguments;
+    arguments.SetSslTargetNameOverride(std::string(authority));
+    auto channel = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", listener->bound_port()), std::move(credentials), arguments);
+    auto stub = ::centurion::v1::RunService::NewStub(channel);
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+    ::centurion::v1::GetRunRequest request;
+    ::centurion::v1::GetRunResponse response;
+    return stub->GetRun(&context, request, &response);
+  }
+};
+
 } // namespace
+
+TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and rejects invalid peers", "[grpc][tls][live]") {
+  live_tls_harness harness;
+
+  SECTION("a trusted mapped client reaches the authenticated listener") {
+    const auto status = harness.call(tls_credentials("mapped-client.pem", "mapped-client.key"));
+    INFO(status.error_message());
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+  }
+  SECTION("an untrusted client root is rejected during mutual-TLS handshake") {
+    const auto status = harness.call(tls_credentials("untrusted-client.pem", "untrusted-client.key"));
+    INFO(status.error_message());
+    CHECK_FALSE(status.ok());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  }
+  SECTION("an expired client certificate is rejected during mutual-TLS handshake") {
+    const auto status = harness.call(tls_credentials("expired-client.pem", "expired-client.key"));
+    INFO(status.error_message());
+    CHECK_FALSE(status.ok());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  }
+  SECTION("a client without a certificate is rejected during mutual-TLS handshake") {
+    const auto status = harness.call(tls_credentials());
+    INFO(status.error_message());
+    CHECK_FALSE(status.ok());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  }
+  SECTION("a hostname mismatch rejects the server certificate") {
+    const auto status = harness.call(tls_credentials("mapped-client.pem", "mapped-client.key"), "not-localhost.invalid");
+    INFO(status.error_message());
+    CHECK_FALSE(status.ok());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  }
+}
 
 TEST_CASE("tls identity authenticates a mapped leaf to its exact principal and scopes", "[grpc][tls][identity][happy]") {
   const std::string leaf_der = "leaf-A-der-bytes";
