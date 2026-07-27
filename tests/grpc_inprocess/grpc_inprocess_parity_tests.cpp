@@ -711,3 +711,41 @@ TEST_CASE("in-process gRPC WatchRun records one internal audit outcome for a non
   CHECK(entries->front().transport_ == cstore::rpc_audit_transport::grpc_in_process);
   CHECK(entries->front().status_code_ == "internal");
 }
+
+TEST_CASE("embedded WatchRun records one internal audit outcome for a non-resumable oversized replay item",
+          "[grpc][inprocess][parity][audit][adr-0034]") {
+  parity_harness harness;
+  constexpr std::string_view oversized_run_id = "01990000-0000-7000-8000-0000000000c6";
+  {
+    auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+    REQUIRE(database.has_value());
+    cstore::workflow_repository repository(*database);
+    create_run(repository, oversized_run_id, "01990000-0000-7000-8000-0000000000c7");
+    commit_status_changed(repository, oversized_run_id, cstore::run_status::pending, cstore::run_status::runnable, 1,
+                          "01990000-0000-7000-8000-0000000000c8");
+    commit_status_changed(repository, oversized_run_id, cstore::run_status::runnable, cstore::run_status::running, 2,
+                          "01990000-0000-7000-8000-0000000000c9");
+    commit_completed_with_large_result(repository, oversized_run_id, 3, "01990000-0000-7000-8000-0000000000ca");
+  }
+
+  cs::watch_run_request request;
+  request.set_run_id(std::string(oversized_run_id));
+  request.set_replay_only(true);
+  auto embedded = cdaemon::embedded_watch_run(harness.database_path, request);
+  REQUIRE_FALSE(embedded.has_value());
+  CHECK(embedded.error().code() == cs::error_code::internal);
+  ::centurion::v1::StreamCursorDetail cursor;
+  REQUIRE(embedded.error().detail().details_size() == 1);
+  REQUIRE(embedded.error().detail().details(0).UnpackTo(&cursor));
+  CHECK(cursor.stream() == "centurion.v1.RunService.WatchRun");
+  CHECK(cursor.last_safe_sequence() == 3U);
+
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::rpc_audit_repository audit(*database);
+  auto entries = audit.entries();
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 1U);
+  CHECK(entries->front().transport_ == cstore::rpc_audit_transport::embedded);
+  CHECK(entries->front().status_code_ == "internal");
+}

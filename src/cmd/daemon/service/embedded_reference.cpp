@@ -86,7 +86,8 @@ auto embedded_watch_run(const std::filesystem::path& database_path, const cs::wa
   auto       result = cs::dispatch_watch_run(service, request, gate);
   if (!result)
     return result;
-  const auto outcome = observer ? observer(*result) : std::expected<void, cs::error>{};
+  const auto outcome =
+      observer ? observer(*result) : cs::make_direct_watch_run_terminal_observer(request.after_sequence())(*result);
   if (auto recorded = cs::record_watch_run_outcome(gate, outcome); !recorded)
     return std::unexpected(recorded.error());
   if (!outcome)

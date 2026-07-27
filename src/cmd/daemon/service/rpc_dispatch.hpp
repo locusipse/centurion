@@ -51,6 +51,18 @@ using watch_run_terminal_observer =
     std::function<std::expected<void, error>(const std::vector<watch_run_response>& responses)>;
 
 /**
+ * @brief Construct the canonical direct-adapter WatchRun replay observer.
+ * @param initial_cursor Exclusive replay cursor supplied by the caller.
+ * @return An observer which enforces the response ceiling item-by-item.
+ *
+ * Direct adapters return the completed replay as a vector, so they cannot
+ * preserve a partially written stream. They still use the same per-item bound
+ * and typed last-safe cursor termination as streaming adapters before writing
+ * their single terminal audit outcome.
+ */
+[[nodiscard]] auto make_direct_watch_run_terminal_observer(std::uint64_t initial_cursor) -> watch_run_terminal_observer;
+
+/**
  * @brief Construct ADR-0034's typed, non-resumable WatchRun item termination.
  * @param last_safe_sequence Durable cursor immediately before the rejected response.
  * @return Canonical `internal` error carrying `StreamCursorDetail` inspection evidence.

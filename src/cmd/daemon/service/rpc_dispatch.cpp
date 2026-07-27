@@ -66,6 +66,17 @@ auto watch_run_item_too_large_error(std::uint64_t last_safe_sequence) -> error {
   return error(error_code::internal, "stream item exceeds the serialization bound on its own", std::move(detail));
 }
 
+auto make_direct_watch_run_terminal_observer(std::uint64_t initial_cursor) -> watch_run_terminal_observer {
+  return [cursor = initial_cursor](const std::vector<watch_run_response>& responses) mutable -> std::expected<void, error> {
+    for (const auto& response : responses) {
+      if (auto valid = validate_rpc_response(rpc_operation::watch_run, response); !valid)
+        return std::unexpected(watch_run_item_too_large_error(cursor));
+      cursor = response.event().sequence();
+    }
+    return {};
+  };
+}
+
 auto record_watch_run_outcome(const rpc_gate_context& gate, const std::expected<void, error>& outcome)
     -> std::expected<void, error> {
   if (gate.audit_recorder_ == nullptr)
