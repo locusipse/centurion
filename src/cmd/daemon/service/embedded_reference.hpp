@@ -1,10 +1,13 @@
 #pragma once
 
+#include "rpc_audit.hpp"
+
 #include "rpc_dispatch.hpp"
 #include "run_service.hpp"
 
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <vector>
 
 // Plain-translation-unit-only header (it reaches generated Protobuf types via
@@ -27,7 +30,8 @@ namespace centurion::daemon {
  * @param request Canonical StartRun request.
  * @return The validated StartRun response, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto embedded_start_run(const std::filesystem::path& database_path, const service::start_run_request& request)
+[[nodiscard]] auto embedded_start_run(const std::filesystem::path& database_path, const service::start_run_request& request,
+                                      service::audit_transport transport = service::audit_transport::embedded)
     -> std::expected<service::start_run_response, service::error>;
 
 /**
@@ -36,16 +40,20 @@ namespace centurion::daemon {
  * @param request Canonical GetRun request.
  * @return The validated GetRun response, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto embedded_get_run(const std::filesystem::path& database_path, const service::get_run_request& request)
+[[nodiscard]] auto embedded_get_run(const std::filesystem::path& database_path, const service::get_run_request& request,
+                                    service::audit_transport transport = service::audit_transport::embedded)
     -> std::expected<service::get_run_response, service::error>;
 
 /**
  * @brief Run a replay WatchRun through the embedded adapter over the one application authority.
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical WatchRun request (replay_only honored by the service).
+ * @param observer Adapter-provided response-bound observation before the single audit outcome is persisted.
  * @return The ordered replay responses, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto embedded_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request)
+[[nodiscard]] auto embedded_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request,
+                                      service::audit_transport transport = service::audit_transport::embedded,
+                                      service::watch_run_terminal_observer observer = {})
     -> std::expected<std::vector<service::watch_run_response>, service::error>;
 
 } // namespace centurion::daemon

@@ -1,9 +1,12 @@
 #pragma once
 
 #include "rpc_semantics.hpp"
+#include "rpc_audit.hpp"
 #include "run_service.hpp"
 
 #include <expected>
+#include <functional>
+#include <stop_token>
 #include <string_view>
 #include <vector>
 
@@ -39,7 +42,56 @@ struct rpc_gate_context {
   rpc_call_context     call_{};                                /**< Deadline/cancellation call context. */
   std::string_view     principal_{run_service::embedded_principal}; /**< Authenticated caller identity; the trusted embedded principal by default. */
   rpc_capability_probe capability_probe_{};                    /**< Advertised-capability resolver; an empty probe disables the capability gate. */
+  rpc_audit_recorder*  audit_recorder_{};                      /**< Durable recorder owned by the adapter composition. */
+  audit_transport      audit_transport_{audit_transport::embedded}; /**< Normalized ingress transport; never application authority. */
 };
+
+/** @brief Adapter-owned observation of a completed replay before its one audit record is committed. */
+using watch_run_terminal_observer =
+    std::function<std::expected<void, error>(const std::vector<watch_run_response>& responses)>;
+
+/**
+ * @brief Result of dispatching a live WatchRun follow.
+ *
+ * The dispatcher owns audit recording for failures that occur before the
+ * application admits the follow. Once admitted, the transport owns the one
+ * terminal observation record because it alone can observe delivery and
+ * serialization failures.
+ */
+struct follow_run_dispatch_result {
+  std::expected<void, error> outcome_{}; /**< Canonical follow result. */
+  bool admitted_{};                      /**< True only after all pre-dispatch gates passed. */
+};
+
+/**
+ * @brief Construct the canonical direct-adapter WatchRun replay observer.
+ * @param initial_cursor Exclusive replay cursor supplied by the caller.
+ * @return An observer which enforces the response ceiling item-by-item.
+ *
+ * Direct adapters return the completed replay as a vector, so they cannot
+ * preserve a partially written stream. They still use the same per-item bound
+ * and typed last-safe cursor termination as streaming adapters before writing
+ * their single terminal audit outcome.
+ */
+[[nodiscard]] auto make_direct_watch_run_terminal_observer(std::uint64_t initial_cursor) -> watch_run_terminal_observer;
+
+/**
+ * @brief Construct ADR-0034's typed, non-resumable WatchRun item termination.
+ * @param last_safe_sequence Durable cursor immediately before the rejected response.
+ * @return Canonical `internal` error carrying `StreamCursorDetail` inspection evidence.
+ */
+[[nodiscard]] auto watch_run_item_too_large_error(std::uint64_t last_safe_sequence) -> error;
+
+/**
+ * @brief Persist the single allowed WatchRun audit outcome after adapter observation.
+ *
+ * Dispatch records refusal and application failures itself. A successful replay is
+ * intentionally handed to its adapter so response-bound validation and
+ * serialization can determine the terminal status before this one record is
+ * appended; adapters never gain application or persistence authority.
+ */
+[[nodiscard]] auto record_watch_run_outcome(const rpc_gate_context& gate, const std::expected<void, error>& outcome)
+    -> std::expected<void, error>;
 
 /**
  * @brief Route a StartRun call through the canonical gate sequence and the one application authority.
@@ -65,8 +117,9 @@ struct rpc_gate_context {
  * @brief Route a replay WatchRun call through the canonical gate sequence and the one application authority.
  *
  * The request's `replay_only` flag is honored by `run_service::watch_run`; the
- * bounded ordered replay vector is validated element-by-element against the
- * per-item response ceiling, mirroring the unary response gate.
+ * bounded ordered replay vector is handed to the adapter for per-item response
+ * validation and serialization. The adapter records that observed terminal
+ * outcome through `record_watch_run_outcome` exactly once.
  *
  * @param service Owning run service.
  * @param request Parsed WatchRun request.
@@ -75,5 +128,17 @@ struct rpc_gate_context {
  */
 [[nodiscard]] auto dispatch_watch_run(run_service& service, const watch_run_request& request, const rpc_gate_context& gate)
     -> std::expected<std::vector<watch_run_response>, error>;
+
+/**
+ * @brief Route a live WatchRun follow through the canonical gate sequence and audit boundary.
+ * @param service Owning run service.
+ * @param request Parsed WatchRun request.
+ * @param sink Non-blocking response sink owned by the transport.
+ * @param stop Transport cancellation token.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return Canonical follow result plus whether the transport owns its terminal audit record.
+ */
+[[nodiscard]] auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink,
+                                       std::stop_token stop, const rpc_gate_context& gate) -> follow_run_dispatch_result;
 
 } // namespace centurion::service

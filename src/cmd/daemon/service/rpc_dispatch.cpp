@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "centurion/v1/common.pb.h"
+
 // Plain (non-module) translation unit: it freely includes the generated
 // Protobuf types reachable through run_service.hpp, which do not compile inside
 // a named-module unit on the pinned toolchain (see service/CMakeLists.txt).
@@ -9,6 +11,24 @@
 namespace centurion::service {
 
 namespace {
+
+template <typename Result>
+auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Result result) -> Result {
+  if (gate.audit_recorder_ == nullptr) {
+    return result;
+  }
+  std::expected<void, error> outcome;
+  if (!result) {
+    outcome = std::unexpected(result.error());
+  }
+  const rpc_audit_recorder::call call{.operation_ = operation,
+                                      .principal_ = gate.principal_,
+                                      .transport_ = gate.audit_transport_};
+  if (auto recorded = gate.audit_recorder_->record_completed(call, outcome); !recorded) {
+    return std::unexpected(recorded.error());
+  }
+  return result;
+}
 
 /**
  * @brief Run the transport-independent pre-dispatch gate sequence for one operation.
@@ -36,54 +56,101 @@ auto run_pre_dispatch_gates(rpc_operation operation, const ::google::protobuf::M
 
 } // namespace
 
+auto watch_run_item_too_large_error(std::uint64_t last_safe_sequence) -> error {
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(rpc_semantics(rpc_operation::watch_run).name_));
+  cursor.set_last_safe_sequence(last_safe_sequence);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return error(error_code::internal, "stream item exceeds the serialization bound on its own");
+  return error(error_code::internal, "stream item exceeds the serialization bound on its own", std::move(detail));
+}
+
+auto make_direct_watch_run_terminal_observer(std::uint64_t initial_cursor) -> watch_run_terminal_observer {
+  return [cursor = initial_cursor](const std::vector<watch_run_response>& responses) mutable -> std::expected<void, error> {
+    for (const auto& response : responses) {
+      if (auto valid = validate_rpc_response(rpc_operation::watch_run, response); !valid)
+        return std::unexpected(watch_run_item_too_large_error(cursor));
+      cursor = response.event().sequence();
+    }
+    return {};
+  };
+}
+
+auto record_watch_run_outcome(const rpc_gate_context& gate, const std::expected<void, error>& outcome)
+    -> std::expected<void, error> {
+  if (gate.audit_recorder_ == nullptr)
+    return {};
+  const rpc_audit_recorder::call call{.operation_ = rpc_operation::watch_run,
+                                      .principal_ = gate.principal_,
+                                      .transport_ = gate.audit_transport_};
+  return gate.audit_recorder_->record_completed(call, outcome);
+}
+
 auto dispatch_start_run(run_service& service, const start_run_request& request, const rpc_gate_context& gate)
     -> std::expected<start_run_response, error> {
   constexpr auto operation = rpc_operation::start_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return std::unexpected(gated.error());
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(gated.error())));
   }
   auto response = service.start_run(request, gate.principal_);
   if (!response) {
-    return std::unexpected(response.error());
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(response.error())));
   }
   if (auto valid = validate_rpc_response(operation, *response); !valid) {
-    return std::unexpected(valid.error());
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(valid.error())));
   }
-  return response;
+  return record_outcome(operation, gate, std::move(response));
 }
 
 auto dispatch_get_run(run_service& service, const get_run_request& request, const rpc_gate_context& gate)
     -> std::expected<get_run_response, error> {
   constexpr auto operation = rpc_operation::get_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return std::unexpected(gated.error());
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(gated.error())));
   }
   auto response = service.get_run(request, gate.principal_);
   if (!response) {
-    return std::unexpected(response.error());
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(response.error())));
   }
   if (auto valid = validate_rpc_response(operation, *response); !valid) {
-    return std::unexpected(valid.error());
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(valid.error())));
   }
-  return response;
+  return record_outcome(operation, gate, std::move(response));
 }
 
 auto dispatch_watch_run(run_service& service, const watch_run_request& request, const rpc_gate_context& gate)
     -> std::expected<std::vector<watch_run_response>, error> {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return std::unexpected(gated.error());
+    return record_outcome(operation, gate,
+                          std::expected<std::vector<watch_run_response>, error>(std::unexpected(gated.error())));
   }
   auto responses = service.watch_run(request, gate.principal_);
   if (!responses) {
-    return std::unexpected(responses.error());
+    return record_outcome(operation, gate,
+                          std::expected<std::vector<watch_run_response>, error>(std::unexpected(responses.error())));
   }
-  for (const auto& response : *responses) {
-    if (auto valid = validate_rpc_response(operation, response); !valid) {
-      return std::unexpected(valid.error());
-    }
-  }
+  // A stream adapter validates and serializes each response independently so it
+  // can retain already-delivered frames and attach its typed last-safe cursor to
+  // an oversized-item termination. Validating the complete replay here would
+  // replace that non-resumable boundary with an untyped resource-exhausted
+  // failure before the adapter can classify it.
   return responses;
+}
+
+auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink, std::stop_token stop,
+                         const rpc_gate_context& gate) -> follow_run_dispatch_result {
+  constexpr auto operation = rpc_operation::watch_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return {.outcome_ = record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error()))),
+            .admitted_ = false};
+  }
+  // Like replay WatchRun, the adapter's sink can reject a response after the
+  // application has produced it. Leave the one successful/admitted outcome for
+  // the adapter to observe and record, preserving the single audit record's
+  // terminal truth without giving the adapter application authority.
+  return {.outcome_ = service.follow_run(request, sink, stop, gate.principal_), .admitted_ = true};
 }
 
 } // namespace centurion::service

@@ -531,6 +531,93 @@ TEST_CASE("loopback listener round-trips StartRun and GetRun over a real socket"
   ::close(fd);
 }
 
+TEST_CASE("loopback Run RPCs persist one redacted audit entry at the shared dispatch boundary",
+          "[service][tcp][listener][audit]") {
+  fixture                    harness("loopback-audit");
+  constexpr std::string_view request_id = "01990000-0000-7000-8000-000000000102";
+  const int                  fd         = connect_loopback(harness.port());
+
+  REQUIRE(send_request(fd, method_start_run, start_run_payload(request_id)));
+  auto started = read_frame(fd);
+  REQUIRE(started.has_value());
+  REQUIRE(started->kind_ == frame_message);
+  ::centurion::v1::StartRunResponse start_response;
+  REQUIRE(start_response.ParseFromString(started->payload_));
+  auto start_end = read_frame(fd);
+  REQUIRE(start_end.has_value());
+  REQUIRE(start_end->kind_ == frame_end);
+
+  REQUIRE(send_request(fd, method_get_run, get_run_payload(start_response.run().id())));
+  auto got = read_frame(fd);
+  REQUIRE(got.has_value());
+  REQUIRE(got->kind_ == frame_message);
+  auto get_end = read_frame(fd);
+  REQUIRE(get_end.has_value());
+  REQUIRE(get_end->kind_ == frame_end);
+  ::close(fd);
+
+  auto database = centurion::store::database::open(
+      centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::rpc_audit_repository audit(*database);
+  auto entries = audit.entries();
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 2U);
+  CHECK(entries->at(0).transport_ == centurion::store::rpc_audit_transport::loopback);
+  CHECK(entries->at(1).transport_ == centurion::store::rpc_audit_transport::loopback);
+  CHECK(entries->at(0).authorization_ == centurion::store::rpc_audit_authorization::allowed);
+  CHECK(entries->at(1).authorization_ == centurion::store::rpc_audit_authorization::allowed);
+  CHECK(entries->at(0).status_code_ == "ok");
+  CHECK(entries->at(1).status_code_ == "ok");
+  CHECK(entries->at(0).service_ == "centurion.v1.RunService");
+  CHECK(entries->at(0).method_ == "StartRun");
+  CHECK(entries->at(1).service_ == "centurion.v1.RunService");
+  CHECK(entries->at(1).method_ == "GetRun");
+  CHECK(entries->at(0).principal_ == entries->at(1).principal_);
+  CHECK(entries->at(0).principal_.starts_with("sha256:"));
+  CHECK(entries->at(0).principal_.find(valid_token) == std::string::npos);
+  CHECK(entries->at(0).peer_json_ == "{}");
+  CHECK(entries->at(1).peer_json_ == "{}");
+}
+
+TEST_CASE("loopback listener records one audit outcome for a rejected live WatchRun",
+          "[service][tcp][listener][audit]") {
+  fixture harness("loopback-live-watch-audit-rejection");
+
+  // Parsing is intentionally separate from the shared dispatch validation.
+  // An unknown field therefore reaches dispatch_follow_run's pre-dispatch
+  // request gate, which owns the refusal audit record and must not be recorded
+  // again by the listener's terminal-observation path.
+  ::centurion::v1::WatchRunRequest request;
+  request.set_run_id("01990000-0000-7000-8000-000000000103");
+  request.GetReflection()->MutableUnknownFields(&request)->AddVarint(99, 1);
+  std::string payload;
+  REQUIRE(request.SerializeToString(&payload));
+
+  const int fd = connect_loopback(harness.port());
+  REQUIRE(send_request(fd, method_watch_run, payload));
+  auto response = read_frame(fd);
+  REQUIRE(response.has_value());
+  REQUIRE(response->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(response->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  ::close(fd);
+
+  auto database = centurion::store::database::open(
+      centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::rpc_audit_repository audit(*database);
+  auto entries = audit.entries();
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 1U);
+  CHECK(entries->front().transport_ == centurion::store::rpc_audit_transport::loopback);
+  CHECK(entries->front().authorization_ == centurion::store::rpc_audit_authorization::allowed);
+  CHECK(entries->front().status_code_ == "invalid_argument");
+  CHECK(entries->front().service_ == "centurion.v1.RunService");
+  CHECK(entries->front().method_ == "WatchRun");
+}
+
 TEST_CASE("loopback listener round-trips authorized console lifecycle queries and health capabilities",
           "[service][tcp][listener][console][authorization]") {
   fixture    harness("console-lifecycle");

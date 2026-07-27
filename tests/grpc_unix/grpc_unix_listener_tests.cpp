@@ -278,6 +278,29 @@ auto commit_completed(cstore::workflow_repository& repository, std::string_view 
   REQUIRE(result.has_value());
 }
 
+auto commit_completed_with_large_result(cstore::workflow_repository& repository, std::string_view run_id,
+                                        std::uint64_t expected_seq, std::string_view event_id) -> void {
+  const std::string payload = std::format(R"json({{"result":{{"blob":"{}"}}}})json", std::string(1'048'576U, 'x'));
+  auto              result  = repository.transition_run(cstore::run_transition{
+      .run_id_             = std::string(run_id),
+      .expected_status_    = cstore::run_status::running,
+      .expected_sequence_  = expected_seq,
+      .target_status_      = cstore::run_status::completed,
+      .result_json_        = R"json({"ok":true})json",
+      .error_json_         = std::nullopt,
+      .event_id_           = std::string(event_id),
+      .event_type_         = "workflow.completed",
+      .command_key_        = std::nullopt,
+      .activity_id_        = std::nullopt,
+      .causation_event_id_ = std::nullopt,
+      .correlation_id_     = std::string(run_id),
+      .payload_json_       = payload,
+      .created_at_         = fixed_time() + std::chrono::milliseconds(static_cast<int>(expected_seq) + 10),
+  });
+  INFO((result.has_value() ? std::string_view{} : result.error().message()));
+  REQUIRE(result.has_value());
+}
+
 auto make_start_request(std::string request_id) -> cs::start_run_request {
   cs::start_run_request request;
   request.set_request_id(std::move(request_id));
@@ -519,6 +542,44 @@ TEST_CASE("unix listener replays a stream in order under the mapped principal", 
     CHECK(sequence > previous);
     previous = sequence;
   }
+}
+
+TEST_CASE("local WatchRun records one internal audit outcome for a non-resumable oversized replay item",
+          "[grpc][unix][parity][audit][adr-0034]") {
+  listener_harness           harness;
+  constexpr std::string_view oversized_run_id = "01990000-0000-7000-8000-0000000000ea";
+  {
+    auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+    REQUIRE(database.has_value());
+    cstore::workflow_repository repository(*database);
+    create_run(repository, oversized_run_id, "01990000-0000-7000-8000-0000000000eb");
+    commit_status_changed(repository, oversized_run_id, cstore::run_status::pending, cstore::run_status::runnable, 1,
+                          "01990000-0000-7000-8000-0000000000ec");
+    commit_status_changed(repository, oversized_run_id, cstore::run_status::runnable, cstore::run_status::running, 2,
+                          "01990000-0000-7000-8000-0000000000ed");
+    commit_completed_with_large_result(repository, oversized_run_id, 3, "01990000-0000-7000-8000-0000000000ee");
+  }
+
+  cs::watch_run_request request;
+  request.set_run_id(std::string(oversized_run_id));
+  request.set_replay_only(true);
+  auto local = cdaemon::local_watch_run(harness.database_path, request, mapped_principal);
+  REQUIRE_FALSE(local.has_value());
+  CHECK(local.error().code() == cs::error_code::internal);
+  ::centurion::v1::StreamCursorDetail cursor;
+  REQUIRE(local.error().detail().details_size() == 1);
+  REQUIRE(local.error().detail().details(0).UnpackTo(&cursor));
+  CHECK(cursor.stream() == "centurion.v1.RunService.WatchRun");
+  CHECK(cursor.last_safe_sequence() == 3U);
+
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::rpc_audit_repository audit(*database);
+  auto                         entries = audit.entries();
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 1U);
+  CHECK(entries->front().transport_ == cstore::rpc_audit_transport::unix);
+  CHECK(entries->front().status_code_ == "internal");
 }
 
 TEST_CASE("unix listener recovers a stale socket left by an unclean exit", "[grpc][unix][recovery]") {
