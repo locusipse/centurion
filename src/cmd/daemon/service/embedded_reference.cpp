@@ -1,6 +1,7 @@
 #include "embedded_reference.hpp"
 
 #include "rpc_dispatch.hpp"
+#include "rpc_audit.hpp"
 #include "run_service.hpp"
 
 #include <string>
@@ -30,49 +31,57 @@ namespace {
 namespace cs = centurion::service;
 
 /** @brief Build the shared gate context the trusted embedded transport presents. */
-auto embedded_gate(cs::rpc_operation operation) -> cs::rpc_gate_context {
+auto embedded_gate(cs::rpc_operation operation, cs::rpc_audit_recorder& audit, cs::audit_transport transport) -> cs::rpc_gate_context {
   return cs::rpc_gate_context{
       .call_             = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
                                                 .requested_deadline_ = cs::rpc_transport_deadline(operation),
                                                 .stop_               = {}},
       .principal_        = cs::run_service::embedded_principal,
       .capability_probe_ = {},
+      .audit_recorder_   = &audit,
+      .audit_transport_  = transport,
   };
 }
 
 } // namespace
 
-auto embedded_start_run(const std::filesystem::path& database_path, const cs::start_run_request& request)
+auto embedded_start_run(const std::filesystem::path& database_path, const cs::start_run_request& request, cs::audit_transport transport)
     -> std::expected<cs::start_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository repository(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  return cs::dispatch_start_run(service, request, embedded_gate(cs::rpc_operation::start_run));
+  return cs::dispatch_start_run(service, request, embedded_gate(cs::rpc_operation::start_run, audit, transport));
 }
 
-auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_run_request& request)
+auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_run_request& request, cs::audit_transport transport)
     -> std::expected<cs::get_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository repository(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  return cs::dispatch_get_run(service, request, embedded_gate(cs::rpc_operation::get_run));
+  return cs::dispatch_get_run(service, request, embedded_gate(cs::rpc_operation::get_run, audit, transport));
 }
 
-auto embedded_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request)
+auto embedded_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, cs::audit_transport transport)
     -> std::expected<std::vector<cs::watch_run_response>, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository repository(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  return cs::dispatch_watch_run(service, request, embedded_gate(cs::rpc_operation::watch_run));
+  return cs::dispatch_watch_run(service, request, embedded_gate(cs::rpc_operation::watch_run, audit, transport));
 }
 
 } // namespace centurion::daemon

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rpc_audit.hpp"
+
 #include "rpc_dispatch.hpp"
 #include "run_service.hpp"
 
@@ -27,7 +29,8 @@ namespace centurion::daemon {
  * @param request Canonical StartRun request.
  * @return The validated StartRun response, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto embedded_start_run(const std::filesystem::path& database_path, const service::start_run_request& request)
+[[nodiscard]] auto embedded_start_run(const std::filesystem::path& database_path, const service::start_run_request& request,
+                                      service::audit_transport transport = service::audit_transport::embedded)
     -> std::expected<service::start_run_response, service::error>;
 
 /**
@@ -36,7 +39,8 @@ namespace centurion::daemon {
  * @param request Canonical GetRun request.
  * @return The validated GetRun response, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto embedded_get_run(const std::filesystem::path& database_path, const service::get_run_request& request)
+[[nodiscard]] auto embedded_get_run(const std::filesystem::path& database_path, const service::get_run_request& request,
+                                    service::audit_transport transport = service::audit_transport::embedded)
     -> std::expected<service::get_run_response, service::error>;
 
 /**
@@ -45,7 +49,8 @@ namespace centurion::daemon {
  * @param request Canonical WatchRun request (replay_only honored by the service).
  * @return The ordered replay responses, or the first canonical gate/service failure.
  */
-[[nodiscard]] auto embedded_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request)
+[[nodiscard]] auto embedded_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request,
+                                      service::audit_transport transport = service::audit_transport::embedded)
     -> std::expected<std::vector<service::watch_run_response>, service::error>;
 
 } // namespace centurion::daemon

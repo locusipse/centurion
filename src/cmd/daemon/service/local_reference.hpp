@@ -1,5 +1,7 @@
 #pragma once
 
+#include "rpc_audit.hpp"
+
 #include "rpc_dispatch.hpp"
 #include "run_service.hpp"
 
@@ -38,7 +40,8 @@ namespace centurion::daemon {
  * @return The validated StartRun response, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_start_run(const std::filesystem::path& database_path, const service::start_run_request& request,
-                                   std::string_view principal) -> std::expected<service::start_run_response, service::error>;
+                                   std::string_view principal, service::audit_transport transport = service::audit_transport::unix)
+    -> std::expected<service::start_run_response, service::error>;
 
 /**
  * @brief Run a GetRun through the local adapter over the one application authority.
@@ -48,7 +51,8 @@ namespace centurion::daemon {
  * @return The validated GetRun response, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_get_run(const std::filesystem::path& database_path, const service::get_run_request& request,
-                                 std::string_view principal) -> std::expected<service::get_run_response, service::error>;
+                                 std::string_view principal, service::audit_transport transport = service::audit_transport::unix)
+    -> std::expected<service::get_run_response, service::error>;
 
 /**
  * @brief Run a replay WatchRun through the local adapter over the one application authority.
@@ -58,7 +62,7 @@ namespace centurion::daemon {
  * @return The ordered replay responses, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request,
-                                   std::string_view principal)
+                                   std::string_view principal, service::audit_transport transport = service::audit_transport::unix)
     -> std::expected<std::vector<service::watch_run_response>, service::error>;
 
 } // namespace centurion::daemon

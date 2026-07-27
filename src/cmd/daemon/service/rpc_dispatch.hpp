@@ -1,9 +1,11 @@
 #pragma once
 
 #include "rpc_semantics.hpp"
+#include "rpc_audit.hpp"
 #include "run_service.hpp"
 
 #include <expected>
+#include <stop_token>
 #include <string_view>
 #include <vector>
 
@@ -39,6 +41,8 @@ struct rpc_gate_context {
   rpc_call_context     call_{};                                /**< Deadline/cancellation call context. */
   std::string_view     principal_{run_service::embedded_principal}; /**< Authenticated caller identity; the trusted embedded principal by default. */
   rpc_capability_probe capability_probe_{};                    /**< Advertised-capability resolver; an empty probe disables the capability gate. */
+  rpc_audit_recorder*  audit_recorder_{};                      /**< Durable recorder owned by the adapter composition. */
+  audit_transport      audit_transport_{audit_transport::embedded}; /**< Normalized ingress transport; never application authority. */
 };
 
 /**
@@ -75,5 +79,17 @@ struct rpc_gate_context {
  */
 [[nodiscard]] auto dispatch_watch_run(run_service& service, const watch_run_request& request, const rpc_gate_context& gate)
     -> std::expected<std::vector<watch_run_response>, error>;
+
+/**
+ * @brief Route a live WatchRun follow through the canonical gate sequence and audit boundary.
+ * @param service Owning run service.
+ * @param request Parsed WatchRun request.
+ * @param sink Non-blocking response sink owned by the transport.
+ * @param stop Transport cancellation token.
+ * @param gate Normalized call context, principal, and capability probe.
+ * @return Success after terminal delivery/cancellation, or the first canonical failure.
+ */
+[[nodiscard]] auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink,
+                                       std::stop_token stop, const rpc_gate_context& gate) -> std::expected<void, error>;
 
 } // namespace centurion::service

@@ -217,7 +217,7 @@ struct inprocess_server::impl {
     const gate_outcome outcome = co_await blocking_invoke(
         cfg_.writer_executor_,
         [this, &request, &response] {
-          auto result = embedded_start_run(cfg_.database_path_, request);
+          auto result = embedded_start_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process);
           if (!result) {
             return failure_outcome(result.error());
           }
@@ -249,7 +249,7 @@ struct inprocess_server::impl {
     adapter_->spawn_rpc(serve_get_run());
     cs::get_run_response response;
     const gate_outcome   outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
-      auto result = embedded_get_run(cfg_.database_path_, request);
+      auto result = embedded_get_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process);
       if (!result) {
         return failure_outcome(result.error());
       }
@@ -280,7 +280,7 @@ struct inprocess_server::impl {
     adapter_->spawn_rpc(serve_watch_run());
     std::vector<cs::watch_run_response> events;
     const gate_outcome                  outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events] {
-      auto result = embedded_watch_run(cfg_.database_path_, request);
+      auto result = embedded_watch_run(cfg_.database_path_, request, cs::audit_transport::grpc_in_process);
       if (!result) {
         return failure_outcome(result.error());
       }

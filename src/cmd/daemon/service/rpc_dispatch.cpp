@@ -10,6 +10,24 @@ namespace centurion::service {
 
 namespace {
 
+template <typename Result>
+auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Result result) -> Result {
+  if (gate.audit_recorder_ == nullptr) {
+    return result;
+  }
+  std::expected<void, error> outcome;
+  if (!result) {
+    outcome = std::unexpected(result.error());
+  }
+  const rpc_audit_recorder::call call{.operation_ = operation,
+                                      .principal_ = gate.principal_,
+                                      .transport_ = gate.audit_transport_};
+  if (auto recorded = gate.audit_recorder_->record_completed(call, outcome); !recorded) {
+    return std::unexpected(recorded.error());
+  }
+  return result;
+}
+
 /**
  * @brief Run the transport-independent pre-dispatch gate sequence for one operation.
  * @param operation Canonical operation identity.
@@ -40,50 +58,62 @@ auto dispatch_start_run(run_service& service, const start_run_request& request, 
     -> std::expected<start_run_response, error> {
   constexpr auto operation = rpc_operation::start_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return std::unexpected(gated.error());
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(gated.error())));
   }
   auto response = service.start_run(request, gate.principal_);
   if (!response) {
-    return std::unexpected(response.error());
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(response.error())));
   }
   if (auto valid = validate_rpc_response(operation, *response); !valid) {
-    return std::unexpected(valid.error());
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(valid.error())));
   }
-  return response;
+  return record_outcome(operation, gate, std::move(response));
 }
 
 auto dispatch_get_run(run_service& service, const get_run_request& request, const rpc_gate_context& gate)
     -> std::expected<get_run_response, error> {
   constexpr auto operation = rpc_operation::get_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return std::unexpected(gated.error());
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(gated.error())));
   }
   auto response = service.get_run(request, gate.principal_);
   if (!response) {
-    return std::unexpected(response.error());
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(response.error())));
   }
   if (auto valid = validate_rpc_response(operation, *response); !valid) {
-    return std::unexpected(valid.error());
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(valid.error())));
   }
-  return response;
+  return record_outcome(operation, gate, std::move(response));
 }
 
 auto dispatch_watch_run(run_service& service, const watch_run_request& request, const rpc_gate_context& gate)
     -> std::expected<std::vector<watch_run_response>, error> {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return std::unexpected(gated.error());
+    return record_outcome(operation, gate,
+                          std::expected<std::vector<watch_run_response>, error>(std::unexpected(gated.error())));
   }
   auto responses = service.watch_run(request, gate.principal_);
   if (!responses) {
-    return std::unexpected(responses.error());
+    return record_outcome(operation, gate,
+                          std::expected<std::vector<watch_run_response>, error>(std::unexpected(responses.error())));
   }
   for (const auto& response : *responses) {
     if (auto valid = validate_rpc_response(operation, response); !valid) {
-      return std::unexpected(valid.error());
+      return record_outcome(operation, gate,
+                            std::expected<std::vector<watch_run_response>, error>(std::unexpected(valid.error())));
     }
   }
-  return responses;
+  return record_outcome(operation, gate, std::move(responses));
+}
+
+auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink, std::stop_token stop,
+                         const rpc_gate_context& gate) -> std::expected<void, error> {
+  constexpr auto operation = rpc_operation::watch_run;
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
+    return record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())));
+  }
+  return record_outcome(operation, gate, service.follow_run(request, sink, stop, gate.principal_));
 }
 
 } // namespace centurion::service

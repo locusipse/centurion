@@ -286,7 +286,7 @@ struct tls_listener::impl {
       outcome = co_await blocking_invoke(
           cfg_.writer_executor_,
           [this, &request, &response, mapped] {
-            auto result = local_start_run(cfg_.database_path_, request, mapped);
+            auto result = local_start_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls);
             if (!result) {
               return failure_outcome(result.error());
             }
@@ -326,7 +326,7 @@ struct tls_listener::impl {
     } else {
       const std::string mapped = principal->principal_;
       outcome                  = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, mapped] {
-        auto result = local_get_run(cfg_.database_path_, request, mapped);
+        auto result = local_get_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls);
         if (!result) {
           return failure_outcome(result.error());
         }
@@ -365,7 +365,7 @@ struct tls_listener::impl {
     } else {
       const std::string mapped = principal->principal_;
       outcome                  = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events, mapped] {
-        auto result = local_watch_run(cfg_.database_path_, request, mapped);
+        auto result = local_watch_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls);
         if (!result) {
           return failure_outcome(result.error());
         }

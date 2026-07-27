@@ -24,20 +24,9 @@
 //     created it first);
 //   * WatchRun stream event ordering is identical (same events, same order).
 //
-// One ADR-0032 parity dimension is deliberately NOT asserted here: the redacted
-// RPC audit record (ADR-0032 "Transport parity, identity, and secure
-// configuration"). Audit parity is out of reach at this adapter's scope, not
-// merely unwritten: `centurion::service::rpc_audit_recorder` is presently wired
-// to NO transport — the shared `dispatch_*` boundary, the loopback tcp_listener,
-// and the embedded reference all route without recording an audit entry. Because
-// ADR-0032 fixes ONE application authority, audit recording must be a property of
-// that shared boundary (so every transport emits an identical redacted entry),
-// not something the in-process adapter bolts on unilaterally — doing so would
-// make it the second application contract the ADR forbids. Wiring the recorder
-// into the shared boundary is a cross-transport change (embedded + loopback +
-// in-process + unix + tls) belonging to its own task; once it lands, audit-record
-// parity becomes assertable in exactly this harness by comparing the durable
-// redacted entries the two transports produce.
+// ADR-0032 audit parity is asserted below at the same shared dispatch boundary:
+// adapters contribute only their normalized ingress transport, never a distinct
+// audit or application authority.
 
 #include "embedded_reference.hpp"
 #include "inprocess_server.hpp"
@@ -320,6 +309,38 @@ struct parity_harness {
 // boundary the in-process gRPC handler uses on its server side.
 
 } // namespace
+
+TEST_CASE("in-process gRPC and embedded calls each persist one equivalent redacted RPC audit entry",
+          "[grpc][inprocess][parity][audit]") {
+  parity_harness harness;
+  cs::get_run_request request;
+  request.set_run_id(std::string(stream_run_id));
+
+  REQUIRE(cdaemon::embedded_get_run(harness.database_path, request).has_value());
+  grpc::ClientContext             context;
+  ::centurion::v1::GetRunResponse response;
+  REQUIRE(harness.stub->GetRun(&context, request, &response).ok());
+
+  auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::rpc_audit_repository audit(*database);
+  auto entries = audit.entries();
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 2U);
+  const auto& embedded = entries->at(0);
+  const auto& inprocess = entries->at(1);
+  CHECK(embedded.transport_ == cstore::rpc_audit_transport::embedded);
+  CHECK(inprocess.transport_ == cstore::rpc_audit_transport::grpc_in_process);
+  CHECK(embedded.service_ == inprocess.service_);
+  CHECK(embedded.method_ == inprocess.method_);
+  CHECK(embedded.authorization_ == inprocess.authorization_);
+  CHECK(embedded.status_code_ == inprocess.status_code_);
+  CHECK(embedded.peer_json_ == "{}");
+  CHECK(inprocess.peer_json_ == "{}");
+  CHECK(embedded.principal_ == inprocess.principal_);
+  CHECK(embedded.principal_.starts_with("sha256:"));
+  CHECK(embedded.principal_.find(cs::run_service::embedded_principal) == std::string::npos);
+}
 
 TEST_CASE("in-process gRPC StartRun mutation and request-ledger replay match the embedded adapter", "[grpc][inprocess][parity]") {
   parity_harness harness;
