@@ -51,6 +51,7 @@ import centurion.store;
 #include <grpcpp/create_channel.h>
 #include <grpcpp/grpcpp.h>
 #include <memory>
+#include <sqlite3.h>
 #include <string>
 #include <string_view>
 #include <sys/socket.h>
@@ -78,6 +79,38 @@ auto next_counter() -> unsigned {
   static std::atomic<unsigned> counter{0};
   return counter.fetch_add(1, std::memory_order_relaxed);
 }
+
+// A writer queue that refuses every admission. This proves the Unix listener's
+// own dispatch coroutine does not fall back to an independently opened SQLite
+// connection when its serialized writer queue is saturated. The in-process
+// test covers that adapter's distinct coroutine; Unix has a separate listener
+// implementation and therefore needs this transport-specific parity check.
+class saturated_executor final : public casync::executor {
+  std::atomic<std::size_t> _posts{0};
+
+public:
+  [[nodiscard]] auto posts() const -> std::size_t {
+    return _posts.load(std::memory_order_acquire);
+  }
+
+  auto try_post(casync::work_item) -> casync::schedule_status override {
+    _posts.fetch_add(1, std::memory_order_acq_rel);
+    return casync::schedule_status::saturated;
+  }
+
+  auto try_post_at(std::chrono::steady_clock::time_point, casync::work_item)
+      -> std::expected<casync::timer_registration, casync::schedule_status> override {
+    return std::unexpected(casync::schedule_status::saturated);
+  }
+
+  [[nodiscard]] auto now() const -> std::chrono::steady_clock::time_point override {
+    return std::chrono::steady_clock::now();
+  }
+
+  auto run_one() -> bool override {
+    return false;
+  }
+};
 
 // A short owner-only runtime directory under /tmp. macOS $TMPDIR paths are long
 // enough to overflow the ~104-byte sun_path limit once the socket name is
@@ -119,6 +152,45 @@ auto migrate(cstore::database& connection) -> void {
   auto applied = migrations->run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
+}
+
+// Query the closed listener's database through an independent read-only handle.
+// The saturation case has one seeded run, so the caller can prove no StartRun
+// mutation escaped the rejected writer-queue admission.
+auto scalar(const std::filesystem::path& path, std::string_view sql) -> std::int64_t {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return result;
+}
+
+auto start_run_ledger_count(const std::filesystem::path& path, std::string_view request_id) -> std::int64_t {
+  constexpr std::string_view sql = R"sql(
+SELECT count(*)
+FROM rpc_requests
+WHERE principal = ?1
+  AND request_id = ?2
+  AND service = 'centurion.v1.RunService'
+  AND method = 'StartRun';
+)sql";
+
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 1, mapped_principal.data(), static_cast<int>(mapped_principal.size()), SQLITE_TRANSIENT) ==
+          SQLITE_OK);
+  REQUIRE(sqlite3_bind_text(statement, 2, request_id.data(), static_cast<int>(request_id.size()), SQLITE_TRANSIENT) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return result;
 }
 
 auto insert_definition(cstore::workflow_repository& repository) -> void {
@@ -361,6 +433,59 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
     REQUIRE(other.has_value());
     CHECK(other->run().id() != run_id);
   }
+}
+
+TEST_CASE("unix listener fails a StartRun with resource exhaustion when the serialized writer queue is saturated",
+          "[grpc][unix][writer-queue]") {
+  // This is deliberately not a copy of the in-process test: Unix owns a
+  // separate listener-local blocking_invoke coroutine. A rejected writer post
+  // must return the canonical error, not run local_start_run off-queue and
+  // commit through a fresh SQLite connection.
+  temp_runtime runtime;
+  const auto   database_path = runtime.dir / "state.db";
+  seed_database(database_path);
+
+  casync::io_executor       io;
+  casync::blocking_executor blocking;
+  saturated_executor        writer;
+  auto                      created = cdaemon::unix_listener::create({
+      .socket_            = runtime.socket(),
+      .principal_         = std::string(mapped_principal),
+      .scopes_            = {"centurion.local.v1"},
+      .database_path_     = database_path,
+      .io_executor_       = &io,
+      .blocking_executor_ = &blocking,
+      .writer_executor_   = &writer,
+  });
+  INFO((created.has_value() ? std::string{} : created.error()));
+  REQUIRE(created.has_value());
+  auto listener = std::move(*created);
+  auto channel =
+      grpc::CreateChannel(std::format("unix:{}", listener->socket_path().string()), grpc::InsecureChannelCredentials());
+  auto stub = ::centurion::v1::RunService::NewStub(channel);
+
+  grpc::ClientContext               context;
+  ::centurion::v1::StartRunResponse response;
+  constexpr std::string_view        request_id = "01990000-0000-7000-8000-000000000a02";
+  const auto                        status     = stub->StartRun(&context, make_start_request(std::string(request_id)), &response);
+
+  REQUIRE_FALSE(status.ok());
+  CHECK(status.error_code() == grpc::StatusCode::RESOURCE_EXHAUSTED);
+  CHECK(writer.posts() == 1);
+  CHECK(response.run().id().empty());
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(status.error_details()));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_RESOURCE_EXHAUSTED);
+
+  stub.reset();
+  channel.reset();
+  listener.reset();
+
+  // Read only after the listener has joined its gRPC-owned threads. The seeded
+  // database contains exactly one run, and rejected admission must leave no
+  // ledger row for this authenticated StartRun identity.
+  CHECK(scalar(database_path, "SELECT count(*) FROM workflow_runs;") == 1);
+  CHECK(start_run_ledger_count(database_path, request_id) == 0);
 }
 
 TEST_CASE("unix listener replays a stream in order under the mapped principal", "[grpc][unix][happy]") {
