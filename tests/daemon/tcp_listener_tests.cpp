@@ -580,6 +580,44 @@ TEST_CASE("loopback Run RPCs persist one redacted audit entry at the shared disp
   CHECK(entries->at(1).peer_json_ == "{}");
 }
 
+TEST_CASE("loopback listener records one audit outcome for a rejected live WatchRun",
+          "[service][tcp][listener][audit]") {
+  fixture harness("loopback-live-watch-audit-rejection");
+
+  // Parsing is intentionally separate from the shared dispatch validation.
+  // An unknown field therefore reaches dispatch_follow_run's pre-dispatch
+  // request gate, which owns the refusal audit record and must not be recorded
+  // again by the listener's terminal-observation path.
+  ::centurion::v1::WatchRunRequest request;
+  request.set_run_id("01990000-0000-7000-8000-000000000103");
+  request.GetReflection()->MutableUnknownFields(&request)->AddVarint(99, 1);
+  std::string payload;
+  REQUIRE(request.SerializeToString(&payload));
+
+  const int fd = connect_loopback(harness.port());
+  REQUIRE(send_request(fd, method_watch_run, payload));
+  auto response = read_frame(fd);
+  REQUIRE(response.has_value());
+  REQUIRE(response->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail detail;
+  REQUIRE(detail.ParseFromString(response->payload_));
+  CHECK(detail.code() == ::centurion::v1::ERROR_CODE_INVALID_ARGUMENT);
+  ::close(fd);
+
+  auto database = centurion::store::database::open(
+      centurion::store::options{.path_ = harness.workspace.database_path(), .create_ = false});
+  REQUIRE(database.has_value());
+  centurion::store::rpc_audit_repository audit(*database);
+  auto entries = audit.entries();
+  REQUIRE(entries.has_value());
+  REQUIRE(entries->size() == 1U);
+  CHECK(entries->front().transport_ == centurion::store::rpc_audit_transport::loopback);
+  CHECK(entries->front().authorization_ == centurion::store::rpc_audit_authorization::allowed);
+  CHECK(entries->front().status_code_ == "invalid_argument");
+  CHECK(entries->front().service_ == "centurion.v1.RunService");
+  CHECK(entries->front().method_ == "WatchRun");
+}
+
 TEST_CASE("loopback listener round-trips authorized console lifecycle queries and health capabilities",
           "[service][tcp][listener][console][authorization]") {
   fixture    harness("console-lifecycle");

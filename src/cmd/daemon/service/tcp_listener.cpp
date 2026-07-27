@@ -760,23 +760,25 @@ struct tcp_listener::impl {
             return true;
           };
           auto result = dispatch_follow_run(service, request, sink, entry.stop_.get_token(), gate);
-          const auto terminal = !result
+          const auto terminal = !result.outcome_
                                     ? std::expected<void, error>(std::unexpected(
                                           serialization_failed
                                               ? stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
                                                                       stream_error_code::item_too_large)
-                                              : result.error()))
+                                              : result.outcome_.error()))
                                     : std::expected<void, error>{};
-          if (auto recorded = record_watch_run_outcome(gate, terminal); !recorded) {
+          const auto recorded =
+              result.admitted_ ? record_watch_run_outcome(gate, terminal) : std::expected<void, error>{};
+          if (!recorded) {
             output.push_back(encode_error(recorded.error()));
-          } else if (!result) {
-            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+          } else if (!result.outcome_) {
+            if (!entry.stop_.stop_requested() || result.outcome_.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
                                    ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
                                                                         stream_error_code::item_too_large))
-                                   : encode_error(result.error()));
+                                   : encode_error(result.outcome_.error()));
             }
-          } else if (!entry.stop_.stop_requested()) {
+          } else if (result.admitted_ && !entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
           close_after = true;

@@ -140,16 +140,17 @@ auto dispatch_watch_run(run_service& service, const watch_run_request& request, 
 }
 
 auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink, std::stop_token stop,
-                         const rpc_gate_context& gate) -> std::expected<void, error> {
+                         const rpc_gate_context& gate) -> follow_run_dispatch_result {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())));
+    return {.outcome_ = record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error()))),
+            .admitted_ = false};
   }
   // Like replay WatchRun, the adapter's sink can reject a response after the
   // application has produced it. Leave the one successful/admitted outcome for
   // the adapter to observe and record, preserving the single audit record's
   // terminal truth without giving the adapter application authority.
-  return service.follow_run(request, sink, stop, gate.principal_);
+  return {.outcome_ = service.follow_run(request, sink, stop, gate.principal_), .admitted_ = true};
 }
 
 } // namespace centurion::service

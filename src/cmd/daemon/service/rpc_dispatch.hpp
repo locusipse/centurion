@@ -51,6 +51,19 @@ using watch_run_terminal_observer =
     std::function<std::expected<void, error>(const std::vector<watch_run_response>& responses)>;
 
 /**
+ * @brief Result of dispatching a live WatchRun follow.
+ *
+ * The dispatcher owns audit recording for failures that occur before the
+ * application admits the follow. Once admitted, the transport owns the one
+ * terminal observation record because it alone can observe delivery and
+ * serialization failures.
+ */
+struct follow_run_dispatch_result {
+  std::expected<void, error> outcome_{}; /**< Canonical follow result. */
+  bool admitted_{};                      /**< True only after all pre-dispatch gates passed. */
+};
+
+/**
  * @brief Construct the canonical direct-adapter WatchRun replay observer.
  * @param initial_cursor Exclusive replay cursor supplied by the caller.
  * @return An observer which enforces the response ceiling item-by-item.
@@ -123,9 +136,9 @@ using watch_run_terminal_observer =
  * @param sink Non-blocking response sink owned by the transport.
  * @param stop Transport cancellation token.
  * @param gate Normalized call context, principal, and capability probe.
- * @return Success after terminal delivery/cancellation, or the first canonical failure.
+ * @return Canonical follow result plus whether the transport owns its terminal audit record.
  */
 [[nodiscard]] auto dispatch_follow_run(run_service& service, const watch_run_request& request, const event_sink& sink,
-                                       std::stop_token stop, const rpc_gate_context& gate) -> std::expected<void, error>;
+                                       std::stop_token stop, const rpc_gate_context& gate) -> follow_run_dispatch_result;
 
 } // namespace centurion::service
