@@ -77,6 +77,33 @@ target_include_directories(centurion_console_grpc_generated SYSTEM
 target_link_libraries(centurion_console_grpc_generated
                       PUBLIC grpc++ centurion_protocol_generated)
 
+# ArtifactService is another application surface consumed by the TLS adapter.
+# Its generated service stub follows the same single-owner pattern as RunService
+# and ConsoleService, while the message types remain owned by
+# centurion_protocol_generated.
+add_custom_command(
+  OUTPUT "${_inprocess_generated}/centurion/v1/artifact.grpc.pb.cc"
+         "${_inprocess_generated}/centurion/v1/artifact.grpc.pb.h"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${_inprocess_generated}"
+  COMMAND
+    "$<TARGET_FILE:protobuf::protoc>"
+    "--proto_path=${_run_proto_root}"
+    "--proto_path=${protobuf_SOURCE_DIR}/src"
+    "--grpc_out=${_inprocess_generated}"
+    "--plugin=protoc-gen-grpc=$<TARGET_FILE:grpc_cpp_plugin>"
+    "centurion/v1/artifact.proto"
+  WORKING_DIRECTORY "${_run_proto_root}"
+  DEPENDS protobuf::protoc grpc_cpp_plugin "${_run_proto_root}/centurion/v1/artifact.proto"
+  COMMENT "Generating Centurion v1 ArtifactService gRPC stubs"
+  VERBATIM)
+
+add_library(centurion_artifact_grpc_generated STATIC
+            "${_inprocess_generated}/centurion/v1/artifact.grpc.pb.cc")
+target_include_directories(centurion_artifact_grpc_generated SYSTEM
+                           PUBLIC "${_inprocess_generated}")
+target_link_libraries(centurion_artifact_grpc_generated
+                      PUBLIC grpc++ centurion_protocol_generated)
+
 # The adapter proper — held to the project warning policy.
 add_library(centurion_daemon_grpc_inprocess STATIC)
 add_library(centurion::daemon_grpc_inprocess ALIAS centurion_daemon_grpc_inprocess)

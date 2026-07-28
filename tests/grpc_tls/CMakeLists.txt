@@ -16,7 +16,7 @@ add_executable(centurion_grpc_tls_listener_tests grpc_tls_listener_tests.cpp)
 
 target_link_libraries(
   centurion_grpc_tls_listener_tests
-  PRIVATE centurion::daemon_grpc_tls centurion::daemon_service centurion_run_grpc_generated centurion_console_grpc_generated
+  PRIVATE centurion::daemon_grpc_tls centurion::daemon_service centurion_run_grpc_generated centurion_console_grpc_generated centurion_artifact_grpc_generated
           centurion::config centurion::crypto centurion::store centurion::async centurion::notify
           grpc++ centurion::options centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
 
