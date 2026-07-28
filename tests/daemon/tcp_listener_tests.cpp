@@ -475,15 +475,17 @@ struct fixture {
     REQUIRE(console_engine->reconcile().has_value());
 
     auto created = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
-        .database_path_     = workspace.database_path(),
-        .port_              = 0,
-        .notifier_          = &notifier,
-        .poll_interval_     = std::chrono::milliseconds(50),
-        .expected_token_    = std::string(valid_token),
-        .io_executor_       = &io_executor,
-        .blocking_executor_ = &blocking_executor,
-        .writer_executor_   = &writer_executor,
-        .console_engine_    = console_engine.get(),
+        .database_path_        = workspace.database_path(),
+        .port_                 = 0,
+        .notifier_             = &notifier,
+        .poll_interval_        = std::chrono::milliseconds(50),
+        .artifact_chunk_bytes_ = 256U * 1024U,
+        .artifact_total_bytes_ = 64U * 1024U * 1024U,
+        .expected_token_       = std::string(valid_token),
+        .io_executor_          = &io_executor,
+        .blocking_executor_    = &blocking_executor,
+        .writer_executor_      = &writer_executor,
+        .console_engine_       = console_engine.get(),
     });
     INFO((created.has_value() ? std::string_view{} : created.error()));
     REQUIRE(created.has_value());

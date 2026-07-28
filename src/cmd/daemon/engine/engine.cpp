@@ -2364,8 +2364,9 @@ auto engine::initialize() -> std::expected<void, error> {
         return std::unexpected(
             error(error_code::recovery, std::format("artifact capability precondition failed: {}", safe.reason_)));
       }
-      auto reconciled =
-          service::reconcile_staged_artifacts(*runtime._database, artifact_root / "staging", artifact_root / "published");
+      auto reconciled = service::reconcile_staged_artifacts(
+          *runtime._database, artifact_root / "staging", artifact_root / "published",
+          configuration.service_plane_.limits_.artifact_chunk_bytes_, configuration.service_plane_.limits_.artifact_total_bytes_);
       if (!reconciled) {
         return std::unexpected(error(error_code::recovery, std::format("reconcile artifact uploads: {}", reconciled.error())));
       }
@@ -2725,15 +2726,17 @@ auto engine::initialize() -> std::expected<void, error> {
         return std::unexpected(std::move(token.error()));
       }
       auto listener = service::tcp_listener::create(service::tcp_listener::config{
-          .database_path_     = configuration.database_path_,
-          .port_              = *port,
-          .notifier_          = runtime._notifier.get(),
-          .poll_interval_     = configuration.poll_interval_,
-          .expected_token_    = std::move(*token),
-          .io_executor_       = runtime._io_executor.get(),
-          .blocking_executor_ = runtime._blocking_executor.get(),
-          .writer_executor_   = runtime._executor.get(),
-          .console_engine_    = runtime._consoles.get(),
+          .database_path_        = configuration.database_path_,
+          .port_                 = *port,
+          .notifier_             = runtime._notifier.get(),
+          .poll_interval_        = configuration.poll_interval_,
+          .artifact_chunk_bytes_ = configuration.service_plane_.limits_.artifact_chunk_bytes_,
+          .artifact_total_bytes_ = configuration.service_plane_.limits_.artifact_total_bytes_,
+          .expected_token_       = std::move(*token),
+          .io_executor_          = runtime._io_executor.get(),
+          .blocking_executor_    = runtime._blocking_executor.get(),
+          .writer_executor_      = runtime._executor.get(),
+          .console_engine_       = runtime._consoles.get(),
           .control_signal_ =
               [&runtime](std::string_view run_id, bool stop_workflow, bool stop_activities) {
                 if (stop_workflow && runtime._workflow_worker)
