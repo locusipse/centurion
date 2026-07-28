@@ -459,7 +459,8 @@ struct fixture {
   std::unique_ptr<centurion::service::console_engine>  console_engine;
   std::unique_ptr<centurion::service::tcp_listener>    listener;
 
-  explicit fixture(std::string_view name) : workspace(name) {
+  explicit fixture(std::string_view name, std::optional<std::pair<std::size_t, std::uint64_t>> artifact_limits = std::nullopt)
+      : workspace(name) {
     auto connection =
         centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = true});
     INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
@@ -474,19 +475,22 @@ struct fixture {
     console_engine = std::make_unique<centurion::service::console_engine>(workspace.database_path());
     REQUIRE(console_engine->reconcile().has_value());
 
-    auto created = centurion::service::tcp_listener::create(centurion::service::tcp_listener::config{
-        .database_path_        = workspace.database_path(),
-        .port_                 = 0,
-        .notifier_             = &notifier,
-        .poll_interval_        = std::chrono::milliseconds(50),
-        .artifact_chunk_bytes_ = 256U * 1024U,
-        .artifact_total_bytes_ = 64U * 1024U * 1024U,
-        .expected_token_       = std::string(valid_token),
-        .io_executor_          = &io_executor,
-        .blocking_executor_    = &blocking_executor,
-        .writer_executor_      = &writer_executor,
-        .console_engine_       = console_engine.get(),
-    });
+    auto configuration = centurion::service::tcp_listener::config{
+        .database_path_     = workspace.database_path(),
+        .port_              = 0,
+        .notifier_          = &notifier,
+        .poll_interval_     = std::chrono::milliseconds(50),
+        .expected_token_    = std::string(valid_token),
+        .io_executor_       = &io_executor,
+        .blocking_executor_ = &blocking_executor,
+        .writer_executor_   = &writer_executor,
+        .console_engine_    = console_engine.get(),
+    };
+    if (artifact_limits) {
+      configuration.artifact_chunk_bytes_ = artifact_limits->first;
+      configuration.artifact_total_bytes_ = artifact_limits->second;
+    }
+    auto created = centurion::service::tcp_listener::create(std::move(configuration));
     INFO((created.has_value() ? std::string_view{} : created.error()));
     REQUIRE(created.has_value());
     listener = std::move(*created);
@@ -2292,10 +2296,14 @@ TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/com
   // matching what was uploaded. The lineage is created over the same wire
   // (create console + submit a `/workflow run`) so authorization runs against a
   // console owned by the loopback principal, exactly as a real client would.
-  constexpr std::size_t chunk_size = 256U * 1024U;
+  constexpr std::size_t chunk_size = 1024U;
   const std::string     content    = std::string(chunk_size, 'a') + std::string(100U, 'b');
 
-  fixture    harness("artifact-round-trip");
+  // The values differ from the public listener defaults. Seeing this chunk
+  // size in the real socket response proves the transport preserves the
+  // daemon-composed service-plane snapshot instead of recreating a local
+  // artifact_service with stale limits.
+  fixture    harness("artifact-round-trip", std::pair{chunk_size, std::uint64_t{4U * 1024U}});
   const int  fd           = connect_loopback(harness.port());
   const auto send_message = [fd](std::uint8_t method, const auto& message) {
     std::string payload;
@@ -2365,6 +2373,7 @@ TEST_CASE("loopback listener round-trips an authorized artifact begin/upload/com
   const auto upload_id  = begun.upload().id();
   const auto generation = begun.upload().generation();
   CHECK(begun.upload().status() == ::centurion::v1::ARTIFACT_UPLOAD_STATUS_STAGING);
+  CHECK(begun.upload().chunk_size_bytes() == chunk_size);
 
   // UploadArtifact: the client streams the body as a sequence of exact-offset
   // chunk frames on one connection (unary per chunk — the loopback framing does
