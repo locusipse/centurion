@@ -1,3 +1,4 @@
+#include "rpc_dispatch.hpp"
 #include "rpc_semantics.hpp"
 #include "run_service.hpp"
 
@@ -1691,6 +1692,38 @@ TEST_CASE("GetRun cannot read a foreign console's run and leaks no existence ora
   INFO((bare.has_value() ? std::string_view{} : bare.error().message()));
   REQUIRE(bare.has_value());
   CHECK(bare->run().id() == follow_run_id_2);
+}
+
+TEST_CASE("shared run dispatch denies a foreign principal for each authorized method and target",
+          "[service][rpc][dispatch][authorization][lineage]") {
+  service_workspace workspace("dispatch-scope-denial");
+  const auto        database_path = workspace.path() / "centurion.db";
+  auto              db            = open_database(database_path);
+  prepare_database(db);
+  centurion::store::workflow_repository repo(db);
+  insert_follow_definition(repo);
+  create_follow_run(repo, follow_run_id, "01981000-0000-7000-8000-0000000000a0");
+  link_control_console(database_path, follow_run_id);
+
+  centurion::store::console_repository consoles(db);
+  centurion::service::run_service      service(repo, fixed_time, nullptr, std::chrono::milliseconds(5), &consoles);
+  constexpr std::string_view           intruder = "principal:intruder";
+  const centurion::service::rpc_gate_context gate{.principal_ = intruder};
+
+  // TLS maps only the authenticated principal into this shared boundary. These
+  // checks prove method/target authorization still occurs after that mapping,
+  // rather than being inferred from successful TLS authentication.
+  centurion::service::get_run_request get;
+  get.set_run_id(std::string(follow_run_id));
+  auto denied_get = centurion::service::dispatch_get_run(service, get, gate);
+  REQUIRE_FALSE(denied_get.has_value());
+  CHECK(denied_get.error().code() == centurion::service::error_code::not_found);
+
+  auto watch = watch_request(follow_run_id);
+  watch.set_replay_only(true);
+  auto denied_watch = centurion::service::dispatch_watch_run(service, watch, gate);
+  REQUIRE_FALSE(denied_watch.has_value());
+  CHECK(denied_watch.error().code() == centurion::service::error_code::not_found);
 }
 
 TEST_CASE("follow_run on unknown run id returns not_found before any sink delivery", "[service][follow][error]") {
