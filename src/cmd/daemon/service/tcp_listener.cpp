@@ -659,7 +659,8 @@ struct tcp_listener::impl {
       // their own ADR-0032 console-lineage authorization, confinement, and atomic
       // publication — the transport only frames requests and streams responses.
       store::artifact_repository artifact_repository(*database);
-      artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published");
+      artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published",
+                                 configuration_.artifact_chunk_bytes_, configuration_.artifact_total_bytes_);
       const auto       principal = loopback_token_principal(configuration_.expected_token_);
       rpc_audit_recorder audit(audit_repository);
       const rpc_gate_context gate{.call_             = call_context,

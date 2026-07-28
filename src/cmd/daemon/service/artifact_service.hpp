@@ -4,6 +4,7 @@
 #include "run_service.hpp"
 
 #include <centurion/v1/artifact.pb.h>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -43,6 +44,8 @@ class artifact_service {
   store::console_repository*  _consoles;
   std::filesystem::path       _staging_root;
   std::filesystem::path       _published_root;
+  std::size_t                 _artifact_chunk_bytes;
+  std::uint64_t               _artifact_total_bytes;
   clock_source                _clock;
 
   /**
@@ -63,10 +66,13 @@ public:
    * @param consoles Console-lineage authorization repository that must outlive this service.
    * @param staging_root Daemon-owned confined directory holding in-progress upload objects.
    * @param published_root Daemon-owned confined directory holding published artifact objects.
+   * @param artifact_chunk_bytes Frozen service-plane ceiling for each transfer chunk.
+   * @param artifact_total_bytes Frozen service-plane ceiling for each artifact object.
    * @param clock Timestamp source; an empty source uses the system clock.
    */
   explicit artifact_service(store::artifact_repository& artifacts, store::console_repository& consoles,
-                            std::filesystem::path staging_root, std::filesystem::path published_root, clock_source clock = {});
+                            std::filesystem::path staging_root, std::filesystem::path published_root,
+                            std::size_t artifact_chunk_bytes, std::uint64_t artifact_total_bytes, clock_source clock = {});
 
   /** @brief Read one authorized artifact's bounded metadata. */
   [[nodiscard]] auto get_artifact(const ::centurion::v1::GetArtifactRequest& request, std::string_view principal) const
