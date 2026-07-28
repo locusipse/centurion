@@ -58,9 +58,10 @@ auto local_start_run(const std::filesystem::path& database_path, const cs::start
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository repository(*database);
+  store::console_repository  consoles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
-  cs::run_service            service(repository);
+  cs::run_service            service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   return cs::dispatch_start_run(service, request, local_gate(cs::rpc_operation::start_run, principal, audit, transport));
 }
 
@@ -72,9 +73,10 @@ auto local_get_run(const std::filesystem::path& database_path, const cs::get_run
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository repository(*database);
+  store::console_repository  consoles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
-  cs::run_service            service(repository);
+  cs::run_service            service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   return cs::dispatch_get_run(service, request, local_gate(cs::rpc_operation::get_run, principal, audit, transport));
 }
 
@@ -86,9 +88,10 @@ auto local_watch_run(const std::filesystem::path& database_path, const cs::watch
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
   store::workflow_repository repository(*database);
+  store::console_repository  consoles(*database);
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
-  cs::run_service            service(repository);
+  cs::run_service            service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   const auto gate   = local_gate(cs::rpc_operation::watch_run, principal, audit, transport);
   auto       result = cs::dispatch_watch_run(service, request, gate);
   if (!result)

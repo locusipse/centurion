@@ -51,6 +51,8 @@ import centurion.store;
 #include <grpcpp/security/tls_certificate_provider.h>
 #include <grpcpp/security/tls_credentials_options.h>
 #include <memory>
+#include <optional>
+#include <sqlite3.h>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -65,6 +67,9 @@ namespace ccrypto = centurion::crypto;
 namespace cdaemon = centurion::daemon;
 namespace cstore  = centurion::store;
 namespace gtls    = grpc::experimental;
+
+constexpr std::string_view lineage_definition_id = "01992000-0000-7000-8000-000000000001";
+constexpr std::string_view lineage_run_id        = "01992000-0000-7000-8000-000000000002";
 
 auto next_counter() -> unsigned {
   static unsigned counter = 0;
@@ -144,6 +149,62 @@ auto migrate(cstore::database& connection) -> void {
   REQUIRE(applied.has_value());
 }
 
+auto seed_foreign_console_run(const std::filesystem::path& database_path) -> void {
+  auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository workflows(*database);
+  const auto created_definition = workflows.insert_definition(cstore::workflow_definition{
+      .id_                    = std::string(lineage_definition_id),
+      .name_                  = "tls-lineage",
+      .version_               = 1,
+      .source_                = "return workflow.complete({ ok = true })\n",
+      .source_sha256_         = std::string(64, 'a'),
+      .lua_version_           = "5.5",
+      .engine_version_        = "1",
+      .capabilities_json_     = "{}",
+      .default_policy_json_   = "{}",
+      .origin_                = cstore::workflow_origin::builtin,
+      .created_by_session_id_ = std::nullopt,
+      .created_at_            = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123)),
+  });
+  REQUIRE(created_definition.has_value());
+  const auto created_run = workflows.create_run(cstore::new_workflow_run{
+      .id_                    = std::string(lineage_run_id),
+      .definition_id_         = std::string(lineage_definition_id),
+      .parent_run_id_         = std::nullopt,
+      .root_run_id_           = std::nullopt,
+      .continued_from_run_id_ = std::nullopt,
+      .history_generation_    = 0,
+      .parent_command_key_    = std::nullopt,
+      .input_json_            = "{}",
+      .policy_snapshot_json_  = "{}",
+      .budget_snapshot_json_  = "{}",
+      .auto_resume_           = true,
+      .event_id_              = "01992000-0000-7000-8000-000000000003",
+      .correlation_id_        = std::string(lineage_run_id),
+      .started_payload_json_  = "{}",
+      .created_at_            = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'123)),
+  });
+  REQUIRE(created_run.has_value());
+
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
+  constexpr std::string_view sql = R"sql(
+insert into console_sessions (id, owner_principal, status, created_at, updated_at)
+values ('01992000-0000-7000-8000-000000000004', 'tls-run-owner', 'open', 1, 1);
+insert into console_entries (id, console_session_id, sequence, kind, content_json, created_at)
+values ('01992000-0000-7000-8000-000000000005', '01992000-0000-7000-8000-000000000004', 1,
+        'command_request', '{}', 1);
+insert into console_run_links (console_session_id, run_id, source_entry_id, relationship, created_at)
+values ('01992000-0000-7000-8000-000000000004', '01992000-0000-7000-8000-000000000002',
+        '01992000-0000-7000-8000-000000000005', 'workflow_command', 1);
+)sql";
+  char* failure = nullptr;
+  REQUIRE(sqlite3_exec(raw, sql.data(), nullptr, nullptr, &failure) == SQLITE_OK);
+  sqlite3_free(failure);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+}
+
 auto tls_credentials(std::string_view certificate = {}, std::string_view private_key = {}) -> std::shared_ptr<grpc::ChannelCredentials> {
   auto provider = std::make_shared<gtls::InMemoryCertificateProvider>();
   REQUIRE(provider->UpdateRoot(read_fixture("trusted-ca.pem")).ok());
@@ -175,6 +236,7 @@ struct live_tls_harness {
     auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
     REQUIRE(database.has_value());
     migrate(*database);
+    seed_foreign_console_run(database_path);
     snapshot.remote_.enabled_     = true;
     snapshot.remote_.bind_        = "127.0.0.1:0";
     snapshot.remote_.trust_roots_ = fixture("trusted-ca.pem");
@@ -242,6 +304,47 @@ TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and reject
     CHECK_FALSE(status.ok());
     CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
   }
+}
+
+TEST_CASE("tls listener denies an authenticated foreign principal access to a console-linked run", "[grpc][tls][live][authorization]") {
+  live_tls_harness harness;
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  auto channel = grpc::CreateCustomChannel(
+      std::format("127.0.0.1:{}", harness.listener->bound_port()), tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+  auto stub = ::centurion::v1::RunService::NewStub(channel);
+
+  ::centurion::v1::GetRunRequest get;
+  get.set_run_id(std::string(lineage_run_id));
+  ::centurion::v1::GetRunResponse get_response;
+  grpc::ClientContext get_context;
+  get_context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  const auto denied_get = stub->GetRun(&get_context, get, &get_response);
+  INFO(denied_get.error_message());
+  CHECK(denied_get.error_code() == grpc::StatusCode::NOT_FOUND);
+  CHECK(denied_get.error_message() == "workflow run does not exist");
+
+  ::centurion::v1::GetRunRequest missing;
+  missing.set_run_id("01992000-0000-7000-8000-000000009999");
+  ::centurion::v1::GetRunResponse missing_response;
+  grpc::ClientContext missing_context;
+  missing_context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  const auto absent_get = stub->GetRun(&missing_context, missing, &missing_response);
+  CHECK(absent_get.error_code() == denied_get.error_code());
+  CHECK(absent_get.error_message() == denied_get.error_message());
+
+  ::centurion::v1::WatchRunRequest watch;
+  watch.set_run_id(std::string(lineage_run_id));
+  watch.set_replay_only(true);
+  grpc::ClientContext watch_context;
+  watch_context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  auto reader = stub->WatchRun(&watch_context, watch);
+  ::centurion::v1::WatchRunResponse event;
+  CHECK_FALSE(reader->Read(&event));
+  const auto denied_watch = reader->Finish();
+  INFO(denied_watch.error_message());
+  CHECK(denied_watch.error_code() == grpc::StatusCode::NOT_FOUND);
+  CHECK(denied_watch.error_message() == denied_get.error_message());
 }
 
 TEST_CASE("tls identity authenticates a mapped leaf to its exact principal and scopes", "[grpc][tls][identity][happy]") {
