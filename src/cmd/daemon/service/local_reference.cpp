@@ -3,6 +3,7 @@
 #include "rpc_dispatch.hpp"
 #include "rpc_audit.hpp"
 #include "run_service.hpp"
+#include "console_service.hpp"
 
 #include <string>
 #include <utility>
@@ -103,6 +104,22 @@ auto local_watch_run(const std::filesystem::path& database_path, const cs::watch
   if (!outcome)
     return std::unexpected(outcome.error());
   return result;
+}
+
+auto local_watch_console(const std::filesystem::path& database_path, const ::centurion::v1::WatchConsoleRequest& request,
+                         std::string_view principal, const cs::console_service::watch_sink& sink, std::stop_token stop)
+    -> std::expected<void, cs::error> {
+  cs::console_engine engine(database_path);
+  cs::console_service service(engine);
+  return service.watch(request, principal, sink, stop);
+}
+
+auto local_watch_models(const std::filesystem::path& database_path, const ::centurion::v1::WatchModelsRequest& request,
+                        std::string_view principal, const cs::console_service::model_watch_sink& sink, std::stop_token stop)
+    -> std::expected<void, cs::error> {
+  cs::console_engine engine(database_path);
+  cs::console_service service(engine);
+  return service.watch_models(request, principal, sink, stop);
 }
 
 } // namespace centurion::daemon

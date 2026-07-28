@@ -1,6 +1,9 @@
 #include "tls_listener.hpp"
 
+#include "artifact_service.hpp"
+#include "centurion/v1/console.grpc.pb.h"
 #include "centurion/v1/run.grpc.pb.h"
+#include "centurion/v1/artifact.grpc.pb.h"
 #include "local_reference.hpp"
 #include "rpc_dispatch.hpp"
 #include "run_service.hpp"
@@ -34,6 +37,7 @@
 import centurion.async;
 import centurion.config;
 import centurion.daemon.grpc_runtime;
+import centurion.store;
 
 // Plain (non-module) translation unit. It owns the gRPC and Protobuf include
 // boundary (which cannot compile inside a C++ module unit on the pinned
@@ -232,6 +236,8 @@ struct tls_listener::impl {
   std::string                                                bind_;
   std::uint16_t                                              bound_port_{};
   std::unique_ptr<::centurion::v1::RunService::AsyncService> service_;
+  std::unique_ptr<::centurion::v1::ConsoleService::AsyncService> console_service_;
+  std::unique_ptr<::centurion::v1::ArtifactService::AsyncService> artifact_service_;
   std::unique_ptr<::grpc::ServerCompletionQueue>             server_cq_;
   std::unique_ptr<::grpc::Server>                            server_;
   std::unique_ptr<completion_adapter>                        adapter_;
@@ -257,6 +263,21 @@ struct tls_listener::impl {
     }
     const std::string_view leaf(values.front().data(), values.front().size());
     return authenticate_leaf(*cfg_.snapshot_, leaf);
+  }
+
+  /** @brief Construct the authenticated service-plane artifact authority for one dispatch. */
+  template <typename Fn>
+  auto dispatch_artifact(Fn&& fn) const -> decltype(fn(std::declval<cs::artifact_service&>())) {
+    auto database = store::database::open(store::options{.path_ = cfg_.database_path_, .create_ = false});
+    if (!database) {
+      return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+    }
+    store::artifact_repository artifacts(*database);
+    store::console_repository  consoles(*database);
+    const auto root = cfg_.database_path_.parent_path() / "artifacts";
+    cs::artifact_service service(artifacts, consoles, root / "staging", root / "published",
+                                 cfg_.snapshot_->limits_.artifact_chunk_bytes_, cfg_.snapshot_->limits_.artifact_total_bytes_);
+    return fn(service);
   }
 
   /** @brief Accept one StartRun call, re-arm, authenticate the leaf, then dispatch or reject. */
@@ -403,6 +424,209 @@ struct tls_listener::impl {
     co_await finish->wait(std::stop_token{});
   }
 
+  /** @brief Accept authenticated durable upload admission over the TLS service. */
+  auto serve_begin_artifact_upload() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) co_return;
+    ::grpc::ServerContext context;
+    ::centurion::v1::BeginArtifactUploadRequest request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::BeginArtifactUploadResponse> responder(&context);
+    artifact_service_->RequestBeginArtifactUpload(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    adapter_->spawn_rpc(serve_begin_artifact_upload());
+    ::centurion::v1::BeginArtifactUploadResponse response;
+    gate_outcome outcome;
+    if (const auto* identity = authenticate(context); identity == nullptr) {
+      outcome = unauthenticated_outcome();
+    } else {
+      const std::string principal = identity->principal_;
+      outcome = co_await blocking_invoke(cfg_.writer_executor_, [this, &request, &response, principal] {
+        auto result = dispatch_artifact([&request, principal](cs::artifact_service& service) {
+          return service.begin_artifact_upload(request, principal);
+        });
+        if (!result) return failure_outcome(result.error());
+        response = std::move(*result);
+        return success_outcome();
+      }, writer_saturated_outcome());
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) co_return;
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Accept an authenticated client stream and durably advance each exact-offset chunk. */
+  auto serve_upload_artifact() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) co_return;
+    ::grpc::ServerContext context;
+    ::grpc::ServerAsyncReader<::centurion::v1::UploadArtifactResponse, ::centurion::v1::UploadArtifactRequest> reader(&context);
+    artifact_service_->RequestUploadArtifact(&context, &reader, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    adapter_->spawn_rpc(serve_upload_artifact());
+    ::centurion::v1::UploadArtifactResponse response;
+    gate_outcome outcome = success_outcome();
+    const auto* identity = authenticate(context);
+    if (identity == nullptr) {
+      outcome = unauthenticated_outcome();
+    } else {
+      const std::string principal = identity->principal_;
+      for (;;) {
+        ::centurion::v1::UploadArtifactRequest request;
+        auto read = adapter_->begin_operation();
+        if (!read) co_return;
+        reader.Read(&request, read->tag());
+        if (co_await read->wait(std::stop_token{}) != completion_outcome::succeeded) break;
+        outcome = co_await blocking_invoke(cfg_.writer_executor_, [this, &request, &response, principal] {
+          auto result = dispatch_artifact([&request, principal](cs::artifact_service& service) {
+            return service.upload_artifact(request, principal);
+          });
+          if (!result) return failure_outcome(result.error());
+          response = std::move(*result);
+          return success_outcome();
+        }, writer_saturated_outcome());
+        if (!outcome.ok_) break;
+      }
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) co_return;
+    reader.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Commit an authenticated artifact upload through the durable service authority. */
+  auto serve_commit_artifact_upload() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) co_return;
+    ::grpc::ServerContext context;
+    ::centurion::v1::CommitArtifactUploadRequest request;
+    ::grpc::ServerAsyncResponseWriter<::centurion::v1::CommitArtifactUploadResponse> responder(&context);
+    artifact_service_->RequestCommitArtifactUpload(&context, &request, &responder, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    adapter_->spawn_rpc(serve_commit_artifact_upload());
+    ::centurion::v1::CommitArtifactUploadResponse response;
+    gate_outcome outcome;
+    if (const auto* identity = authenticate(context); identity == nullptr) outcome = unauthenticated_outcome();
+    else {
+      const std::string principal = identity->principal_;
+      outcome = co_await blocking_invoke(cfg_.writer_executor_, [this, &request, &response, principal] {
+        auto result = dispatch_artifact([&request, principal](cs::artifact_service& service) {
+          return service.commit_artifact_upload(request, principal);
+        });
+        if (!result) return failure_outcome(result.error());
+        response = std::move(*result);
+        return success_outcome();
+      }, writer_saturated_outcome());
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) co_return;
+    responder.Finish(response, to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Download authenticated artifact bytes as a bounded TLS server stream. */
+  auto serve_download_artifact() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) co_return;
+    ::grpc::ServerContext context;
+    ::centurion::v1::DownloadArtifactRequest request;
+    ::grpc::ServerAsyncWriter<::centurion::v1::DownloadArtifactResponse> writer(&context);
+    artifact_service_->RequestDownloadArtifact(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    adapter_->spawn_rpc(serve_download_artifact());
+    std::vector<::centurion::v1::DownloadArtifactResponse> frames;
+    gate_outcome outcome;
+    if (const auto* identity = authenticate(context); identity == nullptr) outcome = unauthenticated_outcome();
+    else {
+      const std::string principal = identity->principal_;
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &frames, principal] {
+        auto result = dispatch_artifact([&request, &frames, principal](cs::artifact_service& service) {
+          return service.download_artifact(request, [&frames](const auto& frame) { frames.push_back(frame); return true; }, {}, principal);
+        });
+        if (!result) return failure_outcome(result.error());
+        return success_outcome();
+      });
+    }
+    if (outcome.ok_) for (const auto& frame : frames) {
+      auto write = adapter_->begin_operation();
+      if (!write) co_return;
+      writer.Write(frame, write->tag());
+      if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) co_return;
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Serve the authenticated bounded console-entry replay stream. */
+  auto serve_watch_console() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) co_return;
+    ::grpc::ServerContext context;
+    ::centurion::v1::WatchConsoleRequest request;
+    ::grpc::ServerAsyncWriter<::centurion::v1::WatchConsoleResponse> writer(&context);
+    console_service_->RequestWatchConsole(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    adapter_->spawn_rpc(serve_watch_console());
+    std::vector<::centurion::v1::WatchConsoleResponse> events;
+    gate_outcome outcome;
+    if (const auto* identity = authenticate(context); identity == nullptr) outcome = unauthenticated_outcome();
+    else {
+      const std::string principal = identity->principal_;
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events, principal] {
+        auto result = local_watch_console(cfg_.database_path_, request, principal,
+                                          [&events](const auto& event) { events.push_back(event); return true; });
+        if (!result) return failure_outcome(result.error());
+        return success_outcome();
+      });
+    }
+    if (outcome.ok_) for (const auto& event : events) {
+      auto write = adapter_->begin_operation();
+      if (!write) co_return;
+      writer.Write(event, write->tag());
+      if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) co_return;
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
+  /** @brief Serve the authenticated bounded model-catalog replay stream. */
+  auto serve_watch_models() -> casync::task<void> {
+    auto accept = adapter_->begin_operation();
+    if (!accept) co_return;
+    ::grpc::ServerContext context;
+    ::centurion::v1::WatchModelsRequest request;
+    ::grpc::ServerAsyncWriter<::centurion::v1::WatchModelsResponse> writer(&context);
+    console_service_->RequestWatchModels(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
+    if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    adapter_->spawn_rpc(serve_watch_models());
+    std::vector<::centurion::v1::WatchModelsResponse> events;
+    gate_outcome outcome;
+    if (const auto* identity = authenticate(context); identity == nullptr) outcome = unauthenticated_outcome();
+    else {
+      const std::string principal = identity->principal_;
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events, principal] {
+        auto result = local_watch_models(cfg_.database_path_, request, principal,
+                                         [&events](const auto& event) { events.push_back(event); return true; });
+        if (!result) return failure_outcome(result.error());
+        return success_outcome();
+      });
+    }
+    if (outcome.ok_) for (const auto& event : events) {
+      auto write = adapter_->begin_operation();
+      if (!write) co_return;
+      writer.Write(event, write->tag());
+      if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) co_return;
+    }
+    auto finish = adapter_->begin_operation();
+    if (!finish) co_return;
+    writer.Finish(to_grpc_status(outcome), finish->tag());
+    co_await finish->wait(std::stop_token{});
+  }
+
   /** @brief Perform the ADR-0032 shutdown ordering; idempotent. */
   auto do_shutdown() noexcept -> void {
     if (shutdown_started_.exchange(true, std::memory_order_acq_rel)) {
@@ -507,12 +731,16 @@ auto tls_listener::create(config configuration) -> std::expected<std::unique_ptr
     return std::unexpected(adapter.error());
   }
   self->adapter_ = std::move(*adapter);
-  self->service_ = std::make_unique<::centurion::v1::RunService::AsyncService>();
+  self->service_          = std::make_unique<::centurion::v1::RunService::AsyncService>();
+  self->console_service_  = std::make_unique<::centurion::v1::ConsoleService::AsyncService>();
+  self->artifact_service_ = std::make_unique<::centurion::v1::ArtifactService::AsyncService>();
 
   int                   bound = 0;
   ::grpc::ServerBuilder builder;
   builder.AddListeningPort(self->bind_, credentials, &bound);
   builder.RegisterService(self->service_.get());
+  builder.RegisterService(self->console_service_.get());
+  builder.RegisterService(self->artifact_service_.get());
   self->server_cq_ = builder.AddCompletionQueue();
   self->server_    = builder.BuildAndStart();
   if (!self->server_ || bound == 0) {
@@ -544,10 +772,16 @@ auto tls_listener::create(config configuration) -> std::expected<std::unique_ptr
     }
   });
 
-  // Arm one acceptor per served RunService method on the I/O executor.
+  // Arm every shipped TLS service operation on the I/O executor.
   raw->adapter_->spawn_rpc(raw->serve_start_run());
   raw->adapter_->spawn_rpc(raw->serve_get_run());
   raw->adapter_->spawn_rpc(raw->serve_watch_run());
+  raw->adapter_->spawn_rpc(raw->serve_begin_artifact_upload());
+  raw->adapter_->spawn_rpc(raw->serve_upload_artifact());
+  raw->adapter_->spawn_rpc(raw->serve_commit_artifact_upload());
+  raw->adapter_->spawn_rpc(raw->serve_download_artifact());
+  raw->adapter_->spawn_rpc(raw->serve_watch_console());
+  raw->adapter_->spawn_rpc(raw->serve_watch_models());
 
   return std::unique_ptr<tls_listener>(new tls_listener(std::move(self)));
 }

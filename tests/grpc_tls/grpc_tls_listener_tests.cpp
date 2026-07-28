@@ -31,6 +31,8 @@
 #include "tls_listener.hpp"
 
 #include "centurion/v1/run.grpc.pb.h"
+#include "centurion/v1/artifact.grpc.pb.h"
+#include "centurion/v1/console.grpc.pb.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -84,6 +86,15 @@ auto to_pem(std::string_view der) -> std::string {
 
 auto der_fingerprint(std::string_view der) -> std::string {
   return ccrypto::sha256_hex(der);
+}
+
+auto digest_bytes(std::string_view content) -> std::string {
+  const auto hex = ccrypto::sha256_hex(content);
+  const auto nibble = [](char value) -> int { return value <= '9' ? value - '0' : value - 'a' + 10; };
+  std::string raw(hex.size() / 2U, '\0');
+  for (std::size_t index = 0; index < raw.size(); ++index)
+    raw[index] = static_cast<char>((nibble(hex[index * 2U]) << 4) | nibble(hex[index * 2U + 1U]));
+  return raw;
 }
 
 auto uppercased(std::string_view value) -> std::string {
@@ -232,7 +243,7 @@ struct live_tls_harness {
   ccfg::service_plane_snapshot          snapshot;
   std::unique_ptr<cdaemon::tls_listener> listener;
 
-  live_tls_harness() {
+  explicit live_tls_harness(std::string mapped_principal = "tls-mapped-client") {
     auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = true});
     REQUIRE(database.has_value());
     migrate(*database);
@@ -244,7 +255,7 @@ struct live_tls_harness {
     snapshot.remote_.private_key_ = fixture("server.key");
     const auto fingerprint = cdaemon::leaf_der_fingerprint(read_fixture("mapped-client.pem"));
     REQUIRE_FALSE(fingerprint.empty());
-    snapshot.remote_.principals_ = {principal(fingerprint, "tls-mapped-client")};
+    snapshot.remote_.principals_ = {principal(fingerprint, std::move(mapped_principal))};
     auto created = cdaemon::tls_listener::create({
         .snapshot_          = &snapshot,
         .database_path_     = database_path,
@@ -304,6 +315,110 @@ TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and reject
     CHECK_FALSE(status.ok());
     CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
   }
+}
+
+TEST_CASE("tls listener streams authenticated artifact bytes and console/model replays", "[grpc][tls][live][streaming]") {
+  // The seeded console and its linked run belong to this certificate principal,
+  // so all three service surfaces exercise the same TLS identity authority.
+  live_tls_harness harness("tls-run-owner");
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  auto channel = grpc::CreateCustomChannel(
+      std::format("127.0.0.1:{}", harness.listener->bound_port()), tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+  auto artifacts = ::centurion::v1::ArtifactService::NewStub(channel);
+  auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
+
+  const std::string content = "authenticated TLS artifact body";
+  ::centurion::v1::BeginArtifactUploadRequest begin;
+  begin.set_request_id("01992000-0000-7000-8000-000000000010");
+  begin.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  begin.set_run_id(std::string(lineage_run_id));
+  begin.set_kind(::centurion::v1::ARTIFACT_KIND_BINARY);
+  begin.set_media_type("application/octet-stream");
+  begin.set_size_bytes(content.size());
+  begin.mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+  begin.mutable_digest()->set_value(digest_bytes(content));
+  ::centurion::v1::BeginArtifactUploadResponse begun;
+  grpc::ClientContext begin_context;
+  const auto begin_status = artifacts->BeginArtifactUpload(&begin_context, begin, &begun);
+  INFO(begin_status.error_message());
+  REQUIRE(begin_status.ok());
+
+  grpc::ClientContext upload_context;
+  auto upload = artifacts->UploadArtifact(&upload_context);
+  ::centurion::v1::UploadArtifactRequest chunk;
+  chunk.set_request_id("01992000-0000-7000-8000-000000000011");
+  chunk.set_console_session_id(begin.console_session_id());
+  chunk.set_upload_id(begun.upload().id());
+  chunk.set_generation(begun.upload().generation());
+  chunk.set_data(content);
+  REQUIRE(upload->Write(chunk));
+  upload->WritesDone();
+  ::centurion::v1::UploadArtifactResponse uploaded;
+  const auto upload_status = upload->Finish(&uploaded);
+  INFO(upload_status.error_message());
+  REQUIRE(upload_status.ok());
+  CHECK(uploaded.upload().committed_offset() == content.size());
+
+  ::centurion::v1::CommitArtifactUploadRequest commit;
+  commit.set_request_id("01992000-0000-7000-8000-000000000012");
+  commit.set_console_session_id(begin.console_session_id());
+  commit.set_upload_id(begun.upload().id());
+  commit.set_generation(begun.upload().generation());
+  ::centurion::v1::CommitArtifactUploadResponse committed;
+  grpc::ClientContext commit_context;
+  const auto commit_status = artifacts->CommitArtifactUpload(&commit_context, commit, &committed);
+  INFO(commit_status.error_message());
+  REQUIRE(commit_status.ok());
+
+  ::centurion::v1::DownloadArtifactRequest download;
+  download.set_console_session_id(begin.console_session_id());
+  download.set_artifact_id(committed.artifact().id());
+  grpc::ClientContext download_context;
+  auto download_reader = artifacts->DownloadArtifact(&download_context, download);
+  std::string received;
+  ::centurion::v1::DownloadArtifactResponse download_frame;
+  while (download_reader->Read(&download_frame)) if (download_frame.has_chunk()) received += download_frame.chunk().data();
+  const auto download_status = download_reader->Finish();
+  INFO(download_status.error_message());
+  REQUIRE(download_status.ok());
+  CHECK(received == content);
+
+  ::centurion::v1::WatchConsoleRequest watch_console;
+  watch_console.set_console_session_id(begin.console_session_id());
+  watch_console.set_replay_only(true);
+  grpc::ClientContext console_context;
+  auto console_reader = consoles->WatchConsole(&console_context, watch_console);
+  ::centurion::v1::WatchConsoleResponse console_event;
+  REQUIRE(console_reader->Read(&console_event));
+  CHECK(console_event.entry().sequence() == 1U);
+  CHECK(console_reader->Finish().ok());
+
+  {
+    auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+    REQUIRE(database.has_value());
+    cstore::model_registry_repository models(*database);
+    REQUIRE(models.record_failed_refresh({.id_ = "01992000-0000-7000-8000-000000000013",
+                                          .source_ = cstore::model_discovery_source::manual,
+                                          .principal_ = "tls-run-owner",
+                                          .request_id_ = "01992000-0000-7000-8000-000000000014",
+                                          .status_ = cstore::model_discovery_status::failed,
+                                          .failure_class_ = "transport_failure",
+                                          .catalog_digest_ = std::nullopt,
+                                          .discovered_count_ = 0U,
+                                          .qualified_count_ = 0U,
+                                          .unqualified_count_ = 0U,
+                                          .started_at_ = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'200)),
+                                          .completed_at_ = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'201))}).has_value());
+  }
+  ::centurion::v1::WatchModelsRequest watch_models;
+  watch_models.set_replay_only(true);
+  grpc::ClientContext models_context;
+  auto models_reader = consoles->WatchModels(&models_context, watch_models);
+  ::centurion::v1::WatchModelsResponse model_event;
+  REQUIRE(models_reader->Read(&model_event));
+  CHECK(model_event.revision().sequence() >= 1U);
+  CHECK(models_reader->Finish().ok());
 }
 
 TEST_CASE("tls listener denies an authenticated foreign principal access to a console-linked run", "[grpc][tls][live][authorization]") {

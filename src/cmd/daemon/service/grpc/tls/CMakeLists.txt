@@ -49,5 +49,5 @@ set_target_properties(centurion_daemon_grpc_tls PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centurion_daemon_grpc_tls
   PUBLIC centurion::async
-  PRIVATE centurion_run_grpc_generated centurion::daemon_grpc centurion::daemon_service
+  PRIVATE centurion_run_grpc_generated centurion_console_grpc_generated centurion::daemon_grpc centurion::daemon_service
           centurion::config centurion::crypto grpc++ centurion::options centurion::warnings)

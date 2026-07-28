@@ -3,11 +3,13 @@
 #include "rpc_audit.hpp"
 
 #include "rpc_dispatch.hpp"
+#include "console_service.hpp"
 #include "run_service.hpp"
 
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <stop_token>
 #include <string_view>
 #include <vector>
 
@@ -67,5 +69,17 @@ namespace centurion::daemon {
                                    std::string_view principal, service::audit_transport transport = service::audit_transport::unix,
                                    service::watch_run_terminal_observer observer = {})
     -> std::expected<std::vector<service::watch_run_response>, service::error>;
+
+/** @brief Replay authorized console entries through the local authenticated service composition. */
+[[nodiscard]] auto local_watch_console(const std::filesystem::path& database_path,
+                                       const ::centurion::v1::WatchConsoleRequest& request, std::string_view principal,
+                                       const service::console_service::watch_sink& sink, std::stop_token stop = {})
+    -> std::expected<void, service::error>;
+
+/** @brief Replay authorized model catalog revisions through the local authenticated service composition. */
+[[nodiscard]] auto local_watch_models(const std::filesystem::path& database_path,
+                                      const ::centurion::v1::WatchModelsRequest& request, std::string_view principal,
+                                      const service::console_service::model_watch_sink& sink, std::stop_token stop = {})
+    -> std::expected<void, service::error>;
 
 } // namespace centurion::daemon
