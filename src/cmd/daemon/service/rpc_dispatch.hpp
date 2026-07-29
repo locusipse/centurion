@@ -1,7 +1,7 @@
 #pragma once
 
-#include "rpc_semantics.hpp"
 #include "rpc_audit.hpp"
+#include "rpc_semantics.hpp"
 #include "run_service.hpp"
 
 #include <expected>
@@ -39,16 +39,16 @@ namespace centurion::service {
 
 /** @brief Normalized transport-independent gate inputs shared by every adapter. */
 struct rpc_gate_context {
-  rpc_call_context     call_{};                                /**< Deadline/cancellation call context. */
-  std::string_view     principal_{run_service::embedded_principal}; /**< Authenticated caller identity; the trusted embedded principal by default. */
-  rpc_capability_probe capability_probe_{};                    /**< Advertised-capability resolver; an empty probe disables the capability gate. */
-  rpc_audit_recorder*  audit_recorder_{};                      /**< Durable recorder owned by the adapter composition. */
-  audit_transport      audit_transport_{audit_transport::embedded}; /**< Normalized ingress transport; never application authority. */
+  rpc_call_context call_{}; /**< Deadline/cancellation call context. */
+  std::string_view principal_{
+      run_service::embedded_principal};     /**< Authenticated caller identity; the trusted embedded principal by default. */
+  rpc_capability_probe capability_probe_{}; /**< Advertised-capability resolver; an empty probe disables the capability gate. */
+  rpc_audit_recorder*  audit_recorder_{};   /**< Durable recorder owned by the adapter composition. */
+  audit_transport audit_transport_{audit_transport::embedded}; /**< Normalized ingress transport; never application authority. */
 };
 
 /** @brief Adapter-owned observation of a completed replay before its one audit record is committed. */
-using watch_run_terminal_observer =
-    std::function<std::expected<void, error>(const std::vector<watch_run_response>& responses)>;
+using watch_run_terminal_observer = std::function<std::expected<void, error>(const std::vector<watch_run_response>& responses)>;
 
 /**
  * @brief Result of dispatching a live WatchRun follow.
@@ -59,9 +59,22 @@ using watch_run_terminal_observer =
  * serialization failures.
  */
 struct follow_run_dispatch_result {
-  std::expected<void, error> outcome_{}; /**< Canonical follow result. */
-  bool admitted_{};                      /**< True only after all pre-dispatch gates passed. */
+  std::expected<void, error> outcome_{};  /**< Canonical follow result. */
+  bool                       admitted_{}; /**< True only after all pre-dispatch gates passed. */
 };
+
+/**
+ * @brief Route an adapter-owned operation through the canonical RPC gate and audit boundary.
+ *
+ * The supplied invocation owns only the application-service call and response
+ * projection.  Request validation, capability/deadline enforcement, response
+ * ceiling validation (when performed by the invocation), and the single
+ * redacted audit outcome remain centralized here.
+ */
+using rpc_operation_invocation = std::function<std::expected<void, error>()>;
+[[nodiscard]] auto dispatch_rpc_operation(rpc_operation operation, const ::google::protobuf::Message& request,
+                                          const rpc_gate_context& gate, const rpc_operation_invocation& invocation)
+    -> std::expected<void, error>;
 
 /**
  * @brief Construct the canonical direct-adapter WatchRun replay observer.

@@ -1,9 +1,9 @@
 #include "local_reference.hpp"
 
-#include "rpc_dispatch.hpp"
-#include "rpc_audit.hpp"
-#include "run_service.hpp"
 #include "console_service.hpp"
+#include "rpc_audit.hpp"
+#include "rpc_dispatch.hpp"
+#include "run_service.hpp"
 
 #include <string>
 #include <utility>
@@ -36,8 +36,8 @@ namespace {
 namespace cs = centurion::service;
 
 /** @brief Build the shared gate context presenting an explicit authenticated principal. */
-auto local_gate(cs::rpc_operation operation, std::string_view principal, cs::rpc_audit_recorder& audit, cs::audit_transport transport)
-    -> cs::rpc_gate_context {
+auto local_gate(cs::rpc_operation operation, std::string_view principal, cs::rpc_audit_recorder& audit,
+                cs::audit_transport transport) -> cs::rpc_gate_context {
   return cs::rpc_gate_context{
       .call_             = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
                                                 .requested_deadline_ = cs::rpc_transport_deadline(operation),
@@ -52,32 +52,30 @@ auto local_gate(cs::rpc_operation operation, std::string_view principal, cs::rpc
 } // namespace
 
 auto local_start_run(const std::filesystem::path& database_path, const cs::start_run_request& request, std::string_view principal,
-                     cs::audit_transport transport)
-    -> std::expected<cs::start_run_response, cs::error> {
+                     cs::audit_transport transport) -> std::expected<cs::start_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
-  store::workflow_repository repository(*database);
-  store::console_repository  consoles(*database);
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
   store::rpc_audit_repository audit_repository(*database);
-  cs::rpc_audit_recorder audit(audit_repository);
-  cs::run_service            service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   return cs::dispatch_start_run(service, request, local_gate(cs::rpc_operation::start_run, principal, audit, transport));
 }
 
 auto local_get_run(const std::filesystem::path& database_path, const cs::get_run_request& request, std::string_view principal,
-                   cs::audit_transport transport)
-    -> std::expected<cs::get_run_response, cs::error> {
+                   cs::audit_transport transport) -> std::expected<cs::get_run_response, cs::error> {
   auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
-  store::workflow_repository repository(*database);
-  store::console_repository  consoles(*database);
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
   store::rpc_audit_repository audit_repository(*database);
-  cs::rpc_audit_recorder audit(audit_repository);
-  cs::run_service            service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   return cs::dispatch_get_run(service, request, local_gate(cs::rpc_operation::get_run, principal, audit, transport));
 }
 
@@ -88,13 +86,13 @@ auto local_watch_run(const std::filesystem::path& database_path, const cs::watch
   if (!database) {
     return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
   }
-  store::workflow_repository repository(*database);
-  store::console_repository  consoles(*database);
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
   store::rpc_audit_repository audit_repository(*database);
-  cs::rpc_audit_recorder audit(audit_repository);
-  cs::run_service            service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
-  const auto gate   = local_gate(cs::rpc_operation::watch_run, principal, audit, transport);
-  auto       result = cs::dispatch_watch_run(service, request, gate);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  const auto                  gate   = local_gate(cs::rpc_operation::watch_run, principal, audit, transport);
+  auto                        result = cs::dispatch_watch_run(service, request, gate);
   if (!result)
     return result;
   const auto outcome =
@@ -106,10 +104,31 @@ auto local_watch_run(const std::filesystem::path& database_path, const cs::watch
   return result;
 }
 
+auto local_follow_run(const std::filesystem::path& database_path, const cs::watch_run_request& request,
+                      std::string_view principal, const cs::event_sink& sink, std::stop_token stop, cs::audit_transport transport)
+    -> std::expected<void, cs::error> {
+  auto database = store::database::open(store::options{.path_ = database_path, .create_ = false});
+  if (!database) {
+    return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+  }
+  store::workflow_repository  repository(*database);
+  store::console_repository   consoles(*database);
+  store::rpc_audit_repository audit_repository(*database);
+  cs::rpc_audit_recorder      audit(audit_repository);
+  cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
+  const auto                  gate       = local_gate(cs::rpc_operation::watch_run, principal, audit, transport);
+  auto                        dispatched = cs::dispatch_follow_run(service, request, sink, stop, gate);
+  if (!dispatched.admitted_)
+    return dispatched.outcome_;
+  if (auto recorded = cs::record_watch_run_outcome(gate, dispatched.outcome_); !recorded)
+    return std::unexpected(recorded.error());
+  return dispatched.outcome_;
+}
+
 auto local_watch_console(const std::filesystem::path& database_path, const ::centurion::v1::WatchConsoleRequest& request,
                          std::string_view principal, const cs::console_service::watch_sink& sink, std::stop_token stop)
     -> std::expected<void, cs::error> {
-  cs::console_engine engine(database_path);
+  cs::console_engine  engine(database_path);
   cs::console_service service(engine);
   return service.watch(request, principal, sink, stop);
 }
@@ -117,7 +136,7 @@ auto local_watch_console(const std::filesystem::path& database_path, const ::cen
 auto local_watch_models(const std::filesystem::path& database_path, const ::centurion::v1::WatchModelsRequest& request,
                         std::string_view principal, const cs::console_service::model_watch_sink& sink, std::stop_token stop)
     -> std::expected<void, cs::error> {
-  cs::console_engine engine(database_path);
+  cs::console_engine  engine(database_path);
   cs::console_service service(engine);
   return service.watch_models(request, principal, sink, stop);
 }

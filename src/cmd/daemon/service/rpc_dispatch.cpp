@@ -1,8 +1,8 @@
 #include "rpc_dispatch.hpp"
 
-#include <utility>
-
 #include "centurion/v1/common.pb.h"
+
+#include <utility>
 
 // Plain (non-module) translation unit: it freely includes the generated
 // Protobuf types reachable through run_service.hpp, which do not compile inside
@@ -21,9 +21,8 @@ auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Resul
   if (!result) {
     outcome = std::unexpected(result.error());
   }
-  const rpc_audit_recorder::call call{.operation_ = operation,
-                                      .principal_ = gate.principal_,
-                                      .transport_ = gate.audit_transport_};
+  const rpc_audit_recorder::call call{
+      .operation_ = operation, .principal_ = gate.principal_, .transport_ = gate.audit_transport_};
   if (auto recorded = gate.audit_recorder_->record_completed(call, outcome); !recorded) {
     return std::unexpected(recorded.error());
   }
@@ -56,6 +55,16 @@ auto run_pre_dispatch_gates(rpc_operation operation, const ::google::protobuf::M
 
 } // namespace
 
+auto dispatch_rpc_operation(rpc_operation operation, const ::google::protobuf::Message& request, const rpc_gate_context& gate,
+                            const rpc_operation_invocation& invocation) -> std::expected<void, error> {
+  if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated)
+    return record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())));
+  if (!invocation)
+    return record_outcome(operation, gate,
+                          std::expected<void, error>(std::unexpected(error(error_code::internal, "missing RPC invocation"))));
+  return record_outcome(operation, gate, invocation());
+}
+
 auto watch_run_item_too_large_error(std::uint64_t last_safe_sequence) -> error {
   ::centurion::v1::StreamCursorDetail cursor;
   cursor.set_stream(std::string(rpc_semantics(rpc_operation::watch_run).name_));
@@ -81,9 +90,8 @@ auto record_watch_run_outcome(const rpc_gate_context& gate, const std::expected<
     -> std::expected<void, error> {
   if (gate.audit_recorder_ == nullptr)
     return {};
-  const rpc_audit_recorder::call call{.operation_ = rpc_operation::watch_run,
-                                      .principal_ = gate.principal_,
-                                      .transport_ = gate.audit_transport_};
+  const rpc_audit_recorder::call call{
+      .operation_ = rpc_operation::watch_run, .principal_ = gate.principal_, .transport_ = gate.audit_transport_};
   return gate.audit_recorder_->record_completed(call, outcome);
 }
 
@@ -123,8 +131,7 @@ auto dispatch_watch_run(run_service& service, const watch_run_request& request, 
     -> std::expected<std::vector<watch_run_response>, error> {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return record_outcome(operation, gate,
-                          std::expected<std::vector<watch_run_response>, error>(std::unexpected(gated.error())));
+    return record_outcome(operation, gate, std::expected<std::vector<watch_run_response>, error>(std::unexpected(gated.error())));
   }
   auto responses = service.watch_run(request, gate.principal_);
   if (!responses) {
@@ -143,7 +150,7 @@ auto dispatch_follow_run(run_service& service, const watch_run_request& request,
                          const rpc_gate_context& gate) -> follow_run_dispatch_result {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return {.outcome_ = record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error()))),
+    return {.outcome_  = record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error()))),
             .admitted_ = false};
   }
   // Like replay WatchRun, the adapter's sink can reject a response after the
