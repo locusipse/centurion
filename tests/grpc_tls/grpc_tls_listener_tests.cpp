@@ -496,12 +496,17 @@ TEST_CASE("tls listener streams authenticated artifact bytes and console/model r
   }
   ::centurion::v1::WatchModelsRequest watch_models;
   watch_models.set_replay_only(true);
-  grpc::ClientContext                  models_context;
-  auto                                 models_reader = consoles->WatchModels(&models_context, watch_models);
-  ::centurion::v1::WatchModelsResponse model_event;
-  REQUIRE(models_reader->Read(&model_event));
-  CHECK(model_event.revision().sequence() >= 1U);
+  grpc::ClientContext                                      models_context;
+  auto                                                     models_reader = consoles->WatchModels(&models_context, watch_models);
+  ::centurion::v1::WatchModelsResponse                     model_event;
+  std::vector<::centurion::v1::ModelCatalogRevisionSource> model_sources;
+  while (models_reader->Read(&model_event)) {
+    CHECK(model_event.revision().sequence() >= 1U);
+    model_sources.push_back(model_event.revision().source());
+  }
   CHECK(models_reader->Finish().ok());
+  REQUIRE_FALSE(model_sources.empty());
+  CHECK(std::ranges::find(model_sources, ::centurion::v1::MODEL_CATALOG_REVISION_SOURCE_REFRESH_FAILED) != model_sources.end());
 }
 
 TEST_CASE("tls listener denies an authenticated foreign principal access to a console-linked run",
