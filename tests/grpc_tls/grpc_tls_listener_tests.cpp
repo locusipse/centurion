@@ -53,6 +53,7 @@ import centurion.store;
 #include <grpcpp/security/tls_credentials_options.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <sqlite3.h>
 #include <string>
 #include <string_view>
@@ -451,7 +452,33 @@ TEST_CASE("tls listener streams authenticated artifact bytes and console/model r
   {
     auto database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
     REQUIRE(database.has_value());
-    cstore::model_registry_repository models(*database);
+    cstore::model_registry_repository  models(*database);
+    const cstore::model_registry_entry registry_entry{
+        .id_                       = "01992000-0000-7000-8000-000000000017",
+        .provider_                 = "openai",
+        .model_                    = "tls-watch-model",
+        .registry_generation_      = "tls-watch-generation",
+        .entry_version_            = "1",
+        .endpoint_adapter_         = "openai-chat-completions-v1",
+        .streaming_chat_           = true,
+        .tool_calls_               = true,
+        .structured_output_        = false,
+        .streaming_review_         = cstore::model_capability_review::supported,
+        .tool_calls_review_        = cstore::model_capability_review::supported,
+        .structured_output_review_ = cstore::model_capability_review::not_reviewed,
+        .context_limit_            = 128'000,
+        .output_limit_             = 16'384,
+        .priority_                 = 10,
+        .status_                   = cstore::model_registry_status::active,
+        .chat_support_status_      = cstore::model_chat_support::supported,
+        .interaction_mode_         = cstore::model_interaction_mode::text_chat,
+        .model_family_             = "tls-watch",
+        .support_reason_           = "compatibility_contract_passed",
+        .seed_digest_              = std::string(64, 'a'),
+        .created_at_               = cstore::timestamp(std::chrono::milliseconds(1'750'000'000'199)),
+        .retired_at_               = std::nullopt,
+    };
+    REQUIRE(models.reconcile(std::span{&registry_entry, 1}).has_value());
     REQUIRE(models
                 .record_failed_refresh({.id_                = "01992000-0000-7000-8000-000000000013",
                                         .source_            = cstore::model_discovery_source::manual,
