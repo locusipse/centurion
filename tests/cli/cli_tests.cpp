@@ -4561,7 +4561,6 @@ TEST_CASE("stream REPL close failure is actionable and local quit still leaves t
   repl.join();
 
   INFO(error.str());
-  INFO(output_buffer.text());
   CHECK(exit_code == 0);
   CHECK(error.str().contains("error: could not close selected session:"));
   CHECK(error.str().contains("retry :close, or use /quit, /exit, or :quit to detach without closing the daemon session"));
