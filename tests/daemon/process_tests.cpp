@@ -505,7 +505,8 @@ TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[
   // remote bind succeeds while the ordinary loopback probe remains independently
   // required.
   const auto result =
-      run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
+      run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())},
+                  std::chrono::seconds(15));
   INFO(result.err);
   CHECK(exited_successfully(result.status));
 }
