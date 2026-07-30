@@ -592,11 +592,9 @@ TEST_CASE("the CLIProxyAPI fake exits when its launcher crashes", "[http][lifecy
     ::close(fake_to_test[0]);
     try {
       fake_server fake("models_and_stream.json", cleanup_to_fake[0], fake_to_test[1]);
-      // This test intentionally crashes the launcher. Restore the default
-      // disposition so ASan does not translate the requested SIGSEGV into its
-      // diagnostic-abort signal before the parent can observe it.
-      ::signal(SIGSEGV, SIG_DFL);
-      ::raise(SIGSEGV);
+      // SIGKILL models an abrupt launcher crash without invoking ASan's
+      // SIGSEGV handler in this intentionally terminating child.
+      ::raise(SIGKILL);
       std::_Exit(1);
     } catch (...) {
       std::_Exit(1);
@@ -608,7 +606,7 @@ TEST_CASE("the CLIProxyAPI fake exits when its launcher crashes", "[http][lifecy
   int status{};
   REQUIRE(::waitpid(launcher, std::addressof(status), 0) == launcher);
   REQUIRE(WIFSIGNALED(status));
-  CHECK(WTERMSIG(status) == SIGSEGV);
+  CHECK(WTERMSIG(status) == SIGKILL);
 
   const auto exited_after_launcher_crash = fake_exited(fake_to_test[0], std::chrono::seconds(3));
   CHECK(exited_after_launcher_crash);

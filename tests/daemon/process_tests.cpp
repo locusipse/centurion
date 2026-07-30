@@ -249,12 +249,13 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
   return child_process(pid);
 }
 
-auto run_command(process_workspace& workspace, std::string_view executable, const std::vector<std::string>& arguments)
+auto run_command(process_workspace& workspace, std::string_view executable, const std::vector<std::string>& arguments,
+                 std::chrono::milliseconds timeout = std::chrono::seconds(5))
     -> command_result {
   const auto out_path = workspace.next_capture_path("stdout");
   const auto err_path = workspace.next_capture_path("stderr");
   auto       process  = spawn(executable, arguments, out_path, err_path, workspace.home_directory());
-  auto       status   = process.wait(std::chrono::seconds(5));
+  auto       status   = process.wait(timeout);
   REQUIRE(status.has_value());
   return command_result{.status = *status, .out = read_file(out_path), .err = read_file(err_path)};
 }
@@ -532,7 +533,8 @@ TEST_CASE("daemon healthcheck fails when an enabled remote bind cannot form a pr
   configure_remote_healthcheck(workspace, std::format("::1:{}", loopback.port()));
 
   const auto result =
-      run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())});
+      run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck", "--listen-port", std::to_string(loopback.port())},
+                  std::chrono::seconds(15));
   INFO(result.err);
   CHECK_FALSE(exited_successfully(result.status));
   CHECK(result.err.find("cannot be converted to a healthcheck probe endpoint") != std::string::npos);

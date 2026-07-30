@@ -4560,6 +4560,8 @@ TEST_CASE("stream REPL close failure is actionable and local quit still leaves t
   input_buffer.close();
   repl.join();
 
+  INFO(error.str());
+  INFO(output_buffer.text());
   CHECK(exit_code == 0);
   CHECK(error.str().contains("error: could not close selected session:"));
   CHECK(error.str().contains("retry :close, or use /quit, /exit, or :quit to detach without closing the daemon session"));
@@ -4970,6 +4972,8 @@ TEST_CASE("terminal REPL restores active input while following delayed output ac
   repl.join();
   REQUIRE(::close(input_pipe[0]) == 0);
 
+  INFO(error.str());
+  INFO(output_buffer.text());
   CHECK(exit_code == 0);
   CHECK(error.str().empty());
   const auto output_text = output_buffer.text();
