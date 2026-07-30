@@ -625,7 +625,7 @@ while time.monotonic() < deadline:
     if forbidden_sent and b"CONSOLE_TURN_STATUS_FAILED" in output and not final_sent:
         os.write(descriptor, b"chat after daemon restart\r"); final_sent = True
     if b"installed post-restart answer" in output and not workflow_sent:
-        os.write(descriptor, b"/workflow run 00000000-0000-7000-8000-0000000000c2 '{\"prompt\":\"read-note\"}'\r")
+        os.write(descriptor, b"/workflow run 00000000-0000-7000-8000-0000000000c5 '{\"prompt\":\"read-note\"}'\r")
         workflow_sent = True; workflow_started = time.monotonic()
     if workflow_sent and not runs_sent and time.monotonic() - workflow_started > 1:
         os.write(descriptor, b"/run list\r"); runs_sent = True
@@ -762,23 +762,30 @@ WHERE definition.name = 'interactive.chat.turn'
 if parity != 3:
     raise SystemExit(f"interactive turns did not use the workflow-owned agent admission and exact snapshot path: {parity}")
 workflow_parity = database.execute("""
-SELECT snapshot.context_kind, snapshot.turn_id, snapshot.selected_entry_count,
-       snapshot.compiler_name, session.maximum_model_attempts, session.maximum_model_tokens,
-       activity.command_key, count(entry.ordinal) AS tool_count
+SELECT definition.id, definition.version, snapshot.context_kind, snapshot.turn_id,
+       snapshot.selected_entry_count, snapshot.compiler_name, session.model_profile,
+       session.maximum_model_attempts, session.maximum_model_tokens, activity.command_key,
+       (turn.console_turn_id IS NULL), json_extract(checkpoint.checkpoint_json, '$.routing.mode'),
+       count(entry.ordinal) AS tool_count
 FROM agent_sessions AS session
 JOIN workflow_runs AS run ON run.id = session.run_id
 JOIN workflow_definitions AS definition ON definition.id = run.definition_id
 JOIN activities AS activity ON activity.id = session.activity_id
 JOIN agent_context_snapshots AS snapshot ON snapshot.id = session.context_snapshot_id
+JOIN agent_turns AS turn ON turn.session_id = session.id
+JOIN agent_turn_checkpoints AS checkpoint ON checkpoint.id = turn.initial_checkpoint_id
 JOIN agent_tool_snapshots AS tools ON tools.session_id = session.id
 LEFT JOIN agent_tool_snapshot_entries AS entry ON entry.snapshot_id = tools.id
-WHERE definition.name = 'builtin.workflow-agent'
+WHERE definition.id = '00000000-0000-7000-8000-0000000000c5'
+  AND definition.name = 'builtin.workflow-agent'
 GROUP BY session.id
 """).fetchall()
 if len(workflow_parity) != 1 or tuple(workflow_parity[0]) != (
-    "workflow_run", None, 0, "workflow-activity-input", 2, 4096, "workflow.agent.run", 1
+    "00000000-0000-7000-8000-0000000000c5", 2, "workflow_run", None, 0,
+    "workflow-activity-input", "workflow.agent.default", 2, 4096, "workflow.agent.run", 1,
+    "workflow", 1
 ):
-    raise SystemExit(f"installed workflow agent lost console-bound context/tool parity: {workflow_parity!r}")
+    raise SystemExit(f"installed workflow agent lost generalized context, routing, or tool parity: {workflow_parity!r}")
 if one("SELECT count(*) FROM model_attempts WHERE turn_routing_snapshot_id IS NULL") != 2:
     raise SystemExit("installed workflow routing gained console selection provenance")
 if one("SELECT count(*) FROM workflow_runs AS run JOIN workflow_definitions AS definition ON definition.id = run.definition_id WHERE definition.name = 'builtin.fake-echo' AND run.status = 'completed'") != 1:
