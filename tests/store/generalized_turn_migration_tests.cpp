@@ -352,6 +352,10 @@ TEST_CASE("populated migration 0015 foreign-key lineage survives 0016 through 00
   auto                database   = open_database(workspace.database_path());
   auto                migrations = load_migrations();
   REQUIRE(migrations.run(database).has_value());
+  const auto reverted_checkpoint_history = migrations.revert(database);
+  REQUIRE(reverted_checkpoint_history.has_value());
+  REQUIRE(reverted_checkpoint_history->has_value());
+  CHECK(**reverted_checkpoint_history == 22);
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -410,13 +414,17 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
 
   const auto upgraded = migrations.run(database);
   REQUIRE(upgraded.has_value());
-  CHECK(*upgraded == 6);
+  CHECK(*upgraded == 7);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(),
                "select count(*) from model_attempts where turn_id is null and input_checkpoint_id is null and "
                "adapter_snapshot_id is null") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
+  const auto reverted_checkpoint_history_again = migrations.revert(database);
+  REQUIRE(reverted_checkpoint_history_again.has_value());
+  REQUIRE(reverted_checkpoint_history_again->has_value());
+  CHECK(**reverted_checkpoint_history_again == 22);
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
@@ -426,7 +434,7 @@ VALUES ('019f2000-0000-7000-8000-000000000008','019f2000-0000-7000-8000-00000000
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
   const auto reapplied = migrations.run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 5);
+  CHECK(*reapplied == 6);
   CHECK(scalar(workspace.database_path(), "select record_version from model_attempts") == 1);
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
 
@@ -453,6 +461,7 @@ VALUES ('019f2000-0000-7000-8000-00000000000a','019f2000-0000-7000-8000-00000000
 COMMIT;
 )sql");
   CHECK(scalar(workspace.database_path(), "select count(*) from pragma_foreign_key_check") == 0);
+  REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
   REQUIRE(migrations.revert(database).has_value());
