@@ -1075,6 +1075,7 @@ struct tui_pty_result {
   termios     after_{};
   bool        termios_observed_{};
   bool        raw_mode_observed_{};
+  bool        connected_{};
   bool        restored_before_intent_finished_{};
   bool        controller_event_before_intent_finished_{};
   std::string output_;
@@ -1351,7 +1352,8 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           const std::function<void()>&      post_start           = {},
                           std::span<const std::string_view> expected_after_start = {}, bool send_escape = true,
                           std::string_view exit_input = {}, bool use_tui_subcommand = true,
-                          std::chrono::milliseconds exit_timeout = std::chrono::seconds(3)) -> tui_pty_result {
+                          std::chrono::milliseconds exit_timeout    = std::chrono::seconds(3),
+                          std::chrono::milliseconds startup_timeout = std::chrono::seconds(2)) -> tui_pty_result {
   tui_pty_result result;
   const auto     default_home = config_directory.parent_path() / "default-home";
   if (!use_tui_subcommand) {
@@ -1413,12 +1415,14 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
       count = ::read(master_fd, buffer.data(), buffer.size());
     }
   };
-  const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  const auto ready_deadline = std::chrono::steady_clock::now() + startup_timeout;
   while (!result.output_.contains("Connection / daemon") && std::chrono::steady_clock::now() < ready_deadline) {
     drain_output();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  if (post_start) {
+  drain_output();
+  result.connected_ = result.output_.contains("Connection / daemon");
+  if (post_start && result.connected_) {
     post_start();
   }
   const auto delivered = [&] {
@@ -2883,10 +2887,11 @@ TEST_CASE("shipped TUI reconnects across daemon restart without losing its durab
         fixture.restart_listener();
         append_console_entry(fixture.database_path(), session_id, cursor + 1U, "daemon_notice", expected.front());
       },
-      expected);
+      expected, true, {}, true, std::chrono::seconds(3), std::chrono::seconds(15));
 
   REQUIRE(WIFEXITED(result.wait_status_));
   REQUIRE(result.termios_observed_);
+  REQUIRE(result.connected_);
   CHECK(WEXITSTATUS(result.wait_status_) == 0);
   CHECK(result.output_.contains(expected.front()));
   CHECK(result.after_.c_iflag == result.before_.c_iflag);

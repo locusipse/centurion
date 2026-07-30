@@ -2400,6 +2400,15 @@ auto unix_socket_accepts(const std::filesystem::path& socket) -> bool {
   return connected;
 }
 
+auto unix_socket_ready(const std::filesystem::path& socket) -> bool {
+  if (!unix_socket_accepts(socket)) {
+    return false;
+  }
+  struct stat metadata{};
+  return ::lstat(socket.c_str(), &metadata) == 0 && S_ISSOCK(metadata.st_mode) && metadata.st_uid == ::geteuid() &&
+         (metadata.st_mode & 0077) == 0;
+}
+
 auto composed_service_plane(const std::filesystem::path& socket) -> centurion::config::service_plane_snapshot {
   centurion::config::service_plane_snapshot snapshot; // defaults: local enabled, remote off
   snapshot.local_.enabled_   = true;
@@ -2439,15 +2448,16 @@ TEST_CASE("continuous daemon composes and hosts the service-plane Unix listener 
   });
 
   // Readiness is the composed set: the loopback TCP port and the owner-only Unix
-  // socket must both accept before the daemon is serving. Poll briefly for the
-  // Unix socket to appear (bind happens during initialize()).
+  // socket must both accept with their completed owner-only boundary before the
+  // daemon is serving. Poll briefly because bind can precede chmod during
+  // listener initialization.
   const int loopback = tcp_connect(test_port);
   REQUIRE(loopback >= 0);
   ::close(loopback);
 
   bool unix_ready = false;
   for (int attempt = 0; attempt < 200 && !unix_ready; ++attempt) {
-    unix_ready = unix_socket_accepts(runtime.socket());
+    unix_ready = unix_socket_ready(runtime.socket());
     if (!unix_ready) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
