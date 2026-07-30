@@ -66,7 +66,11 @@ auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t
     if (stop.stop_requested()) {
       return;
     }
-    const auto status_sink = [this](const console_run_status_view& status) { deliver(status); };
+    const auto status_sink = [this, completed](const console_run_status_view& status) {
+      if (status.terminal_)
+        completed->store(true, std::memory_order_release);
+      deliver(status);
+    };
     auto       followed    = after_sequence ? controller.follow_linked_run(run_id, *after_sequence, _policy, stop, status_sink)
                                             : controller.follow_linked_run(run_id, _policy, stop, status_sink);
     if (!followed && !stop.stop_requested())

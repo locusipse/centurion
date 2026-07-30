@@ -4854,6 +4854,19 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
     REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
     const auto run_id = setup.state().linked_runs_.back().run_id_;
     observers.observe(setup.state());
+    const auto observer_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < observer_deadline) {
+      {
+        const std::scoped_lock lock(mutex);
+        if (std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id; }))
+          break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    {
+      const std::scoped_lock lock(mutex);
+      REQUIRE(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id; }));
+    }
     transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
                "workflow.status_changed");
     transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
