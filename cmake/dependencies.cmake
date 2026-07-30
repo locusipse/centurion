@@ -458,3 +458,13 @@ CPMAddPackage(
     "gRPC_CARES_PROVIDER module"
     "gRPC_RE2_PROVIDER module"
     "gRPC_SSL_PROVIDER module")
+
+# BoringSSL enables -Wframe-larger-than=25344 together with -Werror on its
+# crypto target. ASan legitimately expands the DES helper frames past that
+# upstream threshold, so disable only that diagnostic for BoringSSL under a
+# sanitizer build. Centurion's warning policy and sanitizer instrumentation
+# remain in force for every project-owned target.
+if(DEFINED centurion_sanitize_flags AND TARGET crypto AND
+   CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang|GNU)$")
+  target_compile_options(crypto PRIVATE -Wno-frame-larger-than)
+endif()
