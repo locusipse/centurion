@@ -11,7 +11,7 @@
         "status": 200,
         "headers": {"Content-Type": "text/event-stream"},
         "stream": [
-          {"id":"repair-invalid","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"repair-call-denied","type":"function","function":{"name":"workspace.write_file.v1","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}},
+          {"id":"repair-invalid","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"repair-call-invalid","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"../outside\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":4,"completion_tokens":1,"total_tokens":5}},
           "[DONE]"
         ]
       }

@@ -2779,6 +2779,28 @@ TEST_CASE("generalized protocol repair remains on the same frozen identity",
                                       .model_api_key_            = "test-key"});
   });
   const auto                                      session = create_console_over_tcp(port, "019c0000-0000-7000-8000-000000001201");
+  const auto project_root                                 = workspace.database_path().parent_path() / "protocol-repair-project";
+  std::filesystem::create_directories(project_root);
+  const auto principal =
+      database_text(workspace.database_path(), "SELECT owner_principal FROM console_sessions ORDER BY created_at LIMIT 1");
+  REQUIRE(principal.has_value());
+  {
+    auto                                   database = open_database(workspace.database_path());
+    centurion::store::workspace_repository workspaces(database);
+    auto registered = workspaces.register_root({.id_                    = "019c0000-0000-7000-8000-000000001203",
+                                                .grant_id_              = "019c0000-0000-7000-8000-000000001204",
+                                                .workspace_key_         = "host-native:protocol-repair-project",
+                                                .display_name_          = "Protocol repair project",
+                                                .canonical_host_path_   = project_root.string(),
+                                                .canonical_daemon_path_ = project_root.string(),
+                                                .mount_mode_            = centurion::store::workspace_mount_mode::read_only,
+                                                .registration_mode_ = centurion::store::workspace_registration_mode::host_native,
+                                                .owner_principal_   = *principal,
+                                                .created_at_        = daemon_time(1)});
+    REQUIRE(registered.has_value());
+    REQUIRE(workspaces.select(*principal, session, registered->workspace_.id_, registered->workspace_.revision_, daemon_time(2))
+                .has_value());
+  }
   static_cast<void>(submit_chat_over_tcp(port, "019c0000-0000-7000-8000-000000001202", session, "repair in place"));
   wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "completed");
   CHECK(database_text(workspace.database_path(), "SELECT group_concat(provider || '/' || model || ':' || routing_reason, ',') "
@@ -4059,6 +4081,7 @@ TEST_CASE("generalized malformed or denied tool batches perform no workspace eff
           submit_chat_over_tcp(port, std::format("019c0000-0000-7000-8000-0000000011{:02x}", static_cast<unsigned>(index)),
                                session, "reject this batch"));
       wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns LIMIT 1", "failed");
+      CHECK(provider.chat_request_count() == 1U);
       CHECK(reads.load(std::memory_order_relaxed) == 0U);
       CHECK(table_row_count(workspace.database_path(), "tool_calls") == 0);
       CHECK(table_row_count(workspace.database_path(), "tool_call_attempts") == 0);

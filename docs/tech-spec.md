@@ -786,7 +786,9 @@ chat adapter. Candidate order is exact `openai/gpt-5.4-mini` first when
 qualified, then ascending stable registry priority, provider, and model.
 Capability remains separate from per-turn authorization: a tool-capable model
 may qualify while the turn freezes no tool authority, sends `tools: []`, has a
-zero-call budget, and rejects a returned tool call.
+zero-call budget, and rejects a returned tool call. An unadvertised or
+otherwise unauthorized returned tool call is terminal for that turn; it cannot
+consume a same-route repair request.
 
 Each admitted route freezes provider, model, endpoint adapter, registry entry
 version and generation, discovery snapshot ID, and canonical qualification

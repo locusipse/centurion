@@ -437,10 +437,9 @@ auto failure_name(model::failure_class value) -> std::string_view {
 }
 
 auto same_route_repair_allowed(std::string_view failure_class) noexcept -> bool {
-  return failure_class == "unauthorized_tool_call" || failure_class == "unknown_tool" || failure_class == "multiple_tool_calls" ||
-         failure_class == "excess_tool_calls" || failure_class == "duplicate_tool_call" ||
-         failure_class == "mixed_terminal_output" || failure_class == "invalid_arguments" ||
-         failure_class == "invalid_continuation";
+  return failure_class == "multiple_tool_calls" || failure_class == "excess_tool_calls" ||
+         failure_class == "duplicate_tool_call" || failure_class == "mixed_terminal_output" ||
+         failure_class == "invalid_arguments" || failure_class == "invalid_continuation";
 }
 
 // Resolve a JSON pointer from any container that exposes at_pointer (document or value),
