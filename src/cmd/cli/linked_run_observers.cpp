@@ -66,8 +66,6 @@ auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t
   auto thread    = std::jthread([this, run_id, after_sequence, completed, succeeded](std::stop_token stop) {
     const completion_notifier    completion{completed};
     std::optional<ingress_error> last_failure;
-    const auto                   one_attempt = console_reconnect_policy{
-        .maximum_attempts_ = 0, .initial_delay_ = _policy.initial_delay_, .maximum_delay_ = _policy.maximum_delay_};
     for (std::size_t attempt = 0; attempt <= _policy.maximum_attempts_; ++attempt) {
       if (stop.stop_requested())
         return;
@@ -99,8 +97,8 @@ auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t
         }
         deliver(status);
       };
-      auto followed = after_sequence ? controller.follow_linked_run(run_id, *after_sequence, one_attempt, stop, status_sink)
-                                     : controller.follow_linked_run(run_id, one_attempt, stop, status_sink);
+      auto followed = after_sequence ? controller.follow_linked_run(run_id, *after_sequence, _policy, stop, status_sink)
+                                     : controller.follow_linked_run(run_id, _policy, stop, status_sink);
       if (followed) {
         succeeded->store(true, std::memory_order_release);
         if (terminal_status) {
@@ -110,8 +108,10 @@ auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t
         return;
       }
       last_failure = std::move(followed.error());
-      if (last_failure->code_ != ingress_error_code::internal)
-        break;
+      // Once targeted authorization succeeds, follow_linked_run owns
+      // stop-aware reconnects. Re-entering unary startup after an established
+      // stream fails can strand local shutdown behind a fresh unary timeout.
+      break;
     }
     if (!stop.stop_requested() && last_failure)
       _error_sink(run_id, *last_failure);

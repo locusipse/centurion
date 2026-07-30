@@ -4711,9 +4711,9 @@ TEST_CASE("stream REPL follows linked run status through reconnect exactly once 
   transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
              "workflow.running");
   wait_for(rendered_status("RUN_STATUS_RUNNING"));
-  transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::waiting_user, 3,
-             "workflow.status_changed");
-  wait_for(std::format("{} [action required]", rendered_status("RUN_STATUS_WAITING_USER")));
+  transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::suspended, 3,
+             "workflow.suspended");
+  wait_for(rendered_status("RUN_STATUS_SUSPENDED"));
 
   input_buffer.write(":quit\n");
   input_buffer.close();
@@ -4722,14 +4722,14 @@ TEST_CASE("stream REPL follows linked run status through reconnect exactly once 
   CHECK(error.str().empty());
   CHECK_FALSE(output_buffer.overlap());
   const auto transcript = output_buffer.text();
-  for (const auto status : {"RUN_STATUS_PENDING", "RUN_STATUS_RUNNABLE", "RUN_STATUS_RUNNING", "RUN_STATUS_WAITING_USER"}) {
+  for (const auto status : {"RUN_STATUS_PENDING", "RUN_STATUS_RUNNABLE", "RUN_STATUS_RUNNING", "RUN_STATUS_SUSPENDED"}) {
     const auto rendered = rendered_status(status);
     CHECK(transcript.find(rendered) != std::string::npos);
     CHECK(transcript.find(rendered, transcript.find(rendered) + 1) == std::string::npos);
   }
 
-  transition(fixture.repository(), run_id, centurion::store::run_status::waiting_user, centurion::store::run_status::runnable, 4,
-             "workflow.status_changed");
+  transition(fixture.repository(), run_id, centurion::store::run_status::suspended, centurion::store::run_status::runnable, 4,
+             "workflow.resumed");
   transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 5,
              "workflow.running");
   transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::completed, 6,
@@ -5243,12 +5243,16 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                              .resolved_interaction_id_       = std::nullopt,
                                              .structured_fields_             = {},
                                              .terminal_interaction_ids_      = {}});
+  centurion::cli::render_repl_run_status(
+      output,
+      {.run_id_ = "run-1", .status_ = "RUN_STATUS_WAITING_USER", .sequence_ = 4, .actionable_ = true, .terminal_ = false});
   centurion::cli::render_repl_text(output, "notice: ", "unsafe\x1b[2J\rtext");
 
   CHECK(output.str().find("/help [command] — Show daemon help.") != std::string::npos);
   CHECK(output.str().find("ok: run run-1") != std::string::npos);
   CHECK(output.str().find("turn: CONSOLE_TURN_STATUS_WAITING") != std::string::npos);
   CHECK(output.str().find("run: run-1 (WORKFLOW_COMMAND)") != std::string::npos);
+  CHECK(output.str().find("run run-1: RUN_STATUS_WAITING_USER [action required]") != std::string::npos);
   CHECK(output.str().find("2 pending interaction(s)") != std::string::npos);
   CHECK(output.str().find("\\x1b[2J\\x0dtext") != std::string::npos);
   CHECK(output.str().find('\x1b') == std::string::npos);
