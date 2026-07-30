@@ -1353,7 +1353,9 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           std::span<const std::string_view> expected_after_start = {}, bool send_escape = true,
                           std::string_view exit_input = {}, bool use_tui_subcommand = true,
                           std::chrono::milliseconds exit_timeout    = std::chrono::seconds(3),
-                          std::chrono::milliseconds startup_timeout = std::chrono::seconds(2)) -> tui_pty_result {
+                          std::chrono::milliseconds startup_timeout = std::chrono::seconds(2),
+                          const std::function<void()>& post_delivery = {},
+                          std::span<const std::string_view> expected_after_delivery = {}) -> tui_pty_result {
   tui_pty_result result;
   const auto     default_home = config_directory.parent_path() / "default-home";
   if (!use_tui_subcommand) {
@@ -1415,24 +1417,32 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
       count = ::read(master_fd, buffer.data(), buffer.size());
     }
   };
-  const auto ready_deadline = std::chrono::steady_clock::now() + startup_timeout;
-  while (!result.output_.contains("Connection / daemon") && std::chrono::steady_clock::now() < ready_deadline) {
+  constexpr std::string_view connected_frame = "\xE2\x97\x8F connected";
+  const auto                 ready_deadline  = std::chrono::steady_clock::now() + startup_timeout;
+  while (!result.output_.contains(connected_frame) && std::chrono::steady_clock::now() < ready_deadline) {
     drain_output();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   drain_output();
-  result.connected_ = result.output_.contains("Connection / daemon");
+  result.connected_ = result.output_.contains(connected_frame);
   if (post_start && result.connected_) {
     post_start();
   }
-  const auto delivered = [&] {
-    return std::ranges::all_of(expected_after_start,
+  const auto wait_for_delivery = [&result, &drain_output](std::span<const std::string_view> expected) {
+    const auto delivered = [&] {
+      return std::ranges::all_of(expected,
                                [&result](std::string_view expected) { return result.output_.contains(expected); });
+    };
+    const auto delivery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (!delivered() && std::chrono::steady_clock::now() < delivery_deadline) {
+      drain_output();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return delivered();
   };
-  const auto delivery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-  while (!delivered() && std::chrono::steady_clock::now() < delivery_deadline) {
-    drain_output();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  if (wait_for_delivery(expected_after_start) && post_delivery) {
+    post_delivery();
+    std::ignore = wait_for_delivery(expected_after_delivery);
   }
   if (!exit_input.empty()) {
     std::ignore = ::write(master_fd, exit_input.data(), exit_input.size());
@@ -2880,20 +2890,26 @@ TEST_CASE("shipped TUI reconnects across daemon restart without losing its durab
   REQUIRE(before.has_value());
   REQUIRE(before->has_value());
 
-  constexpr std::array<std::string_view, 1> expected{"notice after daemon restart"};
+  constexpr std::array<std::string_view, 1> before_restart{"notice before daemon restart"};
+  constexpr std::array<std::string_view, 1> after_restart{"notice after daemon restart"};
   const auto                                result = exercise_shipped_tui(
       fixture.config_directory(), session_id,
       [&] {
-        fixture.restart_listener();
-        append_console_entry(fixture.database_path(), session_id, cursor + 1U, "daemon_notice", expected.front());
+        append_console_entry(fixture.database_path(), session_id, cursor + 1U, "daemon_notice", before_restart.front());
       },
-      expected, true, {}, true, std::chrono::seconds(3), std::chrono::seconds(15));
+      before_restart, true, {}, true, std::chrono::seconds(3), std::chrono::seconds(15),
+      [&] {
+        fixture.restart_listener();
+        append_console_entry(fixture.database_path(), session_id, cursor + 2U, "daemon_notice", after_restart.front());
+      },
+      after_restart);
 
   REQUIRE(WIFEXITED(result.wait_status_));
   REQUIRE(result.termios_observed_);
   REQUIRE(result.connected_);
   CHECK(WEXITSTATUS(result.wait_status_) == 0);
-  CHECK(result.output_.contains(expected.front()));
+  CHECK(result.output_.contains(before_restart.front()));
+  CHECK(result.output_.contains(after_restart.front()));
   CHECK(result.after_.c_iflag == result.before_.c_iflag);
   CHECK(result.after_.c_lflag == result.before_.c_lflag);
   CHECK(result.after_.c_oflag == result.before_.c_oflag);
@@ -2901,7 +2917,7 @@ TEST_CASE("shipped TUI reconnects across daemon restart without losing its durab
   centurion::cli::console_controller observed(fixture.config_directory());
   REQUIRE(observed.select_session(session_id).has_value());
   CHECK(observed.state().session_status_ == "CONSOLE_SESSION_STATUS_OPEN");
-  CHECK(observed.state().session_last_entry_sequence_ == cursor + 1U);
+  CHECK(observed.state().session_last_entry_sequence_ == cursor + 2U);
   REQUIRE(observed.state().linked_runs_.size() == 1U);
   CHECK(observed.state().linked_runs_.front().run_id_ == run_id);
   auto after = fixture.repository().run(run_id);
