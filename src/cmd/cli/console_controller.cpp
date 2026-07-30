@@ -19,10 +19,6 @@ auto conflict_error(std::string message) -> ingress_error {
   return ingress_error{.code_ = ingress_error_code::conflict, .message_ = std::move(message)};
 }
 
-auto terminal_watch_complete() -> ingress_error {
-  return ingress_error{.code_ = ingress_error_code::internal, .message_ = "terminal watch completion"};
-}
-
 auto terminal_run_status(std::string_view status) -> bool {
   return status == "RUN_STATUS_COMPLETED" || status == "RUN_STATUS_FAILED" || status == "RUN_STATUS_CANCELLED" ||
          status == "RUN_STATUS_NONDETERMINISTIC";
@@ -877,9 +873,6 @@ auto console_controller::follow_linked_run(std::string_view run_id, const consol
           if (observer) {
             observer(run_status_view(status.run_id_, *status.status_, status.sequence_));
           }
-          if (terminal_run_status(last_status)) {
-            return std::unexpected(terminal_watch_complete());
-          }
           return std::expected<void, ingress_error>{};
         },
         stop);
@@ -949,8 +942,6 @@ auto console_controller::follow_linked_run(std::string_view run_id, std::uint64_
           last_status = status.status_;
           if (observer)
             observer(run_status_view(status.run_id_, *status.status_, status.sequence_));
-          if (terminal_run_status(*last_status))
-            return std::unexpected(terminal_watch_complete());
           return {};
         },
         stop, *_state.session_id_);

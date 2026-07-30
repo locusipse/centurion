@@ -66,14 +66,20 @@ auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t
     if (stop.stop_requested()) {
       return;
     }
-    const auto status_sink = [this, completed](const console_run_status_view& status) {
-      if (status.terminal_)
-        completed->store(true, std::memory_order_release);
+    std::optional<console_run_status_view> terminal_status;
+    const auto status_sink = [this, &terminal_status](const console_run_status_view& status) {
+      if (status.terminal_) {
+        terminal_status = status;
+        return;
+      }
       deliver(status);
     };
     auto       followed    = after_sequence ? controller.follow_linked_run(run_id, *after_sequence, _policy, stop, status_sink)
                                             : controller.follow_linked_run(run_id, _policy, stop, status_sink);
-    if (!followed && !stop.stop_requested())
+    if (followed && terminal_status) {
+      completed->store(true, std::memory_order_release);
+      deliver(*terminal_status);
+    } else if (!followed && !stop.stop_requested())
       _error_sink(run_id, followed.error());
   });
   _workers.emplace(std::move(run_id), worker{.completed_ = std::move(completed), .thread_ = std::move(thread)});
