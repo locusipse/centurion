@@ -4603,7 +4603,8 @@ TEST_CASE("stream REPL follows delayed committed output across disconnect and st
 
   blocking_input_buffer input_buffer;
   std::istream          input(&input_buffer);
-  std::ostringstream    output;
+  concurrency_detecting_buffer output_buffer;
+  std::ostream                 output(&output_buffer);
   std::ostringstream    error;
   int                   exit_code = -1;
   std::jthread          repl([&] {
@@ -4611,23 +4612,34 @@ TEST_CASE("stream REPL follows delayed committed output across disconnect and st
                                          output, error);
   });
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto wait_for = [&](std::string_view needle) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!output_buffer.text().contains(needle) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    INFO(output_buffer.text());
+    REQUIRE(output_buffer.text().contains(needle));
+  };
+
+  REQUIRE(input_buffer.wait_until_reading());
   append_console_entry(fixture.database_path(), session_id, 1, "assistant_output", "delayed answer");
-  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  wait_for("assistant: delayed answer");
   fixture.restart_listener();
   append_console_entry(fixture.database_path(), session_id, 2, "daemon_notice", "reconnected notice");
-  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  wait_for("notice: reconnected notice");
   input_buffer.write(":quit\n");
   input_buffer.close();
   repl.join();
 
   CHECK(exit_code == 0);
   CHECK(error.str().empty());
-  CHECK(output.str().find("assistant: delayed answer") != std::string::npos);
-  CHECK(output.str().find("notice: reconnected notice") != std::string::npos);
-  CHECK(output.str().find("assistant: delayed answer", output.str().find("assistant: delayed answer") + 1) == std::string::npos);
-  CHECK(output.str().find("notice: reconnected notice", output.str().find("notice: reconnected notice") + 1) ==
+  const auto output_text = output_buffer.text();
+  CHECK(output_text.find("assistant: delayed answer") != std::string::npos);
+  CHECK(output_text.find("notice: reconnected notice") != std::string::npos);
+  CHECK(output_text.find("assistant: delayed answer", output_text.find("assistant: delayed answer") + 1) == std::string::npos);
+  CHECK(output_text.find("notice: reconnected notice", output_text.find("notice: reconnected notice") + 1) ==
         std::string::npos);
+  CHECK_FALSE(output_buffer.overlap());
 
   centurion::cli::console_controller after_exit(fixture.config_directory());
   REQUIRE(after_exit.select_session(session_id).has_value());
@@ -4926,7 +4938,8 @@ TEST_CASE("terminal REPL restores active input while following delayed output ac
   std::array<int, 2> input_pipe{};
   REQUIRE(::pipe(input_pipe.data()) == 0);
 
-  std::ostringstream output;
+  concurrency_detecting_buffer output_buffer;
+  std::ostream                 output(&output_buffer);
   std::ostringstream error;
   int                exit_code = -1;
   std::jthread       repl([&] {
@@ -4934,14 +4947,23 @@ TEST_CASE("terminal REPL restores active input while following delayed output ac
                                                      input_pipe[0], output, error, 80);
   });
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto wait_for = [&](std::string_view needle) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!output_buffer.text().contains(needle) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    INFO(output_buffer.text());
+    REQUIRE(output_buffer.text().contains(needle));
+  };
+
   constexpr std::string_view active_input = "still editing";
   REQUIRE(::write(input_pipe[1], active_input.data(), active_input.size()) == static_cast<ssize_t>(active_input.size()));
+  wait_for("centurion> still editing");
   append_console_entry(fixture.database_path(), session_id, 1, "assistant_output", "terminal answer");
-  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  wait_for("assistant: terminal answer");
   fixture.restart_listener();
   append_console_entry(fixture.database_path(), session_id, 2, "daemon_notice", "terminal notice");
-  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  wait_for("notice: terminal notice");
   constexpr std::string_view quit = "\x03:quit\n";
   REQUIRE(::write(input_pipe[1], quit.data(), quit.size()) == static_cast<ssize_t>(quit.size()));
   REQUIRE(::close(input_pipe[1]) == 0);
@@ -4950,13 +4972,15 @@ TEST_CASE("terminal REPL restores active input while following delayed output ac
 
   CHECK(exit_code == 0);
   CHECK(error.str().empty());
-  CHECK(output.str().find("assistant: terminal answer") != std::string::npos);
-  CHECK(output.str().find("notice: terminal notice") != std::string::npos);
-  CHECK(output.str().find("centurion> still editing") != std::string::npos);
-  const auto answer = output.str().find("assistant: terminal answer");
+  const auto output_text = output_buffer.text();
+  CHECK(output_text.find("assistant: terminal answer") != std::string::npos);
+  CHECK(output_text.find("notice: terminal notice") != std::string::npos);
+  CHECK(output_text.find("centurion> still editing") != std::string::npos);
+  const auto answer = output_text.find("assistant: terminal answer");
   REQUIRE(answer != std::string::npos);
-  CHECK(output.str().find("centurion> still editing", answer) != std::string::npos);
-  CHECK(output.str().find("assistant: terminal answer", answer + 1) == std::string::npos);
+  CHECK(output_text.find("centurion> still editing", answer) != std::string::npos);
+  CHECK(output_text.find("assistant: terminal answer", answer + 1) == std::string::npos);
+  CHECK_FALSE(output_buffer.overlap());
 }
 
 TEST_CASE("terminal REPL restores raw terminal mode on EOF", "[cli][repl][terminal][raw-mode]") {
