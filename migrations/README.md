@@ -260,3 +260,10 @@ record version; rows predating these source columns remain non-reconstructable
 and fail closed on reopen. Downgrade restores the exact migration-0019 schema
 for console-authority rows and refuses when workflow or newly reconstructable
 authority would be lost.
+
+`0022_checkpoint_history_authority` corrects the checkpoint-entry guard so an
+assistant transcript entry selected into an immutable context snapshot is
+accepted when it is the completed response of any turn in that same console.
+It retains the exact console-session, completed-turn, user-input citation,
+terminal-tool, and artifact/session constraints. Its downgrade restores the
+preceding migration-0018 predicate.

@@ -35,6 +35,9 @@ the workflow-context lineage trigger to accept the exact immutable generalized
 workflow-agent version 2 while preserving legacy version-1 admission.
 Migration 0018 strengthens checkpoint reference admission with owning
 console/run, accepted-entry, terminal-tool, and run/session artifact authority.
+Migration 0022 corrects accepted assistant history to remain bound to the
+owning console and a completed source turn without incorrectly requiring the
+source turn to share the newly admitted run.
 Migration 0019 versions immutable attempt-adapter snapshots and persists the
 bounded canonical response-schema JSON required to recompute and verify its
 digest after restart; digest-only existing rows remain explicitly version 1.

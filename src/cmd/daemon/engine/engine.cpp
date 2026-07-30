@@ -973,7 +973,6 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         .generalized_turn_ = std::move(generalized_admission),
     });
     if (!admitted) {
-      etc::log::warn("agent tool admission failed: {}", admitted.error());
       co_return agent_failure("agent_tool_admission_failed", std::string(admitted.error().message()));
     }
     session          = std::move(admitted->session_);

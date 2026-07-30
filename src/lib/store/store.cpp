@@ -16315,7 +16315,7 @@ SELECT entries.kind, entries.sequence, entries.content_json,
               WHERE cited.snapshot_id = ?3 AND cited.entry_id = entries.id),
        EXISTS(SELECT 1 FROM console_turns accepted
               WHERE accepted.response_entry_id = entries.id AND accepted.console_session_id = ?2
-                AND accepted.run_id = ?4 AND accepted.status = 'completed'),
+                AND accepted.status = 'completed'),
        EXISTS(SELECT 1 FROM rpc_requests accepted
               WHERE accepted.id = entries.rpc_request_id AND accepted.status = 'completed'
                 AND accepted.response_ref = entries.id)
@@ -16324,9 +16324,8 @@ WHERE entries.id = ?1 AND entries.console_session_id = ?2
 )sql");
         !prepared)
       return std::unexpected(std::move(prepared.error()));
-    for (const auto& [index, value] :
-         std::array{std::pair{1, std::string_view(id)}, std::pair{2, std::string_view(*console_id)},
-                    std::pair{3, std::string_view(*context_id)}, std::pair{4, std::string_view(*run_id)}})
+    for (const auto& [index, value] : std::array{std::pair{1, std::string_view(id)}, std::pair{2, std::string_view(*console_id)},
+                                                 std::pair{3, std::string_view(*context_id)}})
       if (auto bound = bind_text(connection, entry.get(), index, value, "bind checkpoint entry authority"); !bound)
         return bound;
     if (sqlite3_step(entry.get()) != SQLITE_ROW)

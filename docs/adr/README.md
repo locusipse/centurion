@@ -85,6 +85,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0035 — WatchRun/WatchConsole post-migration client-contract deltas](0035-watch-migration-client-contract-deltas.md) (proposed; extends ADR-0032 with two client-observable watch-migration deltas)
 - [0036 — Thread-per-stream producer topology for bounded replay-to-live follows](0036-bounded-stream-producer-thread-topology.md) (accepted; records the bounded replay-to-live producer thread model against ADR-0032's stream contract)
 - [0037 — In-process catalog-revision notifier for WatchModels live follow](0037-in-process-catalog-revision-notifier.md) (accepted; adds the in-process catalog-revision hint substrate that lets WatchModels follow live on ADR-0032's bounded adapter)
+- [0038 — Completed console history as checkpoint authority](0038-checkpoint-history-authority.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -142,6 +143,11 @@ workflow admission, the shared legal-turn supervisor, ordered tool/checkpoint
 continuations, safe `Auto` handoff, frozen budgets, and authorized
 `GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, artifact and
 transport work, aggregate release proof, and GAP-009 closure remain pending.
+
+Completed assistant transcript history is valid checkpoint authority under
+[ADR-0038](0038-checkpoint-history-authority.md) when it remains in the same
+immutable context console and is the response of a completed source turn;
+migration 0022 applies that rule in both SQLite and the store repository.
 
 Canonical cross-transport RPC semantics, bounded replay-to-live and artifact
 streams, artifact staging and publication, secure Unix and optional mutual-TLS
