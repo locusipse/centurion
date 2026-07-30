@@ -627,14 +627,11 @@ class linked_run_projection_server {
     const auto request = std::string_view(payload).substr(valid_token.size());
     switch (header[0]) {
     case 2: {
-      const auto call = _get_run_calls.fetch_add(1) + 1;
-      if (call == 2) {
-        return;
-      }
+      _get_run_calls.fetch_add(1);
       ::centurion::v1::GetRunResponse response;
       response.mutable_run()->set_id(run_id);
-      response.mutable_run()->set_status(call == 1 ? ::centurion::v1::RUN_STATUS_PENDING : ::centurion::v1::RUN_STATUS_COMPLETED);
-      response.mutable_run()->set_last_event_sequence(call == 1 ? 0 : 1);
+      response.mutable_run()->set_status(::centurion::v1::RUN_STATUS_PENDING);
+      response.mutable_run()->set_last_event_sequence(0);
       send_frame(fd, 1, &response);
       break;
     }
@@ -661,6 +658,10 @@ class linked_run_projection_server {
         auto* terminal = response.mutable_event()->mutable_interaction_terminal();
         terminal->set_interaction_id("019b0000-0000-7000-8000-0000000000f4");
         terminal->set_status(*_interaction_terminal_status);
+      } else if (watch_index == 0) {
+        auto* terminal = response.mutable_event()->mutable_interaction_terminal();
+        terminal->set_interaction_id("019b0000-0000-7000-8000-0000000000f4");
+        terminal->set_status(::centurion::v1::INTERACTION_STATUS_PENDING);
       } else {
         response.mutable_event()->mutable_completed();
       }
@@ -3844,7 +3845,7 @@ TEST_CASE("linked-run projection failure reconnects without advancing past an un
   CHECK(statuses[0].sequence_ == 0);
   CHECK(statuses[1].status_ == "RUN_STATUS_COMPLETED");
   CHECK(statuses[1].sequence_ == 1);
-  CHECK(server.get_run_calls() == 3);
+  CHECK(server.get_run_calls() == 1);
   CHECK(server.watch_cursors() == std::vector<std::uint64_t>{0, 0});
 }
 
