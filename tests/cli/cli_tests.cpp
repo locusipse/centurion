@@ -4865,6 +4865,10 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
     }
     {
       const std::scoped_lock lock(mutex);
+      std::string diagnostic = std::format("observer errors before initial status: {}", errors.size());
+      for (const auto& [failed_run_id, message] : errors)
+        diagnostic += std::format("\n{}: {}", failed_run_id, message);
+      INFO(diagnostic);
       REQUIRE(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id; }));
     }
     transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
@@ -4883,6 +4887,10 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const std::scoped_lock lock(mutex);
+    std::string diagnostic = std::format("observer errors before terminal status: {}", errors.size());
+    for (const auto& [failed_run_id, message] : errors)
+      diagnostic += std::format("\n{}: {}", failed_run_id, message);
+    INFO(diagnostic);
     REQUIRE(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; }));
   }
   observers.stop();

@@ -15,19 +15,21 @@ export class linked_run_observers {
 
   struct worker {
     std::shared_ptr<std::atomic_bool> completed_;
+    std::shared_ptr<std::atomic_bool> succeeded_;
+    bool                              automatic_{};
     std::jthread                      thread_;
   };
 
-  std::optional<std::filesystem::path>                               _config_directory;
-  std::string                                                        _session_id;
-  std::function<void(const console_run_status_view&)>                _status_sink;
-  std::function<void(std::string_view, const ingress_error&)>        _error_sink;
-  console_reconnect_policy                                           _policy;
-  std::mutex                                                         _mutex;
+  std::optional<std::filesystem::path>                        _config_directory;
+  std::string                                                 _session_id;
+  std::function<void(const console_run_status_view&)>         _status_sink;
+  std::function<void(std::string_view, const ingress_error&)> _error_sink;
+  console_reconnect_policy                                    _policy;
+  std::mutex                                                  _mutex;
   // Each observer establishes its daemon-authorized console context through a
-  // replay-only WatchConsole. Keep those short setup replays one-at-a-time so
-  // they cannot consume the bounded daemon watcher budget alongside the UI's
-  // long-lived console follow.
+  // targeted PrepareRunFollow. Keep those short authorization reads
+  // one-at-a-time so observer startup cannot burst the bounded daemon read
+  // executor alongside the UI's long-lived console follow.
   std::mutex                                                         _selection_mutex;
   std::mutex                                                         _delivery_mutex;
   std::unordered_map<std::string, worker>                            _workers;

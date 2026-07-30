@@ -505,6 +505,22 @@ auto console_controller::select_session(std::string_view session_id) -> std::exp
   return {};
 }
 
+auto console_controller::select_linked_run(std::string_view session_id, std::string_view run_id)
+    -> std::expected<void, ingress_error> {
+  auto endpoint = require_endpoint();
+  if (!endpoint)
+    return std::unexpected(std::move(endpoint.error()));
+  auto authorized = prepare_run_follow_over_tcp(
+      endpoint->get(), {.console_session_id_ = std::string(session_id), .run_id_ = std::string(run_id), .after_sequence_ = 0U});
+  if (!authorized)
+    return std::unexpected(std::move(authorized.error()));
+  if (authorized->console_session_id_ != session_id || authorized->run_id_ != run_id || authorized->after_sequence_ != 0U)
+    return std::unexpected(reducer_error("daemon returned a conflicting linked-run authorization"));
+  _state.session_id_ = std::string(session_id);
+  _state.linked_runs_.push_back({.run_id_ = std::string(run_id), .relationship_ = {}});
+  return {};
+}
+
 auto console_controller::close_session() -> std::expected<void, ingress_error> {
   if (!_state.session_id_) {
     return std::unexpected(reducer_error("select or create a console session before closing"));

@@ -17,6 +17,16 @@ struct completion_notifier {
   }
 };
 
+auto wait_to_retry(const console_reconnect_policy& policy, std::size_t attempt, std::stop_token stop) -> bool {
+  auto remaining = console_reconnect_delay(policy, attempt);
+  while (remaining > std::chrono::milliseconds::zero() && !stop.stop_requested()) {
+    const auto slice = std::min(remaining, std::chrono::milliseconds(20));
+    std::this_thread::sleep_for(slice);
+    remaining -= slice;
+  }
+  return !stop.stop_requested();
+}
+
 } // namespace
 
 linked_run_observers::linked_run_observers(std::optional<std::filesystem::path> config_directory, std::string session_id,
@@ -32,7 +42,13 @@ linked_run_observers::~linked_run_observers() {
 }
 
 auto linked_run_observers::reap_completed() -> void {
-  std::erase_if(_workers, [](const auto& active) { return active.second.completed_->load(std::memory_order_acquire); });
+  std::erase_if(_workers, [this](const auto& active) {
+    if (!active.second.completed_->load(std::memory_order_acquire))
+      return false;
+    if (active.second.automatic_ && !active.second.succeeded_->load(std::memory_order_acquire))
+      _auto_observed.erase(active.first);
+    return true;
+  });
 }
 
 auto linked_run_observers::deliver(const console_run_status_view& status) -> void {
@@ -46,43 +62,64 @@ auto linked_run_observers::deliver(const console_run_status_view& status) -> voi
 
 auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t> after_sequence) -> void {
   auto completed = std::make_shared<std::atomic_bool>(false);
-  auto thread    = std::jthread([this, run_id, after_sequence, completed](std::stop_token stop) {
-    const completion_notifier completion{completed};
-    console_controller        controller(_config_directory);
-    if (auto connected = controller.connect(); !connected) {
-      _error_sink(run_id, connected.error());
-      return;
-    }
-    {
-      const std::scoped_lock selection_lock(_selection_mutex);
-      if (stop.stop_requested()) {
+  auto succeeded = std::make_shared<std::atomic_bool>(false);
+  auto thread    = std::jthread([this, run_id, after_sequence, completed, succeeded](std::stop_token stop) {
+    const completion_notifier    completion{completed};
+    std::optional<ingress_error> last_failure;
+    const auto                   one_attempt = console_reconnect_policy{
+        .maximum_attempts_ = 0, .initial_delay_ = _policy.initial_delay_, .maximum_delay_ = _policy.maximum_delay_};
+    for (std::size_t attempt = 0; attempt <= _policy.maximum_attempts_; ++attempt) {
+      if (stop.stop_requested())
+        return;
+      if (attempt > 0 && !wait_to_retry(_policy, attempt - 1U, stop))
+        return;
+
+      last_failure.reset();
+      console_controller controller(_config_directory);
+      if (auto connected = controller.connect(); !connected) {
+        last_failure = std::move(connected.error());
+      } else {
+        const std::scoped_lock selection_lock(_selection_mutex);
+        if (stop.stop_requested())
+          return;
+        if (auto selected = controller.select_linked_run(_session_id, run_id); !selected)
+          last_failure = std::move(selected.error());
+      }
+      if (last_failure) {
+        if (last_failure->code_ != ingress_error_code::internal)
+          break;
+        continue;
+      }
+
+      std::optional<console_run_status_view> terminal_status;
+      const auto                             status_sink = [this, &terminal_status](const console_run_status_view& status) {
+        if (status.terminal_) {
+          terminal_status = status;
+          return;
+        }
+        deliver(status);
+      };
+      auto followed = after_sequence ? controller.follow_linked_run(run_id, *after_sequence, one_attempt, stop, status_sink)
+                                     : controller.follow_linked_run(run_id, one_attempt, stop, status_sink);
+      if (followed) {
+        succeeded->store(true, std::memory_order_release);
+        if (terminal_status) {
+          completed->store(true, std::memory_order_release);
+          deliver(*terminal_status);
+        }
         return;
       }
-      if (auto selected = controller.select_session(_session_id); !selected) {
-        _error_sink(run_id, selected.error());
-        return;
-      }
+      last_failure = std::move(followed.error());
+      if (last_failure->code_ != ingress_error_code::internal)
+        break;
     }
-    if (stop.stop_requested()) {
-      return;
-    }
-    std::optional<console_run_status_view> terminal_status;
-    const auto status_sink = [this, &terminal_status](const console_run_status_view& status) {
-      if (status.terminal_) {
-        terminal_status = status;
-        return;
-      }
-      deliver(status);
-    };
-    auto       followed    = after_sequence ? controller.follow_linked_run(run_id, *after_sequence, _policy, stop, status_sink)
-                                            : controller.follow_linked_run(run_id, _policy, stop, status_sink);
-    if (followed && terminal_status) {
-      completed->store(true, std::memory_order_release);
-      deliver(*terminal_status);
-    } else if (!followed && !stop.stop_requested())
-      _error_sink(run_id, followed.error());
+    if (!stop.stop_requested() && last_failure)
+      _error_sink(run_id, *last_failure);
   });
-  _workers.emplace(std::move(run_id), worker{.completed_ = std::move(completed), .thread_ = std::move(thread)});
+  _workers.emplace(std::move(run_id), worker{.completed_ = std::move(completed),
+                                             .succeeded_ = std::move(succeeded),
+                                             .automatic_ = !after_sequence,
+                                             .thread_    = std::move(thread)});
 }
 
 auto linked_run_observers::observe_automatic(std::string_view run_id) -> void {

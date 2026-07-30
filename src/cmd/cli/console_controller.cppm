@@ -285,6 +285,14 @@ public:
    */
   auto select_session(std::string_view session_id) -> std::expected<void, ingress_error>;
 
+  /**
+   * @brief Select one daemon-authorized linked run without replaying the console transcript.
+   * @param session_id Durable console proving run visibility.
+   * @param run_id Durable linked-run identifier.
+   * @return Success or daemon/transport/authorization failure.
+   */
+  auto select_linked_run(std::string_view session_id, std::string_view run_id) -> std::expected<void, ingress_error>;
+
   /** @brief Close the selected session without cancelling linked work. @return Success or daemon/transport failure. */
   auto close_session() -> std::expected<void, ingress_error>;
 
