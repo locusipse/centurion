@@ -972,8 +972,10 @@ auto execute_agent_run(activity::activity_context context, const std::filesystem
         .tool_limits_      = configured_tool_limits,
         .generalized_turn_ = std::move(generalized_admission),
     });
-    if (!admitted)
+    if (!admitted) {
+      etc::log::warn("agent tool admission failed: {}", admitted.error());
       co_return agent_failure("agent_tool_admission_failed", std::string(admitted.error().message()));
+    }
     session          = std::move(admitted->session_);
     snapshot         = std::move(admitted->tool_snapshot_);
     generalized_turn = std::move(admitted->generalized_turn_);
