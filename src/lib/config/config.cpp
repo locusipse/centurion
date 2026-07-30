@@ -1,3 +1,8 @@
+module;
+
+#include <fcntl.h>
+#include <unistd.h>
+
 module centurion.config;
 
 import centurion.crypto;
@@ -219,26 +224,35 @@ auto ensure_bearer_token(const paths& layout) -> std::expected<std::string, erro
     return token;
   }
 
-  auto          token = crypto::random_hex_token();
-  std::ofstream stream(layout.token_, std::ios::binary | std::ios::trunc);
-  if (!stream) {
-    return std::unexpected(error(error_code::io, std::format("failed to create token file {}", layout.token_.string())));
+  // Daemon startup and the first CLI can race when a new configuration root is
+  // empty. Publish a fully written private inode with link(2), rather than
+  // truncating the shared name: every contender then reads the same token.
+  const auto token      = crypto::random_hex_token();
+  const auto temporary  = layout.token_.string() + "." + crypto::random_hex_token();
+  const int  descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+  if (descriptor < 0) {
+    return std::unexpected(error(error_code::io, std::format("failed to create token staging file {}", temporary)));
   }
-  stream << token;
-  stream.flush();
-  if (!stream) {
-    return std::unexpected(error(error_code::io, std::format("failed to write token file {}", layout.token_.string())));
+  const auto close_staging = [&] { ::close(descriptor); };
+  const auto written       = ::write(descriptor, token.data(), token.size());
+  if (written != static_cast<ssize_t>(token.size()) || ::fsync(descriptor) != 0) {
+    close_staging();
+    std::filesystem::remove(temporary, file_error);
+    return std::unexpected(error(error_code::io, std::format("failed to write token staging file {}", temporary)));
   }
-  stream.close();
+  close_staging();
 
-  std::filesystem::permissions(layout.token_, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-                               std::filesystem::perm_options::replace, file_error);
-  if (file_error) {
-    return std::unexpected(error(error_code::io, std::format("failed to set owner-only permissions on {}: {}",
-                                                             layout.token_.string(), file_error.message())));
+  std::error_code link_error;
+  std::filesystem::create_hard_link(temporary, layout.token_, link_error);
+  std::filesystem::remove(temporary, file_error);
+  if (!link_error) {
+    return token;
   }
-
-  return token;
+  if (std::filesystem::exists(layout.token_)) {
+    return ensure_bearer_token(layout);
+  }
+  return std::unexpected(
+      error(error_code::io, std::format("failed to publish token file {}: {}", layout.token_.string(), link_error.message())));
 }
 
 } // namespace centurion::config
