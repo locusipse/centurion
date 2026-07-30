@@ -53,8 +53,17 @@ auto linked_run_observers::start(std::string run_id, std::optional<std::uint64_t
       _error_sink(run_id, connected.error());
       return;
     }
-    if (auto selected = controller.select_session(_session_id); !selected) {
-      _error_sink(run_id, selected.error());
+    {
+      const std::scoped_lock selection_lock(_selection_mutex);
+      if (stop.stop_requested()) {
+        return;
+      }
+      if (auto selected = controller.select_session(_session_id); !selected) {
+        _error_sink(run_id, selected.error());
+        return;
+      }
+    }
+    if (stop.stop_requested()) {
       return;
     }
     const auto status_sink = [this](const console_run_status_view& status) { deliver(status); };

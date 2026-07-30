@@ -4859,6 +4859,63 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
   }));
 }
 
+TEST_CASE("linked-run observer startup serializes its console replay authorization",
+          "[cli][linked-run][watch-console][watcher-capacity]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("serialized observer startup").has_value());
+
+  std::mutex                                           mutex;
+  std::vector<centurion::cli::console_run_status_view> statuses;
+  std::vector<std::pair<std::string, std::string>>     errors;
+  centurion::cli::linked_run_observers                 observers(
+      fixture.config_directory(), *setup.state().session_id_,
+      [&](const auto& status) {
+        const std::scoped_lock lock(mutex);
+        statuses.push_back(status);
+      },
+      [&](std::string_view run_id, const auto& error) {
+        const std::scoped_lock lock(mutex);
+        errors.emplace_back(run_id, error.message_);
+      },
+      {.maximum_attempts_ = 1, .initial_delay_ = std::chrono::milliseconds(1), .maximum_delay_ = std::chrono::milliseconds(1)});
+
+  std::vector<std::string> run_ids;
+  for (std::size_t index = 0; index < 3U; ++index) {
+    REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+    run_ids.push_back(setup.state().linked_runs_.back().run_id_);
+  }
+  observers.observe(setup.state());
+
+  for (const auto& run_id : run_ids) {
+    transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+               "workflow.status_changed");
+    transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+               "workflow.running");
+    transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::completed, 3,
+               "workflow.completed", R"({"ok":true})");
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline) {
+    {
+      const std::scoped_lock lock(mutex);
+      if (std::ranges::all_of(run_ids, [&](const auto& run_id) {
+            return std::ranges::any_of(statuses,
+                                       [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; });
+          }))
+        break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  observers.stop();
+
+  const std::scoped_lock lock(mutex);
+  CHECK(errors.empty());
+  for (const auto& run_id : run_ids)
+    CHECK(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; }));
+}
+
 TEST_CASE("TUI observer ownership enforces one shared cap and deduplicates explicit replacement",
           "[cli][tui][linked-run][observer-limit][dedupe]") {
   SECTION("automatic observers share the sixteen-run cap") {

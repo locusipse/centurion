@@ -24,6 +24,11 @@ export class linked_run_observers {
   std::function<void(std::string_view, const ingress_error&)>        _error_sink;
   console_reconnect_policy                                           _policy;
   std::mutex                                                         _mutex;
+  // Each observer establishes its daemon-authorized console context through a
+  // replay-only WatchConsole. Keep those short setup replays one-at-a-time so
+  // they cannot consume the bounded daemon watcher budget alongside the UI's
+  // long-lived console follow.
+  std::mutex                                                         _selection_mutex;
   std::mutex                                                         _delivery_mutex;
   std::unordered_map<std::string, worker>                            _workers;
   std::unordered_set<std::string>                                    _auto_observed;
