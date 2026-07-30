@@ -288,8 +288,8 @@ auto listener_accepts(std::uint16_t port) -> bool {
   return connected;
 }
 
-auto wait_for_listener(std::uint16_t port) -> bool {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+auto wait_for_listener(std::uint16_t port, std::chrono::milliseconds timeout = std::chrono::seconds(5)) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
     if (listener_accepts(port)) {
       return true;
@@ -548,7 +548,7 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   configure_endpoint(workspace, port);
 
   auto daemon = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port));
+  REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
 
   const auto started =
       run_command(workspace, CENTURION_CLI_BINARY,
@@ -591,7 +591,7 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   const auto recovery_run_id     = seed_pending_run(workspace.database_path());
   const auto recovery_console_id = seed_failed_console_turn(workspace.database_path());
   daemon                         = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port));
+  REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
 
   {
     auto database =

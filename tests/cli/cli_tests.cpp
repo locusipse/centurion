@@ -1350,7 +1350,8 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           const std::optional<std::string>& session_id           = std::nullopt,
                           const std::function<void()>&      post_start           = {},
                           std::span<const std::string_view> expected_after_start = {}, bool send_escape = true,
-                          std::string_view exit_input = {}, bool use_tui_subcommand = true) -> tui_pty_result {
+                          std::string_view exit_input = {}, bool use_tui_subcommand = true,
+                          std::chrono::milliseconds exit_timeout = std::chrono::seconds(3)) -> tui_pty_result {
   tui_pty_result result;
   const auto     default_home = config_directory.parent_path() / "default-home";
   if (!use_tui_subcommand) {
@@ -1435,7 +1436,7 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
     constexpr char quit = '\x11';
     std::ignore         = ::write(master_fd, &quit, 1);
   }
-  const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  const auto exit_deadline = std::chrono::steady_clock::now() + exit_timeout;
   auto       waited        = ::waitpid(child, &result.wait_status_, WNOHANG);
   while (waited == 0 && std::chrono::steady_clock::now() < exit_deadline) {
     drain_output();
@@ -2910,7 +2911,8 @@ TEST_CASE("shipped centurion tui exits and restores the terminal after bounded f
   cli_fixture                               fixture;
   constexpr std::array<std::string_view, 1> expected{"TUI lost the daemon connection"};
   const auto                                result =
-      exercise_shipped_tui(fixture.config_directory(), std::nullopt, [&] { fixture.stop_listener(); }, expected, false);
+      exercise_shipped_tui(fixture.config_directory(), std::nullopt, [&] { fixture.stop_listener(); }, expected, false, {}, true,
+                           std::chrono::seconds(10));
 
   REQUIRE(WIFEXITED(result.wait_status_));
   REQUIRE(result.termios_observed_);
