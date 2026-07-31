@@ -498,29 +498,63 @@ struct tls_listener::impl {
     }
     adapter_->spawn_rpc(serve_watch_run());
 
-    gate_outcome outcome;
-    const auto*  principal = authenticate(context);
+    std::vector<cs::watch_run_response> events;
+    gate_outcome                        outcome;
+    const auto*                         principal = authenticate(context);
     if (principal == nullptr) {
       outcome = unauthenticated_outcome(); // reject before any domain read/mutation
     } else {
       const std::string mapped = principal->principal_;
-      outcome = co_await relay_stream(writer, [this, request, mapped](one_slot_stream<cs::watch_run_response>& bridge) {
-        auto cursor = request.after_sequence();
-        auto result = local_follow_run(
-            cfg_.database_path_, request, mapped,
-            [&bridge, &cursor](const cs::watch_run_response& response) {
-              if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid) {
-                bridge.close(failure_outcome(cs::watch_run_item_too_large_error(cursor)));
-                return false;
-              }
-              cursor = response.event().sequence();
-              return bridge.push(response);
-            },
-            bridge.stop_token(), cs::audit_transport::tls);
-        if (!result)
-          return failure_outcome(result.error());
-        return success_outcome();
-      });
+      if (request.replay_only()) {
+        outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events, mapped] {
+          auto result =
+              local_watch_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls,
+                              [&request](const std::vector<cs::watch_run_response>& responses) -> std::expected<void, cs::error> {
+                                auto cursor = request.after_sequence();
+                                for (const auto& response : responses) {
+                                  if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid)
+                                    return std::unexpected(cs::watch_run_item_too_large_error(cursor));
+                                  cursor = response.event().sequence();
+                                }
+                                return {};
+                              });
+          if (!result) {
+            return failure_outcome(result.error());
+          }
+          events = std::move(*result);
+          return success_outcome();
+        });
+      } else {
+        outcome = co_await relay_stream(writer, [this, request, mapped](one_slot_stream<cs::watch_run_response>& bridge) {
+          auto cursor = request.after_sequence();
+          auto result = local_follow_run(
+              cfg_.database_path_, request, mapped,
+              [&bridge, &cursor](const cs::watch_run_response& response) {
+                if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid) {
+                  bridge.close(failure_outcome(cs::watch_run_item_too_large_error(cursor)));
+                  return false;
+                }
+                cursor = response.event().sequence();
+                return bridge.push(response);
+              },
+              bridge.stop_token(), cs::audit_transport::tls);
+          if (!result)
+            return failure_outcome(result.error());
+          return success_outcome();
+        });
+      }
+    }
+    if (outcome.ok_ && request.replay_only()) {
+      for (const auto& event : events) {
+        auto write = adapter_->begin_operation();
+        if (!write) {
+          co_return;
+        }
+        writer.Write(event, write->tag());
+        if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) {
+          co_return; // client is gone or shutdown began; do not attempt Finish
+        }
+      }
     }
     auto finish = adapter_->begin_operation();
     if (!finish) {
