@@ -39,7 +39,7 @@ launcher = (root / "packaging/installed/centurion-stack").read_text(encoding="ut
 compose = (root / "packaging/installed/compose.yaml").read_text(encoding="utf-8")
 readme = (root / "README.md").read_text(encoding="utf-8")
 dockerfile = (root / "docker/centuriond.Dockerfile").read_text(encoding="utf-8")
-command_catalog = (root / "src/cmd/daemon/console_command.cpp").read_text(encoding="utf-8")
+command_catalog = (root / "src/cmd/daemon/service/console_command.cpp").read_text(encoding="utf-8")
 local_controls = (root / "src/cmd/cli/local_controls.cppm").read_text(encoding="utf-8")
 
 
