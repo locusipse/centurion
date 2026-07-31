@@ -36,8 +36,9 @@ canonical unknown-field/UTF-8/enum validation, field-mask policy, default and
 maximum deadlines, pre-commit cancellation, and durable replay/achieved-state
 classification. Existing mutation repositories remain the authority for exact
 ledger replay and achieved-state results; a post-commit cancellation cannot
-replace their committed outcome. gRPC parity remains part of the later
-transport slice. The
+replace their committed outcome. The implemented gRPC listeners use the same
+semantic table; protocol-only clients and complete operation parity across the
+three gRPC adapters remain later transport work. The
 reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
@@ -114,8 +115,13 @@ its local policy is enabled, and the remote mutual-TLS listener only when remote
 admission is opted into — and the packaged stack gives a deployed daemon a
 persistent, owner-only runtime-directory named volume for the Unix socket plus a
 `centuriond --healthcheck` readiness probe over every composed listener. The
-protocol-only clients, transport-capability advertisement, and aggregate release
-readiness remain pending. The declared
+authenticated TLS adapter now also serves `ArtifactService` and the
+`WatchRun`/`WatchConsole`/`WatchModels` streams through the shared application
+boundary; the in-process and Unix adapters retain their narrower
+`StartRun`/`GetRun`/`WatchRun` surface. The protocol-only clients, complete
+cross-adapter operation parity,
+transport-capability advertisement, and aggregate release readiness remain
+pending. The declared
 `ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
@@ -209,7 +215,8 @@ The accepted decisions are implemented only through later gated slices:
    and workflow-profile routing are complete. Owner-authorized bounded
    `GetAgentTurn` inspection and fail-closed generalized-runtime capability
    readiness are also complete; they do not imply `ListAgentTurns`,
-   `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
+   `WatchAgentTurn`, artifact, stream, transport, or release readiness; those
+   later slices are tracked independently below.
 5. **Canonical errors, shared streams, and artifacts complete on the daemon/loopback plane:**
    the currently implemented embedded/loopback operations have canonical
    field-mask, deadline, cancellation, idempotency, achieved-state, capability,
@@ -218,13 +225,13 @@ The accepted decisions are implemented only through later gated slices:
    reconciliation, metadata, and resumable download operations are implemented
    and readiness-gated. Artifact roots fail closed unless owner-controlled and
    owner-only.
-6. **Restart-bound secure service configuration complete:** one closed startup
-   snapshot provides owner-only Unix defaults, default-off complete mutual-TLS
-   policy, exact leaf-fingerprint authority, bounded transport/resource limits,
-   and a structured launcher projection with no shell evaluation. Vendor the
-   accepted gRPC archive, integrate completion ownership, and deliver
-   in-process, Unix, and optional mutual-TLS transports and protocol-only
-   clients.
+6. **Transport runtime/listener slice complete:** one closed startup snapshot
+   provides owner-only Unix defaults, default-off complete mutual-TLS policy,
+   exact leaf-fingerprint authority, bounded transport/resource limits, and a
+   structured launcher projection with no shell evaluation. The accepted gRPC
+   archive, completion ownership, and in-process, Unix, and optional mutual-TLS
+   listeners are delivered. Protocol-only clients and complete operation parity
+   across those adapters remain.
 7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
@@ -259,7 +266,11 @@ runtime-directory named volume carries the Unix socket on a real filesystem
 cross-instance path collision), the daemon entrypoint takes exclusive ownership
 of that directory before the daemon binds, and Compose scopes the volume and the
 host port per project for multi-instance isolation. The protocol-only clients
-remain pending. Secure service-plane configuration is frozen and validated at
+remain pending. The authenticated TLS adapter additionally serves
+`ArtifactService`, `WatchConsole`, and `WatchModels`, and its `WatchRun` path
+uses the shared bounded stream; the in-process and Unix adapters remain
+limited to `StartRun`, `GetRun`, and `WatchRun`. Secure service-plane
+configuration is frozen and validated at
 daemon invocation assembly but does not advertise a transport capability before
 those clients land.
 

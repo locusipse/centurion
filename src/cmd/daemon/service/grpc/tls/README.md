@@ -1,12 +1,11 @@
-# Optional remote TLS/TCP gRPC RunService listener
+# Optional remote TLS/TCP gRPC listener
 
 `centurion::daemon_grpc_tls` is the **TLS/TCP** transport in
 [ADR-0032](../../../../../../docs/adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md)'s
 parity set (embedded · in-process gRPC · Unix-socket gRPC · **TLS/TCP gRPC**). It
 is the sibling of the owner-only [Unix listener](../unix/README.md), differing by
 a network bind and mutual-TLS credentials instead of an owner-only socket. It
-hosts a real asynchronous gRPC `RunService` server for authenticated remote
-callers.
+hosts a real asynchronous gRPC server for authenticated remote callers.
 
 ## The invariants this directory exists to protect
 
@@ -55,9 +54,10 @@ callers.
   its completion queue, the default-off mutual-TLS bind, and the routing onto the
   one `run_service`. Keeping the identity core gRPC-free lets the fail-closed
   properties be tested without a live TLS handshake.
-- **Codegen reuse.** The generated `RunService` gRPC service stub
-  (`centurion_run_grpc_generated`) is produced once by the `../inprocess` subdir and
-  reused here, so nothing is compiled twice and there is no ODR duplication.
+- **Codegen reuse.** The generated `RunService`, `ConsoleService`, and
+  `ArtifactService` gRPC service stubs are produced once by the `../inprocess`
+  subdir and reused here, so nothing is compiled twice and there is no ODR
+  duplication.
 - **Completion + shutdown ownership.** Identical to the Unix and in-process
   adapters: the completion-queue drain thread owns no application state and only
   forwards `(tag, ok)` into the task-5290 `completion_adapter`, which resumes RPC
@@ -69,7 +69,10 @@ callers.
 
 ## Scope
 
-Task 5293 serves `StartRun`, `GetRun`, and `WatchRun` (replay) — the same surface
-as the Unix and in-process adapters — over the optional mutual-TLS TCP endpoint.
-The fail-closed identity, default-off, and redaction harness is `tests/grpc_tls/`
-(scenario 1968).
+The listener serves `StartRun`, `GetRun`, the shared bounded `WatchRun`,
+`WatchConsole`, and `WatchModels` streams, and every `ArtifactService` operation
+over the optional mutual-TLS TCP endpoint. The Unix and in-process adapters
+retain their narrower `StartRun`/`GetRun`/`WatchRun` surface. Protocol-only
+clients and the rest of the declared service plane remain later parity work. The fail-closed
+identity, default-off, redaction, artifact, and stream harness is
+`tests/grpc_tls/`.

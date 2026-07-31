@@ -16,8 +16,8 @@ adapter and owner-authorized artifact metadata, upload, publication,
 reconciliation, and download operations through loopback routing. Paragraphs
 beginning "The implemented …"
 describe the current slice of each subsystem. General tools, skills, context
-capsules, broader model/tool behavior, and gRPC/local-socket/remote
-transports remain design or later roadmap work.
+capsules, broader model/tool behavior, protocol-only gRPC clients, and complete
+cross-adapter operation parity remain design or later roadmap work.
 
 [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
@@ -67,8 +67,14 @@ checkpoint-only handoff, and global ceilings. Workflow-agent version 2 selects
 its immutable `workflow.agent.default` candidate set from the active qualified
 generation at workflow admission and never reads the console model selection;
 version 1 remains on its recorded legacy path. Restart-bound service-plane
-configuration is implemented; production gRPC transport remains unimplemented. Generalized runtime
-readiness and capability publication are implemented; broader service
+configuration, the vendored gRPC runtime, bounded completion ownership, and the
+composed in-process, owner-only Unix, and default-off mutual-TLS listeners are
+implemented. The authenticated TLS listener also serves the artifact and
+`WatchRun`/`WatchConsole`/`WatchModels` streaming operations through the shared
+dispatch boundary. The in-process and Unix adapters remain the narrower
+`StartRun`/`GetRun`/`WatchRun` slice, and protocol-only clients are not
+implemented. Generalized
+runtime readiness and capability publication are implemented; broader service
 capabilities remain gated.
 Every delivered generalized-turn writer also compares its expected turn fence
 with both the admission-captured generations and the current owning
@@ -1363,8 +1369,9 @@ health advertisement remain. The generalized interactive and workflow paths
 now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
 console routing authority. Broader tool classes, configuration parsing,
-list/watch operations, gRPC transports (including artifact transport),
-packaging, and release closure remain roadmap work.
+`ListAgentTurns`/`WatchAgentTurn`, protocol-only gRPC clients, complete
+cross-adapter operation parity, transport-capability advertisement, and release
+closure remain roadmap work.
 
 ## Persistence and concurrency
 
@@ -1394,8 +1401,8 @@ before it allows progress that cannot be recorded.
 ## Protobuf RPC and client events
 
 Protocol Buffers are the canonical control-plane and event contract. Protobuf
-defines the messages and services; gRPC will supply the initial local and remote
-socket transports. The workflow, agent, and store layers depend on neither gRPC
+defines the messages and services; gRPC supplies the implemented local and
+optional remote server transports. The workflow, agent, and store layers depend on neither gRPC
 channels nor socket types.
 
 The complete target contract is fixed by
@@ -1423,8 +1430,8 @@ fingerprint-to-principal/scope map. One restart-bound `service_plane`
 projection validates transport, stream, deadline, artifact, concurrency, and
 shutdown bounds before readiness. gRPC completion threads own no application
 state and cross through bounded `centurion.async`/libuv adapters; shutdown joins
-them before application teardown. gRPC C++ 1.82.1 is the accepted future pinned
-archive dependency. The additive messages and service descriptors are delivered,
+them before application teardown. gRPC C++ 1.82.1 is the pinned vendored archive
+dependency. The additive messages and service descriptors are delivered,
 and every `ArtifactService` operation is registered in the daemon's canonical
 per-operation RPC semantics table with its capability key
 (`centurion.artifacts.metadata`, `centurion.artifacts.download`, or
@@ -1447,8 +1454,14 @@ Transport, stream, deadline, artifact, staging, connection, concurrency,
 handshake, and shutdown values have finite hard ceilings and cross-field
 validation. A structured launcher-projection helper renders the validated
 snapshot as literal typed environment and read-only-file records rather than
-shell text, for future launcher integrations. gRPC transports and the
-accepted future dependency remain roadmap work.
+shell text for launcher integrations. The gRPC completion runtime and composed
+in-process, Unix, and default-off mutual-TLS listeners are implemented. The TLS
+adapter serves `StartRun`, `GetRun`, `WatchRun`, every `ArtifactService`
+operation, `WatchConsole`, and `WatchModels`; the in-process and Unix adapters
+remain limited to `StartRun`, `GetRun`, and `WatchRun`.
+Protocol-only clients, complete operation parity across adapters,
+transport-capability advertisement, and aggregate release evidence remain
+roadmap work.
 
 ### Service boundary
 
@@ -1702,7 +1715,9 @@ declared only in `cmake/dependencies.cmake`, cached and committed under
 `.grpc.pb` sources are reproducible build outputs or checked-in generated
 artifacts according to a single recorded decision; do not mix both approaches.
 ADR-0032 selects gRPC C++ 1.82.1, compatible with the pinned Protobuf 35.1
-contract; vendoring and generated gRPC outputs remain pending implementation.
+contract. That archive and its integrity-checked transitive sources are vendored,
+and the narrow transport targets generate their `.grpc.pb` outputs through the
+repository's reproducible build path.
 
 ## Retention and workspace-tool content
 

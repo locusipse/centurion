@@ -4,7 +4,7 @@
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
-in [roadmap.md](roadmap.md). As of 2026-07-23 the durable kernel, authenticated
+in [roadmap.md](roadmap.md). As of 2026-07-31 the durable kernel, authenticated
 loopback run and console services, versioned bounded interactive-chat turns,
 authorized artifact transfer, and daemon-backed `centurion repl` and
 `centurion tui` clients are implemented.
@@ -13,8 +13,9 @@ models locally. The interactive path now has a reviewed exact multi-provider
 registry, durable per-console Auto or exact-pin selection, frozen turn routing,
 availability-only Auto fallback, four daemon-owned model commands, and a
 floating TUI model picker. Additional tool classes, skills, typed
-context/capsules, `ListAgentTurns`, `WatchAgentTurn`, remote
-gRPC/TLS, and the complete workflow-command surface remain roadmap work.
+context/capsules, `ListAgentTurns`, `WatchAgentTurn`, protocol-only gRPC
+clients, transport-capability advertisement, and the complete workflow-command
+surface remain roadmap work.
 
 [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
@@ -40,9 +41,16 @@ fail-closed generalized-runtime capability readiness are implemented; the
 declared `ListAgentTurns` and `WatchAgentTurn` surfaces are not. The shared
 bounded stream infrastructure and owner-authorized `ArtifactService` are
 implemented through daemon handlers and the loopback listener, including
-resumable downloads and generation-fenced staging/publication. Secure service
-configuration, the vendored gRPC dependency, gRPC listeners, broader service
-readiness, and GAP-009/GAP-013 closure remain pending.
+resumable downloads and generation-fenced staging/publication. The secure
+restart-bound service configuration, vendored gRPC runtime, completion
+ownership, and composed in-process, owner-only Unix, and default-off mutual-TLS
+listeners are also implemented. The authenticated TLS listener serves
+`StartRun`, `GetRun`, artifact operations, and the `WatchRun`, `WatchConsole`,
+and `WatchModels` streams through the same daemon application authority. The
+in-process and Unix adapters remain the narrower
+`StartRun`/`GetRun`/`WatchRun` slice;
+protocol-only clients, transport-capability advertisement, aggregate release
+evidence, and GAP-009/GAP-013 closure remain pending.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive
@@ -430,9 +438,11 @@ Catalog entries remain visible with their required capability when degraded;
 the older singular `/model explain` reservation and daemon-catalog session
 close remain unavailable. Exact `/quit` and `/exit` plus compatibility `:quit` detach
 locally, while `:close` durably closes the selected console before detaching.
-Protocol Buffers are the canonical contract; the implemented local adapter is
-authenticated loopback TCP, while gRPC, Unix-domain sockets, and remote TLS
-remain later transport slices.
+Protocol Buffers are the canonical contract. The shipped CLI still uses the
+authenticated loopback TCP compatibility adapter. The daemon also hosts the
+implemented in-process gRPC, owner-only Unix-socket gRPC, and default-off
+mutual-TLS/TCP listeners; migrating clients to those transports remains a later
+slice.
 
 The implemented TUI starts in a focused Chat tab modeled as a conversation and
 composer rather than an operations dashboard. A sibling Runs tab divides the

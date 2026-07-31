@@ -40,7 +40,7 @@ than optimistic retry.
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
-| GAP-013 | P1 | Protobuf operational details | [ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) for the accepted canonical RPC, artifact, authenticated transport, completion, configuration, and dependency design; implementation and closure evidence pending |
+| GAP-013 | P1 | Protobuf operational details | [ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) for the accepted canonical RPC, artifact, authenticated transport, completion, configuration, and dependency design; runtime/listener implementation landed, while client parity, capability advertisement, and aggregate closure evidence remain pending |
 | GAP-014 | P1 | SQLite operational failure behavior | Disk-full, corruption, locking, backup, WAL, migration, and single-daemon lock handling |
 | GAP-015 | P1 | Testing lacks a deterministic simulator | Virtual time, deterministic executor, fault injection, fuzzing, and invariant checking |
 | GAP-016 | P1 | MVP is too broad | Walking-skeleton delivery sequence with independent exit gates |
@@ -48,7 +48,7 @@ than optimistic retry.
 | GAP-018 | P2 | External observability | OpenTelemetry traces, metrics, readiness, alerts, and saturation signals |
 | GAP-019 | P2 | Deployment and upgrade lifecycle | Packaging, drain, upgrade, compatibility negotiation, and recovery runbook |
 
-## Implementation status snapshot (2026-07-19)
+## Implementation status snapshot (2026-07-31)
 
 Design-level closure (contract present in the specs above) is distinct from
 implementation. Where the P0 contracts stand in code today: GAP-004's topology
@@ -74,9 +74,12 @@ readiness are also implemented. The canonical error runtime seam now enforces
 bounded allowlisted metadata and typed details, deterministic retryability,
 all declared domain-code mappings, non-leaking not-found authorization, and
 unauthenticated credential failures across embedded and loopback adapters.
-List/watch inspection, complete artifact, field-mask/deadline semantics,
-configuration, gRPC transport, dependency, broader service readiness, and
-release evidence remain unimplemented.
+`ListAgentTurns`/`WatchAgentTurn`, protocol-only gRPC clients, complete
+cross-adapter operation parity, transport-capability advertisement, broader
+service readiness, and aggregate release evidence remain unimplemented. The
+artifact runtime, field-mask/deadline semantics, secure service configuration,
+vendored gRPC dependency, completion runtime, and composed authenticated gRPC
+listeners are implemented.
 
 - **GAP-001** — largest implemented share: effect classes, lease generations,
   dispatch-state tracking, effect-aware expired-lease recovery, and
@@ -217,8 +220,9 @@ closing them:
   behavior have now landed too. Bounded generalized interactive/workflow turn
   supervision, repeated tool/checkpoint continuation, safe `Auto` handoff, and
   executable runtime-capability probes have also landed. Aggregate release
-  proof and the still-declared list/watch, artifact, and transport work remain
-  open, so this accepted slice does not close GAP-009.
+  proof and the still-declared generalized-turn list/watch work remain open, so
+  this accepted slice does not close GAP-009. The artifact and authenticated
+  gRPC transport slices no longer count as missing GAP-009 implementation.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
@@ -253,8 +257,8 @@ closing them:
   checkpoint-only generalized fallback rendering and workflow-profile routing
   are implemented. Authorized bounded `GetAgentTurn` inspection and fail-closed
   generalized runtime capability readiness are implemented without claiming
-  `ListAgentTurns`, `WatchAgentTurn`, artifact, stream, transport, packaging, or
-  release readiness.
+  `ListAgentTurns`, `WatchAgentTurn`, protocol-client parity,
+  transport-capability advertisement, or aggregate release readiness.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -299,8 +303,11 @@ semantic table for capability, request/response, input-shape, field-mask,
 deadline, pre-commit cancellation, and durable replay/achieved-state behavior.
 Shared bounded replay-to-live streams and authorized artifact transfer/staging
 are implemented through daemon handlers and the loopback listener.
-Authenticated gRPC listeners, secure configuration, the vendored gRPC runtime,
-and aggregate transport/release evidence remain pending; GAP-013 remains open)
+The secure configuration, vendored gRPC runtime, completion ownership, composed
+in-process/Unix/default-off mutual-TLS listeners, and authenticated TLS artifact
+and watch streaming have landed. Protocol-only clients, complete cross-adapter
+operation parity, transport-capability advertisement, and aggregate
+transport/release evidence remain pending; GAP-013 remains open)
 and GAP-011/GAP-019
 (partial, pulled forward by ADR-0003's containerized dev-stack slice: the
 `~/.centurion/` configuration/credential-directory layout, its
@@ -665,12 +672,15 @@ per-operation semantics; bounded subscribe-before-replay streams; authorized,
 generation-fenced artifact upload/download; owner-only local Unix gRPC;
 default-off TLS 1.3 mutual authentication with exact leaf-fingerprint principal
 mapping; restart-bound validated service configuration; bounded gRPC completion
-ownership; and the future pinned gRPC C++ 1.82.1 archive. The dependent additive
+ownership; and the pinned gRPC C++ 1.82.1 archive. The dependent additive
 canonical errors, typed details, bounded stream keepalive/cursor records,
 generalized-turn inspection, and `ArtifactService` descriptors plus golden
 compatibility fixtures now exist. Runtime artifact transfer, loopback routing,
-and artifact capability/readiness evidence are implemented; authenticated gRPC
-listeners, the dependency, and aggregate transport/release evidence are not.
+and artifact capability/readiness evidence are implemented. The secure
+configuration, dependency, completion runtime, and authenticated gRPC listeners
+are also implemented; protocol-only clients, complete cross-adapter operation
+parity, transport-capability advertisement, and aggregate transport/release
+evidence are not.
 
 ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client
@@ -683,9 +693,12 @@ projection, keepalive/cursor, and artifact wire records are frozen. Their
 canonical-error validation and embedded/loopback mapping semantics are
 implemented. Shipped embedded/loopback field-mask, deadline, cancellation,
 idempotency, and achieved-state semantics are implemented. Bounded shared
-streams and artifact transfer are implemented on that plane; the fuller gRPC
-socket transport and its secure configuration remain unimplemented, so GAP-013
-remains open.
+streams and artifact transfer are implemented on that plane. The gRPC runtime,
+secure configuration, and composed in-process, Unix, and default-off mutual-TLS
+listeners are implemented, with artifact and watch streaming additionally
+served by the authenticated TLS adapter. Protocol-only clients, complete
+cross-adapter operation parity, capability advertisement, and aggregate release
+evidence remain open, so GAP-013 remains open.
 
 The additive `model.proto` catalog, explanation, current-selection,
 revision-fenced mutation, and durable catalog-watch messages are also
@@ -705,9 +718,11 @@ long-lived deadline rather than the unary default, and all four loopback server
 streams terminate queue backpressure with canonical `resource_exhausted` plus
 a typed `StreamCursorDetail` last-safe cursor. Shared bounded replay-to-live
 behavior and authorized artifact transfer/staging are implemented on the
-daemon/loopback plane. Authenticated gRPC listeners, secure configuration, the
-vendored gRPC runtime, and aggregate transport/release evidence remain pending,
-so GAP-013 remains open.
+daemon/loopback plane. The authenticated gRPC listeners, secure configuration,
+vendored gRPC runtime, and TLS artifact/watch streaming are implemented.
+Protocol-only clients, complete cross-adapter operation parity,
+transport-capability advertisement, and aggregate transport/release evidence
+remain pending, so GAP-013 remains open.
 
 ### GAP-014 — SQLite operations
 

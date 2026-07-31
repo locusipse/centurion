@@ -142,8 +142,9 @@ global budget, and legacy replay are fixed by
 The bounded M2/M3 slice now implements generalized persistence, interactive and
 workflow admission, the shared legal-turn supervisor, ordered tool/checkpoint
 continuations, safe `Auto` handoff, frozen budgets, and authorized
-`GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, artifact and
-transport work, aggregate release proof, and GAP-009 closure remain pending.
+`GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, protocol-client
+parity, aggregate release proof, and GAP-009 closure remain pending; artifact
+and authenticated gRPC transport runtime slices are implemented.
 
 Completed assistant transcript history is valid checkpoint authority under
 [ADR-0038](0038-checkpoint-history-authority.md) when it remains in the same
@@ -162,10 +163,14 @@ dependency are fixed by
 [ADR-0032](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
 The additive common, generalized-turn inspection, and artifact service Protobuf
 schema and golden compatibility fixtures are delivered, together with the
-bounded generalized-turn persistence/runtime and `GetAgentTurn` slice.
-Artifact transfer, list/watch streams, listeners, secure service configuration,
-the vendored gRPC dependency, transport capabilities, and release readiness
-remain pending; GAP-009 and GAP-013 remain open.
+bounded generalized-turn persistence/runtime, `GetAgentTurn`, artifact
+transfer, shared stream, secure service configuration, vendored gRPC runtime,
+completion ownership, and composed authenticated listener slices. The TLS
+adapter carries artifact and watch streaming; the in-process and Unix adapters
+retain their narrower `StartRun`/`GetRun`/`WatchRun` surface. Generalized-turn list/watch,
+protocol-only clients, complete cross-adapter operation parity, transport
+capabilities, and release readiness remain pending; GAP-009 and GAP-013 remain
+open.
 
 The per-attempt retry, repair, and failover ordering clarification is fixed by
 [ADR-0033](0033-model-attempt-predispatch-state-boundary.md): every new model
