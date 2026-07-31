@@ -445,7 +445,8 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
   SECTION("the socket authenticated the configured principal, not filesystem access") {
     // The request-ledger is scoped by principal: replaying the identical request
     // id under the SAME mapped principal returns the SAME durable run...
-    auto replay = cdaemon::local_start_run(harness.database_path, request, mapped_principal);
+    const std::vector<std::string> scopes{"centurion.local.v1"};
+    auto                           replay = cdaemon::local_start_run(harness.database_path, request, mapped_principal, scopes);
     REQUIRE(replay.has_value());
     CHECK(replay->run().id() == run_id);
 
@@ -519,7 +520,8 @@ TEST_CASE("unix listener replays a stream in order under the mapped principal", 
   request.set_after_sequence(0);
   request.set_replay_only(true);
 
-  auto embedded = cdaemon::local_watch_run(harness.database_path, request, mapped_principal);
+  const std::vector<std::string> scopes{"centurion.local.v1"};
+  auto                           embedded = cdaemon::local_watch_run(harness.database_path, request, mapped_principal, scopes);
   REQUIRE(embedded.has_value());
   REQUIRE_FALSE(embedded->empty());
 
@@ -563,7 +565,8 @@ TEST_CASE("local WatchRun records one internal audit outcome for a non-resumable
   cs::watch_run_request request;
   request.set_run_id(std::string(oversized_run_id));
   request.set_replay_only(true);
-  auto local = cdaemon::local_watch_run(harness.database_path, request, mapped_principal);
+  const std::vector<std::string> scopes{"centurion.local.v1"};
+  auto                           local = cdaemon::local_watch_run(harness.database_path, request, mapped_principal, scopes);
   REQUIRE_FALSE(local.has_value());
   CHECK(local.error().code() == cs::error_code::internal);
   ::centurion::v1::StreamCursorDetail cursor;

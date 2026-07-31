@@ -2813,6 +2813,7 @@ auto engine::initialize() -> std::expected<void, error> {
             .io_executor_       = runtime._io_executor.get(),
             .blocking_executor_ = runtime._blocking_executor.get(),
             .writer_executor_   = runtime._executor.get(),
+            .console_engine_    = runtime._consoles.get(),
             .max_inflight_      = limits.concurrent_rpcs_,
             .drain_deadline_    = limits.shutdown_drain_,
         });

@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <string>
 #include <string_view>
 
 namespace centurion::service {
@@ -136,6 +137,25 @@ using rpc_capability_probe = std::function<std::optional<std::uint32_t>(std::str
  *       require a configured model provider.
  */
 [[nodiscard]] auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_probe& probe)
+    -> std::expected<void, error>;
+
+/**
+ * @brief Return the exact authenticated-principal scope required by one operation.
+ * @param operation Canonical operation identity.
+ * @return Stable scope token enforced for configured network principals, or
+ *         empty when the operation has no configured network adapter yet.
+ */
+[[nodiscard]] auto rpc_authorization_scope(rpc_operation operation) noexcept -> std::string_view;
+
+/**
+ * @brief Enforce an authenticated principal's configured per-method scope.
+ * @param operation Canonical operation identity.
+ * @param scopes Exact configured scope set for the authenticated principal.
+ * @return Nothing, or `permission_denied` when the required scope is absent.
+ * @note `centurion.local.v1` is the explicit owner-only local-listener authority;
+ *       remote certificate principals must carry the granular operation scope.
+ */
+[[nodiscard]] auto authorize_rpc_scope(rpc_operation operation, std::span<const std::string> scopes)
     -> std::expected<void, error>;
 
 /**

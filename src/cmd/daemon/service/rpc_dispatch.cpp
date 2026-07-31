@@ -13,7 +13,8 @@ namespace centurion::service {
 namespace {
 
 template <typename Result>
-auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Result result) -> Result {
+auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Result result, bool authorization_denied = false)
+    -> Result {
   if (gate.audit_recorder_ == nullptr) {
     return result;
   }
@@ -23,7 +24,9 @@ auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Resul
   }
   const rpc_audit_recorder::call call{
       .operation_ = operation, .principal_ = gate.principal_, .transport_ = gate.audit_transport_};
-  if (auto recorded = gate.audit_recorder_->record_completed(call, outcome); !recorded) {
+  const auto recorded = authorization_denied && !outcome ? gate.audit_recorder_->record_denied(call, outcome.error())
+                                                         : gate.audit_recorder_->record_completed(call, outcome);
+  if (!recorded) {
     return std::unexpected(recorded.error());
   }
   return result;
@@ -35,14 +38,19 @@ auto record_outcome(rpc_operation operation, const rpc_gate_context& gate, Resul
  * @param request Parsed canonical request.
  * @param gate Shared call context, principal, and capability probe.
  * @return Empty on success, or the first canonical failure.
- * @note The order — call validity, capability authorization, request validation,
- *       declared idempotency class — is identical to the loopback transport's
- *       inline sequence so no transport can admit a call another transport rejects.
+ * @note The order — call validity, principal scope, capability authorization,
+ *       request validation, declared idempotency class — prevents an under-scoped
+ *       authenticated caller from reaching capability or domain projections.
  */
 auto run_pre_dispatch_gates(rpc_operation operation, const ::google::protobuf::Message& request, const rpc_gate_context& gate)
     -> std::expected<void, error> {
   if (auto valid = validate_rpc_call(operation, gate.call_); !valid) {
     return std::unexpected(valid.error());
+  }
+  if (gate.authorization_scopes_) {
+    if (auto valid = authorize_rpc_scope(operation, *gate.authorization_scopes_); !valid) {
+      return std::unexpected(valid.error());
+    }
   }
   if (auto valid = authorize_rpc_capability(operation, gate.capability_probe_); !valid) {
     return std::unexpected(valid.error());
@@ -58,7 +66,8 @@ auto run_pre_dispatch_gates(rpc_operation operation, const ::google::protobuf::M
 auto dispatch_rpc_operation(rpc_operation operation, const ::google::protobuf::Message& request, const rpc_gate_context& gate,
                             const rpc_operation_invocation& invocation) -> std::expected<void, error> {
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated)
-    return record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())));
+    return record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
   if (!invocation)
     return record_outcome(operation, gate,
                           std::expected<void, error>(std::unexpected(error(error_code::internal, "missing RPC invocation"))));
@@ -99,7 +108,8 @@ auto dispatch_start_run(run_service& service, const start_run_request& request, 
     -> std::expected<start_run_response, error> {
   constexpr auto operation = rpc_operation::start_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(gated.error())));
+    return record_outcome(operation, gate, std::expected<start_run_response, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
   }
   auto response = service.start_run(request, gate.principal_);
   if (!response) {
@@ -115,7 +125,8 @@ auto dispatch_get_run(run_service& service, const get_run_request& request, cons
     -> std::expected<get_run_response, error> {
   constexpr auto operation = rpc_operation::get_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(gated.error())));
+    return record_outcome(operation, gate, std::expected<get_run_response, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
   }
   auto response = service.get_run(request, gate.principal_);
   if (!response) {
@@ -131,7 +142,8 @@ auto dispatch_watch_run(run_service& service, const watch_run_request& request, 
     -> std::expected<std::vector<watch_run_response>, error> {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return record_outcome(operation, gate, std::expected<std::vector<watch_run_response>, error>(std::unexpected(gated.error())));
+    return record_outcome(operation, gate, std::expected<std::vector<watch_run_response>, error>(std::unexpected(gated.error())),
+                          gated.error().code() == error_code::permission_denied);
   }
   auto responses = service.watch_run(request, gate.principal_);
   if (!responses) {
@@ -150,7 +162,8 @@ auto dispatch_follow_run(run_service& service, const watch_run_request& request,
                          const rpc_gate_context& gate) -> follow_run_dispatch_result {
   constexpr auto operation = rpc_operation::watch_run;
   if (auto gated = run_pre_dispatch_gates(operation, request, gate); !gated) {
-    return {.outcome_  = record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error()))),
+    return {.outcome_  = record_outcome(operation, gate, std::expected<void, error>(std::unexpected(gated.error())),
+                                        gated.error().code() == error_code::permission_denied),
             .admitted_ = false};
   }
   // Like replay WatchRun, the adapter's sink can reject a response after the

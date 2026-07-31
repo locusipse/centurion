@@ -6,7 +6,10 @@
 
 #include <expected>
 #include <functional>
+#include <optional>
+#include <span>
 #include <stop_token>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -25,8 +28,9 @@ namespace centurion::service {
  * adapters all invoke the *same* application operations behind the *same*
  * canonical gate sequence. These free functions are that one sequence:
  *
- *   validate_rpc_call -> authorize_rpc_capability -> validate_rpc_request ->
- *   validate_rpc_idempotency -> run_service.<operation> -> validate_rpc_response
+ *   validate_rpc_call -> authorize_rpc_scope -> authorize_rpc_capability ->
+ *   validate_rpc_request -> validate_rpc_idempotency -> run_service.<operation>
+ *   -> validate_rpc_response
  *
  * They own no durable state transition — `run_service` remains the sole owner
  * of workflow transitions, authorization, request-ledger decisions, and
@@ -41,7 +45,9 @@ namespace centurion::service {
 struct rpc_gate_context {
   rpc_call_context call_{}; /**< Deadline/cancellation call context. */
   std::string_view principal_{
-      run_service::embedded_principal};     /**< Authenticated caller identity; the trusted embedded principal by default. */
+      run_service::embedded_principal}; /**< Authenticated caller identity; the trusted embedded principal by default. */
+  std::optional<std::span<const std::string>>
+      authorization_scopes_{};              /**< Exact configured principal scopes; absent only for trusted embedded callers. */
   rpc_capability_probe capability_probe_{}; /**< Advertised-capability resolver; an empty probe disables the capability gate. */
   rpc_audit_recorder*  audit_recorder_{};   /**< Durable recorder owned by the adapter composition. */
   audit_transport audit_transport_{audit_transport::embedded}; /**< Normalized ingress transport; never application authority. */

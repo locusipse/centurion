@@ -353,7 +353,7 @@ struct unix_listener::impl {
     const gate_outcome outcome = co_await blocking_invoke(
         cfg_.writer_executor_,
         [this, &request, &response] {
-          auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_);
+          auto result = local_start_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
           if (!result) {
             return failure_outcome(result.error());
           }
@@ -385,7 +385,7 @@ struct unix_listener::impl {
     adapter_->spawn_rpc(serve_get_run());
     cs::get_run_response response;
     const gate_outcome   outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response] {
-      auto result = local_get_run(cfg_.database_path_, request, cfg_.principal_);
+      auto result = local_get_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_);
       if (!result) {
         return failure_outcome(result.error());
       }
@@ -416,17 +416,17 @@ struct unix_listener::impl {
     adapter_->spawn_rpc(serve_watch_run());
     std::vector<cs::watch_run_response> events;
     const gate_outcome                  outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events] {
-      auto result = local_watch_run(
-          cfg_.database_path_, request, cfg_.principal_, cs::audit_transport::unix,
-          [&request](const std::vector<cs::watch_run_response>& responses) -> std::expected<void, cs::error> {
-            auto cursor = request.after_sequence();
-            for (const auto& response : responses) {
-              if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid)
-                return std::unexpected(cs::watch_run_item_too_large_error(cursor));
-              cursor = response.event().sequence();
-            }
-            return {};
-          });
+      auto result =
+          local_watch_run(cfg_.database_path_, request, cfg_.principal_, cfg_.scopes_, cs::audit_transport::unix,
+                          [&request](const std::vector<cs::watch_run_response>& responses) -> std::expected<void, cs::error> {
+                            auto cursor = request.after_sequence();
+                            for (const auto& response : responses) {
+                              if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid)
+                                return std::unexpected(cs::watch_run_item_too_large_error(cursor));
+                              cursor = response.event().sequence();
+                            }
+                            return {};
+                          });
       if (!result) {
         return failure_outcome(result.error());
       }

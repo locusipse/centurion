@@ -8,7 +8,9 @@
 #include <expected>
 #include <filesystem>
 #include <functional>
+#include <span>
 #include <stop_token>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -39,10 +41,11 @@ namespace centurion::daemon {
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical StartRun request.
  * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
  * @return The validated StartRun response, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_start_run(const std::filesystem::path& database_path, const service::start_run_request& request,
-                                   std::string_view         principal,
+                                   std::string_view principal, std::span<const std::string> authorization_scopes,
                                    service::audit_transport transport = service::audit_transport::unix)
     -> std::expected<service::start_run_response, service::error>;
 
@@ -51,10 +54,12 @@ namespace centurion::daemon {
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical GetRun request.
  * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
  * @return The validated GetRun response, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_get_run(const std::filesystem::path& database_path, const service::get_run_request& request,
-                                 std::string_view principal, service::audit_transport transport = service::audit_transport::unix)
+                                 std::string_view principal, std::span<const std::string> authorization_scopes,
+                                 service::audit_transport transport = service::audit_transport::unix)
     -> std::expected<service::get_run_response, service::error>;
 
 /**
@@ -62,11 +67,13 @@ namespace centurion::daemon {
  * @param database_path Migrated SQLite database opened for this call.
  * @param request Canonical WatchRun request (replay_only honored by the service).
  * @param principal Explicit authenticated principal mapped from the local listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
  * @param observer Adapter-provided response-bound observation before the single audit outcome is persisted.
  * @return The ordered replay responses, or the first canonical gate/service failure.
  */
 [[nodiscard]] auto local_watch_run(const std::filesystem::path& database_path, const service::watch_run_request& request,
-                                   std::string_view                     principal,
+                                   std::string_view principal, std::span<const std::string> authorization_scopes,
                                    service::audit_transport             transport = service::audit_transport::unix,
                                    service::watch_run_terminal_observer observer  = {})
     -> std::expected<std::vector<service::watch_run_response>, service::error>;
@@ -77,22 +84,60 @@ namespace centurion::daemon {
  * Unlike @ref local_watch_run this function does not collect the follow into a
  * vector. The transport-owned sink is called while the producer remains live,
  * allowing a bounded transport bridge to apply cancellation and backpressure.
+ *
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical WatchRun request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param sink Non-blocking transport sink for one response.
+ * @param stop Transport cancellation token.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return Empty on a normal terminal stream, or its canonical failure.
  */
 [[nodiscard]] auto local_follow_run(const std::filesystem::path& database_path, const service::watch_run_request& request,
-                                    std::string_view principal, const service::event_sink& sink, std::stop_token stop,
+                                    std::string_view principal, std::span<const std::string> authorization_scopes,
+                                    const service::event_sink& sink, std::stop_token stop,
                                     service::audit_transport transport = service::audit_transport::unix)
     -> std::expected<void, service::error>;
 
-/** @brief Replay authorized console entries through the local authenticated service composition. */
+/**
+ * @brief Replay authorized console entries through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical WatchConsole request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param sink Non-blocking transport sink for one response.
+ * @param stop Transport cancellation token.
+ * @param shared_engine Daemon-shared console engine/notifier; null creates a call-local fallback for replay requests.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return Empty on a normal terminal stream, or its canonical failure.
+ */
 [[nodiscard]] auto local_watch_console(const std::filesystem::path&                database_path,
                                        const ::centurion::v1::WatchConsoleRequest& request, std::string_view principal,
-                                       const service::console_service::watch_sink& sink, std::stop_token stop = {})
+                                       std::span<const std::string>                authorization_scopes,
+                                       const service::console_service::watch_sink& sink, std::stop_token stop = {},
+                                       service::console_engine* shared_engine = nullptr,
+                                       service::audit_transport transport     = service::audit_transport::unix)
     -> std::expected<void, service::error>;
 
-/** @brief Replay authorized model catalog revisions through the local authenticated service composition. */
+/**
+ * @brief Replay authorized model catalog revisions through the local authenticated service composition.
+ * @param database_path Migrated SQLite database opened for this call.
+ * @param request Canonical WatchModels request.
+ * @param principal Explicit authenticated principal mapped from the listener policy.
+ * @param authorization_scopes Exact configured method scopes carried with @p principal.
+ * @param sink Non-blocking transport sink for one response.
+ * @param stop Transport cancellation token.
+ * @param shared_engine Daemon-shared console engine/notifier; required for live follow and optional for replay.
+ * @param transport Normalized ingress transport recorded in the durable RPC audit.
+ * @return Empty on a normal terminal stream, or its canonical failure.
+ */
 [[nodiscard]] auto local_watch_models(const std::filesystem::path&               database_path,
                                       const ::centurion::v1::WatchModelsRequest& request, std::string_view principal,
-                                      const service::console_service::model_watch_sink& sink, std::stop_token stop = {})
+                                      std::span<const std::string>                      authorization_scopes,
+                                      const service::console_service::model_watch_sink& sink, std::stop_token stop = {},
+                                      service::console_engine* shared_engine = nullptr,
+                                      service::audit_transport transport     = service::audit_transport::unix)
     -> std::expected<void, service::error>;
 
 } // namespace centurion::daemon

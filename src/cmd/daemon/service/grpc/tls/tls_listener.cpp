@@ -15,10 +15,11 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
+#include <concepts>
 #include <coroutine>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <format>
 #include <fstream>
 #include <functional>
@@ -33,6 +34,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -136,6 +138,17 @@ auto success_outcome() -> gate_outcome {
   return outcome;
 }
 
+/** @brief Typed resumable overflow for a TLS artifact-download queue ceiling. */
+auto download_overflow_error(std::uint64_t last_safe_offset) -> cs::error {
+  ::centurion::v1::StreamCursorDetail cursor;
+  cursor.set_stream(std::string(cs::rpc_semantics(cs::rpc_operation::download_artifact).name_));
+  cursor.set_last_safe_offset(last_safe_offset);
+  ::google::protobuf::Any detail;
+  if (!detail.PackFrom(cursor))
+    return cs::error(cs::error_code::internal, "failed to encode artifact download resume cursor");
+  return cs::error(cs::error_code::resource_exhausted, "artifact download subscriber queue capacity exceeded", std::move(detail));
+}
+
 /**
  * @brief The fail-closed rejection returned when no principal maps the presented leaf.
  *
@@ -211,8 +224,15 @@ public:
       io->post([continuation] { continuation.resume(); });
       return;
     }
-    // Non-mutating degradation path: run inline so the coroutine still progresses.
-    job();
+    if constexpr (std::same_as<std::invoke_result_t<Fn&>, gate_outcome>) {
+      // Never run a saturated synchronous read inline on the I/O executor. A
+      // waiting stream read used to park the libuv loop here, making unrelated
+      // unary calls and shutdown unresponsive under follow saturation.
+      _result = failure_outcome(cs::error(cs::error_code::resource_exhausted, "blocking service admission is saturated"));
+      io->post([continuation] { continuation.resume(); });
+    } else {
+      job();
+    }
   }
 
   auto await_resume() -> std::invoke_result_t<Fn&> {
@@ -226,69 +246,126 @@ auto writer_saturated_outcome() -> gate_outcome {
 }
 
 /**
- * @brief One-item handoff between a blocking application producer and gRPC I/O.
+ * @brief Bounded non-blocking handoff between an admitted application producer and gRPC I/O.
  *
- * The producer waits whenever the single slot is occupied.  This is deliberately
- * a transport bridge, not another replay queue: the daemon services retain their
- * durable cursor/offset rules while the TLS adapter holds at most one response.
+ * Producers never wait for a slow client. The configured item and serialized-byte
+ * ceilings refuse the first unsafe item; the owning service then returns its typed
+ * durable cursor/offset so the client can resume without a delivery-state row.
  */
 template <typename Item>
-class one_slot_stream {
+class bounded_stream_bridge {
+  struct queued_item {
+    Item        item_;
+    std::size_t bytes_{};
+  };
+
+  std::mutex              _mutex;
+  std::deque<queued_item> _items;
+  std::size_t             _queued_bytes{};
+  std::size_t             _maximum_items;
+  std::size_t             _maximum_bytes;
+  gate_outcome            _outcome{success_outcome()};
+  std::stop_source        _stopped;
+  std::coroutine_handle<> _waiter{};
+  casync::executor*       _waiter_executor{};
+  bool                    _closed{};
+
+  auto wake(std::coroutine_handle<> waiter, casync::executor* executor) -> void {
+    if (waiter && executor != nullptr)
+      executor->post([waiter] { waiter.resume(); });
+  }
+
 public:
+  bounded_stream_bridge(std::size_t maximum_items, std::size_t maximum_bytes)
+      : _maximum_items(maximum_items), _maximum_bytes(maximum_bytes) {
+  }
+
   [[nodiscard]] auto push(Item item) -> bool {
-    std::unique_lock lock(_mutex);
-    _condition.wait(lock, [this] { return !_item.has_value() || _stopped.stop_requested(); });
-    if (_stopped.stop_requested())
-      return false;
-    _item.emplace(std::move(item));
-    _condition.notify_all();
+    const auto              bytes = static_cast<std::size_t>(item.ByteSizeLong());
+    std::coroutine_handle<> waiter;
+    casync::executor*       executor = nullptr;
+    {
+      std::scoped_lock lock(_mutex);
+      if (_stopped.stop_requested() || _closed || _items.size() >= _maximum_items || bytes > _maximum_bytes ||
+          _queued_bytes > _maximum_bytes - bytes)
+        return false;
+      _items.push_back(queued_item{.item_ = std::move(item), .bytes_ = bytes});
+      _queued_bytes += bytes;
+      waiter   = std::exchange(_waiter, {});
+      executor = std::exchange(_waiter_executor, nullptr);
+    }
+    wake(waiter, executor);
     return true;
   }
 
   auto close(gate_outcome outcome) -> void {
-    std::scoped_lock lock(_mutex);
-    if (_closed)
-      return;
-    _outcome = std::move(outcome);
-    _closed  = true;
-    _condition.notify_all();
+    std::coroutine_handle<> waiter;
+    casync::executor*       executor = nullptr;
+    {
+      std::scoped_lock lock(_mutex);
+      if (_closed)
+        return;
+      _outcome = std::move(outcome);
+      _closed  = true;
+      waiter   = std::exchange(_waiter, {});
+      executor = std::exchange(_waiter_executor, nullptr);
+    }
+    wake(waiter, executor);
   }
 
   auto cancel() -> void {
     _stopped.request_stop();
-    std::scoped_lock lock(_mutex);
-    if (!_closed) {
-      _outcome = failure_outcome(cs::error(cs::error_code::cancelled, "gRPC stream consumer cancelled"));
-      _closed  = true;
-    }
-    _condition.notify_all();
+    close(failure_outcome(cs::error(cs::error_code::cancelled, "gRPC stream consumer cancelled")));
   }
 
   [[nodiscard]] auto stop_token() const noexcept -> std::stop_token {
     return _stopped.get_token();
   }
 
-  [[nodiscard]] auto next() -> std::expected<std::optional<Item>, gate_outcome> {
-    std::unique_lock lock(_mutex);
-    _condition.wait(lock, [this] { return _item.has_value() || _closed; });
-    if (_item) {
-      auto item = std::move(_item);
-      _item.reset();
-      _condition.notify_all();
-      return item;
-    }
-    if (!_outcome.ok_)
-      return std::unexpected(_outcome);
-    return std::optional<Item>{};
-  }
+  class next_awaitable {
+    bounded_stream_bridge* _owner;
 
-private:
-  std::mutex              _mutex;
-  std::condition_variable _condition;
-  std::optional<Item>     _item;
-  gate_outcome            _outcome{success_outcome()};
-  std::stop_source        _stopped;
-  bool                    _closed{};
+  public:
+    explicit next_awaitable(bounded_stream_bridge& owner) : _owner(std::addressof(owner)) {
+    }
+
+    [[nodiscard]] auto await_ready() const noexcept -> bool {
+      return false;
+    }
+
+    template <typename Promise>
+    auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+      auto* executor = std::addressof(continuation.promise().current_executor());
+      bool  ready    = false;
+      {
+        std::scoped_lock lock(_owner->_mutex);
+        ready = !_owner->_items.empty() || _owner->_closed;
+        if (!ready) {
+          _owner->_waiter          = continuation;
+          _owner->_waiter_executor = executor;
+        }
+      }
+      if (ready)
+        executor->post([continuation] { continuation.resume(); });
+    }
+
+    auto await_resume() -> std::expected<std::optional<Item>, gate_outcome> {
+      std::scoped_lock lock(_owner->_mutex);
+      if (!_owner->_items.empty()) {
+        auto item = std::move(_owner->_items.front());
+        _owner->_items.pop_front();
+        _owner->_queued_bytes -= item.bytes_;
+        return std::optional<Item>{std::move(item.item_)};
+      }
+      if (!_owner->_outcome.ok_)
+        return std::unexpected(_owner->_outcome);
+      return std::optional<Item>{};
+    }
+  };
+
+  [[nodiscard]] auto next() -> next_awaitable {
+    return next_awaitable(*this);
+  }
 };
 
 } // namespace
@@ -316,13 +393,17 @@ struct tls_listener::impl {
   std::jthread                                                    drain_;
   std::atomic_bool                                                shutdown_started_{};
 
-  /** @brief Relay one live producer through the bounded one-slot TLS stream bridge. */
+  /** @brief Relay one live producer through the bounded item/byte TLS stream bridge. */
   template <typename Response, typename Producer>
   auto relay_stream(::grpc::ServerAsyncWriter<Response>& writer, Producer producer) -> casync::task<gate_outcome> {
-    auto         bridge = std::make_shared<one_slot_stream<Response>>();
-    std::jthread worker([bridge, producer = std::move(producer)]() mutable { bridge->close(producer(*bridge)); });
+    auto bridge   = std::make_shared<bounded_stream_bridge<Response>>(cfg_.snapshot_->limits_.subscriber_items_,
+                                                                      cfg_.snapshot_->limits_.subscriber_bytes_);
+    auto admitted = cfg_.blocking_executor_->try_post(
+        [bridge, producer = std::move(producer)]() mutable { bridge->close(producer(*bridge)); });
+    if (admitted != casync::schedule_status::accepted)
+      co_return failure_outcome(cs::error(cs::error_code::resource_exhausted, "blocking stream admission is saturated"));
     for (;;) {
-      auto next = co_await blocking_invoke(cfg_.blocking_executor_, [bridge] { return bridge->next(); });
+      auto next = co_await bridge->next();
       if (!next)
         co_return next.error();
       if (!*next)
@@ -364,7 +445,8 @@ struct tls_listener::impl {
 
   /** @brief Construct the authenticated service-plane artifact authority for one dispatch. */
   template <typename Request, typename Fn>
-  auto dispatch_artifact(cs::rpc_operation operation, const Request& request, std::string_view principal, Fn&& fn) const
+  auto dispatch_artifact(cs::rpc_operation operation, const Request& request, std::string_view principal,
+                         std::span<const std::string> authorization_scopes, Fn&& fn) const
       -> decltype(fn(std::declval<cs::artifact_service&>())) {
     using result_type = decltype(fn(std::declval<cs::artifact_service&>()));
     auto database     = store::database::open(store::options{.path_ = cfg_.database_path_, .create_ = false});
@@ -381,14 +463,15 @@ struct tls_listener::impl {
     cs::artifact_service service(artifacts, artifact_consoles, root / "staging", root / "published",
                                  cfg_.snapshot_->limits_.artifact_chunk_bytes_, cfg_.snapshot_->limits_.artifact_total_bytes_);
     result_type          result;
-    const cs::rpc_gate_context gate{
-        .call_             = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
-                                                  .requested_deadline_ = cs::rpc_transport_deadline(operation),
-                                                  .stop_               = {}},
-        .principal_        = principal,
-        .capability_probe_ = [&consoles](std::string_view key) { return consoles.advertised_capability(key); },
-        .audit_recorder_   = &audit,
-        .audit_transport_  = cs::audit_transport::tls};
+    const cs::rpc_gate_context  gate{
+        .call_                 = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
+                                                      .requested_deadline_ = cs::rpc_transport_deadline(operation),
+                                                      .stop_               = {}},
+        .principal_            = principal,
+        .authorization_scopes_ = authorization_scopes,
+        .capability_probe_     = [&consoles](std::string_view key) { return consoles.advertised_capability(key); },
+        .audit_recorder_       = &audit,
+        .audit_transport_      = cs::audit_transport::tls};
     const auto dispatched = cs::dispatch_rpc_operation(operation, request, gate, [&] {
       result = fn(service);
       if (!result)
@@ -422,12 +505,13 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome(); // reject before any domain mutation
     } else {
       const std::string mapped = principal->principal_;
+      const auto        scopes = principal->scopes_;
       // StartRun is a mutation: its durable commit runs on the daemon's
       // serialized writer queue (ADR-0032), never on the blocking pool.
       outcome = co_await blocking_invoke(
           cfg_.writer_executor_,
-          [this, &request, &response, mapped] {
-            auto result = local_start_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls);
+          [this, &request, &response, mapped, scopes] {
+            auto result = local_start_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls);
             if (!result) {
               return failure_outcome(result.error());
             }
@@ -466,8 +550,9 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     } else {
       const std::string mapped = principal->principal_;
-      outcome                  = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, mapped] {
-        auto result = local_get_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls);
+      const auto        scopes = principal->scopes_;
+      outcome                  = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, mapped, scopes] {
+        auto result = local_get_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls);
         if (!result) {
           return failure_outcome(result.error());
         }
@@ -505,10 +590,11 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome(); // reject before any domain read/mutation
     } else {
       const std::string mapped = principal->principal_;
+      const auto        scopes = principal->scopes_;
       if (request.replay_only()) {
-        outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events, mapped] {
+        outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events, mapped, scopes] {
           auto result =
-              local_watch_run(cfg_.database_path_, request, mapped, cs::audit_transport::tls,
+              local_watch_run(cfg_.database_path_, request, mapped, scopes, cs::audit_transport::tls,
                               [&request](const std::vector<cs::watch_run_response>& responses) -> std::expected<void, cs::error> {
                                 auto cursor = request.after_sequence();
                                 for (const auto& response : responses) {
@@ -525,23 +611,24 @@ struct tls_listener::impl {
           return success_outcome();
         });
       } else {
-        outcome = co_await relay_stream(writer, [this, request, mapped](one_slot_stream<cs::watch_run_response>& bridge) {
-          auto cursor = request.after_sequence();
-          auto result = local_follow_run(
-              cfg_.database_path_, request, mapped,
-              [&bridge, &cursor](const cs::watch_run_response& response) {
-                if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid) {
-                  bridge.close(failure_outcome(cs::watch_run_item_too_large_error(cursor)));
-                  return false;
-                }
-                cursor = response.event().sequence();
-                return bridge.push(response);
-              },
-              bridge.stop_token(), cs::audit_transport::tls);
-          if (!result)
-            return failure_outcome(result.error());
-          return success_outcome();
-        });
+        outcome =
+            co_await relay_stream(writer, [this, request, mapped, scopes](bounded_stream_bridge<cs::watch_run_response>& bridge) {
+              auto cursor = request.after_sequence();
+              auto result = local_follow_run(
+                  cfg_.database_path_, request, mapped, scopes,
+                  [&bridge, &cursor](const cs::watch_run_response& response) {
+                    if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid) {
+                      bridge.close(failure_outcome(cs::watch_run_item_too_large_error(cursor)));
+                      return false;
+                    }
+                    cursor = response.event().sequence();
+                    return bridge.push(response);
+                  },
+                  bridge.stop_token(), cs::audit_transport::tls);
+              if (!result)
+                return failure_outcome(result.error());
+              return success_outcome();
+            });
       }
     }
     if (outcome.ok_ && request.replay_only()) {
@@ -582,9 +669,10 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
-      outcome                     = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal] {
+      const auto        scopes    = identity->scopes_;
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal, scopes] {
         auto result = dispatch_artifact(
-            cs::rpc_operation::get_artifact, request, principal,
+            cs::rpc_operation::get_artifact, request, principal, scopes,
             [&request, principal](cs::artifact_service& service) { return service.get_artifact(request, principal); });
         if (!result)
           return failure_outcome(result.error());
@@ -616,9 +704,10 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
-      outcome                     = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal] {
+      const auto        scopes    = identity->scopes_;
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal, scopes] {
         auto result = dispatch_artifact(
-            cs::rpc_operation::list_artifacts, request, principal,
+            cs::rpc_operation::list_artifacts, request, principal, scopes,
             [&request, principal](cs::artifact_service& service) { return service.list_artifacts(request, principal); });
         if (!result)
           return failure_outcome(result.error());
@@ -652,10 +741,11 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     } else {
       const std::string principal = identity->principal_;
+      const auto        scopes    = identity->scopes_;
       outcome                     = co_await blocking_invoke(
           cfg_.writer_executor_,
-          [this, &request, &response, principal] {
-            auto result = dispatch_artifact(cs::rpc_operation::begin_artifact_upload, request, principal,
+          [this, &request, &response, principal, scopes] {
+            auto result = dispatch_artifact(cs::rpc_operation::begin_artifact_upload, request, principal, scopes,
                                             [&request, principal](cs::artifact_service& service) {
                                               return service.begin_artifact_upload(request, principal);
                                             });
@@ -691,6 +781,7 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     } else {
       const std::string principal = identity->principal_;
+      const auto        scopes    = identity->scopes_;
       for (;;) {
         ::centurion::v1::UploadArtifactRequest request;
         auto                                   read = adapter_->begin_operation();
@@ -701,9 +792,9 @@ struct tls_listener::impl {
           break;
         outcome = co_await blocking_invoke(
             cfg_.writer_executor_,
-            [this, &request, &response, principal] {
+            [this, &request, &response, principal, scopes] {
               auto result = dispatch_artifact(
-                  cs::rpc_operation::upload_artifact, request, principal,
+                  cs::rpc_operation::upload_artifact, request, principal, scopes,
                   [&request, principal](cs::artifact_service& service) { return service.upload_artifact(request, principal); });
               if (!result)
                 return failure_outcome(result.error());
@@ -741,9 +832,10 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
-      outcome                     = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal] {
+      const auto        scopes    = identity->scopes_;
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal, scopes] {
         auto result = dispatch_artifact(
-            cs::rpc_operation::get_artifact_upload, request, principal,
+            cs::rpc_operation::get_artifact_upload, request, principal, scopes,
             [&request, principal](cs::artifact_service& service) { return service.get_artifact_upload(request, principal); });
         if (!result)
           return failure_outcome(result.error());
@@ -777,10 +869,11 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
+      const auto        scopes    = identity->scopes_;
       outcome                     = co_await blocking_invoke(
           cfg_.writer_executor_,
-          [this, &request, &response, principal] {
-            auto result = dispatch_artifact(cs::rpc_operation::commit_artifact_upload, request, principal,
+          [this, &request, &response, principal, scopes] {
+            auto result = dispatch_artifact(cs::rpc_operation::commit_artifact_upload, request, principal, scopes,
                                             [&request, principal](cs::artifact_service& service) {
                                               return service.commit_artifact_upload(request, principal);
                                             });
@@ -816,10 +909,11 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
+      const auto        scopes    = identity->scopes_;
       outcome                     = co_await blocking_invoke(
           cfg_.writer_executor_,
-          [this, &request, &response, principal] {
-            auto result = dispatch_artifact(cs::rpc_operation::abort_artifact_upload, request, principal,
+          [this, &request, &response, principal, scopes] {
+            auto result = dispatch_artifact(cs::rpc_operation::abort_artifact_upload, request, principal, scopes,
                                             [&request, principal](cs::artifact_service& service) {
                                               return service.abort_artifact_upload(request, principal);
                                             });
@@ -854,12 +948,23 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
+      const auto        scopes    = identity->scopes_;
       outcome                     = co_await relay_stream(
-          writer, [this, request, principal](one_slot_stream<::centurion::v1::DownloadArtifactResponse>& bridge) {
-            auto result = dispatch_artifact(cs::rpc_operation::download_artifact, request, principal,
+          writer, [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::DownloadArtifactResponse>& bridge) {
+            auto result = dispatch_artifact(cs::rpc_operation::download_artifact, request, principal, scopes,
                                             [&request, &bridge, principal](cs::artifact_service& service) {
+                                              auto last_safe_offset = request.offset();
                                               return service.download_artifact(
-                                                  request, [&bridge](const auto& frame) { return bridge.push(frame); },
+                                                  request,
+                                                  [&bridge, &last_safe_offset](const auto& frame) {
+                                                    if (!bridge.push(frame)) {
+                                                      bridge.close(failure_outcome(download_overflow_error(last_safe_offset)));
+                                                      return false;
+                                                    }
+                                                    if (frame.has_chunk())
+                                                      last_safe_offset = frame.chunk().offset() + frame.chunk().data().size();
+                                                    return true;
+                                                  },
                                                   bridge.stop_token(), principal);
                                             });
             if (!result)
@@ -891,15 +996,16 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
-      outcome = co_await relay_stream(writer,
-                                      [this, request, principal](one_slot_stream<::centurion::v1::WatchConsoleResponse>& bridge) {
-                                        auto result = local_watch_console(
-                                            cfg_.database_path_, request, principal,
-                                            [&bridge](const auto& event) { return bridge.push(event); }, bridge.stop_token());
-                                        if (!result)
-                                          return failure_outcome(result.error());
-                                        return success_outcome();
-                                      });
+      const auto        scopes    = identity->scopes_;
+      outcome                     = co_await relay_stream(
+          writer, [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>& bridge) {
+            auto result = local_watch_console(
+                cfg_.database_path_, request, principal, scopes, [&bridge](const auto& event) { return bridge.push(event); },
+                bridge.stop_token(), cfg_.console_engine_, cs::audit_transport::tls);
+            if (!result)
+              return failure_outcome(result.error());
+            return success_outcome();
+          });
     }
     auto finish = adapter_->begin_operation();
     if (!finish)
@@ -925,15 +1031,16 @@ struct tls_listener::impl {
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
-      outcome = co_await relay_stream(writer,
-                                      [this, request, principal](one_slot_stream<::centurion::v1::WatchModelsResponse>& bridge) {
-                                        auto result = local_watch_models(
-                                            cfg_.database_path_, request, principal,
-                                            [&bridge](const auto& event) { return bridge.push(event); }, bridge.stop_token());
-                                        if (!result)
-                                          return failure_outcome(result.error());
-                                        return success_outcome();
-                                      });
+      const auto        scopes    = identity->scopes_;
+      outcome                     = co_await relay_stream(
+          writer, [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::WatchModelsResponse>& bridge) {
+            auto result = local_watch_models(
+                cfg_.database_path_, request, principal, scopes, [&bridge](const auto& event) { return bridge.push(event); },
+                bridge.stop_token(), cfg_.console_engine_, cs::audit_transport::tls);
+            if (!result)
+              return failure_outcome(result.error());
+            return success_outcome();
+          });
     }
     auto finish = adapter_->begin_operation();
     if (!finish)
@@ -992,6 +1099,9 @@ auto tls_listener::create(config configuration) -> std::expected<std::unique_ptr
   // remote policy validates; when it does not, NO TCP bind is performed at all.
   if (!remote_admission_enabled(*configuration.snapshot_)) {
     return std::unexpected(std::string("tls listener: remote admission is disabled; no TCP bind performed"));
+  }
+  if (configuration.console_engine_ == nullptr) {
+    return std::unexpected(std::string("tls listener requires the daemon's shared console engine"));
   }
 
   // A live listener admits mutations, which must reach the daemon's one
