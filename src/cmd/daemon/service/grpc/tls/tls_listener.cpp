@@ -575,7 +575,7 @@ struct tls_listener::impl {
   /** @brief Construct the authenticated service-plane artifact authority for one dispatch. */
   template <typename Request, typename Fn>
   auto dispatch_artifact(cs::rpc_operation operation, const Request& request, std::string_view principal,
-                         std::span<const std::string> authorization_scopes, Fn&& fn) const
+                         std::span<const std::string> authorization_scopes, Fn&& fn, bool record_audit = true) const
       -> decltype(fn(std::declval<cs::artifact_service&>())) {
     using result_type = decltype(fn(std::declval<cs::artifact_service&>()));
     // A remote caller's method scope is transport policy, so reject it before
@@ -606,7 +606,7 @@ struct tls_listener::impl {
         .principal_            = principal,
         .authorization_scopes_ = authorization_scopes,
         .capability_probe_     = [&consoles](std::string_view key) { return consoles.advertised_capability(key); },
-        .audit_recorder_       = &audit,
+        .audit_recorder_       = record_audit ? &audit : nullptr,
         .audit_transport_      = cs::audit_transport::tls};
     const auto dispatched = cs::dispatch_rpc_operation(operation, request, gate, [&] {
       result = fn(service);
@@ -617,6 +617,24 @@ struct tls_listener::impl {
     if (!dispatched)
       return result_type(std::unexpected(dispatched.error()));
     return result;
+  }
+
+  /** @brief Persist the one terminal audit outcome for an admitted UploadArtifact call. */
+  auto record_upload_artifact_outcome(std::string_view principal, std::optional<std::string_view> upload_id,
+                                      const std::expected<void, cs::error>& outcome) const -> std::expected<void, cs::error> {
+    auto database = store::database::open(store::options{.path_ = cfg_.database_path_, .create_ = false});
+    if (!database)
+      return std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message())));
+    store::rpc_audit_repository        audit_repository(*database);
+    cs::rpc_audit_recorder             audit(audit_repository);
+    const cs::rpc_audit_recorder::call call{
+        .operation_   = cs::rpc_operation::upload_artifact,
+        .principal_   = principal,
+        .transport_   = cs::audit_transport::tls,
+        .target_kind_ = upload_id ? std::optional<std::string_view>{"artifact_upload"} : std::nullopt,
+        .target_id_   = upload_id,
+    };
+    return audit.record_completed(call, outcome);
   }
 
   /** @brief Accept one StartRun call, re-arm, authenticate the leaf, then dispatch or reject. */
@@ -928,49 +946,131 @@ struct tls_listener::impl {
     auto accept = adapter_->begin_operation();
     if (!accept)
       co_return;
-    ::grpc::ServerContext                                                                                      context;
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
     ::grpc::ServerAsyncReader<::centurion::v1::UploadArtifactResponse, ::centurion::v1::UploadArtifactRequest> reader(&context);
     artifact_service_->RequestUploadArtifact(&context, &reader, server_cq_.get(), server_cq_.get(), accept->tag());
     if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded)
       co_return;
     adapter_->spawn_rpc(serve_upload_artifact());
     ::centurion::v1::UploadArtifactResponse response;
-    gate_outcome                            outcome  = success_outcome();
-    const auto*                             identity = authenticate(context);
-    if (identity == nullptr) {
+    gate_outcome                            outcome = success_outcome();
+    std::expected<void, cs::error>          terminal_outcome;
+    std::optional<std::string>              audit_upload_id;
+    bool                                    audit_admitted = false;
+    struct stream_identity {
+      std::string   request_id_;
+      std::string   console_session_id_;
+      std::string   upload_id_;
+      std::uint64_t generation_{};
+    };
+    std::optional<stream_identity> stable_identity;
+    const auto*                    identity = authenticate(context);
+    if (!completed) {
+      const auto failure = cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated");
+      outcome            = failure_outcome(failure);
+      terminal_outcome   = std::unexpected(failure);
+    } else if (identity == nullptr) {
       outcome = unauthenticated_outcome();
     } else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
-      for (;;) {
-        ::centurion::v1::UploadArtifactRequest request;
-        auto                                   read = adapter_->begin_operation();
-        if (!read)
-          co_return;
-        reader.Read(&request, read->tag());
-        if (co_await read->wait(std::stop_token{}) != completion_outcome::succeeded)
-          break;
-        outcome = co_await blocking_invoke(
-            cfg_.writer_executor_,
-            [this, &request, &response, principal, scopes] {
-              auto result = dispatch_artifact(
-                  cs::rpc_operation::upload_artifact, request, principal, scopes,
-                  [&request, principal](cs::artifact_service& service) { return service.upload_artifact(request, principal); });
-              if (!result)
-                return failure_outcome(result.error());
-              response = std::move(*result);
-              return success_outcome();
-            },
-            writer_saturated_outcome());
-        if (!outcome.ok_)
-          break;
+      if (auto authorized = cs::authorize_rpc_scope(cs::rpc_operation::upload_artifact, scopes); !authorized) {
+        outcome = failure_outcome(authorized.error());
+      } else {
+        audit_admitted = true;
+        for (;;) {
+          ::centurion::v1::UploadArtifactRequest request;
+          auto                                   read = adapter_->begin_operation();
+          if (!read) {
+            const auto failure = cs::error(cs::error_code::cancelled, "gRPC stream admission closed");
+            outcome            = failure_outcome(failure);
+            terminal_outcome   = std::unexpected(failure);
+            break;
+          }
+          reader.Read(&request, read->tag());
+          if (co_await read->wait(std::stop_token{}) != completion_outcome::succeeded)
+            break;
+
+          const stream_identity next_identity{
+              .request_id_         = request.request_id(),
+              .console_session_id_ = request.console_session_id(),
+              .upload_id_          = request.upload_id(),
+              .generation_         = request.generation(),
+          };
+          if (stable_identity && (stable_identity->request_id_ != next_identity.request_id_ ||
+                                  stable_identity->console_session_id_ != next_identity.console_session_id_ ||
+                                  stable_identity->upload_id_ != next_identity.upload_id_ ||
+                                  stable_identity->generation_ != next_identity.generation_)) {
+            const auto failure =
+                cs::error(cs::error_code::invalid_argument, "artifact upload stream identity changed between chunks");
+            outcome          = failure_outcome(failure);
+            terminal_outcome = std::unexpected(failure);
+            break;
+          }
+          if (!stable_identity)
+            stable_identity = next_identity;
+
+          using upload_result = std::expected<::centurion::v1::UploadArtifactResponse, cs::error>;
+          auto result         = co_await blocking_invoke(
+              cfg_.writer_executor_,
+              [this, &request, principal, scopes] {
+                return dispatch_artifact(
+                    cs::rpc_operation::upload_artifact, request, principal, scopes,
+                    [&request, principal](cs::artifact_service& service) { return service.upload_artifact(request, principal); },
+                    false);
+              },
+              upload_result(
+                  std::unexpected(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"))));
+          if (!result) {
+            outcome          = failure_outcome(result.error());
+            terminal_outcome = std::unexpected(result.error());
+            break;
+          }
+          response        = std::move(*result);
+          audit_upload_id = stable_identity->upload_id_;
+        }
+        if (outcome.ok_ && !stable_identity) {
+          const auto failure = cs::error(cs::error_code::invalid_argument, "artifact upload stream requires a chunk");
+          outcome            = failure_outcome(failure);
+          terminal_outcome   = std::unexpected(failure);
+        }
       }
+
+      auto finish = adapter_->begin_operation();
+      if (finish) {
+        reader.Finish(response, to_grpc_status(outcome), finish->tag());
+        static_cast<void>(co_await finish->wait(std::stop_token{}));
+      }
+      const auto call_completion = co_await completed->wait(std::stop_token{});
+      if (call_completion != completion_outcome::succeeded || context.IsCancelled()) {
+        const auto failure = cs::error(cs::error_code::cancelled, "artifact upload stream was cancelled");
+        terminal_outcome   = std::unexpected(failure);
+      }
+      if (audit_admitted) {
+        const auto recorded = co_await blocking_invoke(
+            cfg_.writer_executor_,
+            [this, principal, audit_upload_id, terminal_outcome] {
+              return record_upload_artifact_outcome(
+                  principal, audit_upload_id ? std::optional<std::string_view>{*audit_upload_id} : std::nullopt,
+                  terminal_outcome);
+            },
+            std::expected<void, cs::error>(
+                std::unexpected(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"))));
+        static_cast<void>(recorded);
+      }
+      co_return;
     }
+
     auto finish = adapter_->begin_operation();
     if (!finish)
       co_return;
     reader.Finish(response, to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
+    if (completed)
+      static_cast<void>(co_await completed->wait(std::stop_token{}));
   }
 
   /** @brief Commit an authenticated artifact upload through the durable service authority. */

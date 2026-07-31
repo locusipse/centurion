@@ -710,6 +710,166 @@ TEST_CASE("tls listener streams authenticated artifact bytes and run/console/mod
   }
 }
 
+TEST_CASE("tls UploadArtifact records one call-scoped terminal audit", "[grpc][tls][live][streaming][artifact][upload][audit]") {
+  using namespace std::chrono_literals;
+  live_tls_harness       harness("tls-run-owner");
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  auto channel   = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                             tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+  auto artifacts = ::centurion::v1::ArtifactService::NewStub(channel);
+
+  const auto begin_upload = [&](std::string_view request_id, std::string_view content) {
+    ::centurion::v1::BeginArtifactUploadRequest begin;
+    begin.set_request_id(request_id);
+    begin.set_console_session_id("01992000-0000-7000-8000-000000000004");
+    begin.set_run_id(std::string(lineage_run_id));
+    begin.set_kind(::centurion::v1::ARTIFACT_KIND_BINARY);
+    begin.set_media_type("application/octet-stream");
+    begin.set_size_bytes(content.size());
+    begin.mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+    begin.mutable_digest()->set_value(digest_bytes(content));
+    ::centurion::v1::BeginArtifactUploadResponse begun;
+    grpc::ClientContext                          context;
+    const auto                                   status = artifacts->BeginArtifactUpload(&context, begin, &begun);
+    INFO(status.error_message());
+    REQUIRE(status.ok());
+    return begun;
+  };
+
+  constexpr std::size_t chunk_bytes = 256U * 1024U;
+
+  SECTION("a multi-chunk stream has one successful audit with one stable identity") {
+    const std::string                       content = std::string(chunk_bytes, 'm') + "terminal";
+    const auto                              begun   = begin_upload("01992000-0000-7000-8000-000000000080", content);
+    grpc::ClientContext                     context;
+    ::centurion::v1::UploadArtifactResponse response;
+    auto                                    stream = artifacts->UploadArtifact(&context, &response);
+    for (std::size_t offset = 0; offset < content.size(); offset += chunk_bytes) {
+      ::centurion::v1::UploadArtifactRequest chunk;
+      chunk.set_request_id("01992000-0000-7000-8000-000000000081");
+      chunk.set_console_session_id("01992000-0000-7000-8000-000000000004");
+      chunk.set_upload_id(begun.upload().id());
+      chunk.set_generation(begun.upload().generation());
+      chunk.set_offset(offset);
+      chunk.set_data(content.substr(offset, std::min(chunk_bytes, content.size() - offset)));
+      REQUIRE(stream->Write(chunk));
+    }
+    stream->WritesDone();
+    const auto status = stream->Finish();
+    INFO(status.error_message());
+    REQUIRE(status.ok());
+    CHECK(response.upload().committed_offset() == content.size());
+
+    auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "ok");
+    REQUIRE(audited.has_value());
+    CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
+    CHECK(audited->principal_ != "tls-run-owner");
+    CHECK(audited->principal_.starts_with("sha256:"));
+    REQUIRE(audited->target_kind_.has_value());
+    CHECK(*audited->target_kind_ == "artifact_upload");
+    REQUIRE(audited->target_id_.has_value());
+    CHECK(*audited->target_id_ == begun.upload().id());
+    CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
+  }
+
+  SECTION("an empty stream fails once and records one invalid terminal audit") {
+    grpc::ClientContext                     context;
+    ::centurion::v1::UploadArtifactResponse response;
+    auto                                    stream = artifacts->UploadArtifact(&context, &response);
+    stream->WritesDone();
+    const auto status = stream->Finish();
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+
+    auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "invalid_argument");
+    REQUIRE(audited.has_value());
+    CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
+    CHECK_FALSE(audited->target_kind_.has_value());
+    CHECK_FALSE(audited->target_id_.has_value());
+    CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
+  }
+
+  SECTION("a changed chunk identity fails the call without advancing the changed chunk") {
+    const std::string                       content(2U * chunk_bytes, 'i');
+    const auto                              begun = begin_upload("01992000-0000-7000-8000-000000000084", content);
+    grpc::ClientContext                     context;
+    ::centurion::v1::UploadArtifactResponse response;
+    auto                                    stream = artifacts->UploadArtifact(&context, &response);
+    ::centurion::v1::UploadArtifactRequest  chunk;
+    chunk.set_request_id("01992000-0000-7000-8000-000000000085");
+    chunk.set_console_session_id("01992000-0000-7000-8000-000000000004");
+    chunk.set_upload_id(begun.upload().id());
+    chunk.set_generation(begun.upload().generation());
+    chunk.set_data(content.substr(0U, chunk_bytes));
+    REQUIRE(stream->Write(chunk));
+    chunk.set_request_id("01992000-0000-7000-8000-000000000086");
+    chunk.set_offset(chunk_bytes);
+    chunk.set_data(content.substr(chunk_bytes));
+    REQUIRE(stream->Write(chunk));
+    stream->WritesDone();
+    const auto status = stream->Finish();
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+
+    auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "invalid_argument");
+    REQUIRE(audited.has_value());
+    REQUIRE(audited->target_id_.has_value());
+    CHECK(*audited->target_id_ == begun.upload().id());
+    CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
+
+    ::centurion::v1::GetArtifactUploadRequest probe;
+    probe.set_console_session_id(chunk.console_session_id());
+    probe.set_upload_id(chunk.upload_id());
+    ::centurion::v1::GetArtifactUploadResponse progress;
+    grpc::ClientContext                        probe_context;
+    const auto                                 probe_status = artifacts->GetArtifactUpload(&probe_context, probe, &progress);
+    INFO(probe_status.error_message());
+    REQUIRE(probe_status.ok());
+    CHECK(progress.upload().committed_offset() == chunk_bytes);
+  }
+
+  SECTION("a cancelled stream records one cancelled terminal audit after its committed offset") {
+    const std::string                       content(2U * chunk_bytes, 'c');
+    const auto                              begun = begin_upload("01992000-0000-7000-8000-000000000082", content);
+    grpc::ClientContext                     context;
+    ::centurion::v1::UploadArtifactResponse response;
+    auto                                    stream = artifacts->UploadArtifact(&context, &response);
+    ::centurion::v1::UploadArtifactRequest  chunk;
+    chunk.set_request_id("01992000-0000-7000-8000-000000000083");
+    chunk.set_console_session_id("01992000-0000-7000-8000-000000000004");
+    chunk.set_upload_id(begun.upload().id());
+    chunk.set_generation(begun.upload().generation());
+    chunk.set_data(content.substr(0U, chunk_bytes));
+    REQUIRE(stream->Write(chunk));
+
+    ::centurion::v1::GetArtifactUploadRequest probe;
+    probe.set_console_session_id(chunk.console_session_id());
+    probe.set_upload_id(chunk.upload_id());
+    ::centurion::v1::GetArtifactUploadResponse progress;
+    const auto                                 deadline = std::chrono::steady_clock::now() + 2s;
+    do {
+      grpc::ClientContext probe_context;
+      const auto          probe_status = artifacts->GetArtifactUpload(&probe_context, probe, &progress);
+      INFO(probe_status.error_message());
+      REQUIRE(probe_status.ok());
+      if (progress.upload().committed_offset() == chunk_bytes)
+        break;
+      std::this_thread::sleep_for(10ms);
+    } while (std::chrono::steady_clock::now() < deadline);
+    REQUIRE(progress.upload().committed_offset() == chunk_bytes);
+
+    context.TryCancel();
+    const auto status = stream->Finish();
+    CHECK(status.error_code() == grpc::StatusCode::CANCELLED);
+
+    auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "cancelled");
+    REQUIRE(audited.has_value());
+    CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
+    REQUIRE(audited->target_id_.has_value());
+    CHECK(*audited->target_id_ == begun.upload().id());
+    CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
+  }
+}
+
 TEST_CASE("tls artifact download slow-consumer overflow resumes from the last safe byte offset",
           "[grpc][tls][live][streaming][artifact][backpressure][resume]") {
   using namespace std::chrono_literals;
@@ -941,6 +1101,18 @@ TEST_CASE("tls listener enforces the mapped certificate principal's least-privil
   CHECK_FALSE(std::filesystem::exists(artifacts_root / "staging"));
   CHECK_FALSE(std::filesystem::exists(artifacts_root / "published"));
 
+  grpc::ClientContext                     upload_context;
+  ::centurion::v1::UploadArtifactResponse upload_response;
+  auto                                    upload = artifacts->UploadArtifact(&upload_context, &upload_response);
+  upload->WritesDone();
+  const auto denied_upload = upload->Finish();
+  INFO(denied_upload.error_message());
+  CHECK(denied_upload.error_code() == grpc::StatusCode::PERMISSION_DENIED);
+  CHECK(denied_upload.error_message() == denied.error_message());
+  CHECK(artifact_upload_count(harness.database_path) == uploads_before);
+  CHECK_FALSE(std::filesystem::exists(artifacts_root / "staging"));
+  CHECK_FALSE(std::filesystem::exists(artifacts_root / "published"));
+
   ::centurion::v1::WatchConsoleRequest watch_console;
   watch_console.set_console_session_id(begin.console_session_id());
   watch_console.set_replay_only(true);
@@ -976,6 +1148,7 @@ TEST_CASE("tls listener enforces the mapped certificate principal's least-privil
   CHECK(entries->at(1).authorization_ == cstore::rpc_audit_authorization::denied);
   CHECK(entries->at(1).status_code_ == "permission_denied");
   CHECK(std::ranges::find(*entries, "BeginArtifactUpload", &cstore::rpc_audit_entry::method_) == entries->end());
+  CHECK(std::ranges::find(*entries, "UploadArtifact", &cstore::rpc_audit_entry::method_) == entries->end());
   for (const auto method : {"WatchConsole", "WatchModels"}) {
     const auto entry = std::ranges::find(*entries, method, &cstore::rpc_audit_entry::method_);
     REQUIRE(entry != entries->end());

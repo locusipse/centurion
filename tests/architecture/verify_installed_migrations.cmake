@@ -91,4 +91,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 20 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 22 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

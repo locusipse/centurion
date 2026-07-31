@@ -97,12 +97,14 @@ rename/transaction crash window, and generation-fenced TTL expiry, all
 fail-closed on missing or ambiguous evidence and never deleting a published or
 audit-held artifact — are now implemented (ADR-0032). Redacted RPC
 authorization/termination audit-evidence production (the append-only
-`rpc_audit_entries` write surface and its redacting recorder) and the artifact
-health/readiness projections are now implemented: every new artifact capability
-advertises its readiness through the daemon-wide capability probe, and the
-confined artifact roots' permissions/path-shape precondition fails startup closed
-before readiness; wiring the recorder into the per-RPC gRPC dispatch path is
-deferred to the transport task. Owner-authorized `GetAgentTurn`
+`rpc_audit_entries` write surface and its redacting recorder) is now wired into
+the currently delivered canonical dispatch boundaries, including call-scoped
+terminal evidence for the TLS artifact and watch streams. Protocol-only clients
+and complete operation parity across the gRPC adapters remain deferred. The
+artifact health/readiness projections are also implemented: every new artifact
+capability advertises its readiness through the daemon-wide capability probe,
+and the confined artifact roots' permissions/path-shape precondition fails
+startup closed before readiness. Owner-authorized `GetAgentTurn`
 inspection now reconstructs bounded redacted turn, checkpoint, frozen
 attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
 terminal lineage after reopen. The canonical
