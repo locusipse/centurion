@@ -187,12 +187,14 @@ The path-scoped `container-amd64.yml` workflow builds the Dockerfile's
 exercises the amd64 CMake/Ninja download branches and SHA-256 pins, the offline
 daemon/CLI/test configure and build, CTest, isolated installed CLI and
 migration smoke, and runtime assembly before that architecture is relied on by
-a consumer. Native CMake install places the reversible SQL set at
-`${CMAKE_INSTALL_DATADIR}/centurion/migrations`; the isolated prefix therefore
-uses `/opt/centurion-smoke/share/centurion/migrations`. The release gate rejects
-any set other than the exact 13 up/down pairs, runs the installed daemon only
+a consumer. The `linux-container-test` build preset caps Ninja at two jobs so
+the full static test matrix and its largest links stay within the 8 GiB
+Docker/CI worker memory boundary. Native CMake install places the reversible
+SQL set at `${CMAKE_INSTALL_DATADIR}/centurion/migrations`; the isolated prefix
+therefore uses `/opt/centurion-smoke/share/centurion/migrations`. The release gate rejects
+any set other than the exact 15 up/down pairs, runs the installed daemon only
 against that directory, and requires `_sqlx_migrations` to contain ordered
-versions 1 through 13 with `success = 1` and no failure rows.
+versions 1 through 15 with `success = 1` and no failure rows.
 `scripts/check-linux-container-release.sh` verifies the workflow keeps those
 gates wired. Its BuildKit cache is shared under an amd64-specific scope to keep
 repeat CI cost bounded without mixing architecture-specific layers.
