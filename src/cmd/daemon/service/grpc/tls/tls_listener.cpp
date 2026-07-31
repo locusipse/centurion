@@ -578,7 +578,14 @@ struct tls_listener::impl {
                          std::span<const std::string> authorization_scopes, Fn&& fn) const
       -> decltype(fn(std::declval<cs::artifact_service&>())) {
     using result_type = decltype(fn(std::declval<cs::artifact_service&>()));
-    auto database     = store::database::open(store::options{.path_ = cfg_.database_path_, .create_ = false});
+    // A remote caller's method scope is transport policy, so reject it before
+    // opening the per-call store or constructing artifact_service (whose
+    // constructor creates the staging and published roots). The canonical
+    // dispatcher repeats this gate for admitted calls; this preflight exists to
+    // keep denied requests from constructing any database/filesystem authority.
+    if (auto authorized = cs::authorize_rpc_scope(operation, authorization_scopes); !authorized)
+      return result_type(std::unexpected(authorized.error()));
+    auto database = store::database::open(store::options{.path_ = cfg_.database_path_, .create_ = false});
     if (!database) {
       return result_type(std::unexpected(cs::error(cs::error_code::internal, std::string(database.error().message()))));
     }
@@ -703,7 +710,10 @@ struct tls_listener::impl {
     if (!accept) {
       co_return;
     }
-    ::grpc::ServerContext                             context;
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
     cs::watch_run_request                             request;
     ::grpc::ServerAsyncWriter<cs::watch_run_response> writer(&context);
     service_->RequestWatchRun(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
@@ -712,10 +722,13 @@ struct tls_listener::impl {
     }
     adapter_->spawn_rpc(serve_watch_run());
 
-    std::vector<cs::watch_run_response> events;
-    gate_outcome                        outcome;
-    const auto*                         principal = authenticate(context);
-    if (principal == nullptr) {
+    std::vector<cs::watch_run_response>                            events;
+    gate_outcome                                                   outcome;
+    std::shared_ptr<bounded_stream_bridge<cs::watch_run_response>> bridge;
+    const auto*                                                    principal = authenticate(context);
+    if (!completed) {
+      outcome = failure_outcome(cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated"));
+    } else if (principal == nullptr) {
       outcome = unauthenticated_outcome(); // reject before any domain read/mutation
     } else {
       const std::string mapped = principal->principal_;
@@ -740,8 +753,15 @@ struct tls_listener::impl {
           return success_outcome();
         });
       } else {
-        outcome =
-            co_await relay_stream(writer, [this, request, mapped, scopes](bounded_stream_bridge<cs::watch_run_response>& bridge) {
+        bridge = std::make_shared<bounded_stream_bridge<cs::watch_run_response>>(cfg_.snapshot_->limits_.subscriber_items_,
+                                                                                 cfg_.snapshot_->limits_.subscriber_bytes_);
+        if (!adapter_->spawn_rpc(observe_stream_completion(std::move(*completed), bridge))) {
+          bridge->cancel();
+          bridge->complete_call();
+        }
+        outcome = co_await relay_stream(
+            writer,
+            [this, request, mapped, scopes](bounded_stream_bridge<cs::watch_run_response>& bridge) {
               auto cursor = request.after_sequence();
               auto result = local_follow_run(
                   cfg_.database_path_, request, mapped, scopes,
@@ -757,7 +777,8 @@ struct tls_listener::impl {
               if (!result)
                 return failure_outcome(result.error());
               return success_outcome();
-            });
+            },
+            bridge);
       }
     }
     if (outcome.ok_ && request.replay_only()) {
@@ -774,10 +795,18 @@ struct tls_listener::impl {
     }
     auto finish = adapter_->begin_operation();
     if (!finish) {
+      if (bridge)
+        co_await bridge->call_completion();
+      else if (completed)
+        static_cast<void>(co_await completed->wait(std::stop_token{}));
       co_return;
     }
     writer.Finish(to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
+    if (bridge)
+      co_await bridge->call_completion();
+    else if (completed)
+      static_cast<void>(co_await completed->wait(std::stop_token{}));
   }
 
   /** @brief Accept authenticated durable upload admission over the TLS service. */
@@ -1173,34 +1202,57 @@ struct tls_listener::impl {
     auto accept = adapter_->begin_operation();
     if (!accept)
       co_return;
-    ::grpc::ServerContext                                           context;
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
     ::centurion::v1::WatchModelsRequest                             request;
     ::grpc::ServerAsyncWriter<::centurion::v1::WatchModelsResponse> writer(&context);
     console_service_->RequestWatchModels(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
     if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded)
       co_return;
     adapter_->spawn_rpc(serve_watch_models());
-    gate_outcome outcome;
-    if (const auto* identity = authenticate(context); identity == nullptr)
+    gate_outcome                                                                 outcome;
+    std::shared_ptr<bounded_stream_bridge<::centurion::v1::WatchModelsResponse>> bridge;
+    if (!completed)
+      outcome = failure_outcome(cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated"));
+    else if (const auto* identity = authenticate(context); identity == nullptr)
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
-      outcome                     = co_await relay_stream(
-          writer, [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::WatchModelsResponse>& bridge) {
+      bridge                      = std::make_shared<bounded_stream_bridge<::centurion::v1::WatchModelsResponse>>(
+          cfg_.snapshot_->limits_.subscriber_items_, cfg_.snapshot_->limits_.subscriber_bytes_);
+      if (!adapter_->spawn_rpc(observe_stream_completion(std::move(*completed), bridge))) {
+        bridge->cancel();
+        bridge->complete_call();
+      }
+      outcome = co_await relay_stream(
+          writer,
+          [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::WatchModelsResponse>& bridge) {
             auto result = local_watch_models(
                 cfg_.database_path_, request, principal, scopes, [&bridge](const auto& event) { return bridge.push(event); },
                 bridge.stop_token(), cfg_.console_engine_, cs::audit_transport::tls);
             if (!result)
               return failure_outcome(result.error());
             return success_outcome();
-          });
+          },
+          bridge);
     }
     auto finish = adapter_->begin_operation();
-    if (!finish)
+    if (!finish) {
+      if (bridge)
+        co_await bridge->call_completion();
+      else if (completed)
+        static_cast<void>(co_await completed->wait(std::stop_token{}));
       co_return;
+    }
     writer.Finish(to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
+    if (bridge)
+      co_await bridge->call_completion();
+    else if (completed)
+      static_cast<void>(co_await completed->wait(std::stop_token{}));
   }
 
   /** @brief Perform the ADR-0032 shutdown ordering; idempotent. */
@@ -1213,7 +1265,11 @@ struct tls_listener::impl {
     //    so every awaiting RPC coroutine resumes and unwinds without tearing down
     //    a ServerContext under an outstanding gRPC operation.
     if (server_) {
-      server_->Shutdown(std::chrono::system_clock::now() + std::chrono::milliseconds(cfg_.drain_deadline_));
+      // gRPC treats a future deadline as a grace period and does not cancel an
+      // idle call until that deadline expires. Cancel at this edge immediately;
+      // the completion adapter below owns the configured cooperative drain
+      // window for producers, terminal audit, and coroutine completion.
+      server_->Shutdown(std::chrono::system_clock::now());
     }
     // 2. Reuse the 5290 ordering: stop adapter admission, request cancellation,
     //    drain active RPC coroutines within the deadline, fence late producers,

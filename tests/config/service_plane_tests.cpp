@@ -51,7 +51,8 @@ auto write_file(const std::filesystem::path& path, std::string_view contents,
 
 auto remote_document(const std::filesystem::path& runtime, const std::filesystem::path& roots,
                      const std::filesystem::path& certificate, const std::filesystem::path& key,
-                     std::string_view fingerprint = std::string_view{}) -> std::string {
+                     std::string_view fingerprint   = std::string_view{},
+                     std::string_view remote_scopes = R"json("run.start", "artifact.read")json") -> std::string {
   const std::string effective_fingerprint = fingerprint.empty() ? std::string(64U, 'a') : std::string(fingerprint);
   return std::format(
       R"json({{
@@ -71,7 +72,7 @@ auto remote_document(const std::filesystem::path& runtime, const std::filesystem
     "principals": {{
       "{}": {{
         "principal": "automation@example",
-        "scopes": ["run.start", "artifact.read"]
+        "scopes": [{}]
       }}
     }}
   }},
@@ -88,7 +89,8 @@ auto remote_document(const std::filesystem::path& runtime, const std::filesystem
     "shutdown_drain_ms": 5000
   }}
 }})json",
-      (runtime / "custom.sock").string(), roots.string(), certificate.string(), key.string(), effective_fingerprint);
+      (runtime / "custom.sock").string(), roots.string(), certificate.string(), key.string(), effective_fingerprint,
+      remote_scopes);
 }
 
 } // namespace
@@ -201,6 +203,26 @@ TEST_CASE("service plane rejects noncanonical fingerprints and symlinked secret 
     REQUIRE_FALSE(snapshot.has_value());
     CHECK(snapshot.error().message().find("regular file") != std::string_view::npos);
   }
+}
+
+TEST_CASE("service plane rejects the owner-only local authority on remote certificate principals",
+          "[config][service-plane][tls][authority][least-privilege][error]") {
+  const temporary_directory home("remote-local-scope");
+  const auto                runtime = home.path() / "runtime";
+  const auto                roots   = home.path() / "client-ca.pem";
+  const auto                cert    = home.path() / "server.pem";
+  const auto                key     = home.path() / "server-key.pem";
+  const auto                config  = home.path() / "service-plane.json";
+  write_file(roots, "roots");
+  write_file(cert, "certificate");
+  write_file(key, "private key");
+  write_file(config,
+             remote_document(runtime, roots, cert, key, {}, R"json("run.observe", "centurion.local.v1")json"));
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().code() == centurion::config::error_code::invalid_configuration);
+  CHECK(snapshot.error().message().find("owner-only centurion.local.v1") != std::string_view::npos);
 }
 
 TEST_CASE("service plane accepts a local socket path that already exists as a file",

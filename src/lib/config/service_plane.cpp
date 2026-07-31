@@ -278,6 +278,9 @@ auto parse_principals(const etc::json::object& remote) -> std::expected<std::vec
       return invalid(
           std::format("service_plane.remote: fingerprint \"{}\" requires a valid principal and nonempty scopes", mapping.key_));
     }
+    if (std::ranges::contains(**scopes, std::string{"centurion.local.v1"})) {
+      return invalid("service_plane.remote: certificate principals cannot receive the owner-only centurion.local.v1 scope");
+    }
     result.push_back(certificate_principal{
         .fingerprint_ = std::string(mapping.key_), .principal_ = std::move(**principal), .scopes_ = std::move(**scopes)});
   }
