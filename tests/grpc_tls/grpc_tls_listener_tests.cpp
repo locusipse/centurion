@@ -784,6 +784,8 @@ TEST_CASE("tls UploadArtifact records one call-scoped terminal audit", "[grpc][t
     auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "invalid_argument");
     REQUIRE(audited.has_value());
     CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
+    CHECK(audited->principal_ != "tls-run-owner");
+    CHECK(audited->principal_.starts_with("sha256:"));
     CHECK_FALSE(audited->target_kind_.has_value());
     CHECK_FALSE(audited->target_id_.has_value());
     CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
@@ -812,6 +814,8 @@ TEST_CASE("tls UploadArtifact records one call-scoped terminal audit", "[grpc][t
 
     auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "invalid_argument");
     REQUIRE(audited.has_value());
+    CHECK(audited->principal_ != "tls-run-owner");
+    CHECK(audited->principal_.starts_with("sha256:"));
     REQUIRE(audited->target_id_.has_value());
     CHECK(*audited->target_id_ == begun.upload().id());
     CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
@@ -864,9 +868,36 @@ TEST_CASE("tls UploadArtifact records one call-scoped terminal audit", "[grpc][t
     auto audited = wait_for_audit_entry(harness.database_path, "UploadArtifact", "cancelled");
     REQUIRE(audited.has_value());
     CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
+    CHECK(audited->principal_ != "tls-run-owner");
+    CHECK(audited->principal_.starts_with("sha256:"));
     REQUIRE(audited->target_id_.has_value());
     CHECK(*audited->target_id_ == begun.upload().id());
     CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 1U);
+
+    grpc::ClientContext                     resume_context;
+    ::centurion::v1::UploadArtifactResponse resumed;
+    auto                                    resume = artifacts->UploadArtifact(&resume_context, &resumed);
+    ::centurion::v1::UploadArtifactRequest  remaining;
+    remaining.set_request_id("01992000-0000-7000-8000-000000000087");
+    remaining.set_console_session_id(chunk.console_session_id());
+    remaining.set_upload_id(chunk.upload_id());
+    remaining.set_generation(chunk.generation());
+    remaining.set_offset(chunk_bytes);
+    remaining.set_data(content.substr(chunk_bytes));
+    REQUIRE(resume->Write(remaining));
+    resume->WritesDone();
+    const auto resume_status = resume->Finish();
+    INFO(resume_status.error_message());
+    REQUIRE(resume_status.ok());
+    CHECK(resumed.upload().committed_offset() == content.size());
+
+    auto resume_audit = wait_for_audit_entry(harness.database_path, "UploadArtifact", "ok");
+    REQUIRE(resume_audit.has_value());
+    CHECK(resume_audit->principal_ != "tls-run-owner");
+    CHECK(resume_audit->principal_.starts_with("sha256:"));
+    REQUIRE(resume_audit->target_id_.has_value());
+    CHECK(*resume_audit->target_id_ == begun.upload().id());
+    CHECK(audit_entry_count(harness.database_path, "UploadArtifact") == 2U);
   }
 }
 
