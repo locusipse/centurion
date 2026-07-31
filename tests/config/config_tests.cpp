@@ -131,10 +131,15 @@ TEST_CASE("client endpoint capability configuration fails closed on partial TLS 
   REQUIRE_FALSE(settings.has_value());
   CHECK(settings.error().message().find("target requires") != std::string::npos);
 
-  write_file(layout->client_, R"json({"schema_version":1,"transport":"unix","target":""})json");
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"unix","target":"127.0.0.1:50051"})json");
   settings = centurion::config::load_client_settings(*layout);
   REQUIRE_FALSE(settings.has_value());
-  CHECK(settings.error().message().find("must not be empty") != std::string::npos);
+  CHECK(settings.error().message().find("without a network authority") != std::string::npos);
+
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"unix","target":"unix://remote/tmp/daemon.sock"})json");
+  settings = centurion::config::load_client_settings(*layout);
+  REQUIRE_FALSE(settings.has_value());
+  CHECK(settings.error().message().find("without a network authority") != std::string::npos);
 }
 
 TEST_CASE("load_file_settings falls back to built-in defaults when ~/.centurion/config is absent",

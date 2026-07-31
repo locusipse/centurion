@@ -41,6 +41,14 @@ auto readable_regular_file(const std::filesystem::path& path) -> bool {
   return stream.good();
 }
 
+auto valid_unix_target(std::string_view target) -> bool {
+  if (!target.starts_with("unix:/") || target.starts_with("unix://")) {
+    return false;
+  }
+  const std::filesystem::path path(target.substr(std::string_view("unix:").size()));
+  return path.is_absolute() && path.has_filename() && path.lexically_normal() == path;
+}
+
 } // namespace
 
 auto load_client_settings(const paths& layout) -> std::expected<client_settings, error> {
@@ -105,11 +113,11 @@ auto load_client_settings(const paths& layout) -> std::expected<client_settings,
   if (transport->value_or("loopback") == "loopback") {
     settings.transport_ = client_transport::loopback;
   } else if (**transport == "unix") {
-    if (*target && (*target)->empty()) {
-      return invalid("client.json: unix target must not be empty");
-    }
     settings.transport_ = client_transport::unix_socket;
     settings.target_    = target->value_or(std::format("unix:{}", (layout.runtime_ / "centurion-v1.sock").string()));
+    if (!valid_unix_target(*settings.target_)) {
+      return invalid("client.json: unix target must be canonical unix:/absolute/socket-path without a network authority");
+    }
   } else if (**transport == "tls") {
     settings.transport_ = client_transport::tls;
     if (!*target || (*target)->empty() || !*roots || !*certificate || !*key) {

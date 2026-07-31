@@ -48,10 +48,49 @@ import std;
 namespace {
 
 constexpr std::string_view valid_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+constexpr std::string_view efgh_sha256 = "\xe5"
+                                         "\xe0"
+                                         "\x88"
+                                         "\xa0"
+                                         "\xb6"
+                                         "\x61"
+                                         "\x63"
+                                         "\xa0"
+                                         "\xa2"
+                                         "\x6a"
+                                         "\x5e"
+                                         "\x05"
+                                         "\x3d"
+                                         "\x2a"
+                                         "\x44"
+                                         "\x96"
+                                         "\xdc"
+                                         "\x16"
+                                         "\xab"
+                                         "\x6e"
+                                         "\x0e"
+                                         "\x3d"
+                                         "\xd1"
+                                         "\xad"
+                                         "\xf2"
+                                         "\xd1"
+                                         "\x6a"
+                                         "\xa8"
+                                         "\x4a"
+                                         "\x07"
+                                         "\x8c"
+                                         "\x9d";
 
 class reconnecting_run_service final : public ::centurion::v1::RunService::Service {
 public:
-  enum class behavior { reconnect, block_until_cancelled };
+  enum class behavior {
+    reconnect,
+    block_until_cancelled,
+    progress_across_many_reconnects,
+    server_cancelled,
+    invalid_terminal,
+    expired_terminal
+  };
 
   explicit reconnecting_run_service(behavior selected = behavior::reconnect) : behavior_(selected) {
   }
@@ -69,9 +108,27 @@ public:
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       return {::grpc::StatusCode::CANCELLED, "client cancelled active watch"};
     }
+    if (behavior_ == behavior::server_cancelled)
+      return {::grpc::StatusCode::CANCELLED, "server cancelled active watch"};
     ::centurion::v1::WatchRunResponse response;
     auto*                             event = response.mutable_event();
     event->set_run_id(request->run_id());
+    if (behavior_ == behavior::invalid_terminal || behavior_ == behavior::expired_terminal) {
+      event->set_sequence(request->after_sequence() + 1U);
+      event->mutable_interaction_terminal()->set_status(behavior_ == behavior::invalid_terminal
+                                                            ? ::centurion::v1::INTERACTION_STATUS_PENDING
+                                                            : ::centurion::v1::INTERACTION_STATUS_EXPIRED);
+      static_cast<void>(writer->Write(response));
+      return ::grpc::Status::OK;
+    }
+    if (behavior_ == behavior::progress_across_many_reconnects) {
+      event->set_sequence(request->after_sequence() + 1U);
+      event->mutable_started();
+      if (!writer->Write(response))
+        return {::grpc::StatusCode::CANCELLED, "client stopped"};
+      return event->sequence() < 13U ? ::grpc::Status(::grpc::StatusCode::UNAVAILABLE, "progressing reconnect")
+                                     : ::grpc::Status::OK;
+    }
     event->set_sequence(6U);
     event->mutable_started();
     if (!writer->Write(response))
@@ -87,7 +144,24 @@ public:
 
 class reconnecting_artifact_service final : public ::centurion::v1::ArtifactService::Service {
 public:
+  enum class behavior { valid, corrupt_content, malformed_nonfinal_chunk };
+
+  explicit reconnecting_artifact_service(behavior selected = behavior::valid) : behavior_(selected) {
+  }
+
+  behavior                   behavior_;
   std::vector<std::uint64_t> requested_offsets_;
+
+  auto GetArtifact(::grpc::ServerContext*, const ::centurion::v1::GetArtifactRequest* request,
+                   ::centurion::v1::GetArtifactResponse* response) -> ::grpc::Status override {
+    auto* artifact = response->mutable_artifact();
+    artifact->set_id(request->artifact_id());
+    artifact->set_size_bytes(4U);
+    artifact->set_chunk_size_bytes(2U);
+    artifact->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+    artifact->mutable_digest()->set_value(efgh_sha256);
+    return ::grpc::Status::OK;
+  }
 
   auto DownloadArtifact(::grpc::ServerContext*, const ::centurion::v1::DownloadArtifactRequest* request,
                         ::grpc::ServerWriter<::centurion::v1::DownloadArtifactResponse>* writer) -> ::grpc::Status override {
@@ -96,17 +170,22 @@ public:
     auto*                                     chunk = response.mutable_chunk();
     chunk->set_artifact_id(request->artifact_id());
     chunk->set_offset(request->offset());
-    chunk->set_data(requested_offsets_.size() == 1U ? "ef" : "gh");
+    if (behavior_ == behavior::malformed_nonfinal_chunk)
+      chunk->set_data("e");
+    else
+      chunk->set_data(requested_offsets_.size() == 1U ? "ef" : behavior_ == behavior::corrupt_content ? "gi" : "gh");
     if (!writer->Write(response))
       return {::grpc::StatusCode::CANCELLED, "client stopped"};
+    if (behavior_ == behavior::malformed_nonfinal_chunk)
+      return ::grpc::Status::OK;
     if (requested_offsets_.size() == 1U)
       return {::grpc::StatusCode::UNAVAILABLE, "deliberate reconnect"};
 
     auto* complete = response.mutable_complete();
     complete->set_artifact_id(request->artifact_id());
-    complete->set_total_size_bytes(8U);
+    complete->set_total_size_bytes(4U);
     complete->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
-    complete->mutable_digest()->set_value(std::string(32U, '\x5a'));
+    complete->mutable_digest()->set_value(efgh_sha256);
     if (!writer->Write(response))
       return {::grpc::StatusCode::CANCELLED, "client stopped"};
     return ::grpc::Status::OK;
@@ -116,6 +195,7 @@ public:
 class client_grpc_fixture {
   reconnecting_run_service&       _runs;
   reconnecting_artifact_service&  _artifacts;
+  std::filesystem::path           _socket_directory;
   std::unique_ptr<::grpc::Server> _server;
 
 public:
@@ -123,21 +203,26 @@ public:
 
   client_grpc_fixture(reconnecting_run_service& runs, reconnecting_artifact_service& artifacts)
       : _runs(runs), _artifacts(artifacts) {
+    _socket_directory = std::filesystem::temp_directory_path() /
+                        std::format("centurion-client-grpc-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(_socket_directory);
+    std::filesystem::permissions(_socket_directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    const auto            target = std::format("unix:{}", (_socket_directory / "client-test.sock").string());
     ::grpc::ServerBuilder builder;
-    int                   port = 0;
-    builder.AddListeningPort("127.0.0.1:0", ::grpc::InsecureServerCredentials(), &port);
+    builder.AddListeningPort(target, ::grpc::InsecureServerCredentials());
     builder.RegisterService(&_runs);
     builder.RegisterService(&_artifacts);
     _server = builder.BuildAndStart();
     REQUIRE(_server != nullptr);
-    REQUIRE(port != 0);
-    endpoint_.target_   = std::format("127.0.0.1:{}", port);
+    endpoint_.target_   = target;
     endpoint_.deadline_ = std::chrono::seconds(2);
   }
 
   ~client_grpc_fixture() {
     _server->Shutdown();
     _server->Wait();
+    std::error_code ignored;
+    std::filesystem::remove_all(_socket_directory, ignored);
   }
 };
 
@@ -1007,6 +1092,13 @@ auto append_console_entry(const std::filesystem::path& database_path, std::strin
 
 TEST_CASE("protocol clients fail closed when the selected gRPC listener cannot negotiate optional capabilities",
           "[cli][grpc][capability][no-local-execution]") {
+  centurion::cli::grpc_endpoint insecure_network;
+  insecure_network.target_   = "127.0.0.1:50051";
+  insecure_network.deadline_ = std::chrono::milliseconds(25);
+  auto rejected_network      = centurion::cli::negotiate_grpc_capabilities(insecure_network);
+  REQUIRE_FALSE(rejected_network.has_value());
+  CHECK(rejected_network.error().code_ == centurion::cli::ingress_error_code::invalid_argument);
+
   cli_fixture fixture;
   {
     std::ofstream profile(fixture.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
@@ -1040,6 +1132,7 @@ TEST_CASE("artifact capability negotiation never manufactures unavailable daemon
   CHECK_FALSE(capabilities.supports("centurion.artifacts.download"));
   capabilities.versions_["centurion.artifacts.download"] = 1U;
   CHECK(capabilities.supports("centurion.artifacts.download"));
+  capabilities.versions_["centurion.artifacts.metadata"] = 1U;
 
   std::stop_source cancelled;
   cancelled.request_stop();
@@ -1113,6 +1206,77 @@ TEST_CASE("active gRPC run watch applies the configured deadline to every reconn
   CHECK(std::ranges::all_of(runs.requested_cursors_, [](std::uint64_t cursor) { return cursor == 17U; }));
 }
 
+TEST_CASE("gRPC run watch resets its reconnect budget after each durable forward-progress event",
+          "[cli][grpc][deadline][cursor][reconnect][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::progress_across_many_reconnects);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+  std::vector<std::uint64_t>    accepted;
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [&accepted](const centurion::cli::watch_run_line& line) -> std::expected<void, centurion::cli::ingress_error> {
+        accepted.push_back(line.sequence_);
+        return {};
+      },
+      {});
+
+  INFO((watched.has_value() ? std::string{} : watched.error().message_));
+  REQUIRE(watched.has_value());
+  CHECK(runs.requested_cursors_.size() == 8U);
+  CHECK(accepted == std::vector<std::uint64_t>{6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U});
+}
+
+TEST_CASE("gRPC run watch distinguishes local stop from a server-side cancelled result",
+          "[cli][grpc][cancel][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::server_cancelled);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> { return {}; }, {});
+
+  REQUIRE_FALSE(watched.has_value());
+  CHECK(watched.error().code_ == centurion::cli::ingress_error_code::cancelled);
+}
+
+TEST_CASE("gRPC run watch rejects a non-terminal interaction status in terminal event projection",
+          "[cli][grpc][projection][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::invalid_terminal);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> { return {}; }, {});
+
+  REQUIRE_FALSE(watched.has_value());
+  CHECK(watched.error().code_ == centurion::cli::ingress_error_code::internal);
+  CHECK(watched.error().message_.find("non-terminal interaction status") != std::string::npos);
+}
+
+TEST_CASE("gRPC run watch uses the loopback-normalized interaction terminal discriminator",
+          "[cli][grpc][projection][no-local-execution]") {
+  reconnecting_run_service                      runs(reconnecting_run_service::behavior::expired_terminal);
+  reconnecting_artifact_service                 artifacts;
+  client_grpc_fixture                           fixture(runs, artifacts);
+  std::optional<centurion::cli::watch_run_line> projected;
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [&projected](const centurion::cli::watch_run_line& line) -> std::expected<void, centurion::cli::ingress_error> {
+        projected = line;
+        return {};
+      },
+      {});
+
+  REQUIRE(watched.has_value());
+  REQUIRE(projected.has_value());
+  CHECK(projected->event_type_ == "interaction.expired");
+  CHECK(projected->payload_json_.find("interaction_terminal") != std::string::npos);
+}
+
 TEST_CASE("gRPC artifact download reconnects at the exact accepted offset and requires terminal evidence",
           "[cli][grpc][artifact][cursor][reconnect][no-local-execution]") {
   reconnecting_run_service             runs;
@@ -1120,17 +1284,56 @@ TEST_CASE("gRPC artifact download reconnects at the exact accepted offset and re
   client_grpc_fixture                  fixture(runs, artifacts);
   centurion::cli::service_capabilities capabilities;
   capabilities.versions_.emplace("centurion.artifacts.download", 1U);
+  capabilities.versions_.emplace("centurion.artifacts.metadata", 1U);
 
   const auto downloaded =
-      centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 4U, {});
+      centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
 
   INFO((downloaded.has_value() ? std::string{} : downloaded.error().message_));
   REQUIRE(downloaded.has_value());
-  CHECK(artifacts.requested_offsets_ == std::vector<std::uint64_t>{4U, 6U});
+  CHECK(artifacts.requested_offsets_ == std::vector<std::uint64_t>{0U, 2U});
   const std::string bytes(reinterpret_cast<const char*>(downloaded->bytes_.data()), downloaded->bytes_.size());
   CHECK(bytes == "efgh");
-  CHECK(downloaded->size_bytes_ == 8U);
-  CHECK(downloaded->sha256_ == std::vector<std::byte>(32U, std::byte{0x5a}));
+  CHECK(downloaded->size_bytes_ == 4U);
+  CHECK(downloaded->sha256_.size() == 32U);
+}
+
+TEST_CASE("gRPC artifact download rejects malformed chunks and content that disagrees with immutable metadata",
+          "[cli][grpc][artifact][integrity][no-local-execution]") {
+  centurion::cli::service_capabilities capabilities;
+  capabilities.versions_.emplace("centurion.artifacts.download", 1U);
+  capabilities.versions_.emplace("centurion.artifacts.metadata", 1U);
+
+  SECTION("non-final chunks must fill the metadata chunk size") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::malformed_nonfinal_chunk);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("exact-offset cursor contract") != std::string::npos);
+  }
+
+  SECTION("downloaded bytes must match metadata SHA-256") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::corrupt_content);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("does not match its immutable SHA-256 metadata") != std::string::npos);
+  }
+
+  SECTION("caller-supplied suffixes are rejected because no trusted prefix hash state exists") {
+    reconnecting_run_service runs;
+    reconnecting_artifact_service artifacts;
+    client_grpc_fixture fixture(runs, artifacts);
+    const auto downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 2U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().code_ == centurion::cli::ingress_error_code::invalid_argument);
+    CHECK(artifacts.requested_offsets_.empty());
+  }
 }
 
 auto append_console_content(const std::filesystem::path& database_path, std::string_view session_id, std::uint64_t sequence,

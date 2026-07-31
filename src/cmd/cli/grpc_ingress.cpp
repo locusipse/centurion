@@ -20,6 +20,18 @@ auto internal(std::string message) -> ingress_error {
   return {.code_ = ingress_error_code::internal, .message_ = std::move(message)};
 }
 
+auto hex_encode(std::string_view bytes) -> std::string {
+  constexpr std::string_view digits = "0123456789abcdef";
+  std::string                result;
+  result.reserve(bytes.size() * 2U);
+  for (const char value : bytes) {
+    const auto byte = static_cast<unsigned char>(value);
+    result.push_back(digits[byte >> 4U]);
+    result.push_back(digits[byte & 0x0fU]);
+  }
+  return result;
+}
+
 auto classify(const ::grpc::Status& status) -> ingress_error {
   ingress_error_code code = ingress_error_code::internal;
   switch (status.error_code()) {
@@ -70,6 +82,14 @@ auto read_file(const std::filesystem::path& path) -> std::expected<std::string, 
   return std::string(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
 }
 
+auto valid_unix_target(std::string_view target) -> bool {
+  if (!target.starts_with("unix:/") || target.starts_with("unix://")) {
+    return false;
+  }
+  const std::filesystem::path path(target.substr(std::string_view("unix:").size()));
+  return path.is_absolute() && path.has_filename() && path.lexically_normal() == path;
+}
+
 auto channel_for(const grpc_endpoint& endpoint) -> std::expected<std::shared_ptr<::grpc::Channel>, ingress_error> {
   std::shared_ptr<::grpc::ChannelCredentials> credentials;
   if (endpoint.tls_) {
@@ -85,6 +105,12 @@ auto channel_for(const grpc_endpoint& endpoint) -> std::expected<std::shared_ptr
     options.pem_private_key = std::move(*key);
     credentials             = ::grpc::SslCredentials(options);
   } else {
+    if (!valid_unix_target(endpoint.target_)) {
+      return std::unexpected(ingress_error{
+          .code_    = ingress_error_code::invalid_argument,
+          .message_ = "insecure gRPC endpoints require a canonical unix:/absolute/socket-path target",
+      });
+    }
     credentials = ::grpc::InsecureChannelCredentials();
   }
   if (!credentials) {
@@ -98,15 +124,17 @@ auto set_deadline(::grpc::ClientContext& context, std::chrono::milliseconds dead
 }
 
 auto serialize_json(const ::google::protobuf::Message& message) -> std::expected<std::string, ingress_error> {
+  ::google::protobuf::util::JsonPrintOptions options;
+  options.preserve_proto_field_names = true;
   std::string output;
-  const auto  status = ::google::protobuf::util::MessageToJsonString(message, &output);
+  const auto  status = ::google::protobuf::util::MessageToJsonString(message, &output, options);
   if (!status.ok()) {
     return std::unexpected(internal(std::format("serialize Protobuf JSON failed: {}", status.message())));
   }
   return output;
 }
 
-auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::string_view {
+auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::expected<std::string_view, ingress_error> {
   switch (event.payload_case()) {
   case ::centurion::v1::RunEvent::kStarted:
     return "workflow.started";
@@ -142,8 +170,22 @@ auto event_type_name(const ::centurion::v1::RunEvent& event) -> std::string_view
     return "interaction.requested";
   case ::centurion::v1::RunEvent::kInteractionAnswered:
     return "interaction.answered";
-  case ::centurion::v1::RunEvent::kInteractionTerminal:
-    return "interaction.terminal";
+  case ::centurion::v1::RunEvent::kInteractionTerminal: {
+    switch (event.interaction_terminal().status()) {
+    case ::centurion::v1::INTERACTION_STATUS_EXPIRED:
+      return "interaction.expired";
+    case ::centurion::v1::INTERACTION_STATUS_CANCELLED:
+      return "interaction.cancelled";
+    case ::centurion::v1::INTERACTION_STATUS_UNSPECIFIED:
+    case ::centurion::v1::INTERACTION_STATUS_PENDING:
+    case ::centurion::v1::INTERACTION_STATUS_ANSWERED:
+      return std::unexpected(internal("daemon returned a non-terminal interaction status in a terminal event"));
+    case ::centurion::v1::InteractionStatus_INT_MIN_SENTINEL_DO_NOT_USE_:
+    case ::centurion::v1::InteractionStatus_INT_MAX_SENTINEL_DO_NOT_USE_:
+      return std::unexpected(internal("daemon returned an unknown interaction status in a terminal event"));
+    }
+    return std::unexpected(internal("daemon returned an unknown interaction status in a terminal event"));
+  }
   case ::centurion::v1::RunEvent::kTimerCancelled:
     return "timer.cancelled";
   case ::centurion::v1::RunEvent::PAYLOAD_NOT_SET:
@@ -297,8 +339,9 @@ auto show_run_over_grpc(const grpc_endpoint& endpoint, const show_run_input& inp
 
 auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& input, const watch_run_line_sink& sink,
                          std::stop_token stop) -> std::expected<void, ingress_error> {
-  std::uint64_t cursor = input.after_sequence_;
-  for (std::size_t attempt = 0; attempt != 6U; ++attempt) {
+  std::uint64_t cursor                    = input.after_sequence_;
+  std::size_t   failures_without_progress = 0U;
+  while (true) {
     if (stop.stop_requested())
       return {};
     auto channel = channel_for(endpoint);
@@ -316,15 +359,22 @@ auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& i
     std::stop_callback                cancel(stop, [&context] { context.TryCancel(); });
     auto                              reader = stub->WatchRun(&context, request);
     ::centurion::v1::WatchRunResponse response;
+    bool                              made_progress = false;
     while (reader->Read(&response)) {
       const auto& event = response.event();
       if (event.sequence() <= cursor)
         continue;
+      auto event_type = event_type_name(event);
+      if (!event_type) {
+        context.TryCancel();
+        static_cast<void>(reader->Finish());
+        return std::unexpected(event_type.error());
+      }
       auto json = serialize_json(event);
       if (!json)
         return std::unexpected(json.error());
       auto accepted = sink({.sequence_       = event.sequence(),
-                            .event_type_     = std::string(event_type_name(event)),
+                            .event_type_     = std::string(*event_type),
                             .payload_json_   = std::move(*json),
                             .current_status_ = event_status(event)});
       if (!accepted) {
@@ -332,43 +382,73 @@ auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& i
         static_cast<void>(reader->Finish());
         return std::unexpected(accepted.error());
       }
-      cursor = event.sequence();
+      cursor        = event.sequence();
+      made_progress = true;
     }
     const auto status = reader->Finish();
-    if (status.ok() || stop.stop_requested() || status.error_code() == ::grpc::StatusCode::CANCELLED)
+    if (status.ok() || stop.stop_requested())
       return {};
     if (status.error_code() != ::grpc::StatusCode::UNAVAILABLE && status.error_code() != ::grpc::StatusCode::DEADLINE_EXCEEDED &&
         status.error_code() != ::grpc::StatusCode::RESOURCE_EXHAUSTED) {
       return std::unexpected(classify(status));
     }
-    if (attempt == 5U)
+    failures_without_progress = made_progress ? 0U : failures_without_progress + 1U;
+    if (failures_without_progress >= 6U)
       return std::unexpected(classify(status));
-    std::this_thread::sleep_for(std::chrono::milliseconds(25U << attempt));
+    const auto backoff_step = std::min<std::size_t>(failures_without_progress, 5U);
+    std::this_thread::sleep_for(std::chrono::milliseconds(25U << backoff_step));
   }
-  return std::unexpected(internal("gRPC watch reconnect budget exhausted"));
 }
 
 auto download_artifact_over_grpc(const grpc_endpoint& endpoint, const service_capabilities& capabilities,
                                  std::string_view console_session_id, std::string_view artifact_id, std::uint64_t offset,
                                  std::stop_token stop) -> std::expected<artifact_download, ingress_error> {
   constexpr std::uint64_t maximum_artifact_size = 64U * 1024U * 1024U;
-  if (!capabilities.supports("centurion.artifacts.download")) {
+  constexpr std::uint32_t maximum_chunk_size    = 16U * 1024U * 1024U;
+  if (!capabilities.supports("centurion.artifacts.metadata") || !capabilities.supports("centurion.artifacts.download")) {
     return std::unexpected(ingress_error{.code_    = ingress_error_code::failed_precondition,
-                                         .message_ = "daemon does not advertise centurion.artifacts.download"});
+                                         .message_ = "daemon does not advertise artifact metadata and download"});
   }
-  if (offset > maximum_artifact_size) {
-    return std::unexpected(ingress_error{.code_    = ingress_error_code::invalid_argument,
-                                         .message_ = "artifact download offset exceeds the client size ceiling"});
+  if (offset != 0U) {
+    return std::unexpected(
+        ingress_error{.code_    = ingress_error_code::invalid_argument,
+                      .message_ = "verified artifact downloads must begin at offset zero; reconnect resumption is internal"});
   }
-  artifact_download result{.artifact_id_ = std::string(artifact_id), .bytes_ = {}, .size_bytes_ = 0U, .sha256_ = {}};
-  std::uint64_t     cursor = offset;
-  for (std::size_t attempt = 0; attempt != 6U; ++attempt) {
-    if (stop.stop_requested())
+  if (stop.stop_requested()) {
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::cancelled, .message_ = "artifact download cancelled"});
+  }
+  auto channel = channel_for(endpoint);
+  if (!channel)
+    return std::unexpected(channel.error());
+  auto stub = ::centurion::v1::ArtifactService::NewStub(*channel);
+
+  ::centurion::v1::GetArtifactRequest metadata_request;
+  metadata_request.set_console_session_id(console_session_id);
+  metadata_request.set_artifact_id(artifact_id);
+  ::grpc::ClientContext metadata_context;
+  set_deadline(metadata_context, endpoint.deadline_);
+  std::stop_callback                   cancel_metadata(stop, [&metadata_context] { metadata_context.TryCancel(); });
+  ::centurion::v1::GetArtifactResponse metadata_response;
+  const auto metadata_status = stub->GetArtifact(&metadata_context, metadata_request, &metadata_response);
+  if (!metadata_status.ok())
+    return std::unexpected(classify(metadata_status));
+  const auto& metadata = metadata_response.artifact();
+  if (metadata.id() != artifact_id || metadata.size_bytes() > maximum_artifact_size || metadata.chunk_size_bytes() == 0U ||
+      metadata.chunk_size_bytes() > maximum_chunk_size ||
+      metadata.digest().algorithm() != ::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256 ||
+      metadata.digest().value().size() != 32) {
+    return std::unexpected(internal("artifact metadata violates the bounded download contract"));
+  }
+
+  artifact_download result{
+      .artifact_id_ = std::string(artifact_id), .bytes_ = {}, .size_bytes_ = metadata.size_bytes(), .sha256_ = {}};
+  result.bytes_.reserve(static_cast<std::size_t>(metadata.size_bytes()));
+  std::uint64_t cursor                    = 0U;
+  std::size_t   failures_without_progress = 0U;
+  while (true) {
+    if (stop.stop_requested()) {
       return std::unexpected(ingress_error{.code_ = ingress_error_code::cancelled, .message_ = "artifact download cancelled"});
-    auto channel = channel_for(endpoint);
-    if (!channel)
-      return std::unexpected(channel.error());
-    auto                                     stub = ::centurion::v1::ArtifactService::NewStub(*channel);
+    }
     ::centurion::v1::DownloadArtifactRequest request;
     request.set_console_session_id(console_session_id);
     request.set_artifact_id(artifact_id);
@@ -379,6 +459,7 @@ auto download_artifact_over_grpc(const grpc_endpoint& endpoint, const service_ca
     auto                                      reader = stub->DownloadArtifact(&context, request);
     ::centurion::v1::DownloadArtifactResponse response;
     bool                                      received_complete = false;
+    bool                                      made_progress     = false;
     while (reader->Read(&response)) {
       if (received_complete) {
         context.TryCancel();
@@ -386,9 +467,10 @@ auto download_artifact_over_grpc(const grpc_endpoint& endpoint, const service_ca
         return std::unexpected(internal("artifact stream continued after terminal evidence"));
       }
       if (response.has_chunk()) {
-        if (response.chunk().artifact_id() != artifact_id || response.chunk().offset() != cursor ||
-            response.chunk().data().empty() ||
-            static_cast<std::uint64_t>(response.chunk().data().size()) > maximum_artifact_size - cursor) {
+        const auto remaining = metadata.size_bytes() - cursor;
+        const auto expected  = std::min<std::uint64_t>(metadata.chunk_size_bytes(), remaining);
+        if (response.chunk().artifact_id() != artifact_id || response.chunk().offset() != cursor || expected == 0U ||
+            static_cast<std::uint64_t>(response.chunk().data().size()) != expected) {
           context.TryCancel();
           static_cast<void>(reader->Finish());
           return std::unexpected(internal("artifact stream violated the exact-offset cursor contract"));
@@ -397,25 +479,36 @@ auto download_artifact_over_grpc(const grpc_endpoint& endpoint, const service_ca
         result.bytes_.insert(result.bytes_.end(), reinterpret_cast<const std::byte*>(bytes.data()),
                              reinterpret_cast<const std::byte*>(bytes.data() + bytes.size()));
         cursor += static_cast<std::uint64_t>(bytes.size());
+        made_progress = true;
       } else if (response.has_complete()) {
         const auto& complete = response.complete();
-        if (complete.artifact_id() != artifact_id || complete.total_size_bytes() != cursor ||
-            complete.digest().algorithm() != ::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256 ||
-            complete.digest().value().size() != 32) {
+        if (complete.artifact_id() != artifact_id || complete.total_size_bytes() != metadata.size_bytes() ||
+            cursor != metadata.size_bytes() || complete.digest().algorithm() != metadata.digest().algorithm() ||
+            complete.digest().value() != metadata.digest().value()) {
           context.TryCancel();
           static_cast<void>(reader->Finish());
           return std::unexpected(internal("artifact stream returned inconsistent terminal evidence"));
         }
         received_complete  = true;
-        result.size_bytes_ = response.complete().total_size_bytes();
-        const auto& digest = response.complete().digest().value();
+        const auto& digest = complete.digest().value();
         result.sha256_.assign(reinterpret_cast<const std::byte*>(digest.data()),
                               reinterpret_cast<const std::byte*>(digest.data() + digest.size()));
+      } else if (!response.has_keepalive()) {
+        context.TryCancel();
+        static_cast<void>(reader->Finish());
+        return std::unexpected(internal("artifact stream returned an empty payload"));
       }
     }
     const auto status = reader->Finish();
-    if (status.ok() && received_complete)
+    if (status.ok() && received_complete) {
+      const auto content = result.bytes_.empty()
+                               ? std::string_view{}
+                               : std::string_view(reinterpret_cast<const char*>(result.bytes_.data()), result.bytes_.size());
+      if (crypto::sha256_hex(content) != hex_encode(metadata.digest().value())) {
+        return std::unexpected(internal("downloaded artifact content does not match its immutable SHA-256 metadata"));
+      }
       return result;
+    }
     if (status.ok())
       return std::unexpected(internal("artifact stream ended without terminal size and digest evidence"));
     if (stop.stop_requested())
@@ -423,10 +516,10 @@ auto download_artifact_over_grpc(const grpc_endpoint& endpoint, const service_ca
     if (status.error_code() != ::grpc::StatusCode::UNAVAILABLE && status.error_code() != ::grpc::StatusCode::DEADLINE_EXCEEDED &&
         status.error_code() != ::grpc::StatusCode::RESOURCE_EXHAUSTED)
       return std::unexpected(classify(status));
-    if (attempt == 5U)
+    failures_without_progress = made_progress ? 0U : failures_without_progress + 1U;
+    if (failures_without_progress >= 6U)
       return std::unexpected(classify(status));
   }
-  return std::unexpected(internal("artifact download reconnect budget exhausted"));
 }
 
 } // namespace centurion::cli

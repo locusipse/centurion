@@ -52,8 +52,9 @@ export struct client_settings {
  * @brief Load the closed CLI/TUI endpoint profile.
  *
  * An absent profile preserves the authenticated loopback compatibility client.
- * Unix profiles default to the instance socket beneath @p layout; TLS profiles
- * require an explicit target and three readable credential references. Unknown
+ * Unix profiles default to the instance socket beneath @p layout and accept
+ * only canonical absolute Unix-socket targets; TLS profiles require an explicit
+ * target and three readable credential references. Unknown
  * keys, partial TLS configuration, unsafe deadlines, and non-absolute paths fail
  * closed. The returned values configure only protocol calls and grant no local
  * model, workflow, tool, workspace, or artifact authority.

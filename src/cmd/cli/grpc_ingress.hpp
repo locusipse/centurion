@@ -69,9 +69,11 @@ auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& i
                          std::stop_token stop) -> std::expected<void, ingress_error>;
 
 /**
- * @brief Download authorized artifact bytes from an exact durable offset.
- * @note The client never opens a workspace path. Reconnect resumes from the
- *       last contiguous chunk accepted into memory.
+ * @brief Download and verify authorized artifact bytes from offset zero.
+ * @note The client never opens a workspace path. A nonzero caller offset is
+ *       rejected because it has no trusted prefix hash state; transport
+ *       reconnects resume internally from the last complete metadata-sized
+ *       chunk already accepted into memory.
  */
 auto download_artifact_over_grpc(const grpc_endpoint& endpoint, const service_capabilities& capabilities,
                                  std::string_view console_session_id, std::string_view artifact_id, std::uint64_t offset,
