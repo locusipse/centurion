@@ -216,6 +216,18 @@ values ('01992000-0000-7000-8000-000000000004', '01992000-0000-7000-8000-0000000
   REQUIRE(sqlite3_close(raw) == SQLITE_OK);
 }
 
+auto artifact_upload_count(const std::filesystem::path& database_path) -> std::int64_t {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, "select count(*) from artifact_uploads;", -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto count = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return count;
+}
+
 auto tls_credentials(std::string_view certificate = {}, std::string_view private_key = {})
     -> std::shared_ptr<grpc::ChannelCredentials> {
   auto provider = std::make_shared<gtls::InMemoryCertificateProvider>();
@@ -319,7 +331,7 @@ TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and reject
   }
 }
 
-TEST_CASE("tls listener streams authenticated artifact bytes and console/model replays", "[grpc][tls][live][streaming]") {
+TEST_CASE("tls listener streams authenticated artifact bytes and run/console/model replays", "[grpc][tls][live][streaming]") {
   // The seeded console and its linked run belong to this certificate principal,
   // so all three service surfaces exercise the same TLS identity authority.
   live_tls_harness       harness("tls-run-owner");
@@ -329,6 +341,7 @@ TEST_CASE("tls listener streams authenticated artifact bytes and console/model r
                                              tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
   auto artifacts = ::centurion::v1::ArtifactService::NewStub(channel);
   auto consoles  = ::centurion::v1::ConsoleService::NewStub(channel);
+  auto runs      = ::centurion::v1::RunService::NewStub(channel);
 
   const std::string                           content = "authenticated TLS artifact body";
   ::centurion::v1::BeginArtifactUploadRequest begin;
@@ -439,6 +452,29 @@ TEST_CASE("tls listener streams authenticated artifact bytes and console/model r
   REQUIRE(abort_status.ok());
   CHECK(aborted.upload().status() == ::centurion::v1::ARTIFACT_UPLOAD_STATUS_ABORTED);
 
+  ::centurion::v1::WatchRunRequest watch_run;
+  watch_run.set_run_id(std::string(lineage_run_id));
+  watch_run.set_replay_only(true);
+  grpc::ClientContext                            run_context;
+  auto                                           run_reader = runs->WatchRun(&run_context, watch_run);
+  std::vector<::centurion::v1::WatchRunResponse> run_events;
+  ::centurion::v1::WatchRunResponse              run_event;
+  while (run_reader->Read(&run_event))
+    run_events.push_back(run_event);
+  const auto run_status = run_reader->Finish();
+  INFO(run_status.error_message());
+  REQUIRE(run_status.ok());
+  REQUIRE_FALSE(run_events.empty());
+  CHECK(run_events.front().event().sequence() == 1U);
+  CHECK(run_events.front().event().has_started());
+  std::uint64_t previous_run_sequence = 0;
+  for (const auto& streamed : run_events) {
+    CHECK(streamed.event().run_id() == lineage_run_id);
+    CHECK_FALSE(streamed.event().id().empty());
+    CHECK(streamed.event().sequence() > previous_run_sequence);
+    previous_run_sequence = streamed.event().sequence();
+  }
+
   ::centurion::v1::WatchConsoleRequest watch_console;
   watch_console.set_console_session_id(begin.console_session_id());
   watch_console.set_replay_only(true);
@@ -514,9 +550,10 @@ TEST_CASE("tls listener denies an authenticated foreign principal access to a co
   live_tls_harness       harness;
   grpc::ChannelArguments arguments;
   arguments.SetSslTargetNameOverride("localhost");
-  auto channel = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
-                                           tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
-  auto stub    = ::centurion::v1::RunService::NewStub(channel);
+  auto channel   = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                             tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+  auto stub      = ::centurion::v1::RunService::NewStub(channel);
+  auto artifacts = ::centurion::v1::ArtifactService::NewStub(channel);
 
   ::centurion::v1::GetRunRequest get;
   get.set_run_id(std::string(lineage_run_id));
@@ -549,6 +586,26 @@ TEST_CASE("tls listener denies an authenticated foreign principal access to a co
   INFO(denied_watch.error_message());
   CHECK(denied_watch.error_code() == grpc::StatusCode::NOT_FOUND);
   CHECK(denied_watch.error_message() == denied_get.error_message());
+
+  const auto                                  uploads_before = artifact_upload_count(harness.database_path);
+  ::centurion::v1::BeginArtifactUploadRequest begin;
+  begin.set_request_id("01992000-0000-7000-8000-000000000020");
+  begin.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  begin.set_run_id(std::string(lineage_run_id));
+  begin.set_kind(::centurion::v1::ARTIFACT_KIND_BINARY);
+  begin.set_media_type("application/octet-stream");
+  begin.set_size_bytes(1);
+  begin.mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+  begin.mutable_digest()->set_value(digest_bytes("x"));
+  ::centurion::v1::BeginArtifactUploadResponse begin_response;
+  grpc::ClientContext                          begin_context;
+  begin_context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+  const auto denied_begin = artifacts->BeginArtifactUpload(&begin_context, begin, &begin_response);
+  INFO(denied_begin.error_message());
+  CHECK(denied_begin.error_code() == grpc::StatusCode::NOT_FOUND);
+  CHECK(denied_begin.error_message() == "artifact does not exist");
+  CHECK(begin_response.upload().id().empty());
+  CHECK(artifact_upload_count(harness.database_path) == uploads_before);
 }
 
 TEST_CASE("tls identity authenticates a mapped leaf to its exact principal and scopes", "[grpc][tls][identity][happy]") {
