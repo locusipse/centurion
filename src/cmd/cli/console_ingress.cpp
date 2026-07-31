@@ -482,15 +482,7 @@ auto watch_linked_run_over_tcp(const tcp_endpoint& endpoint, std::string_view ru
       watch_run_input{.run_id_             = std::string(run_id),
                       .after_sequence_     = after_sequence,
                       .console_session_id_ = console_session_id ? std::optional<std::string>{*console_session_id} : std::nullopt},
-      [&endpoint, &sink, run_id, console_session_id](const watch_run_line& event) {
-        if (!console_session_id) {
-          auto snapshot = get_linked_run_over_tcp(endpoint, run_id);
-          if (!snapshot) {
-            return std::expected<void, ingress_error>{std::unexpected(std::move(snapshot.error()))};
-          }
-          return sink(console_run_status_record{
-              .run_id_ = std::string(run_id), .status_ = std::optional(snapshot->status_), .sequence_ = event.sequence_});
-        }
+      [&sink, run_id](const watch_run_line& event) {
         return sink(console_run_status_record{
             .run_id_ = std::string(run_id), .status_ = event.current_status_, .sequence_ = event.sequence_});
       },

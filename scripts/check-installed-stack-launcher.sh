@@ -28,15 +28,22 @@ chmod 0700 "$home" "$root" "$root/releases" "$release" \
 chmod 0755 "$release/bin" "$release/lib"
 cp "$repo_root/packaging/installed/centurion-stack" "$release/bin/centurion-stack"
 cp "$repo_root/packaging/installed/compose.yaml" "$release/compose.yaml"
+cp "$repo_root/packaging/installed/compose.remote-tls.yaml" "$release/compose.remote-tls.yaml"
 printf '#!/bin/sh\nexit 2\n' >"$release/bin/centurion"
 chmod 0755 "$release/bin/centurion" "$release/bin/centurion-stack"
-chmod 0644 "$release/compose.yaml"
+chmod 0644 "$release/compose.yaml" "$release/compose.remote-tls.yaml"
 cp "$repo_root/packaging/installed/cli-proxy-api-config.yaml" \
   "$root/cli-proxy-api/config.yaml"
 chmod 0600 "$root/cli-proxy-api/config.yaml"
 printf '{}\n' >"$root/config"
 printf '%064d\n' 0 >"$root/token"
-chmod 0600 "$root/config" "$root/token"
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"0.0.0.0:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+: >"$root/service-plane-trust-roots.pem"
+: >"$root/service-plane-certificate.pem"
+: >"$root/service-plane-private-key.pem"
+chmod 0600 "$root/config" "$root/token" "$root/service-plane.json" \
+  "$root/service-plane-trust-roots.pem" "$root/service-plane-certificate.pem" \
+  "$root/service-plane-private-key.pem"
 ln -s "releases/$revision" "$root/current"
 ln -s "current/bin" "$root/bin"
 
@@ -194,6 +201,7 @@ case "${1:-} ${2:-}" in
       "${CENTURION_HOST_PLATFORM:?}" "${CENTURION_HOST_UID:?}" \
       "${CENTURION_HOST_GID:?}" "${CENTURION_CLIPROXYAPI_UID:?}" \
       "${CENTURION_CLIPROXYAPI_GID:?}" >>"$log"
+    printf 'compose-env remote_tls_port=%s\n' "${CENTURION_REMOTE_TLS_PORT-}" >>"$log"
     case "$*" in
       *" create --no-deps "*)
         echo "unsupported create --no-deps invocation reached fake Compose" >&2
@@ -328,17 +336,43 @@ case $candidate_name in
   *) echo "verification container did not use the bounded Compose-v2 name: $candidate_name" >&2; exit 1 ;;
 esac
 grep -F 'compose-env platform=darwin uid=1000 gid=1000 proxy_uid=1000 proxy_gid=1000' "$docker_log" >/dev/null
+grep -F 'compose-env remote_tls_port=7744' "$docker_log" >/dev/null
 grep -F -- "--project-name centurion-verify-" "$docker_log" | grep -F ' up --no-start --no-deps centuriond' >/dev/null
 grep -F -- "--project-name centurion-verify-" "$docker_log" | grep -F ' down --volumes --remove-orphans' >/dev/null
-grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml create --force-recreate" "$docker_log" >/dev/null
+grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml --file $release/compose.remote-tls.yaml create --force-recreate" "$docker_log" >/dev/null
 grep -F "inspect --format {{.Image}} fixture-candidate" "$docker_log" >/dev/null
-grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml start" "$docker_log" >/dev/null
+grep -F "compose --compatibility=false --project-name centurion --project-directory $root --file $release/compose.yaml --file $release/compose.remote-tls.yaml start" "$docker_log" >/dev/null
 create_line=$(grep -n ' create --force-recreate$' "$docker_log" | cut -d: -f1)
 inspect_line=$(grep -n '^inspect --format .*fixture-candidate$' "$docker_log" | cut -d: -f1)
 start_line=$(grep -n ' start$' "$docker_log" | cut -d: -f1)
 test "$inspect_line" -lt "$create_line" && test "$create_line" -lt "$start_line"
 echo "OK: up verifies an isolated candidate before replacing and starting the installed stack"
 echo "OK: inherited Compose project/file/profile/path/compatibility selectors are stripped"
+
+# Default local-only policy must not select or reserve the remote-TLS overlay.
+printf '%s\n' '{"schema":1,"remote":{"enabled":false}}' >"$root/service-plane.json"
+: >"$docker_log"
+run_launcher status
+if grep -F -- "--file $release/compose.remote-tls.yaml" "$docker_log" >/dev/null; then
+  echo "local-only policy unexpectedly selected the remote TLS Compose overlay" >&2
+  exit 1
+fi
+grep -F 'compose-env remote_tls_port=' "$docker_log" >/dev/null
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"127.0.0.1:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+: >"$docker_log"
+if run_launcher status >"$tmp/remote-loopback.out" 2>&1; then
+  echo "remote loopback policy unexpectedly reached Compose" >&2
+  exit 1
+fi
+grep -F 'installed remote TLS listener must bind 0.0.0.0 inside the container' \
+  "$tmp/remote-loopback.out" >/dev/null
+if grep -F -- '--project-name' "$docker_log" >/dev/null; then
+  echo "remote loopback policy reached an operational Compose command" >&2
+  exit 1
+fi
+printf '%s\n' '{"schema":1,"remote":{"enabled":true,"bind":"0.0.0.0:7744","trust_roots":"/home/centurion/.centurion/service-plane-trust-roots.pem","certificate":"/home/centurion/.centurion/service-plane-certificate.pem","private_key":"/home/centurion/.centurion/service-plane-private-key.pem"}}' >"$root/service-plane.json"
+echo "OK: local-only policy selects no remote TLS Compose overlay or host port"
+echo "OK: remote-enabled installed policy requires a container-reachable 0.0.0.0 bind"
 
 set_release_platform linux
 : >"$docker_log"

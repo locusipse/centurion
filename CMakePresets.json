@@ -124,7 +124,8 @@
     },
     {
       "name": "linux-container-test",
-      "configurePreset": "linux-container-test"
+      "configurePreset": "linux-container-test",
+      "jobs": 2
     }
   ],
   "testPresets": [

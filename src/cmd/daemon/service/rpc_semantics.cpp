@@ -200,6 +200,43 @@ auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_prob
   return {};
 }
 
+auto rpc_authorization_scope(rpc_operation operation) noexcept -> std::string_view {
+  switch (operation) {
+  case rpc_operation::start_run:
+    return "run.start";
+  case rpc_operation::get_run:
+  case rpc_operation::watch_run:
+    return "run.observe";
+  case rpc_operation::watch_console:
+    return "transcript.read";
+  case rpc_operation::watch_models:
+    return "session.read";
+  case rpc_operation::get_artifact:
+  case rpc_operation::list_artifacts:
+  case rpc_operation::download_artifact:
+    return "artifact.read";
+  case rpc_operation::begin_artifact_upload:
+  case rpc_operation::upload_artifact:
+  case rpc_operation::get_artifact_upload:
+  case rpc_operation::commit_artifact_upload:
+  case rpc_operation::abort_artifact_upload:
+    return "artifact.write";
+  default:
+    return {};
+  }
+}
+
+auto authorize_rpc_scope(rpc_operation operation, std::span<const std::string> scopes) -> std::expected<void, error> {
+  if (std::ranges::contains(scopes, std::string{"centurion.local.v1"})) {
+    return {};
+  }
+  const auto required = rpc_authorization_scope(operation);
+  if (!required.empty() && !std::ranges::contains(scopes, required)) {
+    return std::unexpected(error(error_code::permission_denied, "authenticated principal lacks the required operation scope"));
+  }
+  return {};
+}
+
 auto validate_rpc_idempotency(rpc_operation operation, const ::google::protobuf::Message& request) -> std::expected<void, error> {
   const auto& policy           = rpc_semantics(operation);
   const auto* descriptor       = request.GetDescriptor()->FindFieldByName("request_id");

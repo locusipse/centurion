@@ -18,9 +18,20 @@ descriptor compatibility fixtures have now landed. The bounded M2/M3
 persistence, runtime supervision, capability probes, and owner-authorized
 `GetAgentTurn` consumer described below are also delivered. Shared bounded
 streams and owner-authorized artifact bytes are delivered through daemon
-handlers and the loopback listener; generalized-turn list/watch operations,
-gRPC listeners, configuration, vendored gRPC source, transport readiness, and
-aggregate release proof remain pending. GAP-009 and GAP-013 remain open. The
+handlers and the loopback listener. The gRPC source is vendored and the daemon
+now composes and hosts the in-process, owner-only Unix, and default-off
+mutual-TLS listeners from the frozen snapshot behind readiness, with packaging
+that gives a deployed daemon a persistent, owner-only runtime-directory named
+volume for the Unix socket and a `centuriond --healthcheck` probe over the
+composed listeners. A protocol-only CLI run client now selects Unix or mutual-
+TLS gRPC from a closed endpoint profile, applies bounded deadlines and
+cancellation, and resumes watches from the last accepted durable cursor. Its
+capability and artifact-download surfaces fail closed while gRPC HealthService
+is absent, and REPL/TUI are available only under explicit loopback profiles
+because the gRPC listeners do not expose the ConsoleService unary surface.
+Generalized-turn list/watch operations,
+complete client parity, transport-capability advertisement, and aggregate
+release proof remain pending. GAP-009 and GAP-013 remain open. The
 canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
@@ -31,8 +42,9 @@ canonical unknown-field/UTF-8/enum validation, field-mask policy, default and
 maximum deadlines, pre-commit cancellation, and durable replay/achieved-state
 classification. Existing mutation repositories remain the authority for exact
 ledger replay and achieved-state results; a post-commit cancellation cannot
-replace their committed outcome. gRPC parity remains part of the later
-transport slice. The
+replace their committed outcome. The implemented gRPC listeners use the same
+semantic table; protocol-only clients and complete operation parity across the
+three gRPC adapters remain later transport work. The
 reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
@@ -91,19 +103,35 @@ rename/transaction crash window, and generation-fenced TTL expiry, all
 fail-closed on missing or ambiguous evidence and never deleting a published or
 audit-held artifact — are now implemented (ADR-0032). Redacted RPC
 authorization/termination audit-evidence production (the append-only
-`rpc_audit_entries` write surface and its redacting recorder) and the artifact
-health/readiness projections are now implemented: every new artifact capability
-advertises its readiness through the daemon-wide capability probe, and the
-confined artifact roots' permissions/path-shape precondition fails startup closed
-before readiness; wiring the recorder into the per-RPC gRPC dispatch path is
-deferred to the transport task. Owner-authorized `GetAgentTurn`
+`rpc_audit_entries` write surface and its redacting recorder) is now wired into
+the currently delivered canonical dispatch boundaries, including call-scoped
+terminal evidence for the TLS artifact and watch streams. Protocol-only clients
+and complete operation parity across the gRPC adapters remain deferred. The
+artifact health/readiness projections are also implemented: every new artifact
+capability advertises its readiness through the daemon-wide capability probe,
+and the confined artifact roots' permissions/path-shape precondition fails
+startup closed before readiness. Owner-authorized `GetAgentTurn`
 inspection now reconstructs bounded redacted turn, checkpoint, frozen
 attempt/adapter/route, ordered tool, selected fallback, budget, run-cursor, and
 terminal lineage after reopen. The canonical
 `centurion.agent.generalized_turns` capability is advertised only while every
 executable chat-runtime prerequisite probe succeeds. Artifact and bounded-stream
-readiness are delivered on the daemon/loopback plane; gRPC transport, packaging,
-and release readiness remain absent. The declared
+readiness are delivered on the daemon/loopback plane. The daemon now also
+composes and hosts the ADR-0032 gRPC listeners from the frozen service-plane
+snapshot — the in-process transport always, the owner-only Unix listener when
+its local policy is enabled, and the remote mutual-TLS listener only when remote
+admission is opted into — and the packaged stack gives a deployed daemon a
+persistent, owner-only runtime-directory named volume for the Unix socket plus a
+`centuriond --healthcheck` readiness probe over every composed listener. The
+authenticated TLS adapter now also serves `ArtifactService` and the
+`WatchRun`/`WatchConsole`/`WatchModels` streams through the shared application
+boundary; the in-process and Unix adapters retain their narrower
+`StartRun`/`GetRun`/`WatchRun` surface. The protocol-only run client consumes
+that common run slice over configured Unix or TLS gRPC; capability-gated
+artifact transfer and full REPL/TUI use remain blocked on the missing gRPC
+HealthService and ConsoleService unary registrations. Complete cross-adapter operation parity,
+transport-capability advertisement, and aggregate release readiness remain
+pending. The declared
 `ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
@@ -197,7 +225,8 @@ The accepted decisions are implemented only through later gated slices:
    and workflow-profile routing are complete. Owner-authorized bounded
    `GetAgentTurn` inspection and fail-closed generalized-runtime capability
    readiness are also complete; they do not imply `ListAgentTurns`,
-   `WatchAgentTurn`, or later artifact, stream, transport, or release readiness.
+   `WatchAgentTurn`, artifact, stream, transport, or release readiness; those
+   later slices are tracked independently below.
 5. **Canonical errors, shared streams, and artifacts complete on the daemon/loopback plane:**
    the currently implemented embedded/loopback operations have canonical
    field-mask, deadline, cancellation, idempotency, achieved-state, capability,
@@ -206,9 +235,13 @@ The accepted decisions are implemented only through later gated slices:
    reconciliation, metadata, and resumable download operations are implemented
    and readiness-gated. Artifact roots fail closed unless owner-controlled and
    owner-only.
-6. Add restart-bound secure service configuration, vendor the accepted gRPC
-   archive, integrate completion ownership, and deliver in-process, Unix, and
-   optional mutual-TLS transports and protocol-only clients.
+6. **Transport runtime/listener slice complete:** one closed startup snapshot
+   provides owner-only Unix defaults, default-off complete mutual-TLS policy,
+   exact leaf-fingerprint authority, bounded transport/resource limits, and a
+   structured launcher projection with no shell evaluation. The accepted gRPC
+   archive, completion ownership, and in-process, Unix, and optional mutual-TLS
+   listeners are delivered. Protocol-only clients and complete operation parity
+   across those adapters remain.
 7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
@@ -220,8 +253,36 @@ migration-0016/0018 substrate, bounded generalized runtime consumer,
 service-error mapping/validation seam and shipped embedded/loopback operation
 semantics are complete. Shared bounded-stream infrastructure and authorized
 artifact transfer through the daemon/loopback plane are also complete.
-Generalized-turn list/watch operations, gRPC transport, dependency, packaging,
-and aggregate release readiness work remain pending.
+Generalized-turn list/watch operations and aggregate release
+readiness work remain pending. On the gRPC path the pinned dependency is
+vendored and the bounded completion-ownership runtime adapter — completion
+records crossing into `centurion.async` through the I/O executor, the
+structured RPC scope, and the stop-admission/cancel/drain/fence/join shutdown
+ordering of ADR-0032 — is implemented. The in-process, owner-only Unix-socket,
+and optional TLS/TCP mutual-authentication listeners are implemented over that
+runtime and the shared `dispatch_*` boundary; the remote TLS listener is
+disabled by default and admits a caller only against a complete mutual-TLS
+policy and an exact leaf-fingerprint→principal map, failing closed on any absent,
+malformed, untrusted, expired, or unmapped certificate. The daemon now composes
+and hosts that listener set from the frozen snapshot behind readiness: the
+in-process transport always, the Unix listener when its local policy is enabled,
+and the remote TLS listener only under opted-in remote admission, with each
+create failure aborting startup before readiness and every listener torn down in
+the listener-first shutdown window. `centuriond --healthcheck` probes the
+composed Unix socket and, when enabled, the TLS bind alongside the loopback
+port. The packaged stack matches that composition: a persistent, owner-only
+runtime-directory named volume carries the Unix socket on a real filesystem
+(never a host bind, so it survives neither the virtiofs boundary nor a
+cross-instance path collision), the daemon entrypoint takes exclusive ownership
+of that directory before the daemon binds, and Compose scopes the volume and the
+host port per project for multi-instance isolation. The protocol-only clients
+remain pending. The authenticated TLS adapter additionally serves
+`ArtifactService`, `WatchConsole`, and `WatchModels`, and its `WatchRun` path
+uses the shared bounded stream; the in-process and Unix adapters remain
+limited to `StartRun`, `GetRun`, and `WatchRun`. Secure service-plane
+configuration is frozen and validated at
+daemon invocation assembly but does not advertise a transport capability before
+those clients land.
 
 The daemon-owned interactive-console feature has completed its contract and
 schema foundation: accepted ADR-0011 fixes durable console transaction and

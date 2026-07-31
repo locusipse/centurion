@@ -1,18 +1,22 @@
 #include "console_engine.hpp"
 #include "console_ingress.hpp"
+#include "grpc_ingress.hpp"
 #include "ingress.hpp"
 #include "tcp_ingress.hpp"
 #include "tcp_listener.hpp"
 
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
+#include <centurion/v1/artifact.grpc.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
 #include <centurion/v1/model.pb.h>
+#include <centurion/v1/run.grpc.pb.h>
 #include <centurion/v1/run.pb.h>
 #include <centurion/v1/workspace.pb.h>
 #include <fcntl.h>
+#include <grpcpp/grpcpp.h>
 #include <signal.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
@@ -44,6 +48,193 @@ import std;
 namespace {
 
 constexpr std::string_view valid_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+constexpr std::string_view efgh_sha256 = "\xe5"
+                                         "\xe0"
+                                         "\x88"
+                                         "\xa0"
+                                         "\xb6"
+                                         "\x61"
+                                         "\x63"
+                                         "\xa0"
+                                         "\xa2"
+                                         "\x6a"
+                                         "\x5e"
+                                         "\x05"
+                                         "\x3d"
+                                         "\x2a"
+                                         "\x44"
+                                         "\x96"
+                                         "\xdc"
+                                         "\x16"
+                                         "\xab"
+                                         "\x6e"
+                                         "\x0e"
+                                         "\x3d"
+                                         "\xd1"
+                                         "\xad"
+                                         "\xf2"
+                                         "\xd1"
+                                         "\x6a"
+                                         "\xa8"
+                                         "\x4a"
+                                         "\x07"
+                                         "\x8c"
+                                         "\x9d";
+
+class reconnecting_run_service final : public ::centurion::v1::RunService::Service {
+public:
+  enum class behavior {
+    reconnect,
+    block_until_cancelled,
+    progress_across_many_reconnects,
+    server_cancelled,
+    invalid_terminal,
+    expired_terminal
+  };
+
+  explicit reconnecting_run_service(behavior selected = behavior::reconnect) : behavior_(selected) {
+  }
+
+  behavior                   behavior_;
+  std::atomic<bool>          entered_{false};
+  std::vector<std::uint64_t> requested_cursors_;
+
+  auto WatchRun(::grpc::ServerContext* context, const ::centurion::v1::WatchRunRequest* request,
+                ::grpc::ServerWriter<::centurion::v1::WatchRunResponse>* writer) -> ::grpc::Status override {
+    requested_cursors_.push_back(request->after_sequence());
+    entered_.store(true);
+    if (behavior_ == behavior::block_until_cancelled) {
+      while (!context->IsCancelled())
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return {::grpc::StatusCode::CANCELLED, "client cancelled active watch"};
+    }
+    if (behavior_ == behavior::server_cancelled)
+      return {::grpc::StatusCode::CANCELLED, "server cancelled active watch"};
+    ::centurion::v1::WatchRunResponse response;
+    auto*                             event = response.mutable_event();
+    event->set_run_id(request->run_id());
+    if (behavior_ == behavior::invalid_terminal || behavior_ == behavior::expired_terminal) {
+      event->set_sequence(request->after_sequence() + 1U);
+      event->mutable_interaction_terminal()->set_status(behavior_ == behavior::invalid_terminal
+                                                            ? ::centurion::v1::INTERACTION_STATUS_PENDING
+                                                            : ::centurion::v1::INTERACTION_STATUS_EXPIRED);
+      static_cast<void>(writer->Write(response));
+      return ::grpc::Status::OK;
+    }
+    if (behavior_ == behavior::progress_across_many_reconnects) {
+      event->set_sequence(request->after_sequence() + 1U);
+      event->mutable_started();
+      if (!writer->Write(response))
+        return {::grpc::StatusCode::CANCELLED, "client stopped"};
+      return event->sequence() < 13U ? ::grpc::Status(::grpc::StatusCode::UNAVAILABLE, "progressing reconnect")
+                                     : ::grpc::Status::OK;
+    }
+    event->set_sequence(6U);
+    event->mutable_started();
+    if (!writer->Write(response))
+      return {::grpc::StatusCode::CANCELLED, "client stopped"};
+    if (requested_cursors_.size() == 1U)
+      return {::grpc::StatusCode::UNAVAILABLE, "deliberate reconnect"};
+    event->set_sequence(7U);
+    if (!writer->Write(response))
+      return {::grpc::StatusCode::CANCELLED, "client stopped"};
+    return ::grpc::Status::OK;
+  }
+};
+
+class reconnecting_artifact_service final : public ::centurion::v1::ArtifactService::Service {
+public:
+  enum class behavior {
+    valid,
+    corrupt_content,
+    malformed_nonfinal_chunk,
+    wrong_chunk_offset,
+    malformed_metadata,
+    mismatched_terminal_digest
+  };
+
+  explicit reconnecting_artifact_service(behavior selected = behavior::valid) : behavior_(selected) {
+  }
+
+  behavior                   behavior_;
+  std::vector<std::uint64_t> requested_offsets_;
+
+  auto GetArtifact(::grpc::ServerContext*, const ::centurion::v1::GetArtifactRequest* request,
+                   ::centurion::v1::GetArtifactResponse* response) -> ::grpc::Status override {
+    auto* artifact = response->mutable_artifact();
+    artifact->set_id(request->artifact_id());
+    artifact->set_size_bytes(4U);
+    artifact->set_chunk_size_bytes(2U);
+    artifact->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+    artifact->mutable_digest()->set_value(efgh_sha256);
+    if (behavior_ == behavior::malformed_metadata)
+      artifact->set_chunk_size_bytes(0U);
+    return ::grpc::Status::OK;
+  }
+
+  auto DownloadArtifact(::grpc::ServerContext*, const ::centurion::v1::DownloadArtifactRequest* request,
+                        ::grpc::ServerWriter<::centurion::v1::DownloadArtifactResponse>* writer) -> ::grpc::Status override {
+    requested_offsets_.push_back(request->offset());
+    ::centurion::v1::DownloadArtifactResponse response;
+    auto*                                     chunk = response.mutable_chunk();
+    chunk->set_artifact_id(request->artifact_id());
+    chunk->set_offset(behavior_ == behavior::wrong_chunk_offset ? request->offset() + 1U : request->offset());
+    if (behavior_ == behavior::malformed_nonfinal_chunk)
+      chunk->set_data("e");
+    else
+      chunk->set_data(requested_offsets_.size() == 1U ? "ef" : behavior_ == behavior::corrupt_content ? "gi" : "gh");
+    if (!writer->Write(response))
+      return {::grpc::StatusCode::CANCELLED, "client stopped"};
+    if (behavior_ == behavior::malformed_nonfinal_chunk)
+      return ::grpc::Status::OK;
+    if (requested_offsets_.size() == 1U)
+      return {::grpc::StatusCode::UNAVAILABLE, "deliberate reconnect"};
+
+    auto* complete = response.mutable_complete();
+    complete->set_artifact_id(request->artifact_id());
+    complete->set_total_size_bytes(4U);
+    complete->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
+    complete->mutable_digest()->set_value(behavior_ == behavior::mismatched_terminal_digest ? std::string(32U, '\x5a')
+                                                                                            : std::string(efgh_sha256));
+    if (!writer->Write(response))
+      return {::grpc::StatusCode::CANCELLED, "client stopped"};
+    return ::grpc::Status::OK;
+  }
+};
+
+class client_grpc_fixture {
+  reconnecting_run_service&       _runs;
+  reconnecting_artifact_service&  _artifacts;
+  std::filesystem::path           _socket_directory;
+  std::unique_ptr<::grpc::Server> _server;
+
+public:
+  centurion::cli::grpc_endpoint endpoint_;
+
+  client_grpc_fixture(reconnecting_run_service& runs, reconnecting_artifact_service& artifacts)
+      : _runs(runs), _artifacts(artifacts) {
+    _socket_directory = std::filesystem::temp_directory_path() /
+                        std::format("centurion-client-grpc-{}", std::chrono::steady_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(_socket_directory);
+    std::filesystem::permissions(_socket_directory, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+    const auto            target = std::format("unix:{}", (_socket_directory / "client-test.sock").string());
+    ::grpc::ServerBuilder builder;
+    builder.AddListeningPort(target, ::grpc::InsecureServerCredentials());
+    builder.RegisterService(&_runs);
+    builder.RegisterService(&_artifacts);
+    _server = builder.BuildAndStart();
+    REQUIRE(_server != nullptr);
+    endpoint_.target_   = target;
+    endpoint_.deadline_ = std::chrono::seconds(2);
+  }
+
+  ~client_grpc_fixture() {
+    _server->Shutdown();
+    _server->Wait();
+    std::error_code ignored;
+    std::filesystem::remove_all(_socket_directory, ignored);
+  }
+};
 
 class cli_fixture {
   std::filesystem::path                                _path;
@@ -627,14 +818,11 @@ class linked_run_projection_server {
     const auto request = std::string_view(payload).substr(valid_token.size());
     switch (header[0]) {
     case 2: {
-      const auto call = _get_run_calls.fetch_add(1) + 1;
-      if (call == 2) {
-        return;
-      }
+      _get_run_calls.fetch_add(1);
       ::centurion::v1::GetRunResponse response;
       response.mutable_run()->set_id(run_id);
-      response.mutable_run()->set_status(call == 1 ? ::centurion::v1::RUN_STATUS_PENDING : ::centurion::v1::RUN_STATUS_COMPLETED);
-      response.mutable_run()->set_last_event_sequence(call == 1 ? 0 : 1);
+      response.mutable_run()->set_status(::centurion::v1::RUN_STATUS_PENDING);
+      response.mutable_run()->set_last_event_sequence(0);
       send_frame(fd, 1, &response);
       break;
     }
@@ -661,6 +849,10 @@ class linked_run_projection_server {
         auto* terminal = response.mutable_event()->mutable_interaction_terminal();
         terminal->set_interaction_id("019b0000-0000-7000-8000-0000000000f4");
         terminal->set_status(*_interaction_terminal_status);
+      } else if (watch_index == 0) {
+        auto* terminal = response.mutable_event()->mutable_interaction_terminal();
+        terminal->set_interaction_id("019b0000-0000-7000-8000-0000000000f4");
+        terminal->set_status(::centurion::v1::INTERACTION_STATUS_PENDING);
       } else {
         response.mutable_event()->mutable_completed();
       }
@@ -908,6 +1100,286 @@ auto append_console_entry(const std::filesystem::path& database_path, std::strin
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }
 
+TEST_CASE("protocol clients fail closed when the selected gRPC listener cannot negotiate optional capabilities",
+          "[cli][grpc][capability][no-local-execution]") {
+  centurion::cli::grpc_endpoint insecure_network;
+  insecure_network.target_   = "127.0.0.1:50051";
+  insecure_network.deadline_ = std::chrono::milliseconds(25);
+  auto rejected_network      = centurion::cli::negotiate_grpc_capabilities(insecure_network);
+  REQUIRE_FALSE(rejected_network.has_value());
+  CHECK(rejected_network.error().code_ == centurion::cli::ingress_error_code::invalid_argument);
+
+  cli_fixture fixture;
+  {
+    std::ofstream profile(fixture.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
+    profile
+        << R"json({"schema_version":1,"transport":"unix","target":"unix:/definitely/not/a/daemon.sock","deadline_ms":25})json";
+  }
+
+  auto endpoint = centurion::cli::resolve_grpc_endpoint(fixture.config_directory());
+  REQUIRE(endpoint.has_value());
+  auto capabilities = centurion::cli::negotiate_grpc_capabilities(*endpoint);
+  REQUIRE_FALSE(capabilities.has_value());
+  CHECK((capabilities.error().code_ == centurion::cli::ingress_error_code::unavailable ||
+         capabilities.error().code_ == centurion::cli::ingress_error_code::deadline_exceeded));
+
+  centurion::cli::console_controller controller(fixture.config_directory());
+  const auto                         connected = controller.connect();
+  REQUIRE_FALSE(connected.has_value());
+  CHECK(connected.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+  CHECK(connected.error().message_.find("does not expose the ConsoleService unary capability") != std::string::npos);
+}
+
+TEST_CASE("artifact capability negotiation never manufactures unavailable daemon authority",
+          "[cli][grpc][artifact][capability][no-local-execution]") {
+  centurion::cli::service_capabilities capabilities;
+  CHECK_FALSE(capabilities.supports("centurion.artifacts.download"));
+  auto transfer = centurion::cli::download_artifact_over_grpc({}, capabilities, "console", "artifact", 0U, {});
+  REQUIRE_FALSE(transfer.has_value());
+  CHECK(transfer.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+
+  capabilities.versions_.emplace("centurion.artifacts.download", 0U);
+  CHECK_FALSE(capabilities.supports("centurion.artifacts.download"));
+  capabilities.versions_["centurion.artifacts.download"] = 1U;
+  CHECK(capabilities.supports("centurion.artifacts.download"));
+  transfer = centurion::cli::download_artifact_over_grpc({}, capabilities, "console", "artifact", 0U, {});
+  REQUIRE_FALSE(transfer.has_value());
+  CHECK(transfer.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+  capabilities.versions_["centurion.artifacts.metadata"] = 1U;
+
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  transfer = centurion::cli::download_artifact_over_grpc({}, capabilities, "console", "artifact", 0U, cancelled.get_token());
+  REQUIRE_FALSE(transfer.has_value());
+  CHECK(transfer.error().code_ == centurion::cli::ingress_error_code::cancelled);
+}
+
+TEST_CASE("gRPC run watch reconnects from only the last sink-accepted durable cursor",
+          "[cli][grpc][cursor][reconnect][no-local-execution]") {
+  reconnecting_run_service      runs;
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+  std::vector<std::uint64_t>    accepted;
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [&accepted](const centurion::cli::watch_run_line& line) -> std::expected<void, centurion::cli::ingress_error> {
+        accepted.push_back(line.sequence_);
+        return {};
+      },
+      {});
+
+  INFO((watched.has_value() ? std::string{} : watched.error().message_));
+  REQUIRE(watched.has_value());
+  CHECK(runs.requested_cursors_ == std::vector<std::uint64_t>{5U, 6U});
+  CHECK(accepted == std::vector<std::uint64_t>{6U, 7U});
+}
+
+TEST_CASE("active gRPC run watch observes stop cancellation without waiting for its deadline",
+          "[cli][grpc][cancel][deadline][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::block_until_cancelled);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+  fixture.endpoint_.deadline_ = std::chrono::seconds(2);
+  std::optional<std::expected<void, centurion::cli::ingress_error>> watched;
+  std::stop_source                                                  stop;
+  const auto                                                        started = std::chrono::steady_clock::now();
+  std::jthread                                                      worker([&] {
+    watched = centurion::cli::watch_run_over_grpc(
+        fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 11U, .console_session_id_ = "console-1"},
+        [](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> { return {}; },
+        stop.get_token());
+  });
+  while (!runs.entered_.load())
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  stop.request_stop();
+  worker.join();
+
+  REQUIRE(watched.has_value());
+  CHECK(watched->has_value());
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(1));
+  CHECK(runs.requested_cursors_ == std::vector<std::uint64_t>{11U});
+}
+
+TEST_CASE("active gRPC run watch applies the configured deadline to every reconnect attempt",
+          "[cli][grpc][deadline][reconnect][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::block_until_cancelled);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+  fixture.endpoint_.deadline_ = std::chrono::milliseconds(10);
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 17U, .console_session_id_ = "console-1"},
+      [](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> { return {}; }, {});
+
+  REQUIRE_FALSE(watched.has_value());
+  CHECK(watched.error().code_ == centurion::cli::ingress_error_code::deadline_exceeded);
+  REQUIRE_FALSE(runs.requested_cursors_.empty());
+  CHECK(runs.requested_cursors_.size() <= 6U);
+  CHECK(std::ranges::all_of(runs.requested_cursors_, [](std::uint64_t cursor) { return cursor == 17U; }));
+}
+
+TEST_CASE("gRPC run watch resets its reconnect budget after each durable forward-progress event",
+          "[cli][grpc][deadline][cursor][reconnect][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::progress_across_many_reconnects);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+  std::vector<std::uint64_t>    accepted;
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [&accepted](const centurion::cli::watch_run_line& line) -> std::expected<void, centurion::cli::ingress_error> {
+        accepted.push_back(line.sequence_);
+        return {};
+      },
+      {});
+
+  INFO((watched.has_value() ? std::string{} : watched.error().message_));
+  REQUIRE(watched.has_value());
+  CHECK(runs.requested_cursors_.size() == 8U);
+  CHECK(accepted == std::vector<std::uint64_t>{6U, 7U, 8U, 9U, 10U, 11U, 12U, 13U});
+}
+
+TEST_CASE("gRPC run watch distinguishes local stop from a server-side cancelled result",
+          "[cli][grpc][cancel][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::server_cancelled);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> { return {}; }, {});
+
+  REQUIRE_FALSE(watched.has_value());
+  CHECK(watched.error().code_ == centurion::cli::ingress_error_code::cancelled);
+}
+
+TEST_CASE("gRPC run watch rejects a non-terminal interaction status in terminal event projection",
+          "[cli][grpc][projection][no-local-execution]") {
+  reconnecting_run_service      runs(reconnecting_run_service::behavior::invalid_terminal);
+  reconnecting_artifact_service artifacts;
+  client_grpc_fixture           fixture(runs, artifacts);
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [](const centurion::cli::watch_run_line&) -> std::expected<void, centurion::cli::ingress_error> { return {}; }, {});
+
+  REQUIRE_FALSE(watched.has_value());
+  CHECK(watched.error().code_ == centurion::cli::ingress_error_code::internal);
+  CHECK(watched.error().message_.find("non-terminal interaction status") != std::string::npos);
+}
+
+TEST_CASE("gRPC run watch uses the loopback-normalized interaction terminal discriminator",
+          "[cli][grpc][projection][no-local-execution]") {
+  reconnecting_run_service                      runs(reconnecting_run_service::behavior::expired_terminal);
+  reconnecting_artifact_service                 artifacts;
+  client_grpc_fixture                           fixture(runs, artifacts);
+  std::optional<centurion::cli::watch_run_line> projected;
+
+  const auto watched = centurion::cli::watch_run_over_grpc(
+      fixture.endpoint_, {.run_id_ = "run-1", .after_sequence_ = 5U, .console_session_id_ = "console-1"},
+      [&projected](const centurion::cli::watch_run_line& line) -> std::expected<void, centurion::cli::ingress_error> {
+        projected = line;
+        return {};
+      },
+      {});
+
+  REQUIRE(watched.has_value());
+  REQUIRE(projected.has_value());
+  CHECK(projected->event_type_ == "interaction.expired");
+  CHECK(projected->payload_json_.find("interaction_terminal") != std::string::npos);
+}
+
+TEST_CASE("gRPC artifact download reconnects at the exact accepted offset and requires terminal evidence",
+          "[cli][grpc][artifact][cursor][reconnect][no-local-execution]") {
+  reconnecting_run_service             runs;
+  reconnecting_artifact_service        artifacts;
+  client_grpc_fixture                  fixture(runs, artifacts);
+  centurion::cli::service_capabilities capabilities;
+  capabilities.versions_.emplace("centurion.artifacts.download", 1U);
+  capabilities.versions_.emplace("centurion.artifacts.metadata", 1U);
+
+  const auto downloaded =
+      centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+
+  INFO((downloaded.has_value() ? std::string{} : downloaded.error().message_));
+  REQUIRE(downloaded.has_value());
+  CHECK(artifacts.requested_offsets_ == std::vector<std::uint64_t>{0U, 2U});
+  const std::string bytes(reinterpret_cast<const char*>(downloaded->bytes_.data()), downloaded->bytes_.size());
+  CHECK(bytes == "efgh");
+  CHECK(downloaded->size_bytes_ == 4U);
+  CHECK(downloaded->sha256_.size() == 32U);
+}
+
+TEST_CASE("gRPC artifact download rejects malformed chunks and content that disagrees with immutable metadata",
+          "[cli][grpc][artifact][integrity][no-local-execution]") {
+  centurion::cli::service_capabilities capabilities;
+  capabilities.versions_.emplace("centurion.artifacts.download", 1U);
+  capabilities.versions_.emplace("centurion.artifacts.metadata", 1U);
+
+  SECTION("non-final chunks must fill the metadata chunk size") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::malformed_nonfinal_chunk);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("exact-offset cursor contract") != std::string::npos);
+  }
+
+  SECTION("chunks must begin at the exact internally resumed offset") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::wrong_chunk_offset);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("exact-offset cursor contract") != std::string::npos);
+  }
+
+  SECTION("metadata must declare a bounded nonzero fixed chunk size") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::malformed_metadata);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("metadata violates") != std::string::npos);
+    CHECK(artifacts.requested_offsets_.empty());
+  }
+
+  SECTION("terminal digest evidence must exactly match immutable metadata") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::mismatched_terminal_digest);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("inconsistent terminal evidence") != std::string::npos);
+  }
+
+  SECTION("downloaded bytes must match metadata SHA-256") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::corrupt_content);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("does not match its immutable SHA-256 metadata") != std::string::npos);
+  }
+
+  SECTION("caller-supplied suffixes are rejected because no trusted prefix hash state exists") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts;
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 2U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().code_ == centurion::cli::ingress_error_code::invalid_argument);
+    CHECK(artifacts.requested_offsets_.empty());
+  }
+}
+
 auto append_console_content(const std::filesystem::path& database_path, std::string_view session_id, std::uint64_t sequence,
                             std::string_view kind, std::string_view content_json) -> void {
   sqlite3* connection{};
@@ -1075,6 +1547,7 @@ struct tui_pty_result {
   termios     after_{};
   bool        termios_observed_{};
   bool        raw_mode_observed_{};
+  bool        connected_{};
   bool        restored_before_intent_finished_{};
   bool        controller_event_before_intent_finished_{};
   std::string output_;
@@ -1350,7 +1823,11 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           const std::optional<std::string>& session_id           = std::nullopt,
                           const std::function<void()>&      post_start           = {},
                           std::span<const std::string_view> expected_after_start = {}, bool send_escape = true,
-                          std::string_view exit_input = {}, bool use_tui_subcommand = true) -> tui_pty_result {
+                          std::string_view exit_input = {}, bool use_tui_subcommand = true,
+                          std::chrono::milliseconds exit_timeout    = std::chrono::seconds(3),
+                          std::chrono::milliseconds startup_timeout = std::chrono::seconds(2),
+                          const std::function<void()>& post_delivery = {},
+                          std::span<const std::string_view> expected_after_delivery = {}) -> tui_pty_result {
   tui_pty_result result;
   const auto     default_home = config_directory.parent_path() / "default-home";
   if (!use_tui_subcommand) {
@@ -1412,22 +1889,32 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
       count = ::read(master_fd, buffer.data(), buffer.size());
     }
   };
-  const auto ready_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (!result.output_.contains("Connection / daemon") && std::chrono::steady_clock::now() < ready_deadline) {
+  constexpr std::string_view connected_frame = "\xE2\x97\x8F connected";
+  const auto                 ready_deadline  = std::chrono::steady_clock::now() + startup_timeout;
+  while (!result.output_.contains(connected_frame) && std::chrono::steady_clock::now() < ready_deadline) {
     drain_output();
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  if (post_start) {
+  drain_output();
+  result.connected_ = result.output_.contains(connected_frame);
+  if (post_start && result.connected_) {
     post_start();
   }
-  const auto delivered = [&] {
-    return std::ranges::all_of(expected_after_start,
+  const auto wait_for_delivery = [&result, &drain_output](std::span<const std::string_view> expected) {
+    const auto delivered = [&] {
+      return std::ranges::all_of(expected,
                                [&result](std::string_view expected) { return result.output_.contains(expected); });
+    };
+    const auto delivery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (!delivered() && std::chrono::steady_clock::now() < delivery_deadline) {
+      drain_output();
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return delivered();
   };
-  const auto delivery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-  while (!delivered() && std::chrono::steady_clock::now() < delivery_deadline) {
-    drain_output();
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  if (wait_for_delivery(expected_after_start) && post_delivery) {
+    post_delivery();
+    std::ignore = wait_for_delivery(expected_after_delivery);
   }
   if (!exit_input.empty()) {
     std::ignore = ::write(master_fd, exit_input.data(), exit_input.size());
@@ -1435,7 +1922,7 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
     constexpr char quit = '\x11';
     std::ignore         = ::write(master_fd, &quit, 1);
   }
-  const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  const auto exit_deadline = std::chrono::steady_clock::now() + exit_timeout;
   auto       waited        = ::waitpid(child, &result.wait_status_, WNOHANG);
   while (waited == 0 && std::chrono::steady_clock::now() < exit_deadline) {
     drain_output();
@@ -1788,6 +2275,21 @@ TEST_CASE("CLI accepts only daemon protocol transport options", "[cli][dispatch]
   CHECK(out.empty());
   CHECK(err.find("unknown option") != std::string::npos);
   CHECK(err.find("--database") != std::string::npos);
+}
+
+TEST_CASE("workspace commands refuse loopback fallback for a selected gRPC profile",
+          "[cli][grpc][workspace][no-local-execution]") {
+  cli_fixture fixture;
+  {
+    std::ofstream profile(fixture.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
+    profile << R"json({"schema_version":1,"transport":"unix","target":"unix:/definitely/not/a/daemon.sock"})json";
+  }
+
+  std::string out;
+  std::string err;
+  CHECK(run_cli({"workspace", "list", "--config-dir", fixture.config_directory().string()}, out, err) == 5);
+  CHECK(out.empty());
+  CHECK(err == "selected gRPC listener does not expose WorkspaceService; refusing a loopback fallback\n");
 }
 
 TEST_CASE("CLI compatibility diagnostics preserve their pre-REPL bytes and exit status", "[cli][compatibility][golden]") {
@@ -2875,19 +3377,26 @@ TEST_CASE("shipped TUI reconnects across daemon restart without losing its durab
   REQUIRE(before.has_value());
   REQUIRE(before->has_value());
 
-  constexpr std::array<std::string_view, 1> expected{"notice after daemon restart"};
+  constexpr std::array<std::string_view, 1> before_restart{"notice before daemon restart"};
+  constexpr std::array<std::string_view, 1> after_restart{"notice after daemon restart"};
   const auto                                result = exercise_shipped_tui(
       fixture.config_directory(), session_id,
       [&] {
-        fixture.restart_listener();
-        append_console_entry(fixture.database_path(), session_id, cursor + 1U, "daemon_notice", expected.front());
+        append_console_entry(fixture.database_path(), session_id, cursor + 1U, "daemon_notice", before_restart.front());
       },
-      expected);
+      before_restart, true, {}, true, std::chrono::seconds(3), std::chrono::seconds(15),
+      [&] {
+        fixture.restart_listener();
+        append_console_entry(fixture.database_path(), session_id, cursor + 2U, "daemon_notice", after_restart.front());
+      },
+      after_restart);
 
   REQUIRE(WIFEXITED(result.wait_status_));
   REQUIRE(result.termios_observed_);
+  REQUIRE(result.connected_);
   CHECK(WEXITSTATUS(result.wait_status_) == 0);
-  CHECK(result.output_.contains(expected.front()));
+  CHECK(result.output_.contains(before_restart.front()));
+  CHECK(result.output_.contains(after_restart.front()));
   CHECK(result.after_.c_iflag == result.before_.c_iflag);
   CHECK(result.after_.c_lflag == result.before_.c_lflag);
   CHECK(result.after_.c_oflag == result.before_.c_oflag);
@@ -2895,7 +3404,7 @@ TEST_CASE("shipped TUI reconnects across daemon restart without losing its durab
   centurion::cli::console_controller observed(fixture.config_directory());
   REQUIRE(observed.select_session(session_id).has_value());
   CHECK(observed.state().session_status_ == "CONSOLE_SESSION_STATUS_OPEN");
-  CHECK(observed.state().session_last_entry_sequence_ == cursor + 1U);
+  CHECK(observed.state().session_last_entry_sequence_ == cursor + 2U);
   REQUIRE(observed.state().linked_runs_.size() == 1U);
   CHECK(observed.state().linked_runs_.front().run_id_ == run_id);
   auto after = fixture.repository().run(run_id);
@@ -2910,7 +3419,8 @@ TEST_CASE("shipped centurion tui exits and restores the terminal after bounded f
   cli_fixture                               fixture;
   constexpr std::array<std::string_view, 1> expected{"TUI lost the daemon connection"};
   const auto                                result =
-      exercise_shipped_tui(fixture.config_directory(), std::nullopt, [&] { fixture.stop_listener(); }, expected, false);
+      exercise_shipped_tui(fixture.config_directory(), std::nullopt, [&] { fixture.stop_listener(); }, expected, false, {}, true,
+                           std::chrono::seconds(10));
 
   REQUIRE(WIFEXITED(result.wait_status_));
   REQUIRE(result.termios_observed_);
@@ -3821,7 +4331,7 @@ TEST_CASE("linked-run projection failure reconnects without advancing past an un
   CHECK(statuses[0].sequence_ == 0);
   CHECK(statuses[1].status_ == "RUN_STATUS_COMPLETED");
   CHECK(statuses[1].sequence_ == 1);
-  CHECK(server.get_run_calls() == 3);
+  CHECK(server.get_run_calls() == 1);
   CHECK(server.watch_cursors() == std::vector<std::uint64_t>{0, 0});
 }
 
@@ -4560,6 +5070,7 @@ TEST_CASE("stream REPL close failure is actionable and local quit still leaves t
   input_buffer.close();
   repl.join();
 
+  INFO(error.str());
   CHECK(exit_code == 0);
   CHECK(error.str().contains("error: could not close selected session:"));
   CHECK(error.str().contains("retry :close, or use /quit, /exit, or :quit to detach without closing the daemon session"));
@@ -4603,7 +5114,8 @@ TEST_CASE("stream REPL follows delayed committed output across disconnect and st
 
   blocking_input_buffer input_buffer;
   std::istream          input(&input_buffer);
-  std::ostringstream    output;
+  concurrency_detecting_buffer output_buffer;
+  std::ostream                 output(&output_buffer);
   std::ostringstream    error;
   int                   exit_code = -1;
   std::jthread          repl([&] {
@@ -4611,23 +5123,34 @@ TEST_CASE("stream REPL follows delayed committed output across disconnect and st
                                          output, error);
   });
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto wait_for = [&](std::string_view needle) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!output_buffer.text().contains(needle) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    INFO(output_buffer.text());
+    REQUIRE(output_buffer.text().contains(needle));
+  };
+
+  REQUIRE(input_buffer.wait_until_reading());
   append_console_entry(fixture.database_path(), session_id, 1, "assistant_output", "delayed answer");
-  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  wait_for("assistant: delayed answer");
   fixture.restart_listener();
   append_console_entry(fixture.database_path(), session_id, 2, "daemon_notice", "reconnected notice");
-  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  wait_for("notice: reconnected notice");
   input_buffer.write(":quit\n");
   input_buffer.close();
   repl.join();
 
   CHECK(exit_code == 0);
   CHECK(error.str().empty());
-  CHECK(output.str().find("assistant: delayed answer") != std::string::npos);
-  CHECK(output.str().find("notice: reconnected notice") != std::string::npos);
-  CHECK(output.str().find("assistant: delayed answer", output.str().find("assistant: delayed answer") + 1) == std::string::npos);
-  CHECK(output.str().find("notice: reconnected notice", output.str().find("notice: reconnected notice") + 1) ==
+  const auto output_text = output_buffer.text();
+  CHECK(output_text.find("assistant: delayed answer") != std::string::npos);
+  CHECK(output_text.find("notice: reconnected notice") != std::string::npos);
+  CHECK(output_text.find("assistant: delayed answer", output_text.find("assistant: delayed answer") + 1) == std::string::npos);
+  CHECK(output_text.find("notice: reconnected notice", output_text.find("notice: reconnected notice") + 1) ==
         std::string::npos);
+  CHECK_FALSE(output_buffer.overlap());
 
   centurion::cli::console_controller after_exit(fixture.config_directory());
   REQUIRE(after_exit.select_session(session_id).has_value());
@@ -4675,9 +5198,9 @@ TEST_CASE("stream REPL follows linked run status through reconnect exactly once 
   transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
              "workflow.running");
   wait_for(rendered_status("RUN_STATUS_RUNNING"));
-  transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::waiting_user, 3,
-             "workflow.status_changed");
-  wait_for(std::format("{} [action required]", rendered_status("RUN_STATUS_WAITING_USER")));
+  transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::suspended, 3,
+             "workflow.suspended");
+  wait_for(rendered_status("RUN_STATUS_SUSPENDED"));
 
   input_buffer.write(":quit\n");
   input_buffer.close();
@@ -4686,14 +5209,14 @@ TEST_CASE("stream REPL follows linked run status through reconnect exactly once 
   CHECK(error.str().empty());
   CHECK_FALSE(output_buffer.overlap());
   const auto transcript = output_buffer.text();
-  for (const auto status : {"RUN_STATUS_PENDING", "RUN_STATUS_RUNNABLE", "RUN_STATUS_RUNNING", "RUN_STATUS_WAITING_USER"}) {
+  for (const auto status : {"RUN_STATUS_PENDING", "RUN_STATUS_RUNNABLE", "RUN_STATUS_RUNNING", "RUN_STATUS_SUSPENDED"}) {
     const auto rendered = rendered_status(status);
     CHECK(transcript.find(rendered) != std::string::npos);
     CHECK(transcript.find(rendered, transcript.find(rendered) + 1) == std::string::npos);
   }
 
-  transition(fixture.repository(), run_id, centurion::store::run_status::waiting_user, centurion::store::run_status::runnable, 4,
-             "workflow.status_changed");
+  transition(fixture.repository(), run_id, centurion::store::run_status::suspended, centurion::store::run_status::runnable, 4,
+             "workflow.resumed");
   transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 5,
              "workflow.running");
   transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::completed, 6,
@@ -4818,6 +5341,23 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
     REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
     const auto run_id = setup.state().linked_runs_.back().run_id_;
     observers.observe(setup.state());
+    const auto observer_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < observer_deadline) {
+      {
+        const std::scoped_lock lock(mutex);
+        if (std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id; }))
+          break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    {
+      const std::scoped_lock lock(mutex);
+      std::string diagnostic = std::format("observer errors before initial status: {}", errors.size());
+      for (const auto& [failed_run_id, message] : errors)
+        diagnostic += std::format("\n{}: {}", failed_run_id, message);
+      INFO(diagnostic);
+      REQUIRE(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id; }));
+    }
     transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
                "workflow.status_changed");
     transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
@@ -4834,6 +5374,10 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     const std::scoped_lock lock(mutex);
+    std::string diagnostic = std::format("observer errors before terminal status: {}", errors.size());
+    for (const auto& [failed_run_id, message] : errors)
+      diagnostic += std::format("\n{}: {}", failed_run_id, message);
+    INFO(diagnostic);
     REQUIRE(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; }));
   }
   observers.stop();
@@ -4842,6 +5386,63 @@ TEST_CASE("TUI observer ownership caps active linked runs and reaps completed wo
   CHECK(std::ranges::any_of(statuses, [&](const auto& status) {
     return status.run_id_ == setup.state().linked_runs_.back().run_id_ && status.terminal_;
   }));
+}
+
+TEST_CASE("linked-run observer startup serializes its console replay authorization",
+          "[cli][linked-run][watch-console][watcher-capacity]") {
+  cli_fixture                        fixture;
+  centurion::cli::console_controller setup(fixture.config_directory());
+  REQUIRE(setup.create_session("serialized observer startup").has_value());
+
+  std::mutex                                           mutex;
+  std::vector<centurion::cli::console_run_status_view> statuses;
+  std::vector<std::pair<std::string, std::string>>     errors;
+  centurion::cli::linked_run_observers                 observers(
+      fixture.config_directory(), *setup.state().session_id_,
+      [&](const auto& status) {
+        const std::scoped_lock lock(mutex);
+        statuses.push_back(status);
+      },
+      [&](std::string_view run_id, const auto& error) {
+        const std::scoped_lock lock(mutex);
+        errors.emplace_back(run_id, error.message_);
+      },
+      {.maximum_attempts_ = 1, .initial_delay_ = std::chrono::milliseconds(1), .maximum_delay_ = std::chrono::milliseconds(1)});
+
+  std::vector<std::string> run_ids;
+  for (std::size_t index = 0; index < 3U; ++index) {
+    REQUIRE(setup.submit(std::format("/workflow run {}", centurion::store::builtin_workflow_definition_id)).has_value());
+    run_ids.push_back(setup.state().linked_runs_.back().run_id_);
+  }
+  observers.observe(setup.state());
+
+  for (const auto& run_id : run_ids) {
+    transition(fixture.repository(), run_id, centurion::store::run_status::pending, centurion::store::run_status::runnable, 1,
+               "workflow.status_changed");
+    transition(fixture.repository(), run_id, centurion::store::run_status::runnable, centurion::store::run_status::running, 2,
+               "workflow.running");
+    transition(fixture.repository(), run_id, centurion::store::run_status::running, centurion::store::run_status::completed, 3,
+               "workflow.completed", R"({"ok":true})");
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline) {
+    {
+      const std::scoped_lock lock(mutex);
+      if (std::ranges::all_of(run_ids, [&](const auto& run_id) {
+            return std::ranges::any_of(statuses,
+                                       [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; });
+          }))
+        break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  observers.stop();
+
+  const std::scoped_lock lock(mutex);
+  CHECK(errors.empty());
+  for (const auto& run_id : run_ids)
+    CHECK(std::ranges::any_of(statuses, [&](const auto& status) { return status.run_id_ == run_id && status.terminal_; }));
 }
 
 TEST_CASE("TUI observer ownership enforces one shared cap and deduplicates explicit replacement",
@@ -4926,7 +5527,8 @@ TEST_CASE("terminal REPL restores active input while following delayed output ac
   std::array<int, 2> input_pipe{};
   REQUIRE(::pipe(input_pipe.data()) == 0);
 
-  std::ostringstream output;
+  concurrency_detecting_buffer output_buffer;
+  std::ostream                 output(&output_buffer);
   std::ostringstream error;
   int                exit_code = -1;
   std::jthread       repl([&] {
@@ -4934,29 +5536,42 @@ TEST_CASE("terminal REPL restores active input while following delayed output ac
                                                      input_pipe[0], output, error, 80);
   });
 
-  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  const auto wait_for = [&](std::string_view needle) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (!output_buffer.text().contains(needle) && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    INFO(output_buffer.text());
+    REQUIRE(output_buffer.text().contains(needle));
+  };
+
   constexpr std::string_view active_input = "still editing";
   REQUIRE(::write(input_pipe[1], active_input.data(), active_input.size()) == static_cast<ssize_t>(active_input.size()));
+  wait_for("centurion> still editing");
   append_console_entry(fixture.database_path(), session_id, 1, "assistant_output", "terminal answer");
-  std::this_thread::sleep_for(std::chrono::milliseconds(350));
+  wait_for("assistant: terminal answer");
   fixture.restart_listener();
   append_console_entry(fixture.database_path(), session_id, 2, "daemon_notice", "terminal notice");
-  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  wait_for("notice: terminal notice");
   constexpr std::string_view quit = "\x03:quit\n";
   REQUIRE(::write(input_pipe[1], quit.data(), quit.size()) == static_cast<ssize_t>(quit.size()));
   REQUIRE(::close(input_pipe[1]) == 0);
   repl.join();
   REQUIRE(::close(input_pipe[0]) == 0);
 
+  INFO(error.str());
+  INFO(output_buffer.text());
   CHECK(exit_code == 0);
   CHECK(error.str().empty());
-  CHECK(output.str().find("assistant: terminal answer") != std::string::npos);
-  CHECK(output.str().find("notice: terminal notice") != std::string::npos);
-  CHECK(output.str().find("centurion> still editing") != std::string::npos);
-  const auto answer = output.str().find("assistant: terminal answer");
+  const auto output_text = output_buffer.text();
+  CHECK(output_text.find("assistant: terminal answer") != std::string::npos);
+  CHECK(output_text.find("notice: terminal notice") != std::string::npos);
+  CHECK(output_text.find("centurion> still editing") != std::string::npos);
+  const auto answer = output_text.find("assistant: terminal answer");
   REQUIRE(answer != std::string::npos);
-  CHECK(output.str().find("centurion> still editing", answer) != std::string::npos);
-  CHECK(output.str().find("assistant: terminal answer", answer + 1) == std::string::npos);
+  CHECK(output_text.find("centurion> still editing", answer) != std::string::npos);
+  CHECK(output_text.find("assistant: terminal answer", answer + 1) == std::string::npos);
+  CHECK_FALSE(output_buffer.overlap());
 }
 
 TEST_CASE("terminal REPL restores raw terminal mode on EOF", "[cli][repl][terminal][raw-mode]") {
@@ -5115,12 +5730,16 @@ TEST_CASE("REPL renders structured command, run, interaction, and safe terminal 
                                              .resolved_interaction_id_       = std::nullopt,
                                              .structured_fields_             = {},
                                              .terminal_interaction_ids_      = {}});
+  centurion::cli::render_repl_run_status(
+      output,
+      {.run_id_ = "run-1", .status_ = "RUN_STATUS_WAITING_USER", .sequence_ = 4, .actionable_ = true, .terminal_ = false});
   centurion::cli::render_repl_text(output, "notice: ", "unsafe\x1b[2J\rtext");
 
   CHECK(output.str().find("/help [command] — Show daemon help.") != std::string::npos);
   CHECK(output.str().find("ok: run run-1") != std::string::npos);
   CHECK(output.str().find("turn: CONSOLE_TURN_STATUS_WAITING") != std::string::npos);
   CHECK(output.str().find("run: run-1 (WORKFLOW_COMMAND)") != std::string::npos);
+  CHECK(output.str().find("run run-1: RUN_STATUS_WAITING_USER [action required]") != std::string::npos);
   CHECK(output.str().find("2 pending interaction(s)") != std::string::npos);
   CHECK(output.str().find("\\x1b[2J\\x0dtext") != std::string::npos);
   CHECK(output.str().find('\x1b') == std::string::npos);

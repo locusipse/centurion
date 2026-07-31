@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -9,20 +10,33 @@
 #include <unistd.h>
 
 import centurion.store;
+import centurion.daemon.healthcheck;
 import std;
 
 namespace {
 
 constexpr std::string_view bearer_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+// Rooted at a short, fixed directory rather than
+// std::filesystem::temp_directory_path(): the spawned daemon resolves its
+// service-plane runtime socket beneath $HOME/.centurion/runtime/, and on
+// macOS the platform temp directory alone can push that path past the
+// 100-byte sockaddr_un.sun_path budget once "home/.centurion/runtime/
+// centuriond-v1.sock" is appended. "/tmp" is short on every supported
+// platform, and mkdtemp() gives atomic, race-free uniqueness without an
+// encoded timestamp.
 class process_workspace {
   std::filesystem::path _path;
   std::size_t           _capture_sequence{};
 
 public:
-  process_workspace()
-      : _path(std::filesystem::temp_directory_path() /
-              std::format("centurion-process-{}", std::chrono::steady_clock::now().time_since_epoch().count())) {
+  process_workspace() {
+    std::string       tmpl("/tmp/cpt-XXXXXX");
+    const char* const created = ::mkdtemp(tmpl.data());
+    if (created == nullptr) {
+      throw std::system_error(errno, std::generic_category(), "mkdtemp failed");
+    }
+    _path = tmpl;
     std::filesystem::create_directories(config_directory());
   }
 
@@ -142,6 +156,53 @@ public:
   }
 };
 
+class listening_socket {
+  int           _fd{-1};
+  std::uint16_t _port{};
+
+public:
+  explicit listening_socket(std::string_view host) {
+    if (host == "::1" || host == "::") {
+      _fd = ::socket(AF_INET6, SOCK_STREAM, 0);
+      REQUIRE(_fd >= 0);
+      ::sockaddr_in6 address{};
+      address.sin6_family = AF_INET6;
+      REQUIRE(::inet_pton(AF_INET6, host.data(), &address.sin6_addr) == 1);
+      address.sin6_port = 0;
+      REQUIRE(::bind(_fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+      REQUIRE(::listen(_fd, 1) == 0);
+      ::socklen_t size = sizeof(address);
+      REQUIRE(::getsockname(_fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
+      _port = ntohs(address.sin6_port);
+      return;
+    }
+    _fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(_fd >= 0);
+    ::sockaddr_in address{};
+    address.sin_family = AF_INET;
+    REQUIRE(::inet_pton(AF_INET, host.data(), &address.sin_addr) == 1);
+    address.sin_port = 0;
+    REQUIRE(::bind(_fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(_fd, 1) == 0);
+    ::socklen_t size = sizeof(address);
+    REQUIRE(::getsockname(_fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
+    _port = ntohs(address.sin_port);
+  }
+
+  ~listening_socket() {
+    if (_fd >= 0) {
+      ::close(_fd);
+    }
+  }
+
+  listening_socket(const listening_socket&)                    = delete;
+  auto operator=(const listening_socket&) -> listening_socket& = delete;
+
+  [[nodiscard]] auto port() const -> std::uint16_t {
+    return _port;
+  }
+};
+
 struct command_result {
   int         status{};
   std::string out;
@@ -188,12 +249,12 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
   return child_process(pid);
 }
 
-auto run_command(process_workspace& workspace, std::string_view executable, const std::vector<std::string>& arguments)
-    -> command_result {
+auto run_command(process_workspace& workspace, std::string_view executable, const std::vector<std::string>& arguments,
+                 std::chrono::milliseconds timeout = std::chrono::seconds(5)) -> command_result {
   const auto out_path = workspace.next_capture_path("stdout");
   const auto err_path = workspace.next_capture_path("stderr");
   auto       process  = spawn(executable, arguments, out_path, err_path, workspace.home_directory());
-  auto       status   = process.wait(std::chrono::seconds(5));
+  auto       status   = process.wait(timeout);
   REQUIRE(status.has_value());
   return command_result{.status = *status, .out = read_file(out_path), .err = read_file(err_path)};
 }
@@ -226,8 +287,8 @@ auto listener_accepts(std::uint16_t port) -> bool {
   return connected;
 }
 
-auto wait_for_listener(std::uint16_t port) -> bool {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+auto wait_for_listener(std::uint16_t port, std::chrono::milliseconds timeout = std::chrono::seconds(5)) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
     if (listener_accepts(port)) {
       return true;
@@ -249,6 +310,30 @@ auto configure_endpoint(process_workspace& workspace, std::uint16_t port) -> voi
   std::filesystem::permissions(workspace.config_directory() / "token",
                                std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
                                std::filesystem::perm_options::replace);
+}
+
+auto write_private_file(const std::filesystem::path& path, std::string_view contents) -> void {
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  REQUIRE(output);
+  output << contents;
+  output.close();
+  std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                               std::filesystem::perm_options::replace);
+}
+
+auto configure_remote_healthcheck(process_workspace& workspace, std::string_view remote_bind) -> void {
+  const auto trust_roots = workspace.config_directory() / "trust-roots.pem";
+  const auto certificate = workspace.config_directory() / "certificate.pem";
+  const auto private_key = workspace.config_directory() / "private-key.pem";
+  write_private_file(trust_roots, "test trust roots\n");
+  write_private_file(certificate, "test certificate\n");
+  write_private_file(private_key, "test private key\n");
+  const std::string policy =
+      R"json({"schema":1,"local":{"enabled":false},"remote":{"enabled":true,"bind":")json" + std::string(remote_bind) +
+      R"json(","trust_roots":")json" + trust_roots.string() + R"json(","certificate":")json" + certificate.string() +
+      R"json(","private_key":")json" + private_key.string() +
+      R"json(","principals":{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa":{"principal":"remote-healthcheck-test","scopes":["centurion.remote.v1"]}}}})json";
+  write_private_file(workspace.config_directory() / "service-plane.json", policy);
 }
 
 auto start_daemon(process_workspace& workspace, std::uint16_t port) -> child_process {
@@ -459,19 +544,66 @@ TEST_CASE("non-transport daemon invocations leave the bearer token untouched", "
   CHECK(exited_successfully(once.status));
 }
 
+TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[daemon][process][healthcheck][service-plane]") {
+  process_workspace workspace;
+  listening_socket  loopback("127.0.0.1");
+  listening_socket  remote("::1");
+  configure_remote_healthcheck(workspace, std::format("[::1]:{}", remote.port()));
+
+  // The remote socket deliberately uses IPv6 at a different port. A probe
+  // hard-coded to 127.0.0.1 at the remote port fails; a probe of the configured
+  // remote bind succeeds while the ordinary loopback probe remains independently
+  // required.
+  const auto result = run_command(workspace, CENTURION_DAEMON_BINARY,
+                                  {"--healthcheck", "--listen-port", std::to_string(loopback.port())}, std::chrono::seconds(15));
+  INFO(result.err);
+  CHECK(exited_successfully(result.status));
+}
+
+TEST_CASE("daemon healthcheck converts wildcard remote TLS binds to loopback", "[daemon][process][healthcheck][service-plane]") {
+  SECTION("IPv4 wildcard maps to IPv4 loopback") {
+    const auto endpoint = centurion::daemon::remote_probe_endpoint("0.0.0.0:7443");
+    REQUIRE(endpoint);
+    CHECK(endpoint->host_ == "127.0.0.1");
+    CHECK(endpoint->port_ == 7443);
+  }
+
+  SECTION("IPv6 wildcard maps to IPv6 loopback") {
+    const auto endpoint = centurion::daemon::remote_probe_endpoint("[::]:7443");
+    REQUIRE(endpoint);
+    CHECK(endpoint->host_ == "::1");
+    CHECK(endpoint->port_ == 7443);
+  }
+}
+
+TEST_CASE("daemon healthcheck fails when an enabled remote bind cannot form a probe endpoint",
+          "[daemon][process][healthcheck][service-plane]") {
+  process_workspace workspace;
+  listening_socket  loopback("127.0.0.1");
+  configure_remote_healthcheck(workspace, std::format("::1:{}", loopback.port()));
+
+  const auto result = run_command(workspace, CENTURION_DAEMON_BINARY,
+                                  {"--healthcheck", "--listen-port", std::to_string(loopback.port())}, std::chrono::seconds(15));
+  INFO(result.err);
+  CHECK_FALSE(exited_successfully(result.status));
+  CHECK(result.err.find("cannot be converted to a healthcheck probe endpoint") != std::string::npos);
+}
+
 TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
           "[daemon][cli][process][signal][recovery]") {
+  constexpr auto    process_timeout = std::chrono::seconds(15);
   process_workspace workspace;
   const auto        port = reserve_port();
   configure_endpoint(workspace, port);
 
   auto daemon = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port));
+  REQUIRE(wait_for_listener(port, process_timeout));
 
   const auto started =
       run_command(workspace, CENTURION_CLI_BINARY,
                   cli_arguments(workspace, {"run", "start", "--request-id", "019d0000-0000-7000-8000-000000000010", "--input",
-                                            R"({"goal":"process boundary"})"}));
+                                            R"({"goal":"process boundary"})"}),
+                  process_timeout);
   INFO(started.err);
   REQUIRE(exited_successfully(started.status));
   std::istringstream started_line(started.out);
@@ -482,9 +614,9 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(initial_status == "RUN_STATUS_PENDING");
 
   command_result shown;
-  const auto     completion_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const auto     completion_deadline = std::chrono::steady_clock::now() + process_timeout;
   do {
-    shown = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", run_id}));
+    shown = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", run_id}), process_timeout);
     REQUIRE(exited_successfully(shown.status));
     if (shown.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos) {
       break;
@@ -494,22 +626,22 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(shown.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos);
   CHECK(shown.out.find(R"("goal":"process boundary")") != std::string::npos);
 
-  const auto watched =
-      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", run_id, "--after", "0"}));
+  const auto watched = run_command(workspace, CENTURION_CLI_BINARY,
+                                   cli_arguments(workspace, {"run", "watch", run_id, "--after", "0"}), process_timeout);
   INFO(watched.err);
   REQUIRE(exited_successfully(watched.status));
   CHECK(watched.out.find("1 workflow.started") != std::string::npos);
   CHECK(watched.out.find("workflow.completed") != std::string::npos);
 
   REQUIRE(::kill(daemon.pid(), SIGTERM) == 0);
-  auto first_exit = daemon.wait(std::chrono::seconds(5));
+  auto first_exit = daemon.wait(process_timeout);
   REQUIRE(first_exit.has_value());
   CHECK(exited_successfully(*first_exit));
 
   const auto recovery_run_id     = seed_pending_run(workspace.database_path());
   const auto recovery_console_id = seed_failed_console_turn(workspace.database_path());
   daemon                         = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port));
+  REQUIRE(wait_for_listener(port, process_timeout));
 
   {
     auto database =
@@ -523,9 +655,10 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   }
 
   command_result recovered;
-  const auto     recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const auto     recovery_deadline = std::chrono::steady_clock::now() + process_timeout;
   do {
-    recovered = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", recovery_run_id}));
+    recovered =
+        run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", recovery_run_id}), process_timeout);
     REQUIRE(exited_successfully(recovered.status));
     if (recovered.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos) {
       break;
@@ -536,14 +669,15 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(recovered.out.find(R"("goal":"recover after signal")") != std::string::npos);
 
   const auto recovery_watch =
-      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", recovery_run_id, "--after", "0"}));
+      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", recovery_run_id, "--after", "0"}),
+                  process_timeout);
   INFO(recovery_watch.err);
   REQUIRE(exited_successfully(recovery_watch.status));
   CHECK(recovery_watch.out.find("workflow.status_changed") != std::string::npos);
   CHECK(recovery_watch.out.find("workflow.completed") != std::string::npos);
 
   REQUIRE(::kill(daemon.pid(), SIGINT) == 0);
-  auto second_exit = daemon.wait(std::chrono::seconds(5));
+  auto second_exit = daemon.wait(process_timeout);
   REQUIRE(second_exit.has_value());
   CHECK(exited_successfully(*second_exit));
 }

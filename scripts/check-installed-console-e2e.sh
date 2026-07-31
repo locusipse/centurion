@@ -33,7 +33,8 @@ fail() { echo "installed console e2e error: $*" >&2; exit 1; }
 stack() {
   HOME=$home DOCKER_CONFIG=$docker_config CENTURION_INSTALL_ROOT=$install_root \
     CENTURION_TEST_COMPOSE_PROJECT=$project \
-    CENTURION_PORT=$daemon_port CLIPROXYAPI_PORT=$provider_port \
+    CENTURION_PORT=$daemon_port CENTURION_REMOTE_TLS_PORT=$remote_tls_port \
+    CLIPROXYAPI_PORT=$provider_port \
     CLIPROXYAPI_IMAGE=$provider_image \
     "$install_root/bin/centurion-stack" "$@"
 }
@@ -72,6 +73,7 @@ trap cleanup EXIT HUP INT TERM
 
 test -x "$source_cli" || fail "build the selected preset before this gate: missing $source_cli"
 docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
+command -v openssl >/dev/null 2>&1 || fail "openssl is required for the remote TLS reachability check"
 mkdir -m 0700 "$home" "$fixture" "$shim_bin" "$provider_context" "$workspace_root"
 printf 'installed workspace evidence\n' >"$workspace_root/note.txt"
 
@@ -98,6 +100,7 @@ canonical_containers=$(docker ps --all --quiet --filter label=com.docker.compose
 # install.sh observes real committed input even while the orchestrator owns an
 # intentionally uncommitted barrel in the operator checkout.
 python3 - "$repo_root" "$fixture" <<'PY'
+import os
 import pathlib
 import shutil
 import subprocess
@@ -111,9 +114,16 @@ for raw in listed.split(b"\0"):
     if not raw:
         continue
     relative = pathlib.Path(raw.decode())
+    source_path = source / relative
     destination = target / relative
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source / relative, destination)
+    # Git records symlinks as links, including links to directories. Preserve
+    # their target text instead of letting copy2 dereference them into the
+    # isolated fixture (or fail when the target is a directory).
+    if source_path.is_symlink():
+        destination.symlink_to(os.readlink(source_path))
+        continue
+    shutil.copy2(source_path, destination)
 
 # The repository's legacy unanchored build-* ignore pattern also matches
 # Botan's upstream src/build-data directory. Preserve that required vendored
@@ -169,11 +179,11 @@ PY
 )
 test "$(docker image inspect --format '{{.Id}}' "$recorded_image")" = "$recorded_image"
 
-# Allocate noncanonical loopback publications for the daemon and provider.
+# Allocate noncanonical loopback publications for the daemon, remote TLS, and provider.
 set -- $(python3 - <<'PY'
 import socket
 sockets = []
-for _ in range(2):
+for _ in range(3):
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     sockets.append(listener)
@@ -181,13 +191,16 @@ print(*(listener.getsockname()[1] for listener in sockets))
 PY
 )
 daemon_port=$1
-provider_port=$2
-case $daemon_port:$provider_port in
+remote_tls_port=$2
+provider_port=$3
+case $daemon_port:$remote_tls_port:$provider_port in
   *:1455|1455:*|*:8317|8317:*|*:18317|18317:*|*:47932|47932:*|*:51121|51121:*|*:54545|54545:*)
     fail "ephemeral allocation selected a reserved Centurion/provider port"
     ;;
 esac
+test "$daemon_port" != "$remote_tls_port"
 test "$daemon_port" != "$provider_port"
+test "$remote_tls_port" != "$provider_port"
 printf '{"port":%s}\n' "$daemon_port" >"$install_root/config"
 chmod 0600 "$install_root/config"
 printf '{"fixture":"preserved-auth"}\n' >"$install_root/cli-proxy-api/auth/provider.json"
@@ -196,6 +209,37 @@ chmod 0600 "$install_root/cli-proxy-api/auth/provider.json" \
   "$install_root/cli-proxy-api/logs/provider.log"
 auth_before=$(shasum -a 256 "$install_root/cli-proxy-api/auth/provider.json")
 log_before=$(shasum -a 256 "$install_root/cli-proxy-api/logs/provider.log")
+
+# The remote overlay publishes only to host loopback, but Docker DNAT reaches
+# the daemon's routable container interface. An enabled installed policy must
+# therefore use 0.0.0.0 in the container; the mTLS handshake below proves the
+# complete host-loopback -> published port -> container listener path.
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+  -subj '/CN=centurion-installed-e2e-ca' \
+  -keyout "$tmp/service-plane-ca-key.pem" \
+  -out "$install_root/service-plane-trust-roots.pem" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes \
+  -subj '/CN=centurion-installed-e2e-server' \
+  -keyout "$install_root/service-plane-private-key.pem" \
+  -out "$tmp/service-plane-server.csr" >/dev/null 2>&1
+openssl x509 -req -days 1 -in "$tmp/service-plane-server.csr" \
+  -CA "$install_root/service-plane-trust-roots.pem" \
+  -CAkey "$tmp/service-plane-ca-key.pem" -CAcreateserial \
+  -out "$install_root/service-plane-certificate.pem" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes \
+  -subj '/CN=centurion-installed-e2e-client' \
+  -keyout "$tmp/service-plane-client-key.pem" \
+  -out "$tmp/service-plane-client.csr" >/dev/null 2>&1
+openssl x509 -req -days 1 -in "$tmp/service-plane-client.csr" \
+  -CA "$install_root/service-plane-trust-roots.pem" \
+  -CAkey "$tmp/service-plane-ca-key.pem" -CAcreateserial \
+  -out "$tmp/service-plane-client-certificate.pem" >/dev/null 2>&1
+remote_client_fingerprint=$(openssl x509 -in "$tmp/service-plane-client-certificate.pem" -outform DER | openssl dgst -sha256 -r | awk '{print $1}')
+printf '%s\n' "{\"schema\":1,\"remote\":{\"enabled\":true,\"bind\":\"0.0.0.0:$remote_tls_port\",\"trust_roots\":\"/home/centurion/.centurion/service-plane-trust-roots.pem\",\"certificate\":\"/home/centurion/.centurion/service-plane-certificate.pem\",\"private_key\":\"/home/centurion/.centurion/service-plane-private-key.pem\",\"principals\":{\"$remote_client_fingerprint\":{\"principal\":\"installed-e2e-client\",\"scopes\":[\"run.start\"]}}}}" >"$install_root/service-plane.json"
+chmod 0600 "$install_root/service-plane.json" \
+  "$install_root/service-plane-trust-roots.pem" \
+  "$install_root/service-plane-certificate.pem" \
+  "$install_root/service-plane-private-key.pem"
 
 cp "$fixture/tests/fakes/cliproxyapi.py" "$provider_context/cliproxyapi.py"
 cat >"$provider_context/scenario.json" <<'JSON'
@@ -285,6 +329,24 @@ for _ in range(400):
         time.sleep(0.05)
 raise SystemExit("installed Compose daemon did not become reachable")
 PY
+
+remote_tls_ready=0
+for attempt in $(seq 1 100); do
+  if openssl s_client -connect "127.0.0.1:$remote_tls_port" -tls1_3 \
+    -CAfile "$install_root/service-plane-trust-roots.pem" \
+    -cert "$tmp/service-plane-client-certificate.pem" \
+    -key "$tmp/service-plane-client-key.pem" \
+    -verify_return_error </dev/null >"$tmp/remote-tls.out" 2>&1 && \
+    grep -E 'Verification: OK|Verify return code: 0 \(ok\)' "$tmp/remote-tls.out" >/dev/null; then
+    remote_tls_ready=1
+    break
+  fi
+  sleep 0.05
+done
+[ "$remote_tls_ready" = 1 ] || {
+  cat "$tmp/remote-tls.out" >&2
+  fail "installed remote TLS listener was not reachable through its loopback publication"
+}
 
 daemon_container=$(docker ps --all --quiet \
   --filter "label=com.docker.compose.project=$project" \
@@ -563,7 +625,7 @@ while time.monotonic() < deadline:
     if forbidden_sent and b"CONSOLE_TURN_STATUS_FAILED" in output and not final_sent:
         os.write(descriptor, b"chat after daemon restart\r"); final_sent = True
     if b"installed post-restart answer" in output and not workflow_sent:
-        os.write(descriptor, b"/workflow run 00000000-0000-7000-8000-0000000000c2 '{\"prompt\":\"read-note\"}'\r")
+        os.write(descriptor, b"/workflow run 00000000-0000-7000-8000-0000000000c5 '{\"prompt\":\"read-note\"}'\r")
         workflow_sent = True; workflow_started = time.monotonic()
     if workflow_sent and not runs_sent and time.monotonic() - workflow_started > 1:
         os.write(descriptor, b"/run list\r"); runs_sent = True
@@ -700,23 +762,30 @@ WHERE definition.name = 'interactive.chat.turn'
 if parity != 3:
     raise SystemExit(f"interactive turns did not use the workflow-owned agent admission and exact snapshot path: {parity}")
 workflow_parity = database.execute("""
-SELECT snapshot.context_kind, snapshot.turn_id, snapshot.selected_entry_count,
-       snapshot.compiler_name, session.maximum_model_attempts, session.maximum_model_tokens,
-       activity.command_key, count(entry.ordinal) AS tool_count
+SELECT definition.id, definition.version, snapshot.context_kind, snapshot.turn_id,
+       snapshot.selected_entry_count, snapshot.compiler_name, session.model_profile,
+       session.maximum_model_attempts, session.maximum_model_tokens, activity.command_key,
+       (turn.console_turn_id IS NULL), json_extract(checkpoint.checkpoint_json, '$.routing.mode'),
+       count(entry.ordinal) AS tool_count
 FROM agent_sessions AS session
 JOIN workflow_runs AS run ON run.id = session.run_id
 JOIN workflow_definitions AS definition ON definition.id = run.definition_id
 JOIN activities AS activity ON activity.id = session.activity_id
 JOIN agent_context_snapshots AS snapshot ON snapshot.id = session.context_snapshot_id
+JOIN agent_turns AS turn ON turn.session_id = session.id
+JOIN agent_turn_checkpoints AS checkpoint ON checkpoint.id = turn.initial_checkpoint_id
 JOIN agent_tool_snapshots AS tools ON tools.session_id = session.id
 LEFT JOIN agent_tool_snapshot_entries AS entry ON entry.snapshot_id = tools.id
-WHERE definition.name = 'builtin.workflow-agent'
+WHERE definition.id = '00000000-0000-7000-8000-0000000000c5'
+  AND definition.name = 'builtin.workflow-agent'
 GROUP BY session.id
 """).fetchall()
 if len(workflow_parity) != 1 or tuple(workflow_parity[0]) != (
-    "workflow_run", None, 0, "workflow-activity-input", 2, 4096, "workflow.agent.run", 1
+    "00000000-0000-7000-8000-0000000000c5", 2, "workflow_run", None, 0,
+    "workflow-activity-input", "workflow.agent.default", 2, 4096, "workflow.agent.run", 1,
+    "workflow", 1
 ):
-    raise SystemExit(f"installed workflow agent lost console-bound context/tool parity: {workflow_parity!r}")
+    raise SystemExit(f"installed workflow agent lost generalized context, routing, or tool parity: {workflow_parity!r}")
 if one("SELECT count(*) FROM model_attempts WHERE turn_routing_snapshot_id IS NULL") != 2:
     raise SystemExit("installed workflow routing gained console selection provenance")
 if one("SELECT count(*) FROM workflow_runs AS run JOIN workflow_definitions AS definition ON definition.id = run.definition_id WHERE definition.name = 'builtin.fake-echo' AND run.status = 'completed'") != 1:

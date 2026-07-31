@@ -184,11 +184,49 @@ for entry in "$data_dir"/* "$data_dir"/.[!.]* "$data_dir"/..?*; do
       [ -f "$entry" ] || fail "unexpected database file type: $entry"
       chown "$runtime_uid:$runtime_gid" "$entry"
       ;;
+    artifacts)
+      # Artifact staging and publication roots are created beside the durable
+      # database by the daemon before it becomes ready. A healthcheck re-enters
+      # this entrypoint, so admit only that real directory; its children remain
+      # subject to the daemon's owner-only artifact-root validation.
+      [ -d "$entry" ] || fail "artifact root must be a real directory: $entry"
+      chown "$runtime_uid:$runtime_gid" "$entry"
+      ;;
     *) fail "unexpected entry in daemon-owned database volume: $entry" ;;
   esac
 done
 chown "$runtime_uid:$runtime_gid" "$data_dir"
 chmod 0700 "$data_dir"
+
+# ADR-0032 service-plane runtime directory. The daemon composes an owner-only
+# Unix gRPC listener that binds its socket beneath ~/.centurion/runtime and
+# validates that directory is owner-owned mode 0700 (centurion::config
+# load_service_plane_snapshot). Compose mounts a dedicated named volume here so
+# the socket lives on a real filesystem (never a virtiofs bind) and stays
+# isolated per project; a fresh named volume is root-owned, so give the mapped
+# daemon identity exclusive ownership before it binds. The daemon only creates
+# and unlinks its own socket — it never repairs this directory's ownership, and
+# this is deliberately not a general-purpose runtime command runner.
+runtime_dir=$config_dir/runtime
+[ ! -L "$runtime_dir" ] || fail "$runtime_dir must be a real directory, not a symlink"
+if [ -e "$runtime_dir" ] && [ ! -d "$runtime_dir" ]; then
+  fail "$runtime_dir must be a real directory"
+fi
+mkdir -p "$runtime_dir"
+for entry in "$runtime_dir"/* "$runtime_dir"/.[!.]* "$runtime_dir"/..?*; do
+  [ -L "$entry" ] && fail "unexpected symlink in the service-plane runtime directory: $entry"
+  [ -e "$entry" ] || continue
+  case ${entry##*/} in
+    centuriond-v1.sock)
+      # A stale socket from a prior run; the daemon's unlink guard clears it.
+      [ -S "$entry" ] || fail "unexpected non-socket at the service-plane socket path: $entry"
+      chown "$runtime_uid:$runtime_gid" "$entry"
+      ;;
+    *) fail "unexpected entry in the service-plane runtime directory: $entry" ;;
+  esac
+done
+chown "$runtime_uid:$runtime_gid" "$runtime_dir"
+chmod 0700 "$runtime_dir"
 
 if [ "$#" -eq 1 ] && [ "$1" = --healthcheck ]; then
   # ADR-0004's in-container target is fixed even when the host publishes a

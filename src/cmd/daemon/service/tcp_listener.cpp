@@ -5,6 +5,8 @@
 #include "artifact_service.hpp"
 #include "console_service.hpp"
 #include "interaction_service.hpp"
+#include "rpc_audit.hpp"
+#include "rpc_dispatch.hpp"
 #include "rpc_semantics.hpp"
 #include "run_service.hpp"
 #include "workspace_service.hpp"
@@ -337,11 +339,14 @@ auto authenticate_frame(std::string_view expected_token, std::string_view payloa
 }
 
 template <typename Message>
-auto parse_request(Message& request, std::string_view bytes, const rpc_call_context& context) -> std::expected<void, error> {
+auto parse_request(Message& request, std::string_view bytes, const rpc_call_context& context, bool validate_semantics = true)
+    -> std::expected<void, error> {
   if (bytes.size() > rpc_semantics(active_operation).maximum_request_bytes_)
     return std::unexpected(error(error_code::resource_exhausted, "serialized request exceeds the operation limit"));
   if (!request.ParseFromArray(bytes.data(), static_cast<int>(bytes.size())))
     return std::unexpected(error(error_code::invalid_argument, "malformed request payload"));
+  if (!validate_semantics)
+    return {};
   if (auto valid = validate_rpc_request(active_operation, request, context); !valid)
     return valid;
   // The table's declared idempotency class is enforced here, once, for every
@@ -600,7 +605,8 @@ struct tcp_listener::impl {
     const rpc_call_context call_context{.started_at_         = admitted_at,
                                         .requested_deadline_ = rpc_transport_deadline(active_operation),
                                         .stop_               = entry.stop_.get_token()};
-    if (auto valid = validate_rpc_call(active_operation, call_context); !valid) {
+    const bool shared_run_dispatch = method == method_start_run || method == method_get_run || method == method_watch_run;
+    if (auto valid = validate_rpc_call(active_operation, call_context); !valid && !shared_run_dispatch) {
       output.push_back(encode_error(valid.error()));
       close_after = true;
     }
@@ -642,6 +648,7 @@ struct tcp_listener::impl {
       store::agent_turn_repository  turn_repository(*database);
       store::tool_call_repository   tool_repository(*database);
       store::rpc_request_repository request_repository(*database);
+      store::rpc_audit_repository   audit_repository(*database);
       run_service service(repository, {}, notifier, configuration_.poll_interval_, &console_repository, &control_repository,
                           [signal = configuration_.control_signal_](std::string_view run_id, run_control_action action) {
                             if (signal)
@@ -662,8 +669,17 @@ struct tcp_listener::impl {
       // their own ADR-0032 console-lineage authorization, confinement, and atomic
       // publication — the transport only frames requests and streams responses.
       store::artifact_repository artifact_repository(*database);
-      artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published");
+      artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published",
+                                 configuration_.artifact_chunk_bytes_, configuration_.artifact_total_bytes_);
       const auto       principal = loopback_token_principal(configuration_.expected_token_);
+      rpc_audit_recorder audit(audit_repository);
+      const rpc_gate_context gate{.call_             = call_context,
+                                  .principal_        = principal,
+                                  .capability_probe_ = [&consoles](std::string_view key) {
+                                    return consoles.advertised_capability(key);
+                                  },
+                                  .audit_recorder_   = &audit,
+                                  .audit_transport_  = audit_transport::loopback};
       // The table's declared capability key is bound to the advertised health
       // surface before any operation reaches a repository. Operations declaring an
       // empty capability are the baseline run/health surface and stay ungated.
@@ -677,9 +693,9 @@ struct tcp_listener::impl {
         output.push_back(encode_error(capability.error()));
       } else if (method == method_start_run) {
         start_run_request request;
-        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+        if (auto parsed = parse_request(request, request_bytes, call_context, false); !parsed) {
           output.push_back(encode_error(parsed.error()));
-        } else if (auto result = service.start_run(request, principal); !result) {
+        } else if (auto result = dispatch_start_run(service, request, gate); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));
@@ -687,9 +703,9 @@ struct tcp_listener::impl {
         }
       } else if (method == method_get_run) {
         get_run_request request;
-        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+        if (auto parsed = parse_request(request, request_bytes, call_context, false); !parsed) {
           output.push_back(encode_error(parsed.error()));
-        } else if (auto result = service.get_run(request, principal); !result) {
+        } else if (auto result = dispatch_get_run(service, request, gate); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));
@@ -697,10 +713,10 @@ struct tcp_listener::impl {
         }
       } else if (method == method_watch_run) {
         watch_run_request request;
-        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+        if (auto parsed = parse_request(request, request_bytes, call_context, false); !parsed) {
           output.push_back(encode_error(parsed.error()));
         } else if (request.replay_only()) {
-          if (auto result = service.watch_run(request, principal); !result) {
+          if (auto result = dispatch_watch_run(service, request, gate); !result) {
             output.push_back(encode_error(result.error()));
           } else {
             auto cursor               = request.after_sequence();
@@ -720,6 +736,14 @@ struct tcp_listener::impl {
             }
             if (!serialization_failed) {
               output.push_back(encode_frame(frame_end, {}));
+            }
+            const auto terminal = serialization_failed
+                                      ? std::expected<void, error>(std::unexpected(stream_overflow_error(
+                                            rpc_operation::watch_run, cursor, stream_error_code::item_too_large)))
+                                      : std::expected<void, error>{};
+            if (auto recorded = record_watch_run_outcome(gate, terminal); !recorded) {
+              output.push_back(encode_error(recorded.error()));
+              close_after = true;
             }
             // Align the replay-only overflow disposition with WatchConsole (:860)
             // and WatchModels (:979), whose `close_after = !replay_only ||
@@ -746,14 +770,26 @@ struct tcp_listener::impl {
             accepted_cursor = response.event().sequence();
             return true;
           };
-          if (auto result = service.follow_run(request, sink, entry.stop_.get_token(), principal); !result) {
-            if (!entry.stop_.stop_requested() || result.error().code() == error_code::resource_exhausted) {
+          auto result = dispatch_follow_run(service, request, sink, entry.stop_.get_token(), gate);
+          const auto terminal = !result.outcome_
+                                    ? std::expected<void, error>(std::unexpected(
+                                          serialization_failed
+                                              ? stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
+                                                                      stream_error_code::item_too_large)
+                                              : result.outcome_.error()))
+                                    : std::expected<void, error>{};
+          const auto recorded =
+              result.admitted_ ? record_watch_run_outcome(gate, terminal) : std::expected<void, error>{};
+          if (!recorded) {
+            output.push_back(encode_error(recorded.error()));
+          } else if (!result.outcome_) {
+            if (!entry.stop_.stop_requested() || result.outcome_.error().code() == error_code::resource_exhausted) {
               output.push_back(serialization_failed
                                    ? encode_error(stream_overflow_error(rpc_operation::watch_run, accepted_cursor,
                                                                         stream_error_code::item_too_large))
-                                   : encode_error(result.error()));
+                                   : encode_error(result.outcome_.error()));
             }
-          } else if (!entry.stop_.stop_requested()) {
+          } else if (result.admitted_ && !entry.stop_.stop_requested()) {
             output.push_back(encode_frame(frame_end, {}));
           }
           close_after = true;

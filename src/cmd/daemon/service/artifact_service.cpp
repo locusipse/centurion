@@ -27,15 +27,9 @@ import centurion.store;
 namespace centurion::service {
 namespace {
 
-// Daemon-owned service_plane transfer bounds (ADR-0032). The full projection is
-// snapshotted at daemon start; this task fixes the fixed chunk contract the
-// upload/download directions share. A chunk stays well under both the
-// UploadArtifact request ceiling and the DownloadArtifact response ceiling.
-constexpr auto kChunkSizeBytes       = std::uint32_t{256U * 1024U};
-constexpr auto kMaxArtifactSizeBytes = std::uint64_t{64U * 1024U * 1024U};
-constexpr auto kMaxMediaTypeBytes    = std::size_t{255};
-constexpr auto kDefaultPageSize      = std::uint32_t{50};
-constexpr auto kMaxPageSize          = std::uint32_t{100};
+constexpr auto kMaxMediaTypeBytes = std::size_t{255};
+constexpr auto kDefaultPageSize   = std::uint32_t{50};
+constexpr auto kMaxPageSize       = std::uint32_t{100};
 // Bounded staging TTL boundary recorded on admission and enforced by
 // `sweep_expired_staging`; the durable `expires_at` column carries it.
 constexpr auto kStagingTtl = std::chrono::hours{24};
@@ -228,8 +222,10 @@ auto declared_digest_hex(const ::centurion::v1::ArtifactDigest& digest) -> std::
 } // namespace
 
 artifact_service::artifact_service(store::artifact_repository& artifacts, store::console_repository& consoles,
-                                   std::filesystem::path staging_root, std::filesystem::path published_root, clock_source clock)
-    : _artifacts(std::addressof(artifacts)), _consoles(std::addressof(consoles)), _clock(std::move(clock)) {
+                                   std::filesystem::path staging_root, std::filesystem::path published_root,
+                                   std::size_t artifact_chunk_bytes, std::uint64_t artifact_total_bytes, clock_source clock)
+    : _artifacts(std::addressof(artifacts)), _consoles(std::addressof(consoles)), _artifact_chunk_bytes(artifact_chunk_bytes),
+      _artifact_total_bytes(artifact_total_bytes), _clock(std::move(clock)) {
   std::error_code ignored;
   // Create the confined roots owner-only (0700) rather than at the umask default, so
   // a first boot under a permissive umask can never mint a group/world-writable root
@@ -447,7 +443,7 @@ auto artifact_service::begin_artifact_upload(const ::centurion::v1::BeginArtifac
     return std::unexpected(error(error_code::invalid_argument, "artifact kind is unspecified or unknown"));
   if (request.media_type().empty() || request.media_type().size() > kMaxMediaTypeBytes)
     return std::unexpected(error(error_code::invalid_argument, "artifact media type is required and bounded"));
-  if (request.size_bytes() > kMaxArtifactSizeBytes)
+  if (request.size_bytes() > _artifact_total_bytes)
     return std::unexpected(error(error_code::invalid_argument, "artifact size exceeds the service limit"));
   auto digest = declared_digest_hex(request.digest());
   if (!digest)
@@ -485,7 +481,7 @@ auto artifact_service::begin_artifact_upload(const ::centurion::v1::BeginArtifac
           .declared_size_      = request.size_bytes(),
           .declared_sha256_    = *digest,
           .temp_object_key_    = upload_id,
-          .chunk_size_         = kChunkSizeBytes,
+          .chunk_size_         = static_cast<std::uint32_t>(_artifact_chunk_bytes),
           .created_at_         = now,
           .expires_at_         = now + std::chrono::duration_cast<std::chrono::milliseconds>(kStagingTtl),
       },
@@ -967,12 +963,13 @@ auto artifact_service::download_artifact(const ::centurion::v1::DownloadArtifact
 }
 
 auto reconcile_staged_artifacts(store::database& database, const std::filesystem::path& staging_root,
-                                const std::filesystem::path& published_root)
+                                const std::filesystem::path& published_root, std::size_t artifact_chunk_bytes,
+                                std::uint64_t artifact_total_bytes)
     -> std::expected<artifact_reconciliation_summary, std::string> {
   store::artifact_repository artifacts(database);
   store::console_repository  consoles(database);
-  artifact_service           reconciler(artifacts, consoles, staging_root, published_root);
-  auto                       reconciled = reconciler.reconcile_pending_uploads();
+  artifact_service reconciler(artifacts, consoles, staging_root, published_root, artifact_chunk_bytes, artifact_total_bytes);
+  auto             reconciled = reconciler.reconcile_pending_uploads();
   if (!reconciled)
     return std::unexpected(std::string(reconciled.error().message()));
   return *reconciled;

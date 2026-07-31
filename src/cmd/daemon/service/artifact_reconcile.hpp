@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <string>
@@ -31,10 +32,13 @@ struct artifact_reconciliation_summary {
  * @param database Open durable store the reconciler reads and writes.
  * @param staging_root Confined daemon-owned directory holding in-progress upload objects.
  * @param published_root Confined daemon-owned directory holding published artifact objects.
+ * @param artifact_chunk_bytes Frozen service-plane ceiling for one transfer chunk.
+ * @param artifact_total_bytes Frozen service-plane ceiling for one artifact object.
  * @return Aggregate reconciliation counts, or a human-readable failure message.
  */
 auto reconcile_staged_artifacts(store::database& database, const std::filesystem::path& staging_root,
-                                const std::filesystem::path& published_root)
+                                const std::filesystem::path& published_root, std::size_t artifact_chunk_bytes,
+                                std::uint64_t artifact_total_bytes)
     -> std::expected<artifact_reconciliation_summary, std::string>;
 
 } // namespace centurion::service

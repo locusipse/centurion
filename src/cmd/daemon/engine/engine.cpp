@@ -5,9 +5,12 @@ module;
 #include <chat_prerequisites.hpp>
 #include <console_engine.hpp>
 #include <ingress.hpp>
+#include <inprocess_server.hpp>
 #include <interaction_console_bridge.hpp>
 #include <run_control_console_bridge.hpp>
 #include <tcp_listener.hpp>
+#include <tls_listener.hpp>
+#include <unix_listener.hpp>
 
 module centurion.daemon;
 
@@ -474,33 +477,38 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
   // agent-turn record version; the earlier contracts must not present one at all.
   const auto generalized =
       contract == agent_definition_contract::interactive_chat_v3 || contract == agent_definition_contract::workflow_agent_v2;
-  const auto expected_workflow_context = contract == agent_definition_contract::workflow_agent_v1 ||
-                                         contract == agent_definition_contract::workflow_agent_v2;
-  const auto expected_profile          = contract == agent_definition_contract::workflow_agent_v2
-                                             ? store::workflow_agent_run_model_profile
-                                             : std::string_view{"interactive.chat.default"};
-  const auto expected_attempts         = expected_workflow_context ? 2U : 3U;
-  const auto expected_tokens           = expected_workflow_context ? 4096U : 8192U;
-  const auto expected_tools            = contract == agent_definition_contract::interactive_chat_v1 ? 0U
-                                         : expected_workflow_context                                ? 1U
-                                                                                                    : 8U;
+  const auto expected_workflow_context =
+      contract == agent_definition_contract::workflow_agent_v1 || contract == agent_definition_contract::workflow_agent_v2;
+  const auto expected_profile  = contract == agent_definition_contract::workflow_agent_v2
+                                     ? store::workflow_agent_run_model_profile
+                                     : std::string_view{"interactive.chat.default"};
+  const auto expected_attempts = expected_workflow_context ? 2U : 3U;
+  const auto expected_tokens   = expected_workflow_context ? 4096U : 8192U;
+  const auto expected_tools    = contract == agent_definition_contract::interactive_chat_v1 ? 0U
+                                 : expected_workflow_context                                ? 1U
+                                                                                            : 8U;
   const auto expected_duration = expected_workflow_context ? 60000U : 120000U;
   // Absent-vs-invalid tri-state helpers: a missing field (not_found) is tolerated
   // where the contract makes it optional; any other failure is a real error.
   const auto is_absent     = [](const auto& r) { return !r && r.error().code() == etc::json::error_code::not_found; };
   const auto is_real_error = [](const auto& r) { return !r && r.error().code() != etc::json::error_code::not_found; };
   // Optional fields whose absent/present distinction drives contract checks.
-  auto kind_r      = json_get<std::string_view>(doc, "/context_kind");
-  auto turn_r      = json_get<std::string_view>(doc, "/turn_id");
-  auto response_r  = json_get<std::string_view>(doc, "/response_commit_key");
-  auto authority_r = doc.at_pointer("/routing_authority");
-  auto duration_r  = json_get<std::uint64_t>(*budget_v, "/max_duration_ms");
+  auto kind_r         = json_get<std::string_view>(doc, "/context_kind");
+  auto turn_r         = json_get<std::string_view>(doc, "/turn_id");
+  auto response_r     = json_get<std::string_view>(doc, "/response_commit_key");
+  auto authority_r    = doc.at_pointer("/routing_authority");
+  auto duration_r     = json_get<std::uint64_t>(*budget_v, "/max_duration_ms");
   auto turn_version_r = json_get<std::uint64_t>(doc, "/agent_turn_record_version");
-  if (kind_r)     context_kind = *kind_r;
-  if (turn_r)     turn         = *turn_r;
-  if (response_r) response_key = *response_r;
-  if (duration_r) duration     = *duration_r;
-  if (turn_version_r) turn_record_version = *turn_version_r;
+  if (kind_r)
+    context_kind = *kind_r;
+  if (turn_r)
+    turn = *turn_r;
+  if (response_r)
+    response_key = *response_r;
+  if (duration_r)
+    duration = *duration_r;
+  if (turn_version_r)
+    turn_record_version = *turn_version_r;
   const auto workflow_context     = kind_r.has_value() && context_kind == "workflow_run";
   const auto retained_v1_duration = contract == agent_definition_contract::interactive_chat_v1 && is_absent(duration_r);
   // Required fields.
@@ -513,22 +521,25 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
   auto attempts_r  = json_get<std::uint64_t>(*budget_v, "/max_model_attempts");
   auto tokens_r    = json_get<std::uint64_t>(*budget_v, "/max_model_tokens");
   auto tools_r     = json_get<std::uint64_t>(*budget_v, "/max_tool_calls");
-  if (version_r)   version   = *version_r;
-  if (principal_r) principal = *principal_r;
-  if (session_r)   session   = *session_r;
-  if (profile_r)   profile   = *profile_r;
-  if (attempts_r)  attempts  = *attempts_r;
-  if (tokens_r)    tokens    = *tokens_r;
-  if (tools_r)     tools     = *tools_r;
-  if (is_real_error(kind_r) || workflow_context != expected_workflow_context ||
-      !version_r || version != 1U || !principal_r ||
-      !session_r || !profile_r ||
-      !snapshot_r || !snapshot_r->get_array() ||
-      !tool_cap_r || !tool_cap_r->get_array() ||
-      !attempts_r || !tokens_r || !tools_r ||
-      (!retained_v1_duration && !duration_r) || principal.empty() || session.empty() ||
-      profile != expected_profile || attempts != expected_attempts || tokens != expected_tokens ||
-      tools != expected_tools || (!retained_v1_duration && duration != expected_duration) ||
+  if (version_r)
+    version = *version_r;
+  if (principal_r)
+    principal = *principal_r;
+  if (session_r)
+    session = *session_r;
+  if (profile_r)
+    profile = *profile_r;
+  if (attempts_r)
+    attempts = *attempts_r;
+  if (tokens_r)
+    tokens = *tokens_r;
+  if (tools_r)
+    tools = *tools_r;
+  if (is_real_error(kind_r) || workflow_context != expected_workflow_context || !version_r || version != 1U || !principal_r ||
+      !session_r || !profile_r || !snapshot_r || !snapshot_r->get_array() || !tool_cap_r || !tool_cap_r->get_array() ||
+      !attempts_r || !tokens_r || !tools_r || (!retained_v1_duration && !duration_r) || principal.empty() || session.empty() ||
+      profile != expected_profile || attempts != expected_attempts || tokens != expected_tokens || tools != expected_tools ||
+      (!retained_v1_duration && duration != expected_duration) ||
       (generalized ? (!turn_version_r || turn_record_version != 2U) : !is_absent(turn_version_r)) ||
       (!workflow_context && (!turn_r || !response_r || turn.empty() || response_key.empty())) ||
       (workflow_context && (!is_absent(turn_r) || !is_absent(response_r))))
@@ -536,8 +547,7 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
   if (retained_v1_duration)
     duration = expected_duration;
   std::optional<chat_activity_input::routing_authority> parsed_authority;
-  if (contract == agent_definition_contract::interactive_chat_v2 ||
-      contract == agent_definition_contract::interactive_chat_v3) {
+  if (contract == agent_definition_contract::interactive_chat_v2 || contract == agent_definition_contract::interactive_chat_v3) {
     if (!authority_r || !authority_r->get_object())
       return std::unexpected("agent.run interactive routing authority is invalid");
     auto snapshot_id_r              = json_get<std::string_view>(*authority_r, "/snapshot_id");
@@ -595,46 +605,54 @@ auto parse_chat_activity_input(std::string_view json, agent_definition_contract 
     std::string_view qualification_version;
     std::string_view qualification_hash;
     std::string_view qualification_set_digest;
-    auto qual_gen_r  = json_get<std::string_view>(route_v, "/qualified_generation_id");
-    auto qual_ord_r  = json_get<std::uint64_t>(route_v, "/qualified_route_ordinal");
-    auto reg_entry_r = json_get<std::string_view>(route_v, "/registry_entry_id");
-    auto provider_r  = json_get<std::string_view>(route_v, "/provider");
-    auto model_r     = json_get<std::string_view>(route_v, "/model");
-    auto endpoint_r  = json_get<std::string_view>(route_v, "/endpoint_adapter");
-    auto rev_r       = json_get<std::string_view>(route_v, "/registry_entry_version");
-    auto rg_r        = json_get<std::string_view>(route_v, "/registry_generation");
-    auto snap_r      = json_get<std::string_view>(route_v, "/discovery_snapshot_id");
-    auto qv_r        = json_get<std::string_view>(route_v, "/qualification_version");
-    auto qh_r        = json_get<std::string_view>(route_v, "/qualification_hash");
-    auto qsd_r       = json_get<std::string_view>(route_v, "/qualification_set_digest");
+    auto             qual_gen_r  = json_get<std::string_view>(route_v, "/qualified_generation_id");
+    auto             qual_ord_r  = json_get<std::uint64_t>(route_v, "/qualified_route_ordinal");
+    auto             reg_entry_r = json_get<std::string_view>(route_v, "/registry_entry_id");
+    auto             provider_r  = json_get<std::string_view>(route_v, "/provider");
+    auto             model_r     = json_get<std::string_view>(route_v, "/model");
+    auto             endpoint_r  = json_get<std::string_view>(route_v, "/endpoint_adapter");
+    auto             rev_r       = json_get<std::string_view>(route_v, "/registry_entry_version");
+    auto             rg_r        = json_get<std::string_view>(route_v, "/registry_generation");
+    auto             snap_r      = json_get<std::string_view>(route_v, "/discovery_snapshot_id");
+    auto             qv_r        = json_get<std::string_view>(route_v, "/qualification_version");
+    auto             qh_r        = json_get<std::string_view>(route_v, "/qualification_hash");
+    auto             qsd_r       = json_get<std::string_view>(route_v, "/qualification_set_digest");
     // The frozen-candidate identity travels with interactive v2 and both generalized
     // contracts; earlier contracts must not present it.
     const auto requires_frozen_candidate = contract == agent_definition_contract::interactive_chat_v2 ||
                                            contract == agent_definition_contract::interactive_chat_v3 ||
                                            contract == agent_definition_contract::workflow_agent_v2;
-    if (qual_gen_r)  qualified_generation_id  = *qual_gen_r;
-    if (qual_ord_r)  qualified_route_ordinal   = *qual_ord_r;
-    if (reg_entry_r) registry_entry_id         = *reg_entry_r;
-    if (provider_r)  provider                  = *provider_r;
-    if (model_r)     model                     = *model_r;
-    if (endpoint_r)  endpoint_adapter          = *endpoint_r;
-    if (rev_r)       registry_entry_version    = *rev_r;
-    if (rg_r)        registry_generation       = *rg_r;
-    if (snap_r)      discovery_snapshot_id     = *snap_r;
-    if (qv_r)        qualification_version     = *qv_r;
-    if (qh_r)        qualification_hash        = *qh_r;
-    if (qsd_r)       qualification_set_digest  = *qsd_r;
-    if (!provider_r || !model_r ||
-        !endpoint_r || !rev_r || !rg_r || !snap_r || !qv_r || !qh_r || !qsd_r ||
-        provider.empty() || model.empty() ||
-        !compiled_model_adapter(endpoint_adapter) || registry_entry_version.empty() || registry_generation.empty() ||
-        discovery_snapshot_id.empty() || qualification_version.empty() || qualification_hash.size() != 64U ||
-        qualification_set_digest.size() != 64U ||
-        (requires_frozen_candidate &&
-         (!qual_gen_r || !qual_ord_r || !reg_entry_r || qualified_generation_id.empty() ||
-          qualified_route_ordinal == 0U || registry_entry_id.empty())) ||
-        (!requires_frozen_candidate &&
-         (is_real_error(qual_gen_r) || is_real_error(qual_ord_r) || is_real_error(reg_entry_r))))
+    if (qual_gen_r)
+      qualified_generation_id = *qual_gen_r;
+    if (qual_ord_r)
+      qualified_route_ordinal = *qual_ord_r;
+    if (reg_entry_r)
+      registry_entry_id = *reg_entry_r;
+    if (provider_r)
+      provider = *provider_r;
+    if (model_r)
+      model = *model_r;
+    if (endpoint_r)
+      endpoint_adapter = *endpoint_r;
+    if (rev_r)
+      registry_entry_version = *rev_r;
+    if (rg_r)
+      registry_generation = *rg_r;
+    if (snap_r)
+      discovery_snapshot_id = *snap_r;
+    if (qv_r)
+      qualification_version = *qv_r;
+    if (qh_r)
+      qualification_hash = *qh_r;
+    if (qsd_r)
+      qualification_set_digest = *qsd_r;
+    if (!provider_r || !model_r || !endpoint_r || !rev_r || !rg_r || !snap_r || !qv_r || !qh_r || !qsd_r || provider.empty() ||
+        model.empty() || !compiled_model_adapter(endpoint_adapter) || registry_entry_version.empty() ||
+        registry_generation.empty() || discovery_snapshot_id.empty() || qualification_version.empty() ||
+        qualification_hash.size() != 64U || qualification_set_digest.size() != 64U ||
+        (requires_frozen_candidate && (!qual_gen_r || !qual_ord_r || !reg_entry_r || qualified_generation_id.empty() ||
+                                       qualified_route_ordinal == 0U || registry_entry_id.empty())) ||
+        (!requires_frozen_candidate && (is_real_error(qual_gen_r) || is_real_error(qual_ord_r) || is_real_error(reg_entry_r))))
       return std::unexpected("agent.run routing snapshot is invalid");
     routes.push_back({.qualified_generation_id_      = std::string(qualified_generation_id),
                       .qualified_route_ordinal_      = static_cast<std::size_t>(qualified_route_ordinal),
@@ -1126,7 +1144,7 @@ auto execute_agent_run(activity::activity_context context, const std::shared_ptr
   auto                        loaded_calls = tool_calls.for_session(session.id_);
   if (!loaded_calls)
     co_return fail("tool_history_unavailable", std::string(loaded_calls.error().message()));
-  auto       durable_calls   = std::move(*loaded_calls);
+  auto durable_calls = std::move(*loaded_calls);
   // Fixed-shape body; the writer's sticky error is unreachable.
   const auto tool_error_json = [](std::string_view classification) {
     etc::json::writer out;
@@ -2093,8 +2111,14 @@ class engine::state {
   std::shared_ptr<std::mutex>                                          _outcome_mutex;
   std::unique_ptr<async::task_scope>                                   _daemon_scope;
   std::unique_ptr<service::tcp_listener>                               _listener;
-  bool                                                                 _initialized{false};
-  bool                                                                 _shutdown{false};
+  // ADR-0032 adapters share the engine's application authority and executors.
+  // Their declaration after the compatibility listener makes their explicit
+  // listener-first shutdown visible at the composition boundary.
+  std::unique_ptr<inprocess_server> _inprocess_server;
+  std::unique_ptr<unix_listener>    _unix_listener;
+  std::unique_ptr<tls_listener>     _remote_listener;
+  bool                              _initialized{false};
+  bool                              _shutdown{false};
 
 public:
   explicit state(engine_configuration configuration) : _configuration(std::move(configuration)) {
@@ -2145,8 +2169,8 @@ auto engine::seed_registries(state& runtime) -> std::expected<void, error> {
   // repository before it exists, so the hook is guarded -- a hint dropped before
   // any follower can exist is harmless, since a follower re-reads the durable
   // high-water on subscribe.
-  runtime._model_registry = std::make_unique<store::model_registry_repository>(
-      *runtime._database, [&runtime](std::uint64_t sequence) {
+  runtime._model_registry =
+      std::make_unique<store::model_registry_repository>(*runtime._database, [&runtime](std::uint64_t sequence) {
         if (runtime._consoles) {
           runtime._consoles->publish_catalog_revision(sequence);
         }
@@ -2350,8 +2374,10 @@ auto engine::recover_and_reconcile(state& runtime) -> std::expected<void, error>
       return std::unexpected(
           error(error_code::recovery, std::format("artifact capability precondition failed: {}", safe.reason_)));
     }
-    auto reconciled =
-        service::reconcile_staged_artifacts(*runtime._database, artifact_root / "staging", artifact_root / "published");
+    const auto& limits = runtime._configuration.service_plane_.limits_;
+    auto        reconciled =
+        service::reconcile_staged_artifacts(*runtime._database, artifact_root / "staging", artifact_root / "published",
+                                            limits.artifact_chunk_bytes_, limits.artifact_total_bytes_);
     if (!reconciled) {
       return std::unexpected(error(error_code::recovery, std::format("reconcile artifact uploads: {}", reconciled.error())));
     }
@@ -2739,16 +2765,18 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
           error(error_code::invalid_configuration, "enabled listener requires a resolved port and bearer token"));
     }
     auto listener = service::tcp_listener::create(service::tcp_listener::config{
-        .database_path_     = configuration.database_factory_->database_path(),
-        .database_factory_  = service::database_factory_handle{configuration.database_factory_},
-        .port_              = configuration.transport_.port_,
-        .notifier_          = runtime._notifier.get(),
-        .poll_interval_     = configuration.transport_.poll_interval_,
-        .expected_token_    = configuration.transport_.token_,
-        .io_executor_       = runtime._io_executor.get(),
-        .blocking_executor_ = runtime._blocking_executor.get(),
-        .writer_executor_   = runtime._executor.get(),
-        .console_engine_    = runtime._consoles.get(),
+        .database_path_        = configuration.database_factory_->database_path(),
+        .database_factory_     = service::database_factory_handle{configuration.database_factory_},
+        .port_                 = configuration.transport_.port_,
+        .notifier_             = runtime._notifier.get(),
+        .poll_interval_        = configuration.transport_.poll_interval_,
+        .artifact_chunk_bytes_ = configuration.service_plane_.limits_.artifact_chunk_bytes_,
+        .artifact_total_bytes_ = configuration.service_plane_.limits_.artifact_total_bytes_,
+        .expected_token_       = configuration.transport_.token_,
+        .io_executor_          = runtime._io_executor.get(),
+        .blocking_executor_    = runtime._blocking_executor.get(),
+        .writer_executor_      = runtime._executor.get(),
+        .console_engine_       = runtime._consoles.get(),
         .control_signal_ =
             [&runtime](std::string_view run_id, bool stop_workflow, bool stop_activities) {
               if (stop_workflow && runtime._workflow_worker)
@@ -2765,6 +2793,69 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
     etc::log::info("Loopback TCP transport listening on {}:{} (loopback_only={})",
                    runtime._listener->loopback_only() ? "127.0.0.1" : "0.0.0.0", runtime._listener->port(),
                    runtime._listener->loopback_only());
+  }
+
+  // A populated local socket proves the invocation edge loaded and validated
+  // the restart-bound service-plane snapshot. Embedded callers that leave the
+  // default snapshot untouched therefore retain the historical no-listener
+  // behavior even when constructing the runtime directly.
+  const auto& service_plane = configuration.service_plane_;
+  if (configuration.transport_.enabled_ && !service_plane.local_.socket_.empty()) {
+    const auto& limits        = service_plane.limits_;
+    const auto  database_path = configuration.database_factory_->database_path();
+
+    auto inprocess = inprocess_server::create(inprocess_server::config{
+        .database_path_     = database_path,
+        .io_executor_       = runtime._io_executor.get(),
+        .blocking_executor_ = runtime._blocking_executor.get(),
+        .writer_executor_   = runtime._executor.get(),
+        .max_inflight_      = limits.concurrent_rpcs_,
+        .drain_deadline_    = limits.shutdown_drain_,
+    });
+    if (!inprocess) {
+      return std::unexpected(error(error_code::listener, std::format("start in-process gRPC listener: {}", inprocess.error())));
+    }
+    runtime._inprocess_server = std::move(*inprocess);
+    etc::log::info("In-process gRPC transport ready");
+
+    if (service_plane.local_.enabled_) {
+      auto local = unix_listener::create(unix_listener::config{
+          .socket_            = service_plane.local_.socket_,
+          .principal_         = service_plane.local_.principal_,
+          .scopes_            = service_plane.local_.scopes_,
+          .database_path_     = database_path,
+          .io_executor_       = runtime._io_executor.get(),
+          .blocking_executor_ = runtime._blocking_executor.get(),
+          .writer_executor_   = runtime._executor.get(),
+          .max_inflight_      = limits.concurrent_rpcs_,
+          .drain_deadline_    = limits.shutdown_drain_,
+      });
+      if (!local) {
+        return std::unexpected(
+            error(error_code::listener, std::format("start owner-only Unix gRPC listener: {}", local.error())));
+      }
+      runtime._unix_listener = std::move(*local);
+      etc::log::info("Owner-only Unix gRPC transport listening on {}", runtime._unix_listener->socket_path().string());
+    }
+
+    if (tls_listener::remote_admission_enabled(service_plane)) {
+      auto remote = tls_listener::create(tls_listener::config{
+          .snapshot_          = &service_plane,
+          .database_path_     = database_path,
+          .io_executor_       = runtime._io_executor.get(),
+          .blocking_executor_ = runtime._blocking_executor.get(),
+          .writer_executor_   = runtime._executor.get(),
+          .console_engine_    = runtime._consoles.get(),
+          .max_inflight_      = limits.concurrent_rpcs_,
+          .drain_deadline_    = limits.shutdown_drain_,
+      });
+      if (!remote) {
+        return std::unexpected(error(error_code::listener, std::format("start remote TLS gRPC listener: {}", remote.error())));
+      }
+      runtime._remote_listener = std::move(*remote);
+      etc::log::info("Remote TLS gRPC transport listening on {} (port {})", runtime._remote_listener->bind_endpoint(),
+                     runtime._remote_listener->bound_port());
+    }
   }
   return {};
 }
@@ -2827,12 +2918,27 @@ auto engine::running() const -> bool {
 
 auto engine::shutdown() -> std::expected<void, error> {
   auto& runtime = *_state;
-  if (runtime._shutdown && !runtime._database && !runtime._daemon_scope && !runtime._listener) {
+  if (runtime._shutdown && !runtime._database && !runtime._daemon_scope && !runtime._listener && !runtime._inprocess_server &&
+      !runtime._unix_listener && !runtime._remote_listener) {
     return {};
   }
   const bool validate_supervisor_outcomes = runtime._initialized && runtime._daemon_scope != nullptr;
   runtime._shutdown                       = true;
   std::optional<std::string> shutdown_error;
+  // ADR-0032 listener-first shutdown: stop admission, drain, fence late
+  // completions, and join gRPC pollers before application state or executors.
+  if (runtime._remote_listener) {
+    runtime._remote_listener->shutdown();
+    runtime._remote_listener.reset();
+  }
+  if (runtime._unix_listener) {
+    runtime._unix_listener->shutdown();
+    runtime._unix_listener.reset();
+  }
+  if (runtime._inprocess_server) {
+    runtime._inprocess_server->shutdown();
+    runtime._inprocess_server.reset();
+  }
   if (runtime._listener) {
     runtime._listener->shutdown();
     runtime._listener.reset();
@@ -2943,6 +3049,7 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
       .start_input_json_                 = std::move(configuration.start_input_json_),
       .start_request_id_                 = std::move(configuration.start_request_id_),
       .transport_                        = std::move(configuration.transport_),
+      .service_plane_                    = std::move(configuration.service_plane_),
       .model_                            = {.model_base_url_         = std::move(configuration.model_base_url_),
                                             .trusted_http_hostnames_ = std::move(configuration.trusted_http_hostnames_),
                                             .model_api_key_          = std::move(configuration.model_api_key_)},

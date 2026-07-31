@@ -182,6 +182,7 @@ export struct invocation_configuration {
   std::string                       start_input_json_{"{}"};       /**< Canonical JSON input for the embedded start. */
   std::optional<std::string>        start_request_id_{};           /**< Optional UUIDv7 idempotency key for the embedded start. */
   transport_config                  transport_{};                  /**< Resolved loopback TCP transport policy. */
+  cfg::service_plane_snapshot       service_plane_{};              /**< Restart-bound authenticated gRPC listener policy. */
   std::optional<std::string>        model_base_url_{};             /**< Optional CLIProxyAPI base URL. */
   std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names permitted for model transport. */
   std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
@@ -220,6 +221,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .start_input_json_                 = std::move(configuration.start_input_json_),
       .start_request_id_                 = std::move(configuration.start_request_id_),
       .transport_                        = std::move(configuration.transport_),
+      .service_plane_                    = std::move(configuration.service_plane_),
       .model_base_url_                   = std::move(configuration.model_base_url_),
       .trusted_http_hostnames_           = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_                    = std::move(configuration.model_api_key_),
@@ -361,6 +363,12 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
     return std::unexpected(
         parse_exit{.help_ = false, .message_ = std::format("resolve ~/.centurion layout: {}", layout.error().message())});
   }
+  const auto service_plane = cfg::load_service_plane_snapshot(layout->service_plane_, layout->runtime_);
+  if (!service_plane) {
+    return std::unexpected(parse_exit{
+        .help_ = false, .message_ = std::format("load service-plane configuration: {}", service_plane.error().message())});
+  }
+  configuration.service_plane_ = *service_plane;
 
   ecfg::builder<daemon_schema> assembling;
   const auto                   apply = [](std::expected<void, ecfg::error> applied) -> std::optional<parse_exit> {

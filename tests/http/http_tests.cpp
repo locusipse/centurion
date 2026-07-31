@@ -1,5 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <csignal>
+#include <fcntl.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -13,22 +15,67 @@ namespace {
 class fake_server {
   std::filesystem::path _ready_path;
   pid_t                 _pid{-1};
+  int                   _watchdog_writer{-1};
   std::string           _base_url;
 
 public:
-  explicit fake_server(std::string_view fixture)
+  explicit fake_server(std::string_view fixture, int extra_watchdog_fd = -1, int exit_notify_fd = -1)
       : _ready_path(std::filesystem::temp_directory_path() /
                     std::format("centurion-fake-ready-{}-{}.json", static_cast<long>(::getpid()),
                                 std::chrono::steady_clock::now().time_since_epoch().count())) {
     const auto scenario = std::filesystem::path(CENTURION_HTTP_FIXTURES) / fixture;
-    _pid                = ::fork();
+    int        watchdog[2]{};
+    if (::pipe(watchdog) != 0) {
+      throw std::runtime_error("failed to create fake CLIProxyAPI watchdog pipe");
+    }
+    const auto reader_flags            = ::fcntl(watchdog[0], F_GETFD);
+    const auto writer_flags            = ::fcntl(watchdog[1], F_GETFD);
+    const auto configured_writer       = writer_flags >= 0 && ::fcntl(watchdog[1], F_SETFD, writer_flags | FD_CLOEXEC) == 0;
+    const auto configured_writer_flags = configured_writer ? ::fcntl(watchdog[1], F_GETFD) : -1;
+    if (reader_flags < 0 || writer_flags < 0 || (reader_flags & FD_CLOEXEC) != 0 || !configured_writer ||
+        configured_writer_flags < 0 || (configured_writer_flags & FD_CLOEXEC) == 0) {
+      ::close(watchdog[0]);
+      ::close(watchdog[1]);
+      throw std::runtime_error("failed to configure fake CLIProxyAPI watchdog descriptor inheritance");
+    }
+    _pid = ::fork();
     if (_pid == 0) {
-      ::execl(CENTURION_PYTHON_EXECUTABLE, CENTURION_PYTHON_EXECUTABLE, CENTURION_FAKE_CLIPROXYAPI, "--scenario",
-              scenario.c_str(), "--ready-file", _ready_path.c_str(), static_cast<char*>(nullptr));
+      ::close(watchdog[1]);
+      std::vector<std::string> arguments{CENTURION_PYTHON_EXECUTABLE,
+                                         CENTURION_FAKE_CLIPROXYAPI,
+                                         "--scenario",
+                                         scenario.string(),
+                                         "--ready-file",
+                                         _ready_path.string(),
+                                         "--watchdog-fd",
+                                         std::to_string(watchdog[0])};
+      if (extra_watchdog_fd >= 0) {
+        arguments.insert(arguments.end(), {"--watchdog-fd", std::to_string(extra_watchdog_fd)});
+      }
+      if (exit_notify_fd >= 0) {
+        arguments.insert(arguments.end(), {"--exit-notify-fd", std::to_string(exit_notify_fd)});
+      }
+      std::vector<char*> argv;
+      argv.reserve(arguments.size() + 1);
+      for (auto& argument : arguments) {
+        argv.push_back(argument.data());
+      }
+      argv.push_back(nullptr);
+      ::execv(CENTURION_PYTHON_EXECUTABLE, argv.data());
       std::_Exit(127);
     }
     if (_pid < 0) {
+      ::close(watchdog[0]);
+      ::close(watchdog[1]);
       throw std::runtime_error("failed to fork fake CLIProxyAPI");
+    }
+    ::close(watchdog[0]);
+    _watchdog_writer = watchdog[1];
+    if (extra_watchdog_fd >= 0) {
+      ::close(extra_watchdog_fd);
+    }
+    if (exit_notify_fd >= 0) {
+      ::close(exit_notify_fd);
     }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (std::chrono::steady_clock::now() < deadline) {
@@ -66,6 +113,10 @@ private:
       ::kill(_pid, SIGTERM);
       static_cast<void>(::waitpid(_pid, nullptr, 0));
       _pid = -1;
+    }
+    if (_watchdog_writer >= 0) {
+      ::close(_watchdog_writer);
+      _watchdog_writer = -1;
     }
     std::error_code ignored;
     std::filesystem::remove(_ready_path, ignored);
@@ -174,6 +225,15 @@ auto consume_sse(centurion::http::client& client, centurion::http::request reque
     co_return;
   }
   std::ranges::move(*final_events, std::back_inserter(capture.events_));
+}
+
+auto fake_exited(int exit_notify_fd, std::chrono::milliseconds timeout) -> bool {
+  pollfd descriptor{.fd = exit_notify_fd, .events = POLLIN, .revents = 0};
+  if (::poll(std::addressof(descriptor), 1, static_cast<int>(timeout.count())) <= 0) {
+    return false;
+  }
+  char byte{};
+  return ::read(exit_notify_fd, std::addressof(byte), 1) == 0;
 }
 
 } // namespace
@@ -518,4 +578,43 @@ TEST_CASE("incremental SSE framing consumes a streamed CLIProxyAPI completion", 
   REQUIRE(capture.events_.size() == 2U);
   CHECK(capture.events_[0].data_ == R"json({"choices":[{"delta":{"content":"hello"}}]})json");
   CHECK(capture.events_[1].data_ == "[DONE]");
+}
+
+TEST_CASE("the CLIProxyAPI fake exits when its launcher crashes", "[http][lifecycle][crash]") {
+  int cleanup_to_fake[2]{};
+  int fake_to_test[2]{};
+  REQUIRE(::pipe(cleanup_to_fake) == 0);
+  REQUIRE(::pipe(fake_to_test) == 0);
+  const auto launcher = ::fork();
+  REQUIRE(launcher >= 0);
+  if (launcher == 0) {
+    ::close(cleanup_to_fake[1]);
+    ::close(fake_to_test[0]);
+    try {
+      fake_server fake("models_and_stream.json", cleanup_to_fake[0], fake_to_test[1]);
+      // SIGKILL models an abrupt launcher crash without invoking ASan's
+      // SIGSEGV handler in this intentionally terminating child.
+      ::raise(SIGKILL);
+      std::_Exit(1);
+    } catch (...) {
+      std::_Exit(1);
+    }
+  }
+  ::close(cleanup_to_fake[0]);
+  ::close(fake_to_test[1]);
+
+  int status{};
+  REQUIRE(::waitpid(launcher, std::addressof(status), 0) == launcher);
+  REQUIRE(WIFSIGNALED(status));
+  CHECK(WTERMSIG(status) == SIGKILL);
+
+  const auto exited_after_launcher_crash = fake_exited(fake_to_test[0], std::chrono::seconds(3));
+  CHECK(exited_after_launcher_crash);
+  if (!exited_after_launcher_crash) {
+    ::close(cleanup_to_fake[1]);
+    CHECK(fake_exited(fake_to_test[0], std::chrono::seconds(1)));
+  } else {
+    ::close(cleanup_to_fake[1]);
+  }
+  ::close(fake_to_test[0]);
 }

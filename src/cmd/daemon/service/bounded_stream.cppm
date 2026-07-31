@@ -519,12 +519,28 @@ private:
 
           // A hint may have landed while the projection was queried; the
           // predicate re-reads the high-water mark under the lock, so the
-          // off-lock window cannot strand this wait.
-          std::unique_lock lock(state->mutex_);
-          state->condition_.wait_until(lock, deadline, [&] {
-            return state->failure_.has_value() || state->producer_complete_ || thread_stop.stop_requested() ||
-                   caller_stop.stop_requested() || state->hinted_high_water_ > cursor;
-          });
+          // off-lock window cannot strand this wait. Hints are deliberately
+          // lossy, so an idle interval also re-reads the durable high-water
+          // before waiting again. This catches a coalesced or missed hint
+          // without turning the commit callback into a delivery guarantee.
+          const auto recheck_at = std::min(deadline, std::chrono::steady_clock::now() + _limits.keepalive_interval_);
+          bool       hinted{};
+          {
+            std::unique_lock lock(state->mutex_);
+            hinted = state->condition_.wait_until(lock, recheck_at, [&] {
+              return state->failure_.has_value() || state->producer_complete_ || thread_stop.stop_requested() ||
+                     caller_stop.stop_requested() || state->hinted_high_water_ > cursor;
+            });
+          }
+          if (!hinted && !thread_stop.stop_requested() && !caller_stop.stop_requested()) {
+            auto refreshed = _high_water();
+            if (!refreshed) {
+              fail(std::move(refreshed.error()));
+              return;
+            }
+            std::scoped_lock lock(state->mutex_);
+            state->hinted_high_water_ = std::max(state->hinted_high_water_, *refreshed);
+          }
           continue;
         }
 

@@ -5,6 +5,7 @@ module;
 module centurion.cli.console_controller;
 
 import centurion.cli.local_controls;
+import centurion.config;
 import centurion.crypto;
 import std;
 
@@ -79,7 +80,24 @@ auto console_controller::pending_mutation() const noexcept -> const std::optiona
 
 auto console_controller::connect() -> std::expected<void, ingress_error> {
   _state.connection_ = console_connection_state::connecting;
-  auto endpoint      = resolve_tcp_endpoint(_config_directory);
+  auto layout        = config::resolve_paths(_config_directory);
+  if (!layout) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = std::string(layout.error().message());
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = *_state.last_error_});
+  }
+  auto client = config::load_client_settings(*layout);
+  if (!client) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = std::string(client.error().message());
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = *_state.last_error_});
+  }
+  if (client->transport_ != config::client_transport::loopback) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = "selected gRPC listener does not expose the ConsoleService unary capability required by REPL/TUI";
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::failed_precondition, .message_ = *_state.last_error_});
+  }
+  auto endpoint = resolve_tcp_endpoint(_config_directory);
   if (!endpoint) {
     _state.connection_ = console_connection_state::disconnected;
     _state.last_error_ = endpoint.error().message_;
@@ -505,6 +523,22 @@ auto console_controller::select_session(std::string_view session_id) -> std::exp
   return {};
 }
 
+auto console_controller::select_linked_run(std::string_view session_id, std::string_view run_id)
+    -> std::expected<void, ingress_error> {
+  auto endpoint = require_endpoint();
+  if (!endpoint)
+    return std::unexpected(std::move(endpoint.error()));
+  auto authorized = prepare_run_follow_over_tcp(
+      endpoint->get(), {.console_session_id_ = std::string(session_id), .run_id_ = std::string(run_id), .after_sequence_ = 0U});
+  if (!authorized)
+    return std::unexpected(std::move(authorized.error()));
+  if (authorized->console_session_id_ != session_id || authorized->run_id_ != run_id || authorized->after_sequence_ != 0U)
+    return std::unexpected(reducer_error("daemon returned a conflicting linked-run authorization"));
+  _state.session_id_ = std::string(session_id);
+  _state.linked_runs_.push_back({.run_id_ = std::string(run_id), .relationship_ = {}});
+  return {};
+}
+
 auto console_controller::close_session() -> std::expected<void, ingress_error> {
   if (!_state.session_id_) {
     return std::unexpected(reducer_error("select or create a console session before closing"));
@@ -864,7 +898,7 @@ auto console_controller::follow_linked_run(std::string_view run_id, const consol
     }
     auto watched = watch_linked_run_over_tcp(
         endpoint->get(), run_id, cursor,
-        [&](const console_run_status_record& status) {
+        [&](const console_run_status_record& status) -> std::expected<void, ingress_error> {
           cursor = std::max(cursor, status.sequence_);
           if (!status.status_ || *status.status_ == last_status) {
             return std::expected<void, ingress_error>{};

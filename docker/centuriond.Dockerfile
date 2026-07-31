@@ -156,7 +156,7 @@ RUN --network=none cmake --build build/linux-container-cli --target centurion-cl
 # applications and every test under the pinned container toolchain, runs CTest,
 # installs to an isolated prefix, verifies the exact reversible migration set,
 # and runs only the installed daemon against only those installed migrations.
-# The final SQLite assertion requires twenty-one ordered successful migration
+# The final SQLite assertion requires twenty-two ordered successful migration
 # records. The set is pinned in four places on purpose -- the name list, the
 # file count, this note, and the SQLite range -- so adding a migration cannot
 # land without deliberately widening the gate. Update all four together.
@@ -188,11 +188,12 @@ RUN set -eu; \
       0018_generalized_checkpoint_authority \
       0019_adapter_response_schema_snapshot \
       0020_reconstructable_adapter_authority \
-      0021_artifact_upload_commit_object_key; do \
+      0021_artifact_upload_commit_object_key \
+      0022_checkpoint_history_authority; do \
       test -f "$migration_dir/${migration}.up.sql"; \
       test -f "$migration_dir/${migration}.down.sql"; \
     done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 42; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 44; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \
@@ -215,7 +216,7 @@ connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
 rows = connection.execute(
     "SELECT version, success FROM _sqlx_migrations ORDER BY version"
 ).fetchall()
-expected = [(version, 1) for version in range(1, 22)]
+expected = [(version, 1) for version in range(1, 23)]
 if rows != expected:
     raise SystemExit(f"unexpected installed migration history: {rows!r}")
 failed = connection.execute(
@@ -303,12 +304,17 @@ COPY docker/centuriond-entrypoint.sh /usr/local/bin/centuriond-entrypoint
 # The daemon-owned SQLite database lives in a Docker named volume mounted at
 # this path by compose.yaml (ADR-0003: never bind-mounted to the host); this
 # stage only ensures the mount point exists so a fresh named volume attaches
-# cleanly.
-RUN mkdir -p /home/centurion/.centurion /var/lib/centuriond \
+# cleanly. /home/centurion/.centurion/runtime is the stable ADR-0032
+# service-plane runtime directory: the composed owner-only Unix gRPC listener
+# binds its socket (centuriond-v1.sock) there, and compose.yaml mounts a second
+# daemon-owned named volume at it for the same never-bind-mounted reason (a Unix
+# socket does not survive the virtiofs boundary). centuriond-entrypoint takes
+# exclusive ownership of both volume mount points before the daemon binds.
+RUN mkdir -p /home/centurion/.centurion/runtime /var/lib/centuriond \
     && printf '%s\n' centurion-installed-file-bind-root-v1 \
        >/home/centurion/.centurion/.centurion-image-config-root-v1 \
     && chmod 0444 /home/centurion/.centurion/.centurion-image-config-root-v1 \
-    && chmod 0700 /home/centurion/.centurion /var/lib/centuriond \
+    && chmod 0700 /home/centurion/.centurion /home/centurion/.centurion/runtime /var/lib/centuriond \
     && chmod 0755 /usr/local/bin/centuriond-entrypoint
 
 ENV HOME=/home/centurion

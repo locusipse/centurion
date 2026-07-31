@@ -1436,6 +1436,66 @@ VALUES ('019f1000-0000-7000-8000-000000000074','019f1000-0000-7000-8000-00000000
   CHECK(scalar(workspace.database_path(), "SELECT count(*) FROM agent_turn_checkpoints") == 1);
 }
 
+TEST_CASE("checkpoint admission accepts completed assistant history from a prior console run",
+          "[store][turn][checkpoint][SCN-1942]") {
+  test_workspace workspace("checkpoint-prior-assistant-authority");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  execute_raw(workspace.database_path(), R"sql(
+INSERT INTO workflow_runs (
+ id,definition_id,root_run_id,status,input_json,policy_snapshot_json,budget_snapshot_json,auto_resume,created_at,updated_at)
+VALUES ('019f1000-0000-7000-8000-000000000011','019f1000-0000-7000-8000-000000000010',
+ '019f1000-0000-7000-8000-000000000011','running','{}','{}','{}',1,3,3);
+INSERT INTO console_entries (id,console_session_id,sequence,kind,content_json,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000012','019f1000-0000-7000-8000-000000000001',3,'user_input','{}',3);
+INSERT INTO console_run_links (console_session_id,run_id,source_entry_id,relationship,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000001','019f1000-0000-7000-8000-000000000011',
+ '019f1000-0000-7000-8000-000000000012','chat_turn',3);
+INSERT INTO console_turns (
+ id,console_session_id,input_entry_id,run_id,response_commit_key,terminal_notice_commit_key,status,created_at,updated_at)
+VALUES ('019f1000-0000-7000-8000-000000000013','019f1000-0000-7000-8000-000000000001',
+ '019f1000-0000-7000-8000-000000000012','019f1000-0000-7000-8000-000000000011','prior-response','prior-notice','running',3,3);
+INSERT INTO console_entries (id,console_session_id,sequence,kind,commit_key,content_json,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000014','019f1000-0000-7000-8000-000000000001',4,
+ 'assistant_output','prior-response','{"answer":"accepted history"}',4);
+UPDATE console_turns
+SET response_entry_id = '019f1000-0000-7000-8000-000000000014', status = 'completed', updated_at = 4, completed_at = 4
+WHERE id = '019f1000-0000-7000-8000-000000000013';
+INSERT INTO agent_context_snapshot_entries (snapshot_id,ordinal,entry_id,sequence,kind,content_sha256)
+VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000000014',4,'assistant_output',
+ '9aa78dc1608d82cf9f054a21ae51222bf75185770dd04b167efffaadfdcbbf64');
+)sql");
+  centurion::store::agent_turn_repository turns(database);
+  auto                                    request         = admission();
+  auto&                                   input           = request.initial_checkpoint_;
+  constexpr std::string_view              assistant_entry = "019f1000-0000-7000-8000-000000000014";
+  const auto                              references      = input.checkpoint_json_.find(R"json("entries":[])json");
+  REQUIRE(references != std::string::npos);
+  input.checkpoint_json_.replace(references, std::string_view(R"json("entries":[])json").size(),
+                                 std::format(R"json("entries":["{}"])json", assistant_entry));
+  input.entry_references_        = {std::string(assistant_entry)};
+  input.source_reference_sha256_ = centurion::store::agent_turn_checkpoint_source_digest(
+      input.context_references_, input.entry_references_, input.tool_call_references_, input.artifact_references_);
+  input.content_sha256_ = centurion::crypto::sha256_hex(input.checkpoint_json_);
+
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  const auto reverted = migrations->revert(database);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  CHECK(**reverted == 22);
+  auto rejected = turns.admit(request);
+  REQUIRE_FALSE(rejected.has_value());
+
+  const auto reapplied = migrations->run(database);
+  REQUIRE(reapplied.has_value());
+  CHECK(*reapplied == 1U);
+  auto admitted = turns.admit(request);
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+}
+
 TEST_CASE("every checkpoint kind rejects nested unknown fields and detached durable projections",
           "[store][turn][checkpoint][schema][binding][SCN-1942][SCN-1943]") {
   const std::array kinds{

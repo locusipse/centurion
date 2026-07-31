@@ -19,7 +19,7 @@ constexpr std::string_view owner_console = "01990000-0000-7000-8000-000000000080
 constexpr std::string_view owner_entry   = "01990000-0000-7000-8000-000000000081";
 constexpr std::string_view owner         = "principal:owner";
 constexpr std::string_view intruder      = "principal:intruder";
-// The service's fixed transfer chunk size (mirrors artifact_service.cpp).
+// Default service-plane artifact transfer limits used by the ordinary fixture.
 constexpr std::size_t   chunk_size        = 256U * 1024U;
 constexpr std::uint64_t max_artifact_size = 64U * 1024U * 1024U;
 
@@ -48,12 +48,13 @@ public:
   centurion::store::artifact_repository        artifacts_;
   centurion::service::artifact_service         service_;
 
-  fixture()
+  explicit fixture(std::size_t configured_chunk_size = chunk_size, std::uint64_t configured_total_size = max_artifact_size)
       : _root(std::filesystem::temp_directory_path() /
               std::format("centurion-artifact-{}", std::chrono::steady_clock::now().time_since_epoch().count())),
         clock_now_(std::make_shared<centurion::store::timestamp>(fixed_time())), database_(open_database()),
         workflows_(database_), consoles_(database_), artifacts_(database_),
-        service_(artifacts_, consoles_, _root / "staging", _root / "published", [now = clock_now_] { return *now; }) {
+        service_(artifacts_, consoles_, _root / "staging", _root / "published", configured_chunk_size, configured_total_size,
+                 [now = clock_now_] { return *now; }) {
     auto migrator = centurion::store::migrator::load(CENTURION_MIGRATIONS);
     REQUIRE(migrator.has_value());
     REQUIRE(migrator->run(database_).has_value());
@@ -319,6 +320,28 @@ TEST_CASE("upload admission enforces the total artifact-size ceiling", "[daemon]
   REQUIRE_FALSE(rejected.has_value());
   CHECK(rejected.error().code() == error_code::invalid_argument);
   CHECK(f.staging_object_count() == 0U);
+}
+
+TEST_CASE("artifact service consumes the frozen configured chunk and total limits",
+          "[daemon][artifact][validation][service-plane-limits]") {
+  fixture f(4U, 9U);
+
+  const auto content = std::string{"12345678"};
+  auto       begun   = f.service_.begin_artifact_upload(begin_request("01990000-0000-7000-8000-0000000000e8", content), owner);
+  REQUIRE(begun.has_value());
+  CHECK(begun->upload().chunk_size_bytes() == 4U);
+
+  auto over_chunk = f.service_.upload_artifact(upload_request(begun->upload().id(), 1U, 0U, "12345"), owner);
+  REQUIRE_FALSE(over_chunk.has_value());
+  CHECK(over_chunk.error().code() == error_code::invalid_argument);
+
+  REQUIRE(f.service_.upload_artifact(upload_request(begun->upload().id(), 1U, 0U, "1234"), owner).has_value());
+  REQUIRE(f.service_.upload_artifact(upload_request(begun->upload().id(), 1U, 4U, "5678"), owner).has_value());
+
+  auto over_total = begin_request("01990000-0000-7000-8000-0000000000e9", "1234567890");
+  auto rejected   = f.service_.begin_artifact_upload(over_total, owner);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::invalid_argument);
 }
 
 TEST_CASE("artifact upload commits with digest verification and reports the committed offset",

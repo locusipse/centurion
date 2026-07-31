@@ -35,6 +35,26 @@ set_tests_properties(
 
 add_subdirectory(architecture)
 add_subdirectory(protocol)
+add_subdirectory(grpc_vendor)
+add_subdirectory(grpc_runtime)
+
+# The in-process gRPC parity harness needs the daemon service + adapter targets,
+# which exist only when the daemon is built.
+if(TARGET centurion_daemon_grpc_inprocess)
+  add_subdirectory(grpc_inprocess)
+endif()
+
+# The owner-only Unix-socket listener harness needs the daemon service + Unix
+# adapter targets, which exist only when the daemon is built.
+if(TARGET centurion_daemon_grpc_unix)
+  add_subdirectory(grpc_unix)
+endif()
+
+# The optional remote TLS/TCP listener harness needs the daemon service + TLS
+# adapter targets, which exist only when the daemon is built.
+if(TARGET centurion_daemon_grpc_tls)
+  add_subdirectory(grpc_tls)
+endif()
 
 add_subdirectory(config)
 add_subdirectory(crypto)

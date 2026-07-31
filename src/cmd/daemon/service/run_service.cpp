@@ -1254,7 +1254,11 @@ auto run_service::follow_run_streamed(const watch_run_request& request, const ev
       // non-resumable item_too_large gate, mirroring WatchConsole's headroom.
       .maximum_queued_bytes_ = 8U * 1024U * 1024U,
       .replay_batch_items_   = 256U,
-      .keepalive_interval_   = std::chrono::milliseconds{15'000},
+      // Immediate notifier callbacks are the fast path. The same bounded
+      // interval used by the no-notifier fallback is also the durable
+      // high-water recheck, so a coalesced or missed hint cannot strand later
+      // committed events behind the first observed sequence.
+      .keepalive_interval_ = std::max(_poll_interval, std::chrono::milliseconds{1}),
   };
 
   stream watcher_stream(

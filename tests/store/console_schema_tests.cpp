@@ -118,8 +118,9 @@ TEST_CASE("console migration applies, reverts without prior-schema loss, and rea
   auto applied = migrations.run(connection);
   INFO((applied.has_value() ? std::string_view{} : applied.error().message()));
   REQUIRE(applied.has_value());
-  CHECK(*applied == 21U);
+  CHECK(*applied == 22U);
 
+  REQUIRE(**migrations.revert(connection) == 22);
   REQUIRE(**migrations.revert(connection) == 21);
   REQUIRE(**migrations.revert(connection) == 20);
   REQUIRE(**migrations.revert(connection) == 19);
@@ -229,8 +230,9 @@ insert into console_entries (
   auto reapplied_registry = migrations.run(connection);
   INFO((reapplied_registry.has_value() ? std::string_view{} : reapplied_registry.error().message()));
   REQUIRE(reapplied_registry.has_value());
-  CHECK(*reapplied_registry == 14U);
+  CHECK(*reapplied_registry == 15U);
 
+  REQUIRE(**migrations.revert(connection) == 22);
   REQUIRE(**migrations.revert(connection) == 21);
   REQUIRE(**migrations.revert(connection) == 20);
   REQUIRE(**migrations.revert(connection) == 19);
@@ -331,8 +333,9 @@ insert into console_entries (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 17U);
+  CHECK(*reapplied == 18U);
 
+  REQUIRE(**migrations.revert(connection) == 22);
   REQUIRE(**migrations.revert(connection) == 21);
   REQUIRE(**migrations.revert(connection) == 20);
   REQUIRE(**migrations.revert(connection) == 19);
@@ -354,6 +357,10 @@ TEST_CASE("workflow context migration preserves populated agent lineage across u
   auto             migrations = load_migrations();
   REQUIRE(migrations.run(connection).has_value());
   auto reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 22);
+  reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 21);
@@ -448,7 +455,8 @@ insert into model_attempts (
   auto upgraded = migrations.run(connection);
   INFO((upgraded.has_value() ? std::string_view{} : upgraded.error().message()));
   REQUIRE(upgraded.has_value());
-  REQUIRE(*upgraded == 8U);
+  REQUIRE(*upgraded == 9U);
+  REQUIRE(**migrations.revert(connection) == 22);
   REQUIRE(**migrations.revert(connection) == 21);
   REQUIRE(**migrations.revert(connection) == 20);
   REQUIRE(**migrations.revert(connection) == 19);
@@ -495,7 +503,7 @@ insert into model_attempts (
   auto reapplied = migrations.run(connection);
   INFO((reapplied.has_value() ? std::string_view{} : reapplied.error().message()));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 8U);
+  CHECK(*reapplied == 9U);
 }
 
 TEST_CASE(
@@ -637,6 +645,10 @@ TEST_CASE("workflow context rejects reserved identity and official digest paired
   auto reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
+  REQUIRE(**reverted == 22);
+  reverted = migrations.revert(connection);
+  REQUIRE(reverted.has_value());
+  REQUIRE(reverted->has_value());
   REQUIRE(**reverted == 21);
   reverted = migrations.revert(connection);
   REQUIRE(reverted.has_value());
@@ -709,7 +721,7 @@ insert into activities (
   }
   auto reapplied = migrations.run(connection);
   REQUIRE(reapplied.has_value());
-  REQUIRE(*reapplied == 8U);
+  REQUIRE(*reapplied == 9U);
 
   centurion::store::console_repository repository(connection);
   auto                                 prepared = repository.prepare_agent_context({

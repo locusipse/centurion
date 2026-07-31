@@ -273,3 +273,10 @@ The column is null in every non-committing state and equals `artifact_id` once
 committed, and a CHECK constraint enforces that any present value is a
 lowercase UUIDv7-shaped 36-character string. Its downgrade drops only this
 additive reconciliation column, preserving every migration-0016 upload row.
+
+`0022_checkpoint_history_authority` corrects the checkpoint-entry guard so an
+assistant transcript entry selected into an immutable context snapshot is
+accepted when it is the completed response of any turn in that same console.
+It retains the exact console-session, completed-turn, user-input citation,
+terminal-tool, and artifact/session constraints. Its downgrade restores the
+preceding migration-0018 predicate.

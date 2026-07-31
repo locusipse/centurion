@@ -85,6 +85,8 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0035 — WatchRun/WatchConsole post-migration client-contract deltas](0035-watch-migration-client-contract-deltas.md) (proposed; extends ADR-0032 with two client-observable watch-migration deltas)
 - [0036 — Thread-per-stream producer topology for bounded replay-to-live follows](0036-bounded-stream-producer-thread-topology.md) (accepted; records the bounded replay-to-live producer thread model against ADR-0032's stream contract)
 - [0037 — In-process catalog-revision notifier for WatchModels live follow](0037-in-process-catalog-revision-notifier.md) (accepted; adds the in-process catalog-revision hint substrate that lets WatchModels follow live on ADR-0032's bounded adapter)
+- [0038 — Completed console history as checkpoint authority](0038-checkpoint-history-authority.md) (accepted)
+- [0039 — Terminal tool-authority violations](0039-terminal-tool-authority-violations.md) (accepted)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -140,8 +142,19 @@ global budget, and legacy replay are fixed by
 The bounded M2/M3 slice now implements generalized persistence, interactive and
 workflow admission, the shared legal-turn supervisor, ordered tool/checkpoint
 continuations, safe `Auto` handoff, frozen budgets, and authorized
-`GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, artifact and
-transport work, aggregate release proof, and GAP-009 closure remain pending.
+`GetAgentTurn` inspection. `ListAgentTurns`, `WatchAgentTurn`, protocol-client
+parity, aggregate release proof, and GAP-009 closure remain pending; artifact
+and authenticated gRPC transport runtime slices are implemented.
+
+Completed assistant transcript history is valid checkpoint authority under
+[ADR-0038](0038-checkpoint-history-authority.md) when it remains in the same
+immutable context console and is the response of a completed source turn;
+migration 0022 applies that rule in both SQLite and the store repository.
+
+Frozen generalized tool authority is a terminal execution boundary under
+[ADR-0039](0039-terminal-tool-authority-violations.md): a response that names
+an unadvertised tool, or any tool without frozen authority, cannot trigger a
+same-route repair request.
 
 Canonical cross-transport RPC semantics, bounded replay-to-live and artifact
 streams, artifact staging and publication, secure Unix and optional mutual-TLS
@@ -150,10 +163,14 @@ dependency are fixed by
 [ADR-0032](0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
 The additive common, generalized-turn inspection, and artifact service Protobuf
 schema and golden compatibility fixtures are delivered, together with the
-bounded generalized-turn persistence/runtime and `GetAgentTurn` slice.
-Artifact transfer, list/watch streams, listeners, secure service configuration,
-the vendored gRPC dependency, transport capabilities, and release readiness
-remain pending; GAP-009 and GAP-013 remain open.
+bounded generalized-turn persistence/runtime, `GetAgentTurn`, artifact
+transfer, shared stream, secure service configuration, vendored gRPC runtime,
+completion ownership, and composed authenticated listener slices. The TLS
+adapter carries artifact and watch streaming; the in-process and Unix adapters
+retain their narrower `StartRun`/`GetRun`/`WatchRun` surface. Generalized-turn list/watch,
+protocol-only clients, complete cross-adapter operation parity, transport
+capabilities, and release readiness remain pending; GAP-009 and GAP-013 remain
+open.
 
 The per-attempt retry, repair, and failover ordering clarification is fixed by
 [ADR-0033](0033-model-attempt-predispatch-state-boundary.md): every new model

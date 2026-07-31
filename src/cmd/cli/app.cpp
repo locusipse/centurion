@@ -1,6 +1,7 @@
 module;
 
 #include "console_ingress.hpp"
+#include "grpc_ingress.hpp"
 #include "ingress.hpp"
 #include "tcp_ingress.hpp"
 
@@ -13,11 +14,26 @@ module centurion.cli;
 import etc.argpcli;
 import centurion.cli.repl;
 import centurion.cli.tui_runtime;
+import centurion.config;
 import centurion.crypto;
 import std;
 
 namespace centurion::cli {
 namespace {
+
+auto use_grpc(std::optional<std::filesystem::path> config_directory) -> std::expected<bool, ingress_error> {
+  auto layout = config::resolve_paths(std::move(config_directory));
+  if (!layout) {
+    return std::unexpected(
+        ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = std::string(layout.error().message())});
+  }
+  auto settings = config::load_client_settings(*layout);
+  if (!settings) {
+    return std::unexpected(
+        ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = std::string(settings.error().message())});
+  }
+  return settings->transport_ != config::client_transport::loopback;
+}
 
 // This remains the redirected no-argument and unknown-verb byte contract.
 // Interactive terminals select the TUI before reaching this parser so existing
@@ -449,6 +465,15 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
   }
   if (command.command_ == subcommand::workspace_list || command.command_ == subcommand::workspace_select ||
       command.command_ == subcommand::workspace_register || command.command_ == subcommand::workspace_unregister) {
+    auto grpc_selected = use_grpc(command.config_directory_override_);
+    if (!grpc_selected) {
+      err << grpc_selected.error().message_ << '\n';
+      return exit_code_for(grpc_selected.error().code_);
+    }
+    if (*grpc_selected) {
+      err << "selected gRPC listener does not expose WorkspaceService; refusing a loopback fallback\n";
+      return exit_code_for(ingress_error_code::failed_precondition);
+    }
     auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
     if (!endpoint) {
       err << endpoint.error().message_ << '\n';
@@ -532,16 +557,24 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     return 0;
   }
   case subcommand::run_start: {
-    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
-    if (!endpoint) {
-      err << endpoint.error().message_ << '\n';
-      return exit_code_for(endpoint.error().code_);
+    const start_run_input input{.definition_id_ = command.start_.definition_id_,
+                                .input_json_    = command.start_.input_json_,
+                                .request_id_    = command.start_.request_id_};
+    auto                  selected = use_grpc(command.config_directory_override_);
+    if (!selected) {
+      err << selected.error().message_ << '\n';
+      return exit_code_for(selected.error().code_);
     }
-    auto outcome = start_run_over_tcp(*endpoint, start_run_input{
-                                                     .definition_id_ = command.start_.definition_id_,
-                                                     .input_json_    = command.start_.input_json_,
-                                                     .request_id_    = command.start_.request_id_,
-                                                 });
+    std::expected<start_run_outcome, ingress_error> outcome;
+    if (*selected) {
+      auto endpoint = resolve_grpc_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? start_run_over_grpc(*endpoint, input)
+                               : std::expected<start_run_outcome, ingress_error>{std::unexpected(endpoint.error())};
+    } else {
+      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? start_run_over_tcp(*endpoint, input)
+                               : std::expected<start_run_outcome, ingress_error>{std::unexpected(endpoint.error())};
+    }
     if (!outcome) {
       err << outcome.error().message_ << '\n';
       return exit_code_for(outcome.error().code_);
@@ -550,12 +583,22 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
     return 0;
   }
   case subcommand::run_show: {
-    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
-    if (!endpoint) {
-      err << endpoint.error().message_ << '\n';
-      return exit_code_for(endpoint.error().code_);
+    const show_run_input input{.run_id_ = command.show_.run_id_};
+    auto                 selected = use_grpc(command.config_directory_override_);
+    if (!selected) {
+      err << selected.error().message_ << '\n';
+      return exit_code_for(selected.error().code_);
     }
-    auto outcome = show_run_over_tcp(*endpoint, show_run_input{.run_id_ = command.show_.run_id_});
+    std::expected<show_run_outcome, ingress_error> outcome;
+    if (*selected) {
+      auto endpoint = resolve_grpc_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? show_run_over_grpc(*endpoint, input)
+                               : std::expected<show_run_outcome, ingress_error>{std::unexpected(endpoint.error())};
+    } else {
+      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? show_run_over_tcp(*endpoint, input)
+                               : std::expected<show_run_outcome, ingress_error>{std::unexpected(endpoint.error())};
+    }
     if (!outcome) {
       err << outcome.error().message_ << '\n';
       return exit_code_for(outcome.error().code_);
@@ -601,15 +644,22 @@ auto dispatch(const parsed_command& command, std::ostream& out, std::ostream& er
       out << line.sequence_ << ' ' << line.event_type_ << ' ' << line.payload_json_ << '\n';
       return std::expected<void, ingress_error>{};
     };
-    auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
-    auto outcome  = endpoint ? watch_run_over_tcp(*endpoint,
-                                                  watch_run_input{
-                                                      .run_id_             = command.watch_.run_id_,
-                                                      .after_sequence_     = command.watch_.after_.value_or(0),
-                                                      .console_session_id_ = std::nullopt,
-                                                  },
-                                                  sink, follow_stop.get_token())
-                             : std::expected<void, ingress_error>{std::unexpected(std::move(endpoint.error()))};
+    const watch_run_input              input{.run_id_             = command.watch_.run_id_,
+                                             .after_sequence_     = command.watch_.after_.value_or(0),
+                                             .console_session_id_ = std::nullopt};
+    auto                               selected = use_grpc(command.config_directory_override_);
+    std::expected<void, ingress_error> outcome;
+    if (!selected) {
+      outcome = std::unexpected(selected.error());
+    } else if (*selected) {
+      auto endpoint = resolve_grpc_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? watch_run_over_grpc(*endpoint, input, sink, follow_stop.get_token())
+                               : std::expected<void, ingress_error>{std::unexpected(endpoint.error())};
+    } else {
+      auto endpoint = resolve_tcp_endpoint(command.config_directory_override_);
+      outcome       = endpoint ? watch_run_over_tcp(*endpoint, input, sink, follow_stop.get_token())
+                               : std::expected<void, ingress_error>{std::unexpected(endpoint.error())};
+    }
 
     std::signal(SIGINT, previous_handler);
 

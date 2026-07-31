@@ -2,6 +2,7 @@ export module centurion.daemon:core;
 
 import :error;
 
+import centurion.config;
 import centurion.daemon.model;
 import centurion.activity;
 import centurion.store;
@@ -70,6 +71,7 @@ export struct engine_configuration {
   std::string                       start_input_json_{"{}"};       /**< Input for the optional builtin workflow run. */
   std::optional<std::string>        start_request_id_;             /**< Optional UUIDv7 idempotency key. */
   transport_config                  transport_{};                  /**< Daemon TCP service adapter policy. */
+  config::service_plane_snapshot    service_plane_{};              /**< Restart-bound authenticated gRPC listener policy. */
   model_client_config               model_{};                      /**< Model-module production settings. */
   engine_test_configuration         test_{};                       /**< Test-only deterministic seams. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */

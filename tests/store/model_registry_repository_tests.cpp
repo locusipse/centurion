@@ -1274,6 +1274,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   REQUIRE(repository.activate_refresh(succeeded).has_value());
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
+  REQUIRE(**migrations->revert(database) == 22);
   REQUIRE(**migrations->revert(database) == 21);
   REQUIRE(**migrations->revert(database) == 20);
   REQUIRE(**migrations->revert(database) == 19);
@@ -1313,7 +1314,7 @@ TEST_CASE("migration 0015 downgrade and re-upgrade preserve populated qualified 
   auto reapplied = migrations->run(database);
   INFO((reapplied ? std::string{} : std::string(reapplied.error().message())));
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 7U);
+  CHECK(*reapplied == 8U);
   retained = repository.qualified_routes(succeeded.generation_.id_);
   REQUIRE(retained.has_value());
   CHECK(retained->size() == 1U);
@@ -1344,6 +1345,7 @@ TEST_CASE("migration 0015 checked rebuild rolls back an injected populated-child
   REQUIRE(repository.activate_refresh(succeeded).has_value());
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
+  REQUIRE(**migrations->revert(database) == 22);
   REQUIRE(**migrations->revert(database) == 21);
   REQUIRE(**migrations->revert(database) == 20);
   REQUIRE(**migrations->revert(database) == 19);

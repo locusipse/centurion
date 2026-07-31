@@ -98,6 +98,21 @@ services:
       # ADR-0006 maps the host's Linux uid/gid and drops privilege before the
       # daemon starts. The platform-aware launcher creates the source first.
       - ${HOME}/.centurion:/home/centurion/.centurion
+      # ADR-0032 service-plane runtime directory. The daemon composes and hosts
+      # an owner-only Unix gRPC listener (centurion::config service-plane
+      # defaults, local_.enabled_) that binds its socket at
+      # ~/.centurion/runtime/centuriond-v1.sock. That directory is a dedicated
+      # per-project named volume, never a host bind: a Unix socket does not
+      # survive the Docker Desktop virtiofs boundary, and a shared host path
+      # would collide between two stacks on one host. The volume nests inside
+      # the ~/.centurion directory bind above so the live socket stays off the
+      # host config tree; Compose prefixes the volume with the project name so
+      # two projects (distinct -p / COMPOSE_PROJECT_NAME) get isolated runtime
+      # dirs and sockets, complementing the CENTURION_PUBLISHED_PORT host-port
+      # override. centuriond-entrypoint gives the mapped daemon identity
+      # exclusive 0700 ownership before the daemon binds. The --healthcheck
+      # above probes this composed Unix listener for readiness.
+      - centuriond-runtime:/home/centurion/.centurion/runtime
 
   # Opt-in export helper for Linux hosts. The platform-gating wrapper is the
   # supported entry point; normal compose config/up remains identical on macOS.
@@ -115,3 +130,9 @@ volumes:
   cli-proxy-api-auth:
   cli-proxy-api-logs:
   centuriond-db:
+  # Owner-only ADR-0032 service-plane runtime directory holding the composed
+  # Unix listener's socket. Persistent and project-scoped so it survives an
+  # ordinary restart and never collides across stacks; carries no durable data
+  # (the socket is recreated on each bind), so ordinary `down` preserves it and
+  # `purge-state` need not remove it.
+  centuriond-runtime:

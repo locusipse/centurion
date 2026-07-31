@@ -26,6 +26,19 @@ export auto sha384(std::string_view input) -> std::array<std::byte, 48>;
 export auto base64_encode(std::string_view bytes) -> std::string;
 
 /**
+ * @brief Decode standard RFC 4648 base64 @p text, ignoring embedded whitespace.
+ *
+ * Whitespace (including the line breaks a PEM body carries) is skipped, so the
+ * body of a `-----BEGIN …-----`-delimited block decodes directly. Malformed
+ * (non-base64) input yields an empty result rather than throwing, so callers on
+ * a fail-closed path can treat "no bytes" as a rejection.
+ *
+ * @param text Base64 text, optionally containing whitespace.
+ * @return The decoded raw bytes, or an empty string when @p text is not valid base64.
+ */
+export auto base64_decode(std::string_view text) -> std::string;
+
+/**
  * @brief Compare two byte sequences without a data-dependent early exit.
  *
  * Only the *lengths* may influence timing; differing lengths return false

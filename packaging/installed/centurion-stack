@@ -203,6 +203,7 @@ release = root / target
 required = {
     "bin/centurion": True, "bin/centurion-stack": True,
     "compose.yaml": False, "release.env": False,
+    "compose.remote-tls.yaml": False,
     "release.json": False, "release-digests.json": False,
 }
 for relative, executable in required.items():
@@ -299,7 +300,8 @@ for descriptor, path in ((auth_fd, root / "cli-proxy-api/auth"),
         os.unlink(probe, dir_fd=descriptor)
     except OSError as error:
         fail(f"{path} is not writable by the invoking user: {error}")
-for name in ("config", "token"):
+for name in ("config", "token", "service-plane.json", "service-plane-trust-roots.pem",
+             "service-plane-certificate.pem", "service-plane-private-key.pem"):
     try:
         descriptor = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0),
                              dir_fd=root_fd)
@@ -310,13 +312,17 @@ for name in ("config", "token"):
     try:
         info = os.fstat(descriptor)
         named = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
-        unsafe_mode = (stat.S_IMODE(info.st_mode) != 0o600 if name == "token"
+        unsafe_mode = (stat.S_IMODE(info.st_mode) != 0o600 if name in ("token", "service-plane.json",
+                       "service-plane-trust-roots.pem", "service-plane-certificate.pem",
+                       "service-plane-private-key.pem")
                        else bool(info.st_mode & 0o022))
         if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(named.st_mode)
                 or info.st_uid != uid or info.st_nlink != 1 or unsafe_mode
                 or (info.st_dev, info.st_ino) != (named.st_dev, named.st_ino)):
             fail(f"{root / name} must be a uniquely linked, owner-owned safe regular file"
-                 + (" with mode 0600" if name == "token" else ""))
+                 + (" with mode 0600" if name in ("token", "service-plane.json",
+                    "service-plane-trust-roots.pem", "service-plane-certificate.pem",
+                    "service-plane-private-key.pem") else ""))
         if name == "token":
             token = os.read(descriptor, 128).decode("ascii")
             if token.endswith("\r\n"):
@@ -326,6 +332,21 @@ for name in ("config", "token"):
             if (len(token) != 64
                     or any(character not in "0123456789abcdef" for character in token)):
                 fail(f"{root / name} must contain a 64-character lowercase hexadecimal token")
+        if name == "service-plane.json":
+            try:
+                policy = json.loads(os.read(descriptor, 1048576).decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError, OSError) as error:
+                fail(f"cannot parse {root / name}: {error}")
+            remote = policy.get("remote") if isinstance(policy, dict) else None
+            if isinstance(remote, dict) and remote.get("enabled") is True:
+                expected_references = {
+                    "trust_roots": "/home/centurion/.centurion/service-plane-trust-roots.pem",
+                    "certificate": "/home/centurion/.centurion/service-plane-certificate.pem",
+                    "private_key": "/home/centurion/.centurion/service-plane-private-key.pem",
+                }
+                for key, target in expected_references.items():
+                    if remote.get(key) != target:
+                        fail(f"{root / name}: remote {key} must be the installed container path {target}")
     except (OSError, UnicodeError) as error:
         fail(f"cannot validate {root / name}: {error}")
     finally:
@@ -346,15 +367,40 @@ EOF
 [ -n "$release_dir" ] && [ -n "$revision" ] && [ -n "$daemon_image_id" ] && [ -n "$daemon_image_tag" ] ||
   fail "selected release preflight returned incomplete metadata"
 
-published_port=$(CENTURION_CONFIG_FILE=$install_root/config python3 - <<'PY'
+listener_ports=$(CENTURION_CONFIG_FILE=$install_root/config \
+  CENTURION_SERVICE_PLANE_FILE=$install_root/service-plane.json python3 - <<'PY'
 import json, os, pathlib, stat, sys
 path = pathlib.Path(os.environ["CENTURION_CONFIG_FILE"])
+service_plane_path = pathlib.Path(os.environ["CENTURION_SERVICE_PLANE_FILE"])
 port = 47932
+remote_enabled = False
+remote_port = None
 class JsonObject(list): pass
 def reject_json_constant(value):
     raise ValueError(f"non-standard numeric constant {value} is not valid JSON")
 def fail(message):
     print(f"centurion-stack error: {message}", file=sys.stderr); raise SystemExit(64)
+def read_object(path, label):
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            info = os.fstat(descriptor)
+            path_info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(path_info.st_mode)
+                    or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600
+                    or (info.st_dev, info.st_ino) != (path_info.st_dev, path_info.st_ino)):
+                fail(f"{path} must be a uniquely linked, owner-owned mode 0600 regular file")
+            with os.fdopen(descriptor, encoding="utf-8", closefd=False) as policy_file:
+                pairs = json.load(policy_file, object_pairs_hook=JsonObject,
+                                  parse_constant=reject_json_constant)
+        finally:
+            os.close(descriptor)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as error:
+        fail(f"failed to parse {path}: {error}")
+    if not isinstance(pairs, JsonObject): fail(f"{path}: root must be a JSON object")
+    if len({key for key, _ in pairs}) != len(pairs): fail(f"{path}: duplicate keys are ambiguous")
+    return dict(pairs)
 if path.exists():
     try:
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -386,9 +432,37 @@ if environment_port:
     if not environment_port.isascii() or not environment_port.isdecimal() or not 1 <= int(environment_port) <= 65535:
         fail(f"CENTURION_PORT={environment_port} is not a valid TCP port (1-65535)")
     port = int(environment_port)
-print(port)
+policy = read_object(service_plane_path, "service-plane policy")
+remote = policy.get("remote")
+if remote is not None:
+    if not isinstance(remote, JsonObject): fail(f"{service_plane_path}: \"remote\" must be a JSON object")
+    if len({key for key, _ in remote}) != len(remote): fail(f"{service_plane_path}: remote duplicate keys are ambiguous")
+    remote = dict(remote)
+    enabled = remote.get("enabled", False)
+    if not isinstance(enabled, bool): fail(f"{service_plane_path}: remote \"enabled\" must be a JSON boolean")
+    if enabled:
+        bind = remote.get("bind")
+        if not isinstance(bind, str): fail(f"{service_plane_path}: enabled remote listener requires a string \"bind\"")
+        separator = bind.rfind(":")
+        port_text = bind[separator + 1:] if separator > 0 else ""
+        if (not port_text.isascii() or not port_text.isdecimal()
+                or not 1 <= int(port_text) <= 65535):
+            fail(f"{service_plane_path}: remote \"bind\" must end in a TCP port from 1 through 65535")
+        remote_enabled = True
+        remote_port = int(port_text)
+        remote_bind = bind
+    else:
+        remote_bind = ""
+else:
+    remote_bind = ""
+print(port, "true" if remote_enabled else "false", remote_port or "", remote_bind)
 PY
 )
+IFS=' ' read -r published_port remote_tls_enabled remote_tls_port remote_tls_bind <<EOF
+$listener_ports
+EOF
+[ -n "$published_port" ] && [ -n "$remote_tls_enabled" ] ||
+  fail "listener-port projection returned incomplete metadata"
 
 validate_tcp_port() {
   variable=$1 value=$2
@@ -407,6 +481,19 @@ proxy_port=$(validate_tcp_port CLIPROXYAPI_PORT "${CLIPROXYAPI_PORT:-18317}")
 if [ "$proxy_port" = "$published_port" ]; then
   fail "CLIProxyAPI API and daemon host ports must be distinct"
 fi
+case $remote_tls_enabled in
+  true)
+    [ -n "$remote_tls_port" ] || fail "remote TLS policy returned no listener port"
+    remote_tls_port=$(validate_tcp_port remote_tls_port "$remote_tls_port")
+    [ "$remote_tls_bind" = "0.0.0.0:$remote_tls_port" ] ||
+      fail "installed remote TLS listener must bind 0.0.0.0 inside the container"
+    if [ "$proxy_port" = "$remote_tls_port" ] || [ "$published_port" = "$remote_tls_port" ]; then
+      fail "CLIProxyAPI API, daemon, and remote TLS host ports must be distinct"
+    fi
+    ;;
+  false) remote_tls_port= ;;
+  *) fail "remote TLS policy returned an invalid enabled state" ;;
+esac
 
 compose_project() {
   project=$1; shift
@@ -415,11 +502,24 @@ compose_project() {
   CENTURION_RELEASE_REVISION=$revision; CENTURION_HOST_PLATFORM=$host_platform
   CENTURION_HOST_UID=$host_uid; CENTURION_HOST_GID=$host_gid
   CENTURION_CLIPROXYAPI_UID=$proxy_uid; CENTURION_CLIPROXYAPI_GID=$proxy_gid
-  CENTURION_PUBLISHED_PORT=$published_port; CLIPROXYAPI_PORT=$proxy_port
+  CENTURION_PUBLISHED_PORT=$published_port; CENTURION_REMOTE_TLS_PORT=$remote_tls_port
+  CLIPROXYAPI_PORT=$proxy_port
   export CENTURION_INSTALL_ROOT CENTURION_USER_HOME CENTURIOND_IMAGE_ID CENTURIOND_IMAGE_TAG \
     CENTURION_RELEASE_REVISION CENTURION_HOST_PLATFORM CENTURION_HOST_UID CENTURION_HOST_GID \
-    CENTURION_CLIPROXYAPI_UID CENTURION_CLIPROXYAPI_GID CENTURION_PUBLISHED_PORT CLIPROXYAPI_PORT
-    if [ -f "$install_root/workspaces/compose.json" ]; then
+    CENTURION_CLIPROXYAPI_UID CENTURION_CLIPROXYAPI_GID CENTURION_PUBLISHED_PORT \
+    CENTURION_REMOTE_TLS_PORT CLIPROXYAPI_PORT
+    if [ "$remote_tls_enabled" = true ] && [ -f "$install_root/workspaces/compose.json" ]; then
+      docker_compose --compatibility=false --project-name "$project" \
+        --project-directory "$install_root" \
+        --file "$release_dir/compose.yaml" \
+        --file "$release_dir/compose.remote-tls.yaml" \
+        --file "$install_root/workspaces/compose.json" "$@"
+    elif [ "$remote_tls_enabled" = true ]; then
+      docker_compose --compatibility=false --project-name "$project" \
+        --project-directory "$install_root" \
+        --file "$release_dir/compose.yaml" \
+        --file "$release_dir/compose.remote-tls.yaml" "$@"
+    elif [ -f "$install_root/workspaces/compose.json" ]; then
       docker_compose --compatibility=false --project-name "$project" \
         --project-directory "$install_root" \
         --file "$release_dir/compose.yaml" \

@@ -9,6 +9,7 @@ export module centurion.daemon;
 import :core;
 import :error;
 
+import centurion.config;
 import centurion.daemon.model;
 import centurion.store;
 import std;
@@ -89,6 +90,7 @@ export struct runtime_configuration {
   std::string                       start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
   std::optional<std::string>        start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
   transport_config                  transport_{};      /**< Loopback TCP transport policy resolved by the invocation edge. */
+  config::service_plane_snapshot    service_plane_{};  /**< Restart-bound authenticated gRPC listener policy. */
   std::optional<std::string>        model_base_url_{}; /**< Optional CLIProxyAPI base URL probed during startup. */
   std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names allowed for the model transport. */
   std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
