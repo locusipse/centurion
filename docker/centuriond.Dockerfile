@@ -156,7 +156,7 @@ RUN --network=none cmake --build build/linux-container-cli --target centurion-cl
 # applications and every test under the pinned container toolchain, runs CTest,
 # installs to an isolated prefix, verifies the exact reversible migration set,
 # and runs only the installed daemon against only those installed migrations.
-# The final SQLite assertion requires fourteen ordered successful migration records.
+# The final SQLite assertion requires twenty-two ordered successful migration records.
 # Keeping this in the production Dockerfile makes CI reuse the exact toolchain
 # stage documented by the parity contract.
 FROM toolchain AS release-gate
@@ -180,11 +180,17 @@ RUN set -eu; \
       0008_model_registry_discovery 0009_run_control 0010_interactions \
       0011_workspace_registry_tools 0012_tool_call_retention_invariants \
       0013_agent_tool_snapshot_authority 0014_workflow_agent_context \
-      0015_trusted_model_console_selection; do \
+      0015_trusted_model_console_selection 0016_generalized_agent_turns \
+      0017_generalized_agent_admission_lineage \
+      0018_generalized_checkpoint_authority \
+      0019_adapter_response_schema_snapshot \
+      0020_reconstructable_adapter_authority \
+      0021_artifact_upload_commit_object_key \
+      0022_checkpoint_history_authority; do \
       test -f "$migration_dir/${migration}.up.sql"; \
       test -f "$migration_dir/${migration}.down.sql"; \
     done; \
-    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 30; \
+    test "$(find "$migration_dir" -maxdepth 1 -type f | wc -l)" -eq 44; \
     set +e; \
     /opt/centurion-smoke/bin/centurion --help >/tmp/centurion-cli-probe.out 2>&1; \
     cli_status=$?; \
@@ -207,7 +213,7 @@ connection = sqlite3.connect("file:/tmp/centurion-smoke.db?mode=ro", uri=True)
 rows = connection.execute(
     "SELECT version, success FROM _sqlx_migrations ORDER BY version"
 ).fetchall()
-expected = [(version, 1) for version in range(1, 16)]
+expected = [(version, 1) for version in range(1, 23)]
 if rows != expected:
     raise SystemExit(f"unexpected installed migration history: {rows!r}")
 failed = connection.execute(
