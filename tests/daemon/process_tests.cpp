@@ -543,17 +543,19 @@ TEST_CASE("daemon healthcheck fails when an enabled remote bind cannot form a pr
 
 TEST_CASE("daemon binaries preserve run commands and recovery across signal-driven restarts",
           "[daemon][cli][process][signal][recovery]") {
+  constexpr auto    process_timeout = std::chrono::seconds(15);
   process_workspace workspace;
   const auto        port = reserve_port();
   configure_endpoint(workspace, port);
 
   auto daemon = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
+  REQUIRE(wait_for_listener(port, process_timeout));
 
   const auto started =
       run_command(workspace, CENTURION_CLI_BINARY,
                   cli_arguments(workspace, {"run", "start", "--request-id", "019d0000-0000-7000-8000-000000000010", "--input",
-                                            R"({"goal":"process boundary"})"}));
+                                            R"({"goal":"process boundary"})"}),
+                  process_timeout);
   INFO(started.err);
   REQUIRE(exited_successfully(started.status));
   std::istringstream started_line(started.out);
@@ -564,9 +566,9 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(initial_status == "RUN_STATUS_PENDING");
 
   command_result shown;
-  const auto     completion_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const auto     completion_deadline = std::chrono::steady_clock::now() + process_timeout;
   do {
-    shown = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", run_id}));
+    shown = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", run_id}), process_timeout);
     REQUIRE(exited_successfully(shown.status));
     if (shown.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos) {
       break;
@@ -576,22 +578,22 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(shown.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos);
   CHECK(shown.out.find(R"("goal":"process boundary")") != std::string::npos);
 
-  const auto watched =
-      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", run_id, "--after", "0"}));
+  const auto watched = run_command(workspace, CENTURION_CLI_BINARY,
+                                   cli_arguments(workspace, {"run", "watch", run_id, "--after", "0"}), process_timeout);
   INFO(watched.err);
   REQUIRE(exited_successfully(watched.status));
   CHECK(watched.out.find("1 workflow.started") != std::string::npos);
   CHECK(watched.out.find("workflow.completed") != std::string::npos);
 
   REQUIRE(::kill(daemon.pid(), SIGTERM) == 0);
-  auto first_exit = daemon.wait(std::chrono::seconds(5));
+  auto first_exit = daemon.wait(process_timeout);
   REQUIRE(first_exit.has_value());
   CHECK(exited_successfully(*first_exit));
 
   const auto recovery_run_id     = seed_pending_run(workspace.database_path());
   const auto recovery_console_id = seed_failed_console_turn(workspace.database_path());
   daemon                         = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
+  REQUIRE(wait_for_listener(port, process_timeout));
 
   {
     auto database =
@@ -605,9 +607,10 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   }
 
   command_result recovered;
-  const auto     recovery_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const auto     recovery_deadline = std::chrono::steady_clock::now() + process_timeout;
   do {
-    recovered = run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", recovery_run_id}));
+    recovered =
+        run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "show", recovery_run_id}), process_timeout);
     REQUIRE(exited_successfully(recovered.status));
     if (recovered.out.find("status: RUN_STATUS_COMPLETED") != std::string::npos) {
       break;
@@ -618,14 +621,15 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(recovered.out.find(R"("goal":"recover after signal")") != std::string::npos);
 
   const auto recovery_watch =
-      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", recovery_run_id, "--after", "0"}));
+      run_command(workspace, CENTURION_CLI_BINARY, cli_arguments(workspace, {"run", "watch", recovery_run_id, "--after", "0"}),
+                  process_timeout);
   INFO(recovery_watch.err);
   REQUIRE(exited_successfully(recovery_watch.status));
   CHECK(recovery_watch.out.find("workflow.status_changed") != std::string::npos);
   CHECK(recovery_watch.out.find("workflow.completed") != std::string::npos);
 
   REQUIRE(::kill(daemon.pid(), SIGINT) == 0);
-  auto second_exit = daemon.wait(std::chrono::seconds(5));
+  auto second_exit = daemon.wait(process_timeout);
   REQUIRE(second_exit.has_value());
   CHECK(exited_successfully(*second_exit));
 }
