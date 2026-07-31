@@ -49,8 +49,14 @@ listeners are also implemented. The authenticated TLS listener serves
 and `WatchModels` streams through the same daemon application authority. The
 in-process and Unix adapters remain the narrower
 `StartRun`/`GetRun`/`WatchRun` slice;
-protocol-only clients, transport-capability advertisement, aggregate release
-evidence, and GAP-009/GAP-013 closure remain pending.
+the protocol-only run client now supports configured Unix and mutual-TLS gRPC
+with deadlines, cancellation, and durable-cursor reconnect. Optional capability
+negotiation and artifact download are implemented client-side but remain
+unavailable over gRPC until HealthService is registered there; REPL/TUI also
+fail closed because the listeners do not yet expose their required unary
+ConsoleService operations. Complete client operation parity, transport-
+capability advertisement, aggregate release evidence, and GAP-009/GAP-013
+closure remain pending.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive

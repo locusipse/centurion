@@ -8,7 +8,7 @@ add_library(centurion_config STATIC)
 add_library(centurion::config ALIAS centurion_config)
 
 target_sources(centurion_config PUBLIC FILE_SET CXX_MODULES FILES config.cppm error.cppm service_plane.cppm)
-target_sources(centurion_config PRIVATE config.cpp service_plane.cpp)
+target_sources(centurion_config PRIVATE client_settings.cpp config.cpp service_plane.cpp)
 
 set_target_properties(centurion_config PROPERTIES CXX_MODULE_STD ON)
 

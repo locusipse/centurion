@@ -23,9 +23,15 @@ now composes and hosts the in-process, owner-only Unix, and default-off
 mutual-TLS listeners from the frozen snapshot behind readiness, with packaging
 that gives a deployed daemon a persistent, owner-only runtime-directory named
 volume for the Unix socket and a `centuriond --healthcheck` probe over the
-composed listeners. Generalized-turn list/watch operations, protocol-only
-transport clients, transport-capability advertisement, and aggregate release
-proof remain pending. GAP-009 and GAP-013 remain open. The
+composed listeners. A protocol-only CLI run client now selects Unix or mutual-
+TLS gRPC from a closed endpoint profile, applies bounded deadlines and
+cancellation, and resumes watches from the last accepted durable cursor. Its
+capability and artifact-download surfaces fail closed while gRPC HealthService
+is absent, and REPL/TUI are available only under explicit loopback profiles
+because the gRPC listeners do not expose the ConsoleService unary surface.
+Generalized-turn list/watch operations,
+complete client parity, transport-capability advertisement, and aggregate
+release proof remain pending. GAP-009 and GAP-013 remain open. The
 canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
@@ -120,8 +126,10 @@ persistent, owner-only runtime-directory named volume for the Unix socket plus a
 authenticated TLS adapter now also serves `ArtifactService` and the
 `WatchRun`/`WatchConsole`/`WatchModels` streams through the shared application
 boundary; the in-process and Unix adapters retain their narrower
-`StartRun`/`GetRun`/`WatchRun` surface. The protocol-only clients, complete
-cross-adapter operation parity,
+`StartRun`/`GetRun`/`WatchRun` surface. The protocol-only run client consumes
+that common run slice over configured Unix or TLS gRPC; capability-gated
+artifact transfer and full REPL/TUI use remain blocked on the missing gRPC
+HealthService and ConsoleService unary registrations. Complete cross-adapter operation parity,
 transport-capability advertisement, and aggregate release readiness remain
 pending. The declared
 `ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized

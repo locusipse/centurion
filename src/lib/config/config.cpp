@@ -67,6 +67,7 @@ auto resolve_paths(std::optional<std::filesystem::path> directory_override) -> s
       .token_         = home / "token",
       .service_plane_ = home / "service-plane.json",
       .runtime_       = home / "runtime",
+      .client_        = home / "client.json",
   };
 }
 

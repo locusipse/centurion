@@ -42,6 +42,7 @@ TEST_CASE("resolve_paths lays out config and token files under the given ~/.cent
   CHECK(resolved->home_ == home.path());
   CHECK(resolved->config_ == home.path() / "config");
   CHECK(resolved->token_ == home.path() / "token");
+  CHECK(resolved->client_ == home.path() / "client.json");
 }
 
 TEST_CASE("resolve_paths derives ~/.centurion from $HOME when no override is supplied", "[config][layout]") {
@@ -83,6 +84,57 @@ TEST_CASE("ensure_directory creates ~/.centurion/ with owner-only permissions an
   // Idempotent: calling again on an already-existing directory succeeds.
   const auto second = centurion::config::ensure_directory(*layout);
   REQUIRE(second.has_value());
+}
+
+TEST_CASE("client endpoint profile defaults to the authenticated loopback compatibility transport",
+          "[config][client][empty-null]") {
+  const temporary_directory home("client-absent");
+  const auto                layout = centurion::config::resolve_paths(home.path());
+  REQUIRE(layout.has_value());
+  const auto settings = centurion::config::load_client_settings(*layout);
+  REQUIRE(settings.has_value());
+  CHECK(settings->transport_ == centurion::config::client_transport::loopback);
+  CHECK_FALSE(settings->target_.has_value());
+  CHECK(settings->deadline_ == std::chrono::seconds(30));
+}
+
+TEST_CASE("client Unix endpoint is explicit and bounded without acquiring local execution authority", "[config][client]") {
+  const temporary_directory home("client-unix");
+  std::filesystem::create_directories(home.path());
+  const auto layout = centurion::config::resolve_paths(home.path());
+  REQUIRE(layout.has_value());
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"unix","deadline_ms":1250})json");
+  const auto settings = centurion::config::load_client_settings(*layout);
+  REQUIRE(settings.has_value());
+  CHECK(settings->transport_ == centurion::config::client_transport::unix_socket);
+  CHECK(settings->target_ == std::format("unix:{}", (home.path() / "runtime/centurion-v1.sock").string()));
+  CHECK(settings->deadline_ == std::chrono::milliseconds(1250));
+}
+
+TEST_CASE("client endpoint capability configuration fails closed on partial TLS or unknown fields", "[config][client][error]") {
+  const temporary_directory home("client-invalid");
+  std::filesystem::create_directories(home.path());
+  const auto layout = centurion::config::resolve_paths(home.path());
+  REQUIRE(layout.has_value());
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"tls","target":"daemon.example:443"})json");
+  auto settings = centurion::config::load_client_settings(*layout);
+  REQUIRE_FALSE(settings.has_value());
+  CHECK(settings.error().code() == centurion::config::error_code::invalid_configuration);
+
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"unix","execute_locally":true})json");
+  settings = centurion::config::load_client_settings(*layout);
+  REQUIRE_FALSE(settings.has_value());
+  CHECK(settings.error().message().find("unknown key") != std::string::npos);
+
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"loopback","target":"unix:/hidden-fallback"})json");
+  settings = centurion::config::load_client_settings(*layout);
+  REQUIRE_FALSE(settings.has_value());
+  CHECK(settings.error().message().find("target requires") != std::string::npos);
+
+  write_file(layout->client_, R"json({"schema_version":1,"transport":"unix","target":""})json");
+  settings = centurion::config::load_client_settings(*layout);
+  REQUIRE_FALSE(settings.has_value());
+  CHECK(settings.error().message().find("must not be empty") != std::string::npos);
 }
 
 TEST_CASE("load_file_settings falls back to built-in defaults when ~/.centurion/config is absent",

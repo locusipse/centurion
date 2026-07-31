@@ -1,5 +1,6 @@
 #include "console_engine.hpp"
 #include "console_ingress.hpp"
+#include "grpc_ingress.hpp"
 #include "ingress.hpp"
 #include "tcp_ingress.hpp"
 #include "tcp_listener.hpp"
@@ -909,6 +910,49 @@ auto append_console_entry(const std::filesystem::path& database_path, std::strin
   REQUIRE(sqlite3_close(connection) == SQLITE_OK);
 }
 
+TEST_CASE("protocol clients fail closed when the selected gRPC listener cannot negotiate optional capabilities",
+          "[cli][grpc][capability][no-local-execution]") {
+  cli_fixture fixture;
+  {
+    std::ofstream profile(fixture.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
+    profile
+        << R"json({"schema_version":1,"transport":"unix","target":"unix:/definitely/not/a/daemon.sock","deadline_ms":25})json";
+  }
+
+  auto endpoint = centurion::cli::resolve_grpc_endpoint(fixture.config_directory());
+  REQUIRE(endpoint.has_value());
+  auto capabilities = centurion::cli::negotiate_grpc_capabilities(*endpoint);
+  REQUIRE_FALSE(capabilities.has_value());
+  CHECK((capabilities.error().code_ == centurion::cli::ingress_error_code::unavailable ||
+         capabilities.error().code_ == centurion::cli::ingress_error_code::deadline_exceeded));
+
+  centurion::cli::console_controller controller(fixture.config_directory());
+  const auto                         connected = controller.connect();
+  REQUIRE_FALSE(connected.has_value());
+  CHECK(connected.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+  CHECK(connected.error().message_.find("does not expose the ConsoleService unary capability") != std::string::npos);
+}
+
+TEST_CASE("artifact capability negotiation never manufactures unavailable daemon authority",
+          "[cli][grpc][artifact][capability][no-local-execution]") {
+  centurion::cli::service_capabilities capabilities;
+  CHECK_FALSE(capabilities.supports("centurion.artifacts.download"));
+  auto transfer = centurion::cli::download_artifact_over_grpc({}, capabilities, "console", "artifact", 0U, {});
+  REQUIRE_FALSE(transfer.has_value());
+  CHECK(transfer.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+
+  capabilities.versions_.emplace("centurion.artifacts.download", 0U);
+  CHECK_FALSE(capabilities.supports("centurion.artifacts.download"));
+  capabilities.versions_["centurion.artifacts.download"] = 1U;
+  CHECK(capabilities.supports("centurion.artifacts.download"));
+
+  std::stop_source cancelled;
+  cancelled.request_stop();
+  transfer = centurion::cli::download_artifact_over_grpc({}, capabilities, "console", "artifact", 0U, cancelled.get_token());
+  REQUIRE_FALSE(transfer.has_value());
+  CHECK(transfer.error().code_ == centurion::cli::ingress_error_code::cancelled);
+}
+
 auto append_console_content(const std::filesystem::path& database_path, std::string_view session_id, std::uint64_t sequence,
                             std::string_view kind, std::string_view content_json) -> void {
   sqlite3* connection{};
@@ -1804,6 +1848,21 @@ TEST_CASE("CLI accepts only daemon protocol transport options", "[cli][dispatch]
   CHECK(out.empty());
   CHECK(err.find("unknown option") != std::string::npos);
   CHECK(err.find("--database") != std::string::npos);
+}
+
+TEST_CASE("workspace commands refuse loopback fallback for a selected gRPC profile",
+          "[cli][grpc][workspace][no-local-execution]") {
+  cli_fixture fixture;
+  {
+    std::ofstream profile(fixture.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
+    profile << R"json({"schema_version":1,"transport":"unix","target":"unix:/definitely/not/a/daemon.sock"})json";
+  }
+
+  std::string out;
+  std::string err;
+  CHECK(run_cli({"workspace", "list", "--config-dir", fixture.config_directory().string()}, out, err) == 5);
+  CHECK(out.empty());
+  CHECK(err == "selected gRPC listener does not expose WorkspaceService; refusing a loopback fallback\n");
 }
 
 TEST_CASE("CLI compatibility diagnostics preserve their pre-REPL bytes and exit status", "[cli][compatibility][golden]") {

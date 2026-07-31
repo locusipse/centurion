@@ -72,8 +72,16 @@ composed in-process, owner-only Unix, and default-off mutual-TLS listeners are
 implemented. The authenticated TLS listener also serves the artifact and
 `WatchRun`/`WatchConsole`/`WatchModels` streaming operations through the shared
 dispatch boundary. The in-process and Unix adapters remain the narrower
-`StartRun`/`GetRun`/`WatchRun` slice, and protocol-only clients are not
-implemented. Generalized
+`StartRun`/`GetRun`/`WatchRun` slice. The protocol-only CLI run client now
+selects loopback, Unix gRPC, or mutual-TLS gRPC from a closed client profile,
+applies bounded deadlines and stop-token cancellation, and reconnects run
+watches from the last accepted durable sequence. Its artifact download adapter
+accepts bytes and durable offsets rather than workspace paths and requires the
+daemon-advertised download capability. Because the current gRPC listeners do
+not register HealthService or the ConsoleService unary operations, capability-
+gated artifact calls and REPL/TUI startup fail closed on those endpoints; no
+client synthesizes capability state or executes a workflow, model, tool, or
+workspace operation locally. Generalized
 runtime readiness and capability publication are implemented; broader service
 capabilities remain gated.
 Every delivered generalized-turn writer also compares its expected turn fence

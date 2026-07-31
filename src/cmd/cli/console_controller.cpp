@@ -5,6 +5,7 @@ module;
 module centurion.cli.console_controller;
 
 import centurion.cli.local_controls;
+import centurion.config;
 import centurion.crypto;
 import std;
 
@@ -79,7 +80,24 @@ auto console_controller::pending_mutation() const noexcept -> const std::optiona
 
 auto console_controller::connect() -> std::expected<void, ingress_error> {
   _state.connection_ = console_connection_state::connecting;
-  auto endpoint      = resolve_tcp_endpoint(_config_directory);
+  auto layout        = config::resolve_paths(_config_directory);
+  if (!layout) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = std::string(layout.error().message());
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = *_state.last_error_});
+  }
+  auto client = config::load_client_settings(*layout);
+  if (!client) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = std::string(client.error().message());
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::invalid_argument, .message_ = *_state.last_error_});
+  }
+  if (client->transport_ != config::client_transport::loopback) {
+    _state.connection_ = console_connection_state::disconnected;
+    _state.last_error_ = "selected gRPC listener does not expose the ConsoleService unary capability required by REPL/TUI";
+    return std::unexpected(ingress_error{.code_ = ingress_error_code::failed_precondition, .message_ = *_state.last_error_});
+  }
+  auto endpoint = resolve_tcp_endpoint(_config_directory);
   if (!endpoint) {
     _state.connection_ = console_connection_state::disconnected;
     _state.last_error_ = endpoint.error().message_;
