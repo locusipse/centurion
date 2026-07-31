@@ -144,7 +144,14 @@ public:
 
 class reconnecting_artifact_service final : public ::centurion::v1::ArtifactService::Service {
 public:
-  enum class behavior { valid, corrupt_content, malformed_nonfinal_chunk };
+  enum class behavior {
+    valid,
+    corrupt_content,
+    malformed_nonfinal_chunk,
+    wrong_chunk_offset,
+    malformed_metadata,
+    mismatched_terminal_digest
+  };
 
   explicit reconnecting_artifact_service(behavior selected = behavior::valid) : behavior_(selected) {
   }
@@ -160,6 +167,8 @@ public:
     artifact->set_chunk_size_bytes(2U);
     artifact->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
     artifact->mutable_digest()->set_value(efgh_sha256);
+    if (behavior_ == behavior::malformed_metadata)
+      artifact->set_chunk_size_bytes(0U);
     return ::grpc::Status::OK;
   }
 
@@ -169,7 +178,7 @@ public:
     ::centurion::v1::DownloadArtifactResponse response;
     auto*                                     chunk = response.mutable_chunk();
     chunk->set_artifact_id(request->artifact_id());
-    chunk->set_offset(request->offset());
+    chunk->set_offset(behavior_ == behavior::wrong_chunk_offset ? request->offset() + 1U : request->offset());
     if (behavior_ == behavior::malformed_nonfinal_chunk)
       chunk->set_data("e");
     else
@@ -185,7 +194,8 @@ public:
     complete->set_artifact_id(request->artifact_id());
     complete->set_total_size_bytes(4U);
     complete->mutable_digest()->set_algorithm(::centurion::v1::ARTIFACT_DIGEST_ALGORITHM_SHA256);
-    complete->mutable_digest()->set_value(efgh_sha256);
+    complete->mutable_digest()->set_value(behavior_ == behavior::mismatched_terminal_digest ? std::string(32U, '\x5a')
+                                                                                            : std::string(efgh_sha256));
     if (!writer->Write(response))
       return {::grpc::StatusCode::CANCELLED, "client stopped"};
     return ::grpc::Status::OK;
@@ -1132,6 +1142,9 @@ TEST_CASE("artifact capability negotiation never manufactures unavailable daemon
   CHECK_FALSE(capabilities.supports("centurion.artifacts.download"));
   capabilities.versions_["centurion.artifacts.download"] = 1U;
   CHECK(capabilities.supports("centurion.artifacts.download"));
+  transfer = centurion::cli::download_artifact_over_grpc({}, capabilities, "console", "artifact", 0U, {});
+  REQUIRE_FALSE(transfer.has_value());
+  CHECK(transfer.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
   capabilities.versions_["centurion.artifacts.metadata"] = 1U;
 
   std::stop_source cancelled;
@@ -1314,6 +1327,37 @@ TEST_CASE("gRPC artifact download rejects malformed chunks and content that disa
     CHECK(downloaded.error().message_.find("exact-offset cursor contract") != std::string::npos);
   }
 
+  SECTION("chunks must begin at the exact internally resumed offset") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::wrong_chunk_offset);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("exact-offset cursor contract") != std::string::npos);
+  }
+
+  SECTION("metadata must declare a bounded nonzero fixed chunk size") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::malformed_metadata);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("metadata violates") != std::string::npos);
+    CHECK(artifacts.requested_offsets_.empty());
+  }
+
+  SECTION("terminal digest evidence must exactly match immutable metadata") {
+    reconnecting_run_service      runs;
+    reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::mismatched_terminal_digest);
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
+        centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 0U, {});
+    REQUIRE_FALSE(downloaded.has_value());
+    CHECK(downloaded.error().message_.find("inconsistent terminal evidence") != std::string::npos);
+  }
+
   SECTION("downloaded bytes must match metadata SHA-256") {
     reconnecting_run_service      runs;
     reconnecting_artifact_service artifacts(reconnecting_artifact_service::behavior::corrupt_content);
@@ -1325,10 +1369,10 @@ TEST_CASE("gRPC artifact download rejects malformed chunks and content that disa
   }
 
   SECTION("caller-supplied suffixes are rejected because no trusted prefix hash state exists") {
-    reconnecting_run_service runs;
+    reconnecting_run_service      runs;
     reconnecting_artifact_service artifacts;
-    client_grpc_fixture fixture(runs, artifacts);
-    const auto downloaded =
+    client_grpc_fixture           fixture(runs, artifacts);
+    const auto                    downloaded =
         centurion::cli::download_artifact_over_grpc(fixture.endpoint_, capabilities, "console-1", "artifact-1", 2U, {});
     REQUIRE_FALSE(downloaded.has_value());
     CHECK(downloaded.error().code_ == centurion::cli::ingress_error_code::invalid_argument);
