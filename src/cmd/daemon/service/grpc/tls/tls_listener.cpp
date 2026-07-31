@@ -268,7 +268,13 @@ class bounded_stream_bridge {
   std::stop_source        _stopped;
   std::coroutine_handle<> _waiter{};
   casync::executor*       _waiter_executor{};
+  std::coroutine_handle<> _producer_waiter{};
+  casync::executor*       _producer_waiter_executor{};
+  std::coroutine_handle<> _call_waiter{};
+  casync::executor*       _call_waiter_executor{};
   bool                    _closed{};
+  bool                    _producer_completed{};
+  bool                    _call_completed{};
 
   auto wake(std::coroutine_handle<> waiter, casync::executor* executor) -> void {
     if (waiter && executor != nullptr)
@@ -309,6 +315,39 @@ public:
       _closed  = true;
       waiter   = std::exchange(_waiter, {});
       executor = std::exchange(_waiter_executor, nullptr);
+    }
+    wake(waiter, executor);
+  }
+
+  auto complete_producer(gate_outcome outcome) -> void {
+    std::coroutine_handle<> item_waiter;
+    casync::executor*       item_executor = nullptr;
+    std::coroutine_handle<> producer_waiter;
+    casync::executor*       producer_executor = nullptr;
+    {
+      std::scoped_lock lock(_mutex);
+      if (!_closed) {
+        _outcome      = std::move(outcome);
+        _closed       = true;
+        item_waiter   = std::exchange(_waiter, {});
+        item_executor = std::exchange(_waiter_executor, nullptr);
+      }
+      _producer_completed = true;
+      producer_waiter     = std::exchange(_producer_waiter, {});
+      producer_executor   = std::exchange(_producer_waiter_executor, nullptr);
+    }
+    wake(item_waiter, item_executor);
+    wake(producer_waiter, producer_executor);
+  }
+
+  auto complete_call() -> void {
+    std::coroutine_handle<> waiter;
+    casync::executor*       executor = nullptr;
+    {
+      std::scoped_lock lock(_mutex);
+      _call_completed = true;
+      waiter          = std::exchange(_call_waiter, {});
+      executor        = std::exchange(_call_waiter_executor, nullptr);
     }
     wake(waiter, executor);
   }
@@ -366,6 +405,76 @@ public:
   [[nodiscard]] auto next() -> next_awaitable {
     return next_awaitable(*this);
   }
+
+  class producer_completion_awaitable {
+    bounded_stream_bridge* _owner;
+
+  public:
+    explicit producer_completion_awaitable(bounded_stream_bridge& owner) : _owner(std::addressof(owner)) {
+    }
+
+    [[nodiscard]] auto await_ready() const noexcept -> bool {
+      return false;
+    }
+
+    template <typename Promise>
+    auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+      auto* executor = std::addressof(continuation.promise().current_executor());
+      bool  ready    = false;
+      {
+        std::scoped_lock lock(_owner->_mutex);
+        ready = _owner->_producer_completed;
+        if (!ready) {
+          _owner->_producer_waiter          = continuation;
+          _owner->_producer_waiter_executor = executor;
+        }
+      }
+      if (ready)
+        executor->post([continuation] { continuation.resume(); });
+    }
+
+    auto await_resume() const noexcept -> void {
+    }
+  };
+
+  [[nodiscard]] auto producer_completion() -> producer_completion_awaitable {
+    return producer_completion_awaitable(*this);
+  }
+
+  class call_completion_awaitable {
+    bounded_stream_bridge* _owner;
+
+  public:
+    explicit call_completion_awaitable(bounded_stream_bridge& owner) : _owner(std::addressof(owner)) {
+    }
+
+    [[nodiscard]] auto await_ready() const noexcept -> bool {
+      return false;
+    }
+
+    template <typename Promise>
+    auto await_suspend(std::coroutine_handle<Promise> continuation) -> void {
+      auto* executor = std::addressof(continuation.promise().current_executor());
+      bool  ready    = false;
+      {
+        std::scoped_lock lock(_owner->_mutex);
+        ready = _owner->_call_completed;
+        if (!ready) {
+          _owner->_call_waiter          = continuation;
+          _owner->_call_waiter_executor = executor;
+        }
+      }
+      if (ready)
+        executor->post([continuation] { continuation.resume(); });
+    }
+
+    auto await_resume() const noexcept -> void {
+    }
+  };
+
+  [[nodiscard]] auto call_completion() -> call_completion_awaitable {
+    return call_completion_awaitable(*this);
+  }
 };
 
 } // namespace
@@ -393,29 +502,49 @@ struct tls_listener::impl {
   std::jthread                                                    drain_;
   std::atomic_bool                                                shutdown_started_{};
 
+  /** @brief Turn gRPC call completion into cooperative producer cancellation. */
+  template <typename Response>
+  auto observe_stream_completion(completion_operation completed, std::shared_ptr<bounded_stream_bridge<Response>> bridge)
+      -> casync::task<void> {
+    static_cast<void>(co_await completed.wait(std::stop_token{}));
+    bridge->cancel();
+    bridge->complete_call();
+  }
+
   /** @brief Relay one live producer through the bounded item/byte TLS stream bridge. */
   template <typename Response, typename Producer>
-  auto relay_stream(::grpc::ServerAsyncWriter<Response>& writer, Producer producer) -> casync::task<gate_outcome> {
-    auto bridge   = std::make_shared<bounded_stream_bridge<Response>>(cfg_.snapshot_->limits_.subscriber_items_,
-                                                                      cfg_.snapshot_->limits_.subscriber_bytes_);
+  auto relay_stream(::grpc::ServerAsyncWriter<Response>& writer, Producer producer,
+                    std::shared_ptr<bounded_stream_bridge<Response>> bridge = {}) -> casync::task<gate_outcome> {
+    if (!bridge) {
+      bridge = std::make_shared<bounded_stream_bridge<Response>>(cfg_.snapshot_->limits_.subscriber_items_,
+                                                                 cfg_.snapshot_->limits_.subscriber_bytes_);
+    }
     auto admitted = cfg_.blocking_executor_->try_post(
-        [bridge, producer = std::move(producer)]() mutable { bridge->close(producer(*bridge)); });
+        [bridge, producer = std::move(producer)]() mutable { bridge->complete_producer(producer(*bridge)); });
     if (admitted != casync::schedule_status::accepted)
       co_return failure_outcome(cs::error(cs::error_code::resource_exhausted, "blocking stream admission is saturated"));
     for (;;) {
       auto next = co_await bridge->next();
-      if (!next)
+      if (!next) {
+        // The producer returns only after the canonical dispatch has made its
+        // terminal audit durable. Keep transport completion behind that seam.
+        co_await bridge->producer_completion();
         co_return next.error();
-      if (!*next)
+      }
+      if (!*next) {
+        co_await bridge->producer_completion();
         break;
+      }
       auto write = adapter_->begin_operation();
       if (!write) {
         bridge->cancel();
+        co_await bridge->producer_completion();
         co_return failure_outcome(cs::error(cs::error_code::cancelled, "gRPC stream admission closed"));
       }
       writer.Write(**next, write->tag());
       if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) {
         bridge->cancel();
+        co_await bridge->producer_completion();
         co_return failure_outcome(cs::error(cs::error_code::cancelled, "gRPC stream consumer cancelled"));
       }
     }
@@ -463,7 +592,7 @@ struct tls_listener::impl {
     cs::artifact_service service(artifacts, artifact_consoles, root / "staging", root / "published",
                                  cfg_.snapshot_->limits_.artifact_chunk_bytes_, cfg_.snapshot_->limits_.artifact_total_bytes_);
     result_type          result;
-    const cs::rpc_gate_context  gate{
+    const cs::rpc_gate_context gate{
         .call_                 = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
                                                       .requested_deadline_ = cs::rpc_transport_deadline(operation),
                                                       .stop_               = {}},
@@ -681,8 +810,9 @@ struct tls_listener::impl {
       });
     }
     auto finish = adapter_->begin_operation();
-    if (!finish)
+    if (!finish) {
       co_return;
+    }
     responder.Finish(response, to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
   }
@@ -716,8 +846,9 @@ struct tls_listener::impl {
       });
     }
     auto finish = adapter_->begin_operation();
-    if (!finish)
+    if (!finish) {
       co_return;
+    }
     responder.Finish(response, to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
   }
@@ -984,34 +1115,57 @@ struct tls_listener::impl {
     auto accept = adapter_->begin_operation();
     if (!accept)
       co_return;
-    ::grpc::ServerContext                                            context;
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
     ::centurion::v1::WatchConsoleRequest                             request;
     ::grpc::ServerAsyncWriter<::centurion::v1::WatchConsoleResponse> writer(&context);
     console_service_->RequestWatchConsole(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
     if (co_await accept->wait(std::stop_token{}) != completion_outcome::succeeded)
       co_return;
     adapter_->spawn_rpc(serve_watch_console());
-    gate_outcome outcome;
-    if (const auto* identity = authenticate(context); identity == nullptr)
+    gate_outcome                                                                  outcome;
+    std::shared_ptr<bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>> bridge;
+    if (!completed)
+      outcome = failure_outcome(cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated"));
+    else if (const auto* identity = authenticate(context); identity == nullptr)
       outcome = unauthenticated_outcome();
     else {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
-      outcome                     = co_await relay_stream(
-          writer, [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>& bridge) {
+      bridge                      = std::make_shared<bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>>(
+          cfg_.snapshot_->limits_.subscriber_items_, cfg_.snapshot_->limits_.subscriber_bytes_);
+      if (!adapter_->spawn_rpc(observe_stream_completion(std::move(*completed), bridge))) {
+        bridge->cancel();
+        bridge->complete_call();
+      }
+      outcome = co_await relay_stream(
+          writer,
+          [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::WatchConsoleResponse>& bridge) {
             auto result = local_watch_console(
                 cfg_.database_path_, request, principal, scopes, [&bridge](const auto& event) { return bridge.push(event); },
                 bridge.stop_token(), cfg_.console_engine_, cs::audit_transport::tls);
             if (!result)
               return failure_outcome(result.error());
             return success_outcome();
-          });
+          },
+          bridge);
     }
     auto finish = adapter_->begin_operation();
-    if (!finish)
+    if (!finish) {
+      if (bridge)
+        co_await bridge->call_completion();
+      else if (completed)
+        static_cast<void>(co_await completed->wait(std::stop_token{}));
       co_return;
+    }
     writer.Finish(to_grpc_status(outcome), finish->tag());
     co_await finish->wait(std::stop_token{});
+    if (bridge)
+      co_await bridge->call_completion();
+    else if (completed)
+      static_cast<void>(co_await completed->wait(std::stop_token{}));
   }
 
   /** @brief Serve the authenticated bounded model-catalog replay stream. */
