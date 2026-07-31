@@ -128,9 +128,16 @@ auto local_follow_run(const std::filesystem::path& database_path, const cs::watc
   auto                        dispatched = cs::dispatch_follow_run(service, request, sink, stop, gate);
   if (!dispatched.admitted_)
     return dispatched.outcome_;
-  if (auto recorded = cs::record_watch_run_outcome(gate, dispatched.outcome_); !recorded)
+  auto outcome = std::move(dispatched.outcome_);
+  // run_service deliberately treats its stop token as a clean producer exit.
+  // At this transport-facing seam, however, the same requested stop means the
+  // admitted RPC was cancelled. Classify it before the sole durable audit write
+  // so transport status and audit terminal truth cannot diverge.
+  if (outcome && stop.stop_requested())
+    outcome = std::unexpected(cs::error(cs::error_code::cancelled, "run watch was cancelled"));
+  if (auto recorded = cs::record_watch_run_outcome(gate, outcome); !recorded)
     return std::unexpected(recorded.error());
-  return dispatched.outcome_;
+  return outcome;
 }
 
 auto local_watch_console(const std::filesystem::path& database_path, const ::centurion::v1::WatchConsoleRequest& request,
