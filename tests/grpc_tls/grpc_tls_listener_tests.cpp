@@ -1085,13 +1085,16 @@ TEST_CASE("idle TLS WatchRun and WatchModels observe client cancellation without
     REQUIRE(reader->Read(&response));
     CHECK(response.event().sequence() == 1U);
 
+    const auto started = std::chrono::steady_clock::now();
     context.TryCancel();
     const auto status = reader->Finish();
+    CHECK(std::chrono::steady_clock::now() - started < 2s);
     CHECK(status.error_code() == grpc::StatusCode::CANCELLED);
-    auto audited = wait_for_audit_entry(harness.database_path, "WatchRun");
+    auto audited = wait_for_audit_entry(harness.database_path, "WatchRun", "cancelled");
     REQUIRE(audited.has_value());
     CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
     REQUIRE(audited->stream_termination_.has_value());
+    CHECK(*audited->stream_termination_ == cstore::rpc_audit_stream_termination::cancelled);
     CHECK(audit_entry_count(harness.database_path, "WatchRun") == 1U);
   }
 
@@ -1108,8 +1111,10 @@ TEST_CASE("idle TLS WatchRun and WatchModels observe client cancellation without
     REQUIRE(reader->Read(&response));
     CHECK(response.revision().sequence() == revision);
 
+    const auto started = std::chrono::steady_clock::now();
     context.TryCancel();
     const auto status = reader->Finish();
+    CHECK(std::chrono::steady_clock::now() - started < 2s);
     CHECK(status.error_code() == grpc::StatusCode::CANCELLED);
     auto audited = wait_for_audit_entry(harness.database_path, "WatchModels", "cancelled");
     REQUIRE(audited.has_value());
@@ -1156,10 +1161,16 @@ TEST_CASE("TLS adapter shutdown promptly drains idle WatchRun and WatchModels wi
   CHECK_FALSE(run_reader->Finish().ok());
   CHECK_FALSE(models_reader->Finish().ok());
 
-  auto run_audit = wait_for_audit_entry(harness.database_path, "WatchRun");
+  auto run_audit = wait_for_audit_entry(harness.database_path, "WatchRun", "cancelled");
   REQUIRE(run_audit.has_value());
-  auto model_audit = wait_for_audit_entry(harness.database_path, "WatchModels");
+  CHECK(run_audit->authorization_ == cstore::rpc_audit_authorization::allowed);
+  REQUIRE(run_audit->stream_termination_.has_value());
+  CHECK(*run_audit->stream_termination_ == cstore::rpc_audit_stream_termination::cancelled);
+  auto model_audit = wait_for_audit_entry(harness.database_path, "WatchModels", "cancelled");
   REQUIRE(model_audit.has_value());
+  CHECK(model_audit->authorization_ == cstore::rpc_audit_authorization::allowed);
+  REQUIRE(model_audit->stream_termination_.has_value());
+  CHECK(*model_audit->stream_termination_ == cstore::rpc_audit_stream_termination::cancelled);
   CHECK(audit_entry_count(harness.database_path, "WatchRun") == 1U);
   CHECK(audit_entry_count(harness.database_path, "WatchModels") == 1U);
 }
