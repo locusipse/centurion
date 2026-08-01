@@ -60,18 +60,9 @@ following the conventions in [docs/adr/README.md](docs/adr/README.md):
 ## Documentation conventions
 
 All prose-documentation rules live in
-**[docs/documentation-guide.md](docs/documentation-guide.md)**. In brief:
+**[docs/documentation-guide.md](docs/documentation-guide.md)** — read it before
+authoring. Two rules apply to every change, including changes to this file:
 
-- **Document what is true but not visible** — the *why*, the *boundary*, the
-  *invariant*, the *reading order*. Mechanics belong in the code, not in prose.
-- **Placement:** one directory's contract/orientation → a **README** in that
-  directory (a map, not a manual); a cross-cutting contract or intent that spans
-  directories → a **`docs/` spec**; a significant decision → an **ADR**;
-  recoverable from the code → an in-code comment or nothing.
-- **Specs use timeless present tense for the target** plus **one status matrix**
-  (`Built` / `Partial` / `Planned` with a reference) near the top. No "currently
-  we only…" hedging in the prose; whole-future subsections may tag the heading
-  `[Planned]`.
 - **Register every README and spec** in the routing table above (or from a parent
   doc) — an unlinked document dies unread.
 - **One source of truth per fact** — link, never duplicate. Update docs in the
@@ -122,20 +113,12 @@ dependencies.
    `CPMAddPackage` call, the comment in the top-level `CMakeLists.txt`, and the
    table in `README.md`.
 
-Current set: **spdlog 1.17.0** (logging, consumed only via `etc::log`),
-**simdjson 4.6.4** (JSON, consumed only via `etc::json`),
-**SQLite 3.53.3** (durable store), **Catch2 3.15.0** (testing), **Abseil
-20250512.1** (Protocol Buffers support), **Protocol Buffers 35.1** (service
-contracts and C++ generation), **gRPC 1.82.1** (daemon RPC transport per
-ADR-0032/0027; reuses the vendored Abseil and Protobuf and vendors its own
-c-ares, re2, zlib, and BoringSSL at gRPC 1.82.1's tested commits), **Botan
-3.12.0** (cryptographic primitives,
-consumed only via `centurion::crypto`; minimized amalgamation generated at
-configure time by upstream `configure.py` — see ADR-0024), **uuidv7-h
-0.1.6** (UUIDv7 generation, also wrapped by `centurion::crypto`), and
-**etc 0.2.0** (foundation modules `etc.error`, `etc.log`, `etc.config`,
-`etc.json`, `etc.argpcli` — private repo, vendored per ADR-0028; upgrades
-need `GITHUB_TOKEN=$(gh auth token)`).
+Consumption boundaries: spdlog only via `etc::log`; simdjson only via
+`etc::json`; Botan and uuidv7-h only via `centurion::crypto` (Botan's minimized
+amalgamation is generated at configure time by upstream `configure.py` — see
+ADR-0024). `etc` is a private repo vendored per ADR-0028; upgrades need
+`GITHUB_TOKEN=$(gh auth token)`. The full set and pinned versions live in
+`cmake/dependencies.cmake`.
 
 ## Build
 
@@ -155,14 +138,9 @@ cmake --build --preset debug  # build: re-run this on every code change
   it detects a `CMakeLists.txt`/preset edit, so for plain code changes you only
   need the build command.
 
-Presets (`cmake --list-presets`):
-
-| Preset    | Build type     | Notes                                |
-|-----------|----------------|--------------------------------------|
-| `debug`   | Debug          | warnings-as-errors                   |
-| `asan`    | Debug          | + Address / UB sanitizers            |
-| `tsan`    | Debug          | + Thread sanitizer (excludes ASan)   |
-| `release` | RelWithDebInfo | optimized                            |
+Presets (`cmake --list-presets`): `debug`, `asan`, `tsan`, `release`, plus the
+`linux-container*` set (see [docs/toolchain-parity.md](docs/toolchain-parity.md)).
+Note `tsan` excludes ASan.
 
 Each configures into its own `build/<preset>/` so they coexist. Binaries land
 in `build/<preset>/bin/` (`centuriond`, `centurion`). To start clean, delete the
