@@ -29,10 +29,18 @@ cancellation, and resumes watches from the last accepted durable cursor. Its
 capability and artifact-download surfaces fail closed while gRPC HealthService
 is absent, and REPL/TUI are available only under explicit loopback profiles
 because the gRPC listeners do not expose the ConsoleService unary surface.
-Generalized-turn list/watch operations,
-complete client parity, transport-capability advertisement, and aggregate
-release proof remain pending. GAP-009 and GAP-013 remain open. The
-canonical service-error runtime seam now maps every declared
+Generalized-turn list/watch operations, service-method parity beyond the
+supported gRPC operation sets, and transport-capability advertisement remain
+explicit follow-ons outside this closing slice. Aggregate release proof remains
+the closure gate.
+The supported in-process, Unix, and TLS operation sets now pass a shared
+malformed-input, authorization, deadline/cancellation, request-replay,
+reconnect, message-limit, and bounded-stream corpus. Artifact transfer now has
+explicit zero/boundary/binary, cancellation/resume, digest, and non-leaking
+authorization fault coverage, and the deterministic provider simulator covers
+fragmented repeated tool calls, partial/ambiguous responses, and deadline
+stalls. GAP-009 and GAP-013 remain open until the aggregate release gates pass.
+The canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
 reports missing or invalid credentials as unauthenticated through embedded and
@@ -43,8 +51,9 @@ maximum deadlines, pre-commit cancellation, and durable replay/achieved-state
 classification. Existing mutation repositories remain the authority for exact
 ledger replay and achieved-state results; a post-commit cancellation cannot
 replace their committed outcome. The implemented gRPC listeners use the same
-semantic table; protocol-only clients and complete operation parity across the
-three gRPC adapters remain later transport work. The
+semantic table; the remaining transport work is missing service-method/client
+coverage and capability advertisement, not normalized parity for the operation
+sets already exposed. The
 reversible migration-0016 persistence slice has now landed:
 logical turns, append-only checkpoints, immutable attempt-adapter snapshots,
 versioned legacy-compatible attempt/tool lineage, immutable artifact metadata
@@ -105,8 +114,8 @@ audit-held artifact — are now implemented (ADR-0032). Redacted RPC
 authorization/termination audit-evidence production (the append-only
 `rpc_audit_entries` write surface and its redacting recorder) is now wired into
 the currently delivered canonical dispatch boundaries, including call-scoped
-terminal evidence for the TLS artifact and watch streams. Protocol-only clients
-and complete operation parity across the gRPC adapters remain deferred. The
+terminal evidence for the TLS artifact and watch streams. Service/client
+methods beyond the supported gRPC operation sets remain deferred. The
 artifact health/readiness projections are also implemented: every new artifact
 capability advertises its readiness through the daemon-wide capability probe,
 and the confined artifact roots' permissions/path-shape precondition fails
@@ -129,10 +138,11 @@ boundary; the in-process and Unix adapters retain their narrower
 `StartRun`/`GetRun`/`WatchRun` surface. The protocol-only run client consumes
 that common run slice over configured Unix or TLS gRPC; capability-gated
 artifact transfer and full REPL/TUI use remain blocked on the missing gRPC
-HealthService and ConsoleService unary registrations. Complete cross-adapter operation parity,
-transport-capability advertisement, and aggregate release readiness remain
-pending. The declared
-`ListAgentTurns` and `WatchAgentTurn` methods also remain unimplemented. Generalized
+HealthService and ConsoleService unary registrations. Supported-operation parity
+is covered; broader service/client methods and transport-capability
+advertisement remain explicit follow-ons. Aggregate release readiness remains
+the closure gate. The declared `ListAgentTurns` and `WatchAgentTurn` methods
+also remain unimplemented follow-ons. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
 route-candidate, and checkpoint provenance before committing a dispatch fact; the
@@ -240,8 +250,8 @@ The accepted decisions are implemented only through later gated slices:
    exact leaf-fingerprint authority, bounded transport/resource limits, and a
    structured launcher projection with no shell evaluation. The accepted gRPC
    archive, completion ownership, and in-process, Unix, and optional mutual-TLS
-   listeners are delivered. Protocol-only clients and complete operation parity
-   across those adapters remain.
+   listeners are delivered. The supported operation sets have parity coverage;
+   service/client methods beyond those sets remain.
 7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
    crash, migration, compatibility, artifact, security, installed-distribution,
    sanitizer, release, and Linux-container gates pass.
@@ -253,9 +263,9 @@ migration-0016/0018 substrate, bounded generalized runtime consumer,
 service-error mapping/validation seam and shipped embedded/loopback operation
 semantics are complete. Shared bounded-stream infrastructure and authorized
 artifact transfer through the daemon/loopback plane are also complete.
-Generalized-turn list/watch operations and aggregate release
-readiness work remain pending. On the gRPC path the pinned dependency is
-vendored and the bounded completion-ownership runtime adapter — completion
+Generalized-turn list/watch operations remain a planned follow-on, and aggregate
+release readiness remains the closing gate. On the gRPC path the pinned
+dependency is vendored and the bounded completion-ownership runtime adapter — completion
 records crossing into `centurion.async` through the I/O executor, the
 structured RPC scope, and the stop-admission/cancel/drain/fence/join shutdown
 ordering of ADR-0032 — is implemented. The in-process, owner-only Unix-socket,
@@ -275,9 +285,9 @@ runtime-directory named volume carries the Unix socket on a real filesystem
 (never a host bind, so it survives neither the virtiofs boundary nor a
 cross-instance path collision), the daemon entrypoint takes exclusive ownership
 of that directory before the daemon binds, and Compose scopes the volume and the
-host port per project for multi-instance isolation. The protocol-only clients
-remain pending. The authenticated TLS adapter additionally serves
-`ArtifactService`, `WatchConsole`, and `WatchModels`, and its `WatchRun` path
+host port per project for multi-instance isolation. Protocol-only clients
+beyond the run slice remain pending. The authenticated TLS adapter additionally
+serves `ArtifactService`, `WatchConsole`, and `WatchModels`, and its `WatchRun` path
 uses the shared bounded stream. The in-process and Unix adapters remain
 limited to `StartRun`, `GetRun`, and `WatchRun`, but their live `WatchRun`
 paths now use the same bounded producer-to-gRPC relay and cancellation

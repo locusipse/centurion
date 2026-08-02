@@ -280,3 +280,9 @@ accepted when it is the completed response of any turn in that same console.
 It retains the exact console-session, completed-turn, user-input citation,
 terminal-tool, and artifact/session constraints. Its downgrade restores the
 preceding migration-0018 predicate.
+
+The closing generalized-turn and service-plane release does not add another
+schema revision. Generalized turn/checkpoint authority remains migrations
+0016–0020 and 0022; resumable artifact publication remains migrations 0016 and
+0021. Release validation must therefore apply, downgrade, and reapply these
+tracked pairs without rewriting their published checksums.
