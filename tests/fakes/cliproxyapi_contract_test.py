@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import http.client
 import pathlib
+import socket
 import sys
 import threading
 import unittest
@@ -18,12 +19,19 @@ from cliproxyapi import ScenarioError, ScriptedCLIProxyAPIServer  # noqa: E402
 
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
+DAEMON_FIXTURES = pathlib.Path(__file__).parents[1] / "daemon" / "fixtures"
 
 
 def load_fixture(name: str) -> dict:
     """Load one checked-in deterministic provider fixture."""
 
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def load_daemon_fixture(name: str) -> dict:
+    """Load a daemon-facing scenario consumed through the same fake boundary."""
+
+    return json.loads((DAEMON_FIXTURES / name).read_text(encoding="utf-8"))
 
 
 class RunningFake:
@@ -64,6 +72,44 @@ class RunningFake:
 
 
 class CLIProxyAPIFakeContractTest(unittest.TestCase):
+    def test_agent_runtime_fixtures_consume_fragmented_batches_and_terminal_streams(self) -> None:
+        """Keep every generalized-turn fixture executable without credentials or a network."""
+
+        with RunningFake(load_daemon_fixture("chat_workspace_tool_twice.json")) as fake:
+            streams = [
+                fake.request("/v1/chat/completions", method="POST", body={}).read().decode()
+                for _ in range(3)
+            ]
+        self.assertIn('"provider-call-read-one"', streams[0])
+        self.assertIn('"provider-call-read-two"', streams[0])
+        self.assertIn('"provider-call-read-three"', streams[1])
+        self.assertIn('"grounded after two reads"', streams[2])
+        self.assertTrue(all(stream.endswith("data: [DONE]\n\n") for stream in streams))
+
+        with RunningFake(load_daemon_fixture("chat_response_partial.json")) as fake:
+            partial = fake.request("/v1/chat/completions", method="POST", body={}).read().decode()
+        self.assertIn('"finish_reason":"length"', partial)
+        self.assertTrue(partial.endswith("data: [DONE]\n\n"))
+
+        with RunningFake(load_daemon_fixture("chat_response_ambiguous.json")) as fake:
+            with fake.request("/v1/chat/completions", method="POST", body={}) as response:
+                with self.assertRaises(http.client.IncompleteRead):
+                    response.read()
+
+    def test_deadline_fixture_stalls_before_any_terminal_provider_bytes(self) -> None:
+        """A deadline test must observe a timeout rather than silently accepting late output."""
+
+        with RunningFake(load_daemon_fixture("chat_deadline_stall.json")) as fake:
+            request = urllib.request.Request(
+                f"{fake.server.base_url}/chat/completions",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "Authorization": "Bearer test-key"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=0.05) as response:
+                with self.assertRaises(socket.timeout):
+                    response.read()
+
     def test_sequences_exact_catalog_refreshes_then_returns_the_fallback(self) -> None:
         full = load_fixture("model_catalog_34.json")
         changed = load_fixture("model_catalog_changed.json")
@@ -172,7 +218,15 @@ class CLIProxyAPIFakeContractTest(unittest.TestCase):
                     streams.append(response.read().decode())
 
             failures = {}
-            for failure in ("quota", "rate-limit", "unavailable", "refusal"):
+            for failure in (
+                "quota",
+                "rate-limit",
+                "unavailable",
+                "refusal",
+                "authentication",
+                "permission",
+                "invalid-request",
+            ):
                 with self.assertRaises(urllib.error.HTTPError) as rejected:
                     fake.request(
                         "/v1/chat/completions", method="POST", body={"case": failure}
@@ -198,6 +252,9 @@ class CLIProxyAPIFakeContractTest(unittest.TestCase):
                 "rate-limit": (429, "rate_limit_error"),
                 "unavailable": (503, "provider_unavailable"),
                 "refusal": (400, "safety_refusal"),
+                "authentication": (401, "authentication_error"),
+                "permission": (403, "permission_error"),
+                "invalid-request": (400, "invalid_request_error"),
             },
         )
         self.assertEqual(malformed, b"{not-json")

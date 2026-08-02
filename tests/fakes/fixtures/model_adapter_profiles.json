@@ -79,6 +79,18 @@
       "response": {"status": 400, "json": {"error": {"type": "safety_refusal", "message": "fixture refusal"}}}
     },
     {
+      "request": {"method": "POST", "path": "/v1/chat/completions", "json": {"case": "authentication"}},
+      "response": {"status": 401, "json": {"error": {"type": "authentication_error", "message": "fixture authentication refusal"}}}
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions", "json": {"case": "permission"}},
+      "response": {"status": 403, "json": {"error": {"type": "permission_error", "message": "fixture permission refusal"}}}
+    },
+    {
+      "request": {"method": "POST", "path": "/v1/chat/completions", "json": {"case": "invalid-request"}},
+      "response": {"status": 400, "json": {"error": {"type": "invalid_request_error", "message": "fixture schema refusal"}}}
+    },
+    {
       "request": {"method": "POST", "path": "/v1/chat/completions", "json": {"case": "malformed"}},
       "response": {"status": 200, "body": "{not-json", "headers": {"Content-Type": "application/json"}}
     }

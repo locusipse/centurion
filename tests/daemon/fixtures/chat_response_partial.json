@@ -1,0 +1,11 @@
+{
+  "required_api_key": "test-key",
+  "models": [{"id": "gpt-5.4-mini", "object": "model", "owned_by": "openai"}],
+  "responses": [{
+    "request": {"method": "POST", "path": "/v1/chat/completions"},
+    "response": {"status": 200, "headers": {"Content-Type": "text/event-stream"}, "stream": [
+      {"id": "partial-response", "model": "gpt-5.4-mini-2026-07-17", "choices": [{"index": 0, "delta": {"content": "bounded but incomplete"}, "finish_reason": "length"}]},
+      "[DONE]"
+    ]}
+  }]
+}
