@@ -344,6 +344,126 @@ TEST_CASE("artifact service consumes the frozen configured chunk and total limit
   CHECK(rejected.error().code() == error_code::invalid_argument);
 }
 
+TEST_CASE("artifact boundary matrix atomically publishes text and binary objects", "[daemon][artifact][matrix][boundaries]") {
+  // Keep the ceiling small enough to exercise its exact boundary without making
+  // the unit suite allocate the production 64 MiB maximum.
+  fixture                           f(4U, 9U);
+  centurion::crypto::uuid_v7_source request_ids;
+
+  const auto publish_declared = [&](std::string request_id, std::string_view content, centurion::v1::ArtifactKind kind,
+                                    std::string_view media_type) {
+    auto request = begin_request(std::move(request_id), content);
+    request.set_kind(kind);
+    request.set_media_type(std::string(media_type));
+    auto begun = f.service_.begin_artifact_upload(request, owner);
+    REQUIRE(begun.has_value());
+    const auto upload_id = begun->upload().id();
+    for (std::uint64_t offset = 0; offset < content.size();) {
+      const auto length = std::min<std::uint64_t>(begun->upload().chunk_size_bytes(), content.size() - offset);
+      REQUIRE(
+          f.service_.upload_artifact(upload_request(upload_id, 1U, offset, content.substr(offset, length)), owner).has_value());
+      offset += length;
+    }
+    centurion::v1::CommitArtifactUploadRequest commit;
+    commit.set_request_id(request_ids());
+    commit.set_console_session_id(std::string(owner_console));
+    commit.set_upload_id(upload_id);
+    commit.set_generation(1U);
+    auto committed = f.service_.commit_artifact_upload(commit, owner);
+    REQUIRE(committed.has_value());
+    CHECK(committed->artifact().size_bytes() == content.size());
+    CHECK(committed->artifact().digest().value() == digest_bytes(content));
+    CHECK(f.staging_object_count() == 0U);
+    return committed->artifact();
+  };
+
+  // Zero-byte text has no chunks to write but still requires digest-verified,
+  // atomic publication rather than a visible staging record.
+  const auto zero = publish_declared("01990000-0000-7000-8000-0000000000f2", "", centurion::v1::ARTIFACT_KIND_TEXT,
+                                     "text/plain; charset=utf-8");
+  CHECK(zero.kind() == centurion::v1::ARTIFACT_KIND_TEXT);
+  CHECK(zero.media_type() == "text/plain; charset=utf-8");
+
+  const std::string binary{"\x00\xff\x01", 3U};
+  const auto        one = publish_declared("01990000-0000-7000-8000-0000000000f3", binary, centurion::v1::ARTIFACT_KIND_BINARY,
+                                           "application/octet-stream");
+  CHECK(one.kind() == centurion::v1::ARTIFACT_KIND_BINARY);
+
+  // Exact chunk and exact total ceilings must be accepted, not treated as an
+  // off-by-one overflow. The latter also crosses an unaligned final chunk.
+  publish_declared("01990000-0000-7000-8000-0000000000f4", "1234", centurion::v1::ARTIFACT_KIND_TEXT, "text/plain");
+  publish_declared("01990000-0000-7000-8000-0000000000f5", "123456789", centurion::v1::ARTIFACT_KIND_BINARY,
+                   "application/octet-stream");
+}
+
+TEST_CASE("cancelled download exposes no partial terminal projection and resumes exactly",
+          "[daemon][artifact][download][cancel]") {
+  fixture    f;
+  const auto content     = std::string(chunk_size, 'a') + std::string(17U, 'b');
+  const auto artifact_id = publish(f, "01990000-0000-7000-8000-0000000000f6", content);
+
+  centurion::v1::DownloadArtifactRequest request;
+  request.set_console_session_id(std::string(owner_console));
+  request.set_artifact_id(artifact_id);
+  std::stop_source                                     stop;
+  std::vector<centurion::v1::DownloadArtifactResponse> interrupted;
+  auto                                                 cancelled = f.service_.download_artifact(
+      request,
+      [&](const centurion::v1::DownloadArtifactResponse& frame) {
+        interrupted.push_back(frame);
+        stop.request_stop();
+        return true;
+      },
+      stop.get_token(), owner);
+  REQUIRE(cancelled.has_value());
+  REQUIRE(interrupted.size() == 1U);
+  CHECK(interrupted.front().has_chunk());
+  CHECK_FALSE(interrupted.front().has_complete());
+
+  // Cancellation is read-only: a fresh request resumes at the last complete
+  // chunk boundary and emits verified terminal evidence.
+  request.set_offset(chunk_size);
+  std::vector<centurion::v1::DownloadArtifactResponse> resumed;
+  REQUIRE(f.service_
+              .download_artifact(
+                  request,
+                  [&](const centurion::v1::DownloadArtifactResponse& frame) {
+                    resumed.push_back(frame);
+                    return true;
+                  },
+                  std::stop_token{}, owner)
+              .has_value());
+  REQUIRE(resumed.size() == 2U);
+  CHECK(resumed.front().chunk().data() == content.substr(chunk_size));
+  REQUIRE(resumed.back().has_complete());
+  CHECK(resumed.back().complete().digest().value() == digest_bytes(content));
+}
+
+TEST_CASE("foreign artifact mutation and upload inspection do not reveal staging state",
+          "[daemon][artifact][authorization][non-leaking]") {
+  fixture f;
+  auto    begun = f.service_.begin_artifact_upload(begin_request("01990000-0000-7000-8000-0000000000f7", "secret"), owner);
+  REQUIRE(begun.has_value());
+
+  centurion::v1::GetArtifactUploadRequest upload;
+  upload.set_console_session_id(std::string(owner_console));
+  upload.set_upload_id(begun->upload().id());
+  auto foreign = f.service_.get_artifact_upload(upload, intruder);
+  REQUIRE_FALSE(foreign.has_value());
+  upload.set_upload_id("01990000-0000-7000-8000-0000000009fe");
+  auto absent = f.service_.get_artifact_upload(upload, owner);
+  REQUIRE_FALSE(absent.has_value());
+  CHECK(foreign.error().code() == error_code::not_found);
+  CHECK(foreign.error().message() == absent.error().message());
+
+  auto mutation = upload_request(begun->upload().id(), 1U, 0U, "secret");
+  auto rejected = f.service_.upload_artifact(mutation, intruder);
+  REQUIRE_FALSE(rejected.has_value());
+  CHECK(rejected.error().code() == error_code::not_found);
+  CHECK(f.staging_object_count() == 1U);
+  CHECK(upload_status(f, begun->upload().id()) == centurion::v1::ARTIFACT_UPLOAD_STATUS_STAGING);
+}
+
 TEST_CASE("artifact upload commits with digest verification and reports the committed offset",
           "[daemon][artifact][upload][commit]") {
   fixture    f;
