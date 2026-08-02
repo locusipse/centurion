@@ -234,6 +234,18 @@ auto artifact_upload_count(const std::filesystem::path& database_path) -> std::i
   return count;
 }
 
+auto workflow_run_count(const std::filesystem::path& database_path) -> std::int64_t {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, "select count(*) from workflow_runs;", -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto count = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return count;
+}
+
 auto append_failed_catalog_revision(const std::filesystem::path& database_path, std::string snapshot_id, std::string request_id,
                                     cstore::catalog_revision_hook hook = {}) -> std::uint64_t {
   auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = false});
@@ -478,6 +490,86 @@ TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and reject
     INFO(status.error_message());
     CHECK_FALSE(status.ok());
     CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  }
+}
+
+TEST_CASE("tls adapter normalizes malformed authorization deadline replay and reconnect outcomes",
+          "[grpc][tls][parity][negative][reconnect][replay]") {
+  using namespace std::chrono_literals;
+  live_tls_harness       harness("tls-run-owner", {"run.start", "run.observe"});
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  const auto make_stub = [&] {
+    auto channel = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                             tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+    return std::pair{channel, ::centurion::v1::RunService::NewStub(channel)};
+  };
+  auto [channel, runs] = make_stub();
+  const auto runs_before = workflow_run_count(harness.database_path);
+
+  SECTION("malformed authenticated mutation") {
+    ::centurion::v1::StartRunRequest request;
+    ::centurion::v1::StartRunResponse response;
+    grpc::ClientContext context;
+    const auto status = runs->StartRun(&context, request, &response);
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(response.run().id().empty());
+    CHECK(workflow_run_count(harness.database_path) == runs_before);
+  }
+
+  SECTION("authorization fails before malformed parsing") {
+    live_tls_harness denied_harness("tls-run-owner", {"run.observe"});
+    grpc::ChannelArguments denied_arguments;
+    denied_arguments.SetSslTargetNameOverride("localhost");
+    auto denied_channel = grpc::CreateCustomChannel(
+        std::format("127.0.0.1:{}", denied_harness.listener->bound_port()),
+        tls_credentials("mapped-client.pem", "mapped-client.key"), denied_arguments);
+    auto denied_runs = ::centurion::v1::RunService::NewStub(denied_channel);
+    ::centurion::v1::StartRunRequest request;
+    ::centurion::v1::StartRunResponse response;
+    grpc::ClientContext context;
+    const auto status = denied_runs->StartRun(&context, request, &response);
+    CHECK(status.error_code() == grpc::StatusCode::PERMISSION_DENIED);
+    CHECK(workflow_run_count(denied_harness.database_path) == 1);
+  }
+
+  SECTION("expired deadline") {
+    ::centurion::v1::GetRunRequest request;
+    request.set_run_id(std::string(lineage_run_id));
+    ::centurion::v1::GetRunResponse response;
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() - 1s);
+    CHECK(runs->GetRun(&context, request, &response).error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+  }
+
+  SECTION("mutation replay survives listener reconnect") {
+    ::centurion::v1::StartRunRequest request;
+    request.set_request_id("01992000-0000-7000-8000-000000000090");
+    request.set_workflow_definition_id(std::string(lineage_definition_id));
+    request.set_auto_resume(true);
+    ::centurion::v1::StartRunResponse first;
+    grpc::ClientContext first_context;
+    REQUIRE(runs->StartRun(&first_context, request, &first).ok());
+
+    runs.reset();
+    channel.reset();
+    harness.listener.reset();
+    harness.start_listener();
+    auto reconnected = make_stub();
+    channel = std::move(reconnected.first);
+    runs = std::move(reconnected.second);
+    ::centurion::v1::StartRunResponse replay;
+    grpc::ClientContext replay_context;
+    REQUIRE(runs->StartRun(&replay_context, request, &replay).ok());
+    CHECK(replay.run().id() == first.run().id());
+    CHECK(replay.run().last_event_sequence() == first.run().last_event_sequence());
+    CHECK(workflow_run_count(harness.database_path) == runs_before + 1);
+  }
+
+  SECTION("missing client identity fails before mutation") {
+    const auto status = harness.call(tls_credentials());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+    CHECK(workflow_run_count(harness.database_path) == runs_before);
   }
 }
 

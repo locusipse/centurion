@@ -462,6 +462,64 @@ TEST_CASE("in-process gRPC canonical errors match the embedded adapter", "[grpc]
   }
 }
 
+TEST_CASE("in-process adapter exposes malformed deadline cancellation and replay outcomes without mutation",
+          "[grpc][inprocess][parity][negative]") {
+  parity_harness harness;
+
+  SECTION("malformed mutation") {
+    auto embedded = cdaemon::embedded_start_run(harness.database_path, make_start_request(""));
+    REQUIRE_FALSE(embedded.has_value());
+    grpc::ClientContext context;
+    ::centurion::v1::StartRunResponse response;
+    const auto status = harness.stub->StartRun(&context, make_start_request(""), &response);
+    REQUIRE(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(status.error_details()));
+    CHECK(message_equal(detail, embedded.error().detail()));
+  }
+
+  SECTION("expired deadline") {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() - std::chrono::seconds(1));
+    ::centurion::v1::StartRunResponse response;
+    const auto status = harness.stub->StartRun(
+        &context, make_start_request("01990000-0000-7000-8000-000000000d02"), &response);
+    CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+    CHECK(response.run().id().empty());
+  }
+
+  SECTION("pre-cancelled stream") {
+    ::centurion::v1::WatchRunRequest request;
+    request.set_run_id(std::string(stream_run_id));
+    grpc::ClientContext context;
+    context.TryCancel();
+    auto reader = harness.stub->WatchRun(&context, request);
+    ::centurion::v1::WatchRunResponse response;
+    CHECK_FALSE(reader->Read(&response));
+    CHECK(reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+  }
+
+  SECTION("cross-adapter replay remains field-identical") {
+    const auto request = make_start_request("01990000-0000-7000-8000-000000000d03");
+    grpc::ClientContext context;
+    ::centurion::v1::StartRunResponse created;
+    REQUIRE(harness.stub->StartRun(&context, request, &created).ok());
+    auto replay = cdaemon::embedded_start_run(harness.database_path, request);
+    REQUIRE(replay.has_value());
+    CHECK(message_equal(created, *replay));
+  }
+
+  SECTION("unsupported field masks fail the shared contract explicitly") {
+    CHECK_FALSE(cs::rpc_semantics(cs::rpc_operation::start_run).accepts_field_mask_);
+    const std::vector<std::string_view> requested{"status"};
+    const std::vector<std::string_view> allowlist{"status"};
+    const std::vector<std::string_view> immutable;
+    const auto rejected = cs::validate_field_mask(requested, allowlist, immutable, false);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == cs::error_code::invalid_argument);
+  }
+}
+
 TEST_CASE("in-process gRPC applies the same request-size limit as the embedded adapter", "[grpc][inprocess][parity]") {
   parity_harness harness;
 

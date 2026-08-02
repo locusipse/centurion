@@ -301,7 +301,7 @@ TEST_CASE("launcher projection preserves hostile path text as literal structured
   const auto                roots   = home.path() / "client roots ; $(touch nope).pem";
   const auto                cert    = home.path() / "server cert --flag.pem";
   const auto                key     = home.path() / "server key $HOME.pem";
-  const auto                config  = home.path() / "service plane ; --config.json";
+  const auto                config  = home.path() / "--service plane ; \"quoted\"\nUnicode-雪 $(touch nope).json";
   write_file(roots, "roots");
   write_file(cert, "certificate");
   write_file(key, "private key");
@@ -314,6 +314,8 @@ TEST_CASE("launcher projection preserves hostile path text as literal structured
   REQUIRE(projection.environment_.size() == 1U);
   CHECK(projection.environment_.front().name_ == "CENTURION_SERVICE_PLANE_CONFIG");
   CHECK(projection.environment_.front().value_ == config.string());
+  CHECK(projection.environment_.front().value_.contains("\"quoted\"\nUnicode-雪"));
+  CHECK(projection.environment_.front().value_.starts_with(home.path().string()));
   REQUIRE(projection.files_.size() == 4U);
   CHECK(projection.files_[0].source_ == config);
   CHECK(projection.files_[1].source_ == roots);
@@ -321,6 +323,56 @@ TEST_CASE("launcher projection preserves hostile path text as literal structured
   CHECK(projection.files_[3].source_ == key);
   CHECK(std::ranges::all_of(projection.files_, &centurion::config::launcher_file_mount::read_only_));
   CHECK_FALSE(std::filesystem::exists(home.path() / "nope"));
+}
+
+TEST_CASE("hostile endpoint text is rejected before listener or launcher mutation",
+          "[config][service-plane][launcher][endpoint][injection]") {
+  const temporary_directory home("endpoint");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  write_file(config, R"json({
+    "schema": 1,
+    "remote": {
+      "enabled": true,
+      "bind": "127.0.0.1:7443\n--extra-argument;$(touch endpoint-pwned)"
+    }
+  })json");
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK(snapshot.error().code() == centurion::config::error_code::invalid_configuration);
+  // Loading establishes the owner-only runtime root before parsing a present
+  // snapshot. Rejection must still occur before a socket/listener or launcher
+  // projection exists, and hostile text must never be evaluated.
+  REQUIRE(std::filesystem::exists(runtime));
+  CHECK(std::filesystem::is_empty(runtime));
+  CHECK_FALSE(std::filesystem::exists(runtime / "centuriond-v1.sock"));
+  CHECK_FALSE(std::filesystem::exists(home.path() / "endpoint-pwned"));
+}
+
+TEST_CASE("overlong endpoint and certificate values fail before listener mutation",
+          "[config][service-plane][launcher][endpoint][certificate][limits]") {
+  const temporary_directory home("overlong-values");
+  const auto                runtime = home.path() / "runtime";
+  const auto                config  = home.path() / "service-plane.json";
+
+  SECTION("endpoint") {
+    write_file(config, std::format(R"json({{"schema":1,"remote":{{"enabled":true,"bind":"{}"}}}})json",
+                                   std::string(4096U, 'x')));
+  }
+
+  SECTION("certificate reference") {
+    const auto roots = home.path() / "roots.pem";
+    const auto key   = home.path() / "key.pem";
+    write_file(roots, "roots");
+    write_file(key, "key");
+    write_file(config, remote_document(runtime, roots, home.path() / std::string(4096U, 'c'), key));
+  }
+
+  const auto snapshot = centurion::config::load_service_plane_snapshot(config, runtime);
+  REQUIRE_FALSE(snapshot.has_value());
+  CHECK_FALSE(std::filesystem::exists(runtime / "centuriond-v1.sock"));
 }
 
 TEST_CASE("service plane rejects a local socket path exceeding the 100-byte sockaddr_un budget",

@@ -459,6 +459,77 @@ TEST_CASE("unix listener serves canonical operations under the explicit mapped p
   }
 }
 
+TEST_CASE("unix adapter rejects malformed unauthorized cancelled and expired calls without mutation",
+          "[grpc][unix][parity][negative]") {
+  listener_harness harness;
+  const auto       runs_before = scalar(harness.database_path, "SELECT count(*) FROM workflow_runs;");
+
+  SECTION("malformed authenticated mutation") {
+    grpc::ClientContext               context;
+    ::centurion::v1::StartRunResponse response;
+    const auto status = harness.stub->StartRun(&context, make_start_request(""), &response);
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(response.run().id().empty());
+  }
+
+  SECTION("authorization precedes malformed mutation parsing") {
+    const std::vector<std::string> observe_only{"run.observe"};
+    const auto denied = cdaemon::local_start_run(harness.database_path, make_start_request(""), mapped_principal, observe_only);
+    REQUIRE_FALSE(denied.has_value());
+    CHECK(denied.error().code() == cs::error_code::permission_denied);
+  }
+
+  SECTION("expired deadline") {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() - std::chrono::seconds(1));
+    ::centurion::v1::StartRunResponse response;
+    const auto status = harness.stub->StartRun(
+        &context, make_start_request("01990000-0000-7000-8000-000000000a03"), &response);
+    CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+    CHECK(response.run().id().empty());
+  }
+
+  SECTION("pre-cancelled stream") {
+    ::centurion::v1::WatchRunRequest request;
+    request.set_run_id(std::string(stream_run_id));
+    grpc::ClientContext context;
+    context.TryCancel();
+    auto reader = harness.stub->WatchRun(&context, request);
+    ::centurion::v1::WatchRunResponse response;
+    CHECK_FALSE(reader->Read(&response));
+    CHECK(reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+  }
+
+  CHECK(scalar(harness.database_path, "SELECT count(*) FROM workflow_runs;") == runs_before);
+}
+
+TEST_CASE("unix adapter reconnect replays one mutation outcome after listener restart",
+          "[grpc][unix][parity][reconnect][replay]") {
+  listener_harness harness;
+  const auto request = make_start_request("01990000-0000-7000-8000-000000000a04");
+  grpc::ClientContext first_context;
+  ::centurion::v1::StartRunResponse first;
+  REQUIRE(harness.stub->StartRun(&first_context, request, &first).ok());
+
+  harness.stub.reset();
+  harness.channel.reset();
+  harness.listener.reset();
+  auto restarted = cdaemon::unix_listener::create({
+      .socket_ = harness.runtime.socket(), .principal_ = std::string(mapped_principal), .scopes_ = {"centurion.local.v1"},
+      .database_path_ = harness.database_path, .io_executor_ = &harness.io, .blocking_executor_ = &harness.blocking,
+      .writer_executor_ = &harness.writer});
+  REQUIRE(restarted.has_value());
+  harness.listener = std::move(*restarted);
+  harness.channel = grpc::CreateChannel(std::format("unix:{}", harness.listener->socket_path().string()),
+                                        grpc::InsecureChannelCredentials());
+  harness.stub = ::centurion::v1::RunService::NewStub(harness.channel);
+
+  grpc::ClientContext replay_context;
+  ::centurion::v1::StartRunResponse replay;
+  REQUIRE(harness.stub->StartRun(&replay_context, request, &replay).ok());
+  CHECK(message_equal(first, replay));
+}
+
 TEST_CASE("unix listener fails a StartRun with resource exhaustion when the serialized writer queue is saturated",
           "[grpc][unix][writer-queue]") {
   // This is deliberately not a copy of the in-process test: Unix owns a
