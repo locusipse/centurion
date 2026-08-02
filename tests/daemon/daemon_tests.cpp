@@ -5775,10 +5775,11 @@ TEST_CASE("unmigrated injected store fails closed without closing or migrating t
   CHECK(*migrated > 0U);
 }
 
-TEST_CASE("engine initialize() unwinds already-constructed phases in reverse when start_transport fails",
+TEST_CASE("engine initialize() unwinds already-constructed phases in reverse within a hard deadline when start_transport fails",
           "[daemon][lifecycle][phases][shutdown]") {
   daemon_workspace        workspace;
-  constexpr std::uint16_t occupied_port = 48099;
+  constexpr std::uint16_t occupied_port    = 48099;
+  constexpr auto          cleanup_deadline = std::chrono::seconds(5);
 
   // Natural failure trigger (no fault-injection seam needed): pre-bind and
   // listen on the loopback port the engine is told to use, so uv_tcp_bind()
@@ -5794,8 +5795,9 @@ TEST_CASE("engine initialize() unwinds already-constructed phases in reverse whe
   REQUIRE(::bind(blocker, reinterpret_cast<::sockaddr*>(&address), sizeof(address)) == 0);
   REQUIRE(::listen(blocker, 1) == 0);
 
-  std::vector<std::string>   observed;
-  centurion::daemon::runtime runtime(
+  std::vector<std::string>                             observed;
+  std::optional<std::chrono::steady_clock::time_point> transport_started;
+  centurion::daemon::runtime                           runtime(
       centurion::daemon::runtime_configuration{
           .database_path_            = workspace.database_path(),
           .mode_                     = centurion::daemon::run_mode::continuous,
@@ -5803,12 +5805,21 @@ TEST_CASE("engine initialize() unwinds already-constructed phases in reverse whe
           .activity_poll_interval_   = std::chrono::milliseconds(1),
           .transport_ = {.enabled_ = true, .port_ = occupied_port, .token_ = std::string("phase-ordering-test-token")},
       },
-      centurion::daemon::engine_test_config{
-          .on_phase_enter_ = [&observed](std::string_view phase) { observed.emplace_back(phase); }});
+      centurion::daemon::engine_test_config{.on_phase_enter_ = [&observed, &transport_started](std::string_view phase) {
+        observed.emplace_back(phase);
+        if (phase == "start_transport") {
+          transport_started = std::chrono::steady_clock::now();
+        }
+      }});
 
   auto initialized = runtime.initialize();
   REQUIRE_FALSE(initialized.has_value());
   CHECK(initialized.error().contains("listener"));
+  REQUIRE(transport_started.has_value());
+  const auto cleanup_elapsed = std::chrono::steady_clock::now() - *transport_started;
+  INFO(std::format("late listener failure cleanup took {} ms",
+                   std::chrono::duration_cast<std::chrono::milliseconds>(cleanup_elapsed).count()));
+  CHECK(cleanup_elapsed < cleanup_deadline);
 
   // Every phase up to and including the failing one entered exactly once, in
   // order; no phase after start_transport ran.

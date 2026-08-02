@@ -720,15 +720,19 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
   CHECK(exited_successfully(*second_exit));
 }
 
-TEST_CASE("late listener startup failure exits by a hard deadline and permits a clean restart",
-          "[daemon][process][startup][listener][lifecycle]") {
+TEST_CASE("late listener startup failure exits and permits a clean restart", "[daemon][process][startup][listener][lifecycle]") {
+  // This black-box budget includes migration, recovery, and all other startup
+  // work before the deliberately late listener failure. The engine lifecycle
+  // test measures the five-second failure-unwind deadline from entry into the
+  // start_transport phase itself.
+  constexpr auto         process_timeout = std::chrono::seconds(15);
   process_workspace      workspace;
   occupied_loopback_port occupied;
   const auto             port = occupied.port();
 
   auto       failed      = start_daemon(workspace, port);
   const auto failed_pid  = failed.pid();
-  auto       failed_exit = failed.wait(std::chrono::seconds(5));
+  auto       failed_exit = failed.wait(process_timeout);
   REQUIRE(failed_exit.has_value());
   CHECK_FALSE(exited_successfully(*failed_exit));
   errno = 0;
@@ -739,9 +743,9 @@ TEST_CASE("late listener startup failure exits by a hard deadline and permits a 
   CHECK_FALSE(listener_accepts(port));
 
   auto restarted = start_daemon(workspace, port);
-  REQUIRE(wait_for_listener(port));
+  REQUIRE(wait_for_listener(port, process_timeout));
   REQUIRE(::kill(restarted.pid(), SIGTERM) == 0);
-  auto restarted_exit = restarted.wait(std::chrono::seconds(5));
+  auto restarted_exit = restarted.wait(process_timeout);
   REQUIRE(restarted_exit.has_value());
   CHECK(exited_successfully(*restarted_exit));
   CHECK_FALSE(listener_accepts(port));
