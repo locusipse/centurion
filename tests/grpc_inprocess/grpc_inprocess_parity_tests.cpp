@@ -468,12 +468,10 @@ TEST_CASE("in-process gRPC applies the same request-size limit as the embedded a
   const auto limit = cs::rpc_semantics(cs::rpc_operation::start_run).maximum_request_bytes_;
   // Keep the payload above the application limit but below gRPC's default 4 MiB
   // receive ceiling, so the request reaches the shared gate rather than being
-  // rejected by the transport itself. If the application limit is too large for
-  // that window, the assertion cannot isolate the application gate; skip it.
-  if (limit + 4096U >= 3U * 1024U * 1024U) {
-    SUCCEED("start_run request limit is outside the isolable window; application-gate parity not asserted here");
-    return;
-  }
+  // rejected by the transport itself. This corpus must never turn an unavailable
+  // isolating window into a passing no-op: a changed policy must either keep this
+  // case observable or update the adapter's explicit message-limit contract.
+  REQUIRE(limit + 4096U < 3U * 1024U * 1024U);
 
   auto request = make_start_request("01990000-0000-7000-8000-000000000d01");
   (*request.mutable_input()->mutable_fields())["pad"].set_string_value(std::string(limit + 4096U, 'x'));
