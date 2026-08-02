@@ -319,6 +319,7 @@ TEST_CASE("model catalog and selection operations are additive and snapshot-boun
   CHECK(field_number(centurion::v1::SelectConsoleModelRequest::descriptor(), "mode") == 4);
   CHECK(field_number(centurion::v1::WatchModelsRequest::descriptor(), "after_revision") == 1);
   CHECK(field_number(centurion::v1::WatchModelsResponse::descriptor(), "revision") == 1);
+  CHECK(field_number(centurion::v1::WatchModelsResponse::descriptor(), "keepalive") == 2);
   CHECK(field_number(centurion::v1::ModelCatalogSnapshot::descriptor(), "catalog_revision") == 1);
   CHECK(field_number(centurion::v1::ModelCatalogSnapshot::descriptor(), "availability_evidence") == 11);
   CHECK(field_number(centurion::v1::ModelCatalogEntry::descriptor(), "availability_evidence") == 5);
@@ -333,6 +334,7 @@ TEST_CASE("console mutation, cursor, and lineage fields keep their golden number
   CHECK(field_number(centurion::v1::CloseConsoleSessionRequest::descriptor(), "request_id") == 1);
   CHECK(field_number(centurion::v1::SubmitConsoleInputRequest::descriptor(), "request_id") == 1);
   CHECK(field_number(centurion::v1::SubmitConsoleInputRequest::descriptor(), "console_session_id") == 2);
+  CHECK(field_number(centurion::v1::WatchConsoleResponse::descriptor(), "keepalive") == 2);
   CHECK(field_number(centurion::v1::SubmitConsoleInputRequest::descriptor(), "input") == 3);
   CHECK(field_number(centurion::v1::WatchConsoleRequest::descriptor(), "console_session_id") == 1);
   CHECK(field_number(centurion::v1::WatchConsoleRequest::descriptor(), "after_sequence") == 2);
@@ -388,6 +390,7 @@ TEST_CASE("run follow and control preserve cursor, identity, and generation fiel
   CHECK(field_number(centurion::v1::PrepareRunFollowRequest::descriptor(), "console_session_id") == 1);
   CHECK(field_number(centurion::v1::PrepareRunFollowRequest::descriptor(), "after_sequence") == 3);
   CHECK(field_number(centurion::v1::RunFollowDirective::descriptor(), "current_sequence") == 4);
+  CHECK(field_number(centurion::v1::WatchRunResponse::descriptor(), "keepalive") == 2);
   CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "request_id") == 1);
   CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "console_session_id") == 2);
   CHECK(field_number(centurion::v1::PauseRunRequest::descriptor(), "run_id") == 3);

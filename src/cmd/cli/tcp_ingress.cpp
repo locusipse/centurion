@@ -510,6 +510,7 @@ auto prepare_run_follow_over_tcp(const tcp_endpoint& endpoint, const prepare_run
 
 auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& input, const watch_run_line_sink& sink,
                         std::stop_token stop) -> std::expected<void, ingress_error> {
+  auto                             cursor = input.after_sequence_;
   ::centurion::v1::WatchRunRequest request;
   request.set_run_id(input.run_id_);
   request.set_after_sequence(input.after_sequence_);
@@ -563,6 +564,17 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
       ::close(*fd);
       return std::unexpected(internal_error("daemon returned an unparsable WatchRun response"));
     }
+    if (response.has_keepalive()) {
+      if (response.has_event() || response.keepalive().last_sequence() != cursor) {
+        ::close(*fd);
+        return std::unexpected(internal_error("daemon returned a WatchRun keepalive with a mismatched cursor"));
+      }
+      continue;
+    }
+    if (!response.has_event() || response.event().sequence() <= cursor) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned an invalid WatchRun event cursor"));
+    }
     const auto& event      = response.event();
     const auto  event_type = event_type_name(event);
     if (!event_type) {
@@ -579,6 +591,7 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
       ::close(*fd);
       return std::unexpected(std::move(accepted.error()));
     }
+    cursor = event.sequence();
   }
 }
 

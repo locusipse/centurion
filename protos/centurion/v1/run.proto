@@ -188,9 +188,10 @@ message WatchRunRequest {
   optional string console_session_id = 4;
 }
 
-// WatchRunResponse contains one committed event in sequence order.
+// WatchRunResponse contains a committed event or non-advancing keepalive.
 message WatchRunResponse {
   RunEvent event = 1;
+  StreamKeepalive keepalive = 2;
 }
 
 // PrepareRunFollowRequest authorizes a bounded watch cursor through console lineage.

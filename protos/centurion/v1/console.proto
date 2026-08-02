@@ -243,9 +243,10 @@ message WatchConsoleRequest {
   bool replay_only = 3;
 }
 
-// WatchConsoleResponse contains exactly one committed entry in sequence order.
+// WatchConsoleResponse contains a committed entry or non-advancing keepalive.
 message WatchConsoleResponse {
   ConsoleEntry entry = 1;
+  StreamKeepalive keepalive = 2;
 }
 
 // ConsoleService controls and observes authorized durable operator consoles.

@@ -1347,8 +1347,14 @@ auto run_service::follow_run_streamed(const watch_run_request& request, const ev
   const auto watched = watcher_stream.run(
       request.after_sequence(),
       [&](const daemon::stream_record<run_watch_delivery>& record) -> bool {
-        if (record.kind_ != daemon::stream_record_kind::item) {
-          return true; // Keepalives carry no run event; the run sink models committed events only.
+        if (record.kind_ == daemon::stream_record_kind::keepalive) {
+          watch_run_response response;
+          response.mutable_keepalive()->set_last_sequence(record.cursor_);
+          if (!sink(response)) {
+            consumer_rejected = true;
+            return false;
+          }
+          return true;
         }
         if (!sink(record.item_->response_)) {
           consumer_rejected = true;

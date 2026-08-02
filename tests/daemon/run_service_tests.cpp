@@ -1872,6 +1872,47 @@ TEST_CASE("follow_run on the notifier path resumes at or past a terminal cursor 
   }
 }
 
+TEST_CASE("follow_run exposes non-advancing keepalives without durable mutation", "[service][follow][keepalive][cursor]") {
+  using namespace std::chrono_literals;
+  service_workspace workspace("follow-keepalive");
+  auto              db = open_database(workspace.path() / "centurion.db");
+  prepare_database(db);
+  centurion::notify::run_notifier       notifier;
+  centurion::store::workflow_repository writer(
+      db, [&notifier](std::string_view run_id, std::uint64_t sequence) { notifier.publish(run_id, sequence); });
+  insert_follow_definition(writer);
+  create_follow_run(writer, follow_run_id, "01981000-0000-7000-8000-00000000c101");
+  auto                                           follower_db = open_database(workspace.path() / "centurion.db", false);
+  centurion::store::workflow_repository          follower_repo(follower_db);
+  centurion::service::run_service                service(follower_repo, fixed_time, &notifier, 20ms);
+  std::stop_source                               stop;
+  std::vector<::centurion::v1::WatchRunResponse> delivered;
+  auto                                           pending = std::async(std::launch::async, [&] {
+    return service.follow_run(
+        watch_request(follow_run_id),
+        [&](const ::centurion::v1::WatchRunResponse& response) {
+          delivered.push_back(response);
+          if (response.has_keepalive())
+            stop.request_stop();
+          return true;
+        },
+        stop.get_token());
+  });
+  REQUIRE(pending.wait_for(2s) == std::future_status::ready);
+  auto result = pending.get();
+  INFO((result.has_value() ? std::string_view{} : result.error().message()));
+  REQUIRE(result.has_value());
+  REQUIRE(delivered.size() >= 2U);
+  REQUIRE(delivered.front().has_event());
+  CHECK(delivered.front().event().sequence() == 1U);
+  REQUIRE(delivered[1].has_keepalive());
+  CHECK_FALSE(delivered[1].has_event());
+  CHECK(delivered[1].keepalive().last_sequence() == 1U);
+  auto events = writer.events(follow_run_id, 0);
+  REQUIRE(events.has_value());
+  CHECK(events->size() == 1U);
+}
+
 // ===========================================================================
 // Scenario 1504 — follow_run returns after delivering the terminal event
 // without requiring the stop token.

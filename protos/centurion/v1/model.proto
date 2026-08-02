@@ -232,7 +232,8 @@ message WatchModelsRequest {
   bool replay_only = 2;
 }
 
-// WatchModelsResponse contains exactly one committed revision in sequence order.
+// WatchModelsResponse contains a committed revision or non-advancing keepalive.
 message WatchModelsResponse {
   ModelCatalogRevision revision = 1;
+  StreamKeepalive keepalive = 2;
 }
