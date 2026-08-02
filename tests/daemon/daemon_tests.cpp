@@ -2064,29 +2064,29 @@ public:
       ::close(watchdog[1]);
       throw std::runtime_error("failed to configure fake CLIProxyAPI watchdog descriptor inheritance");
     }
+    std::vector<std::string> arguments{CENTURION_PYTHON_EXECUTABLE,
+                                       CENTURION_FAKE_CLIPROXYAPI,
+                                       "--scenario",
+                                       scenario.string(),
+                                       "--ready-file",
+                                       _ready_path.string(),
+                                       "--watchdog-fd",
+                                       std::to_string(watchdog[0])};
+    if (extra_watchdog_fd >= 0) {
+      arguments.insert(arguments.end(), {"--watchdog-fd", std::to_string(extra_watchdog_fd)});
+    }
+    if (exit_notify_fd >= 0) {
+      arguments.insert(arguments.end(), {"--exit-notify-fd", std::to_string(exit_notify_fd)});
+    }
+    std::vector<char*> argv;
+    argv.reserve(arguments.size() + 1U);
+    for (auto& argument : arguments) {
+      argv.push_back(argument.data());
+    }
+    argv.push_back(nullptr);
     _pid = ::fork();
     if (_pid == 0) {
       ::close(watchdog[1]);
-      std::vector<std::string> arguments{CENTURION_PYTHON_EXECUTABLE,
-                                         CENTURION_FAKE_CLIPROXYAPI,
-                                         "--scenario",
-                                         scenario.string(),
-                                         "--ready-file",
-                                         _ready_path.string(),
-                                         "--watchdog-fd",
-                                         std::to_string(watchdog[0])};
-      if (extra_watchdog_fd >= 0) {
-        arguments.insert(arguments.end(), {"--watchdog-fd", std::to_string(extra_watchdog_fd)});
-      }
-      if (exit_notify_fd >= 0) {
-        arguments.insert(arguments.end(), {"--exit-notify-fd", std::to_string(exit_notify_fd)});
-      }
-      std::vector<char*> argv;
-      argv.reserve(arguments.size() + 1U);
-      for (auto& argument : arguments) {
-        argv.push_back(argument.data());
-      }
-      argv.push_back(nullptr);
       ::execv(CENTURION_PYTHON_EXECUTABLE, argv.data());
       std::_Exit(127);
     }
