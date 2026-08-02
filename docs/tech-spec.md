@@ -16,8 +16,8 @@ adapter and owner-authorized artifact metadata, upload, publication,
 reconciliation, and download operations through loopback routing. Paragraphs
 beginning "The implemented …"
 describe the current slice of each subsystem. General tools, skills, context
-capsules, broader model/tool behavior, protocol-only gRPC clients, and complete
-cross-adapter operation parity remain design or later roadmap work.
+capsules, broader model/tool behavior, gRPC clients beyond the run slice, and
+complete cross-adapter operation parity remain design or later roadmap work.
 
 [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
 and
@@ -1399,9 +1399,10 @@ health advertisement remain. The generalized interactive and workflow paths
 now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
 console routing authority. Broader tool classes, configuration parsing,
-`ListAgentTurns`/`WatchAgentTurn`, protocol-only gRPC clients, complete
-cross-adapter operation parity, transport-capability advertisement, and release
-closure remain roadmap work.
+`ListAgentTurns`/`WatchAgentTurn`, gRPC clients beyond the run slice,
+service-method parity across adapters, and transport-capability advertisement
+remain roadmap work. The accepted release matrix has passed, closing GAP-009
+and GAP-013 without claiming those follow-ons.
 
 ## Persistence and concurrency
 
@@ -1489,9 +1490,15 @@ in-process, Unix, and default-off mutual-TLS listeners are implemented. The TLS
 adapter serves `StartRun`, `GetRun`, `WatchRun`, every `ArtifactService`
 operation, `WatchConsole`, and `WatchModels`; the in-process and Unix adapters
 remain limited to `StartRun`, `GetRun`, and `WatchRun`.
-Protocol-only clients, complete operation parity across adapters,
-transport-capability advertisement, and aggregate release evidence remain
-roadmap work.
+The shared parity corpus now covers malformed input, authorization ordering,
+deadline/cancellation, message ceilings, request replay, reconnect, and bounded
+streaming across each adapter's supported operation set; separate configuration
+tests reject hostile endpoint and certificate values before listener mutation.
+Protocol-only clients beyond the run slice, service-method
+parity across adapters, and transport-capability advertisement remain explicit
+follow-ons outside the accepted closing slice. Aggregate release evidence is
+the final gap-closure gate; the accepted matrix has passed, so GAP-009 and
+GAP-013 are closed without claiming those broader follow-ons.
 
 ### Service boundary
 

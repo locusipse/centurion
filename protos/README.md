@@ -197,8 +197,12 @@ console lineage. Mutations put a client-generated request ID at field 1;
 uploads carry exact generation and offset, downloads finish with immutable
 size/digest evidence, and metadata exposes no storage path or credential
 reference. The capability keys are `centurion.artifacts.metadata`,
-`centurion.artifacts.download`, and `centurion.artifacts.upload`; all remain
-unavailable until their complete authorized runtime slices land.
+`centurion.artifacts.download`, and `centurion.artifacts.upload`. The daemon and
+authenticated loopback adapter advertise each key only while its authorized
+runtime and confined storage prerequisites are executable. The TLS adapter
+serves the artifact operations, but a configured gRPC client still cannot
+negotiate these keys because HealthService is not registered on that listener;
+it fails closed rather than inferring support from descriptor presence.
 
 `common.proto` additively supplies canonical unauthenticated,
 permission-denied, aborted, and deadline-exceeded codes plus bounded typed field,

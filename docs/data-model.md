@@ -66,7 +66,10 @@ validates its exact candidate ordinal and route provenance against the immutable
 input checkpoint while leaving console-routing columns null.
 Owner-authorized bounded `GetAgentTurn` inspection and fail-closed
 generalized-runtime capability/readiness publication are implemented;
-list/watch inspection and aggregate GAP-009 closure evidence remain pending.
+the deterministic continuation/fallback corpus now covers fragmented tool
+calls, repeated batches, partial/ambiguous responses, and stalled deadlines.
+List/watch inspection remains a planned non-blocking extension. The aggregate
+release matrix has passed, so GAP-009 is closed without claiming that extension.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -79,9 +82,13 @@ invariants described below. Migration 0016 provides their reversible schema
 substrate, migration 0018 closes the checkpoint-reference guard defect, and the
 typed turn repository and admission compiler are implemented. Supervisor
 execution, provider fallback, and bounded `GetAgentTurn` inspection/readiness
-are implemented, as are the redacted RPC-audit write surface and the artifact
-health/readiness projections. List/watch inspection, transfer I/O, broader
-service capabilities, and aggregate release proof remain later gated work.
+are implemented, as are the redacted RPC-audit write surface, artifact transfer
+I/O, startup reconciliation, and artifact health/readiness projections. The
+artifact fault matrix covers zero/boundary/binary publication,
+cancellation/resume, digest enforcement, and non-leaking authorization.
+List/watch inspection and broader service capabilities remain later extensions;
+the aggregate release proof has passed and closes GAP-009 and GAP-013 without
+claiming those extensions.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its

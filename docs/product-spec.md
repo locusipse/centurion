@@ -4,7 +4,7 @@
 
 Draft. This document captures the intended product direction for Centurion's
 durable, Lua-driven agent harness; the authoritative implementation status lives
-in [roadmap.md](roadmap.md). As of 2026-07-31 the durable kernel, authenticated
+in [roadmap.md](roadmap.md). As of 2026-08-02 the durable kernel, authenticated
 loopback run and console services, versioned bounded interactive-chat turns,
 authorized artifact transfer, and daemon-backed `centurion repl` and
 `centurion tui` clients are implemented.
@@ -13,8 +13,8 @@ models locally. The interactive path now has a reviewed exact multi-provider
 registry, durable per-console Auto or exact-pin selection, frozen turn routing,
 availability-only Auto fallback, four daemon-owned model commands, and a
 floating TUI model picker. Additional tool classes, skills, typed
-context/capsules, `ListAgentTurns`, `WatchAgentTurn`, protocol-only gRPC
-clients, transport-capability advertisement, and the complete workflow-command
+context/capsules, `ListAgentTurns`, `WatchAgentTurn`, gRPC clients beyond the
+run slice, transport-capability advertisement, and the complete workflow-command
 surface remain roadmap work.
 
 [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md)
@@ -54,9 +54,15 @@ with deadlines, cancellation, and durable-cursor reconnect. Optional capability
 negotiation and artifact download are implemented client-side but remain
 unavailable over gRPC until HealthService is registered there; REPL/TUI also
 fail closed because the listeners do not yet expose their required unary
-ConsoleService operations. Complete client operation parity, transport-
-capability advertisement, aggregate release evidence, and GAP-009/GAP-013
-closure remain pending.
+ConsoleService operations. The supported in-process, Unix, and TLS operation
+sets now have a shared negative/replay/reconnect parity corpus, and the artifact
+service has boundary, cancellation/resume, digest, and non-leaking authorization
+fault coverage. Missing gRPC service methods, transport-capability
+advertisement, and generalized-turn list/watch remain explicit roadmap
+follow-ons outside this closing slice. Aggregate release evidence is the
+final GAP-009/GAP-013 closure gate; that matrix has passed, so both gaps are
+closed. Those broader follow-ons remain roadmap work and are not implied by the
+closure.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive
@@ -415,7 +421,10 @@ This journey describes the accepted target contract; it is not implemented.
 ## Client experience
 
 The daemon should expose a request/response control surface and an event stream.
-The terminal CLI should support at least:
+The terminal CLI should support at least the following target capabilities. The
+spellings in this target sketch are not shipped command help; the exact current
+surface is the smaller walking-skeleton list immediately below and in the
+top-level [README](../README.md#cli).
 
 ```text
 centurion workflow validate <file>
