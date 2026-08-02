@@ -1400,8 +1400,9 @@ now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
 console routing authority. Broader tool classes, configuration parsing,
 `ListAgentTurns`/`WatchAgentTurn`, gRPC clients beyond the run slice,
-service-method parity across adapters, transport-capability advertisement, and
-release closure remain roadmap work.
+service-method parity across adapters, and transport-capability advertisement
+remain roadmap work. The accepted release matrix has passed, closing GAP-009
+and GAP-013 without claiming those follow-ons.
 
 ## Persistence and concurrency
 
