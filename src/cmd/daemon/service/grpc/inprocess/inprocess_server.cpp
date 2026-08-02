@@ -1,6 +1,7 @@
 #include "inprocess_server.hpp"
 
 #include "embedded_reference.hpp"
+#include "local_reference.hpp"
 #include "rpc_dispatch.hpp"
 #include "run.grpc.pb.h"
 #include "run_service.hpp"
@@ -9,10 +10,12 @@
 #include <chrono>
 #include <coroutine>
 #include <cstddef>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <grpcpp/grpcpp.h>
 #include <grpcpp/server_builder.h>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 #include <string>
@@ -171,6 +174,8 @@ auto writer_saturated_outcome() -> gate_outcome {
   return failure_outcome(cs::error(cs::error_code::resource_exhausted, "serialized writer queue is saturated"));
 }
 
+#include "../bounded_stream_bridge.inc"
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -191,6 +196,47 @@ struct inprocess_server::impl {
   std::unique_ptr<completion_adapter>                        adapter_;
   std::jthread                                               drain_;
   std::atomic_bool                                           shutdown_started_{};
+
+  template <typename Response>
+  auto observe_stream_completion(completion_operation completed, std::shared_ptr<bounded_stream_bridge<Response>> bridge)
+      -> casync::task<void> {
+    static_cast<void>(co_await completed.wait(std::stop_token{}));
+    bridge->cancel();
+    bridge->complete_call();
+  }
+
+  template <typename Response, typename Producer>
+  auto relay_stream(::grpc::ServerAsyncWriter<Response>& writer, Producer producer,
+                    std::shared_ptr<bounded_stream_bridge<Response>> bridge) -> casync::task<gate_outcome> {
+    auto admitted = cfg_.blocking_executor_->try_post(
+        [bridge, producer = std::move(producer)]() mutable { bridge->complete_producer(producer(*bridge)); });
+    if (admitted != casync::schedule_status::accepted)
+      co_return failure_outcome(cs::error(cs::error_code::resource_exhausted, "blocking stream admission is saturated"));
+    for (;;) {
+      auto next = co_await bridge->next();
+      if (!next) {
+        co_await bridge->producer_completion();
+        co_return next.error();
+      }
+      if (!*next) {
+        co_await bridge->producer_completion();
+        break;
+      }
+      auto write = adapter_->begin_operation();
+      if (!write) {
+        bridge->cancel();
+        co_await bridge->producer_completion();
+        co_return failure_outcome(cs::error(cs::error_code::cancelled, "gRPC stream admission closed"));
+      }
+      writer.Write(**next, write->tag());
+      if (co_await write->wait(std::stop_token{}) != completion_outcome::succeeded) {
+        bridge->cancel();
+        co_await bridge->producer_completion();
+        co_return failure_outcome(cs::error(cs::error_code::cancelled, "gRPC stream consumer cancelled"));
+      }
+    }
+    co_return success_outcome();
+  }
 
   /** @brief Accept one StartRun call, re-arm the acceptor, dispatch, and answer. */
   auto serve_start_run() -> casync::task<void> {
@@ -264,13 +310,16 @@ struct inprocess_server::impl {
     co_await finish->wait(std::stop_token{});
   }
 
-  /** @brief Accept one WatchRun call, re-arm, replay the bounded event vector in order, and finish. */
+  /** @brief Accept one WatchRun call and relay replay-only or bounded live delivery in order. */
   auto serve_watch_run() -> casync::task<void> {
     auto accept = adapter_->begin_operation();
     if (!accept) {
       co_return;
     }
-    ::grpc::ServerContext                             context;
+    ::grpc::ServerContext context;
+    auto                  completed = adapter_->begin_operation();
+    if (completed)
+      context.AsyncNotifyWhenDone(completed->tag());
     cs::watch_run_request                             request;
     ::grpc::ServerAsyncWriter<cs::watch_run_response> writer(&context);
     service_->RequestWatchRun(&context, &request, &writer, server_cq_.get(), server_cq_.get(), accept->tag());
@@ -279,25 +328,59 @@ struct inprocess_server::impl {
     }
     adapter_->spawn_rpc(serve_watch_run());
     std::vector<cs::watch_run_response> events;
-    const gate_outcome                  outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events] {
-      auto result = embedded_watch_run(
-          cfg_.database_path_, request, cs::audit_transport::grpc_in_process,
-          [&request](const std::vector<cs::watch_run_response>& responses) -> std::expected<void, cs::error> {
-            auto cursor = request.after_sequence();
-            for (const auto& response : responses) {
-              if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid)
-                return std::unexpected(cs::watch_run_item_too_large_error(cursor));
-              cursor = response.event().sequence();
-            }
-            return {};
-          });
-      if (!result) {
-        return failure_outcome(result.error());
+    gate_outcome                        outcome;
+    if (!completed) {
+      outcome = failure_outcome(cs::error(cs::error_code::resource_exhausted, "gRPC completion admission is saturated"));
+    } else if (request.replay_only()) {
+      outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &events] {
+        auto result = embedded_watch_run(
+            cfg_.database_path_, request, cs::audit_transport::grpc_in_process,
+            [&request](const std::vector<cs::watch_run_response>& responses) -> std::expected<void, cs::error> {
+              auto cursor = request.after_sequence();
+              for (const auto& response : responses) {
+                if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid)
+                  return std::unexpected(cs::watch_run_item_too_large_error(cursor));
+                cursor = response.event().sequence();
+              }
+              return {};
+            });
+        if (!result)
+          return failure_outcome(result.error());
+        events = std::move(*result);
+        return success_outcome();
+      });
+    } else {
+      auto bridge = std::make_shared<bounded_stream_bridge<cs::watch_run_response>>(128U, 8U * 1024U * 1024U);
+      if (!adapter_->spawn_rpc(observe_stream_completion(std::move(*completed), bridge))) {
+        bridge->cancel();
+        bridge->complete_call();
       }
-      events = std::move(*result);
-      return success_outcome();
-    });
-    if (outcome.ok_) {
+      outcome = co_await relay_stream(
+          writer,
+          [this, request](bounded_stream_bridge<cs::watch_run_response>& bridge) {
+            const std::vector<std::string> scopes{"centurion.local.v1"};
+            auto                           cursor = request.after_sequence();
+            auto                           result = local_follow_run(
+                cfg_.database_path_, request, cs::run_service::embedded_principal, scopes,
+                [&bridge, &cursor](const cs::watch_run_response& response) {
+                  if (auto valid = cs::validate_rpc_response(cs::rpc_operation::watch_run, response); !valid) {
+                    bridge.close(failure_outcome(cs::watch_run_item_too_large_error(cursor)));
+                    return false;
+                  }
+                  if (response.has_keepalive()) {
+                    if (response.has_event() || response.keepalive().last_sequence() != cursor)
+                      return false;
+                  } else {
+                    cursor = response.event().sequence();
+                  }
+                  return bridge.push(response);
+                },
+                bridge.stop_token(), cs::audit_transport::grpc_in_process);
+            return result ? success_outcome() : failure_outcome(result.error());
+          },
+          bridge);
+    }
+    if (outcome.ok_ && request.replay_only()) {
       for (const auto& event : events) {
         auto write = adapter_->begin_operation();
         if (!write) {

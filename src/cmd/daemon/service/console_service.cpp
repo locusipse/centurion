@@ -558,7 +558,10 @@ auto console_service::watch_models(const ::centurion::v1::WatchModelsRequest& re
         return sink(response);
       },
       stop,
-      [&sink](std::uint64_t cursor) {
+      [&sink, include = request.include_keepalives()](std::uint64_t cursor) {
+        if (!include) {
+          return true;
+        }
         ::centurion::v1::WatchModelsResponse response;
         response.mutable_keepalive()->set_last_sequence(cursor);
         return sink(response);
@@ -588,7 +591,10 @@ auto console_service::watch(const ::centurion::v1::WatchConsoleRequest& request,
         return sink(response);
       },
       stop,
-      [&sink](std::uint64_t cursor) {
+      [&sink, include = request.include_keepalives()](std::uint64_t cursor) {
+        if (!include) {
+          return true;
+        }
         ::centurion::v1::WatchConsoleResponse response;
         response.mutable_keepalive()->set_last_sequence(cursor);
         return sink(response);

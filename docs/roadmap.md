@@ -278,8 +278,11 @@ of that directory before the daemon binds, and Compose scopes the volume and the
 host port per project for multi-instance isolation. The protocol-only clients
 remain pending. The authenticated TLS adapter additionally serves
 `ArtifactService`, `WatchConsole`, and `WatchModels`, and its `WatchRun` path
-uses the shared bounded stream; the in-process and Unix adapters remain
-limited to `StartRun`, `GetRun`, and `WatchRun`. Secure service-plane
+uses the shared bounded stream. The in-process and Unix adapters remain
+limited to `StartRun`, `GetRun`, and `WatchRun`, but their live `WatchRun`
+paths now use the same bounded producer-to-gRPC relay and cancellation
+ownership as TLS. Cursor-stable keepalives are additive and request-gated so
+legacy clients retain event-only responses. Secure service-plane
 configuration is frozen and validated at
 daemon invocation assembly but does not advertise a transport capability before
 those clients land.

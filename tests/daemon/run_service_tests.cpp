@@ -1887,9 +1887,11 @@ TEST_CASE("follow_run exposes non-advancing keepalives without durable mutation"
   centurion::service::run_service                service(follower_repo, fixed_time, &notifier, 20ms);
   std::stop_source                               stop;
   std::vector<::centurion::v1::WatchRunResponse> delivered;
-  auto                                           pending = std::async(std::launch::async, [&] {
+  auto                                           request = watch_request(follow_run_id);
+  request.set_include_keepalives(true);
+  auto pending = std::async(std::launch::async, [&] {
     return service.follow_run(
-        watch_request(follow_run_id),
+        request,
         [&](const ::centurion::v1::WatchRunResponse& response) {
           delivered.push_back(response);
           if (response.has_keepalive())

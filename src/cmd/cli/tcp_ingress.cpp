@@ -515,6 +515,7 @@ auto watch_run_over_tcp(const tcp_endpoint& endpoint, const watch_run_input& inp
   request.set_run_id(input.run_id_);
   request.set_after_sequence(input.after_sequence_);
   request.set_replay_only(false);
+  request.set_include_keepalives(true);
   if (input.console_session_id_)
     request.set_console_session_id(*input.console_session_id_);
   std::string encoded;

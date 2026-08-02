@@ -736,6 +736,7 @@ auto watch_models_over_tcp(const tcp_endpoint& endpoint, std::uint64_t after_rev
   ::centurion::v1::WatchModelsRequest request;
   request.set_after_revision(after_revision);
   request.set_replay_only(replay_only);
+  request.set_include_keepalives(true);
   std::string encoded;
   if (!request.SerializeToString(&encoded)) {
     return std::unexpected(internal_error("serialize WatchModels request failed"));
@@ -849,6 +850,7 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
   request.set_console_session_id(session_id);
   request.set_after_sequence(after_sequence);
   request.set_replay_only(replay_only);
+  request.set_include_keepalives(true);
   std::string encoded;
   if (!request.SerializeToString(&encoded)) {
     return std::unexpected(internal_error("serialize WatchConsole request failed"));

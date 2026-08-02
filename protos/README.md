@@ -223,8 +223,10 @@ close an authorized console. `SubmitConsoleInput` accepts opaque UTF-8; the
 daemon alone classifies it as a blank no-op, conversational turn, or daemon
 command. `WatchConsole` replays committed entries strictly after the supplied
 session-local sequence and then follows live commits unless `replay_only` is
-set. Run, console, and model watches carry cursor-stable keepalives while idle;
-a keepalive never advances durable authority or represents a domain mutation.
+set. Run, console, and model watches carry cursor-stable keepalives while idle
+only when the request explicitly sets `include_keepalives`; its default false
+preserves event-only delivery for clients generated from an older schema. A
+keepalive never advances durable authority or represents a domain mutation.
 
 `GetConsoleCommandCatalog` is an additive read-only extension to the initial
 six-method surface fixed by ADR-0012. It returns renderer-neutral command keys,

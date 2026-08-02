@@ -1867,6 +1867,7 @@ TEST_CASE("console and model watches expose cursor-stable keepalives without dur
   ::centurion::v1::WatchConsoleRequest console_watch;
   console_watch.set_console_session_id(created->session().id());
   console_watch.set_after_sequence(1U);
+  console_watch.set_include_keepalives(true);
   auto                                console_future = std::async(std::launch::async, [&] {
     return adapter.watch(
         console_watch, alice,
@@ -1880,6 +1881,7 @@ TEST_CASE("console and model watches expose cursor-stable keepalives without dur
   });
   ::centurion::v1::WatchModelsRequest model_watch;
   model_watch.set_after_revision(model_cursor);
+  model_watch.set_include_keepalives(true);
   auto model_future = std::async(std::launch::async, [&] {
     return adapter.watch_models(
         model_watch, alice,

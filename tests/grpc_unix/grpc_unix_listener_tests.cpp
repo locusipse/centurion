@@ -617,6 +617,64 @@ TEST_CASE("unix listener replays a stream in order under the mapped principal", 
   }
 }
 
+TEST_CASE("unix WatchRun gates cursor-stable keepalives behind the additive request opt-in",
+          "[grpc][unix][keepalive][compatibility]") {
+  using namespace std::chrono_literals;
+  listener_harness           harness;
+  constexpr std::string_view idle_run_id = "01990000-0000-7000-8000-0000000004d1";
+  auto                       database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  create_run(repository, idle_run_id, "01990000-0000-7000-8000-0000000004d2");
+
+  ::centurion::v1::WatchRunRequest modern;
+  modern.set_run_id(std::string(idle_run_id));
+  modern.set_include_keepalives(true);
+  grpc::ClientContext modern_context;
+  modern_context.set_deadline(std::chrono::system_clock::now() + 2s);
+  auto                              modern_reader = harness.stub->WatchRun(&modern_context, modern);
+  ::centurion::v1::WatchRunResponse response;
+  REQUIRE(modern_reader->Read(&response));
+  REQUIRE(response.has_event());
+  CHECK(response.event().sequence() == 1U);
+  response.Clear();
+  REQUIRE(modern_reader->Read(&response));
+  CHECK_FALSE(response.has_event());
+  REQUIRE(response.has_keepalive());
+  CHECK(response.keepalive().last_sequence() == 1U);
+  modern_context.TryCancel();
+  CHECK(modern_reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+
+  ::centurion::v1::WatchRunRequest legacy;
+  legacy.set_run_id(std::string(idle_run_id));
+  legacy.set_after_sequence(1U);
+  grpc::ClientContext legacy_context;
+  legacy_context.set_deadline(std::chrono::system_clock::now() + 600ms);
+  auto legacy_reader = harness.stub->WatchRun(&legacy_context, legacy);
+  response.Clear();
+  CHECK_FALSE(legacy_reader->Read(&response));
+  CHECK_FALSE(response.has_event());
+  CHECK_FALSE(response.has_keepalive());
+  CHECK(legacy_reader->Finish().error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+
+  ::centurion::v1::WatchRunRequest terminal;
+  terminal.set_run_id(std::string(stream_run_id));
+  terminal.set_include_keepalives(true);
+  grpc::ClientContext terminal_context;
+  terminal_context.set_deadline(std::chrono::system_clock::now() + 2s);
+  auto        terminal_reader = harness.stub->WatchRun(&terminal_context, terminal);
+  std::size_t terminal_events = 0U;
+  while (terminal_reader->Read(&response)) {
+    CHECK(response.has_event());
+    CHECK_FALSE(response.has_keepalive());
+    ++terminal_events;
+  }
+  CHECK(terminal_reader->Finish().ok());
+  CHECK(terminal_events == 4U);
+  CHECK(scalar(harness.database_path,
+               "SELECT count(*) FROM workflow_events WHERE run_id = '01990000-0000-7000-8000-0000000004d1';") == 1);
+}
+
 TEST_CASE("local WatchRun records one internal audit outcome for a non-resumable oversized replay item",
           "[grpc][unix][parity][audit][adr-0034]") {
   listener_harness           harness;

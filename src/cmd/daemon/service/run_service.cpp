@@ -1218,6 +1218,14 @@ auto run_service::follow_run(const watch_run_request& request, const event_sink&
           std::this_thread::sleep_for(chunk);
           remaining -= chunk;
         }
+        if (!stop_token.stop_requested() && request.include_keepalives()) {
+          watch_run_response response;
+          response.mutable_keepalive()->set_last_sequence(cursor);
+          if (!sink(response)) {
+            return std::unexpected(error(error_code::resource_exhausted,
+                                         std::format("run consumer buffer is exhausted; resume after_sequence={}", cursor)));
+          }
+        }
         return !stop_token.stop_requested();
       },
       false,
@@ -1348,6 +1356,9 @@ auto run_service::follow_run_streamed(const watch_run_request& request, const ev
       request.after_sequence(),
       [&](const daemon::stream_record<run_watch_delivery>& record) -> bool {
         if (record.kind_ == daemon::stream_record_kind::keepalive) {
+          if (!request.include_keepalives()) {
+            return true;
+          }
           watch_run_response response;
           response.mutable_keepalive()->set_last_sequence(record.cursor_);
           if (!sink(response)) {

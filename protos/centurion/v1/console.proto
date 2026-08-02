@@ -241,6 +241,8 @@ message WatchConsoleRequest {
   string console_session_id = 1;
   uint64 after_sequence = 2;
   bool replay_only = 3;
+  // Opts into additive idle responses; false preserves legacy entry-only delivery.
+  bool include_keepalives = 4;
 }
 
 // WatchConsoleResponse contains a committed entry or non-advancing keepalive.

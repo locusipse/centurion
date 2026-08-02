@@ -352,6 +352,7 @@ auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& i
     request.set_run_id(input.run_id_);
     request.set_after_sequence(cursor);
     request.set_replay_only(false);
+    request.set_include_keepalives(true);
     if (input.console_session_id_)
       request.set_console_session_id(*input.console_session_id_);
     ::grpc::ClientContext context;
