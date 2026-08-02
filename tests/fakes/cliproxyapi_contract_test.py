@@ -83,7 +83,8 @@ class CLIProxyAPIFakeContractTest(unittest.TestCase):
         self.assertIn('"provider-call-read-one"', streams[0])
         self.assertIn('"provider-call-read-two"', streams[0])
         self.assertIn('"provider-call-read-three"', streams[1])
-        self.assertIn('"grounded after two reads"', streams[2])
+        self.assertIn('"content":"grounded "', streams[2])
+        self.assertIn('"content":"after two reads"', streams[2])
         self.assertTrue(all(stream.endswith("data: [DONE]\n\n") for stream in streams))
 
         with RunningFake(load_daemon_fixture("chat_response_partial.json")) as fake:

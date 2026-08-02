@@ -65,7 +65,7 @@ output, exact/alias/mismatched identities, and stable provider failure shapes.
 Daemon-facing generalized-turn scripts live in `tests/daemon/fixtures/` and
 are exercised through this same fake without network access or provider
 credentials. `chat_workspace_tool_twice.json` deliberately splits every
-tool-batch and terminal SSE event across byte fragments. The partial,
+tool-call argument and terminal response across legal SSE events. The partial,
 ambiguous, and deadline fixtures model the three non-success terminal
 boundaries: an explicit `length` finish, a disconnect after dispatched output,
 and a response stalled before any terminal bytes. The fake contract test
