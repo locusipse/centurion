@@ -230,9 +230,12 @@ message SelectConsoleModelResponse {
 message WatchModelsRequest {
   uint64 after_revision = 1;
   bool replay_only = 2;
+  // Opts into additive idle responses; false preserves legacy revision-only delivery.
+  bool include_keepalives = 3;
 }
 
-// WatchModelsResponse contains exactly one committed revision in sequence order.
+// WatchModelsResponse contains a committed revision or non-advancing keepalive.
 message WatchModelsResponse {
   ModelCatalogRevision revision = 1;
+  StreamKeepalive keepalive = 2;
 }

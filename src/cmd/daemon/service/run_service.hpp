@@ -193,7 +193,7 @@ public:
     return static_cast<bool>(_sink);
   }
 
-  /** @brief Deliver one response. @param response Committed event projection. @return True only when accepted. */
+  /** @brief Deliver one response. @param response Committed event or non-advancing keepalive. @return True only when accepted. */
   auto operator()(const watch_run_response& response) const -> bool {
     return _sink(response);
   }

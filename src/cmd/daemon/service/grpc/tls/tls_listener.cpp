@@ -788,7 +788,12 @@ struct tls_listener::impl {
                       bridge.close(failure_outcome(cs::watch_run_item_too_large_error(cursor)));
                       return false;
                     }
-                    cursor = response.event().sequence();
+                    if (response.has_keepalive()) {
+                      if (response.has_event() || response.keepalive().last_sequence() != cursor)
+                        return false;
+                    } else {
+                      cursor = response.event().sequence();
+                    }
                     return bridge.push(response);
                   },
                   bridge.stop_token(), cs::audit_transport::tls);

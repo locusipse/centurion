@@ -352,6 +352,7 @@ auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& i
     request.set_run_id(input.run_id_);
     request.set_after_sequence(cursor);
     request.set_replay_only(false);
+    request.set_include_keepalives(true);
     if (input.console_session_id_)
       request.set_console_session_id(*input.console_session_id_);
     ::grpc::ClientContext context;
@@ -361,6 +362,19 @@ auto watch_run_over_grpc(const grpc_endpoint& endpoint, const watch_run_input& i
     ::centurion::v1::WatchRunResponse response;
     bool                              made_progress = false;
     while (reader->Read(&response)) {
+      if (response.has_keepalive()) {
+        if (response.has_event() || response.keepalive().last_sequence() != cursor) {
+          context.TryCancel();
+          static_cast<void>(reader->Finish());
+          return std::unexpected(internal("run stream returned a keepalive with a mismatched cursor"));
+        }
+        continue;
+      }
+      if (!response.has_event()) {
+        context.TryCancel();
+        static_cast<void>(reader->Finish());
+        return std::unexpected(internal("run stream returned an empty payload"));
+      }
       const auto& event = response.event();
       if (event.sequence() <= cursor)
         continue;

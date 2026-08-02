@@ -152,6 +152,12 @@ FIELD	centurion.v1.WatchAgentTurnRequest	after_sequence	3	1	4		-
 FIELD	centurion.v1.WatchAgentTurnRequest	replay_only	4	1	8		-
 FIELD	centurion.v1.WatchAgentTurnResponse	event	1	1	11	.centurion.v1.AgentTurnEvent	0
 FIELD	centurion.v1.WatchAgentTurnResponse	keepalive	2	1	11	.centurion.v1.StreamKeepalive	0
+FIELD	centurion.v1.WatchRunResponse	keepalive	2	1	11	.centurion.v1.StreamKeepalive	-
+FIELD	centurion.v1.WatchConsoleResponse	keepalive	2	1	11	.centurion.v1.StreamKeepalive	-
+FIELD	centurion.v1.WatchModelsResponse	keepalive	2	1	11	.centurion.v1.StreamKeepalive	-
+FIELD	centurion.v1.WatchRunRequest	include_keepalives	5	1	8		-
+FIELD	centurion.v1.WatchConsoleRequest	include_keepalives	4	1	8		-
+FIELD	centurion.v1.WatchModelsRequest	include_keepalives	3	1	8		-
 METHOD	centurion.v1.AgentService	0	GetAgentTurn	.centurion.v1.GetAgentTurnRequest	.centurion.v1.GetAgentTurnResponse	0	0
 METHOD	centurion.v1.AgentService	1	ListAgentTurns	.centurion.v1.ListAgentTurnsRequest	.centurion.v1.ListAgentTurnsResponse	0	0
 METHOD	centurion.v1.AgentService	2	WatchAgentTurn	.centurion.v1.WatchAgentTurnRequest	.centurion.v1.WatchAgentTurnResponse	0	1

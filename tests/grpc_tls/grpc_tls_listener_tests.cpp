@@ -234,6 +234,18 @@ auto artifact_upload_count(const std::filesystem::path& database_path) -> std::i
   return count;
 }
 
+auto workflow_run_count(const std::filesystem::path& database_path) -> std::int64_t {
+  sqlite3* raw = nullptr;
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &raw, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement = nullptr;
+  REQUIRE(sqlite3_prepare_v2(raw, "select count(*) from workflow_runs;", -1, &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto count = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+  return count;
+}
+
 auto append_failed_catalog_revision(const std::filesystem::path& database_path, std::string snapshot_id, std::string request_id,
                                     cstore::catalog_revision_hook hook = {}) -> std::uint64_t {
   auto database = cstore::database::open(cstore::options{.path_ = database_path, .create_ = false});
@@ -445,6 +457,18 @@ auto audit_entry_count(const std::filesystem::path& database_path, std::string_v
   return static_cast<std::size_t>(std::ranges::count(*entries, method, &cstore::rpc_audit_entry::method_));
 }
 
+auto scalar(const std::filesystem::path& database_path, std::string_view sql) -> std::int64_t {
+  sqlite3* connection{};
+  REQUIRE(sqlite3_open_v2(database_path.c_str(), &connection, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+  sqlite3_stmt* statement{};
+  REQUIRE(sqlite3_prepare_v2(connection, sql.data(), static_cast<int>(sql.size()), &statement, nullptr) == SQLITE_OK);
+  REQUIRE(sqlite3_step(statement) == SQLITE_ROW);
+  const auto result = sqlite3_column_int64(statement, 0);
+  REQUIRE(sqlite3_finalize(statement) == SQLITE_OK);
+  REQUIRE(sqlite3_close(connection) == SQLITE_OK);
+  return result;
+}
+
 } // namespace
 
 TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and rejects invalid peers", "[grpc][tls][live]") {
@@ -478,6 +502,86 @@ TEST_CASE("tls listener performs a live TLS 1.3 mutual-auth handshake and reject
     INFO(status.error_message());
     CHECK_FALSE(status.ok());
     CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  }
+}
+
+TEST_CASE("tls adapter normalizes malformed authorization deadline replay and reconnect outcomes",
+          "[grpc][tls][parity][negative][reconnect][replay]") {
+  using namespace std::chrono_literals;
+  live_tls_harness       harness("tls-run-owner", {"run.start", "run.observe"});
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  const auto make_stub = [&] {
+    auto channel = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                             tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+    return std::pair{channel, ::centurion::v1::RunService::NewStub(channel)};
+  };
+  auto [channel, runs] = make_stub();
+  const auto runs_before = workflow_run_count(harness.database_path);
+
+  SECTION("malformed authenticated mutation") {
+    ::centurion::v1::StartRunRequest request;
+    ::centurion::v1::StartRunResponse response;
+    grpc::ClientContext context;
+    const auto status = runs->StartRun(&context, request, &response);
+    CHECK(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    CHECK(response.run().id().empty());
+    CHECK(workflow_run_count(harness.database_path) == runs_before);
+  }
+
+  SECTION("authorization fails before malformed parsing") {
+    live_tls_harness denied_harness("tls-run-owner", {"run.observe"});
+    grpc::ChannelArguments denied_arguments;
+    denied_arguments.SetSslTargetNameOverride("localhost");
+    auto denied_channel = grpc::CreateCustomChannel(
+        std::format("127.0.0.1:{}", denied_harness.listener->bound_port()),
+        tls_credentials("mapped-client.pem", "mapped-client.key"), denied_arguments);
+    auto denied_runs = ::centurion::v1::RunService::NewStub(denied_channel);
+    ::centurion::v1::StartRunRequest request;
+    ::centurion::v1::StartRunResponse response;
+    grpc::ClientContext context;
+    const auto status = denied_runs->StartRun(&context, request, &response);
+    CHECK(status.error_code() == grpc::StatusCode::PERMISSION_DENIED);
+    CHECK(workflow_run_count(denied_harness.database_path) == 1);
+  }
+
+  SECTION("expired deadline") {
+    ::centurion::v1::GetRunRequest request;
+    request.set_run_id(std::string(lineage_run_id));
+    ::centurion::v1::GetRunResponse response;
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() - 1s);
+    CHECK(runs->GetRun(&context, request, &response).error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+  }
+
+  SECTION("mutation replay survives listener reconnect") {
+    ::centurion::v1::StartRunRequest request;
+    request.set_request_id("01992000-0000-7000-8000-000000000090");
+    request.set_workflow_definition_id(std::string(lineage_definition_id));
+    request.set_auto_resume(true);
+    ::centurion::v1::StartRunResponse first;
+    grpc::ClientContext first_context;
+    REQUIRE(runs->StartRun(&first_context, request, &first).ok());
+
+    runs.reset();
+    channel.reset();
+    harness.listener.reset();
+    harness.start_listener();
+    auto reconnected = make_stub();
+    channel = std::move(reconnected.first);
+    runs = std::move(reconnected.second);
+    ::centurion::v1::StartRunResponse replay;
+    grpc::ClientContext replay_context;
+    REQUIRE(runs->StartRun(&replay_context, request, &replay).ok());
+    CHECK(replay.run().id() == first.run().id());
+    CHECK(replay.run().last_event_sequence() == first.run().last_event_sequence());
+    CHECK(workflow_run_count(harness.database_path) == runs_before + 1);
+  }
+
+  SECTION("missing client identity fails before mutation") {
+    const auto status = harness.call(tls_credentials());
+    CHECK(status.error_code() == grpc::StatusCode::UNAVAILABLE);
+    CHECK(workflow_run_count(harness.database_path) == runs_before);
   }
 }
 
@@ -1265,6 +1369,85 @@ TEST_CASE("tls WatchConsole cancellation records the canonical terminal audit ou
   CHECK(audited->authorization_ == cstore::rpc_audit_authorization::allowed);
   REQUIRE(audited->stream_termination_.has_value());
   CHECK(*audited->stream_termination_ == cstore::rpc_audit_stream_termination::cancelled);
+}
+
+TEST_CASE("TLS Run Console and Model watches gate non-mutating keepalives behind explicit opt-in",
+          "[grpc][tls][keepalive][compatibility]") {
+  using namespace std::chrono_literals;
+  live_tls_harness harness("tls-run-owner");
+  const auto       model_cursor = append_failed_catalog_revision(harness.database_path, "01992000-0000-7000-8000-000000000072",
+                                                                 "01992000-0000-7000-8000-000000000073");
+  const auto       run_events_before      = scalar(harness.database_path, "SELECT count(*) FROM workflow_events;");
+  const auto       console_entries_before = scalar(harness.database_path, "SELECT count(*) FROM console_entries;");
+  const auto       model_revisions_before = scalar(harness.database_path, "SELECT count(*) FROM model_catalog_revisions;");
+
+  grpc::ChannelArguments arguments;
+  arguments.SetSslTargetNameOverride("localhost");
+  auto channel  = grpc::CreateCustomChannel(std::format("127.0.0.1:{}", harness.listener->bound_port()),
+                                            tls_credentials("mapped-client.pem", "mapped-client.key"), arguments);
+  auto runs     = ::centurion::v1::RunService::NewStub(channel);
+  auto consoles = ::centurion::v1::ConsoleService::NewStub(channel);
+
+  ::centurion::v1::WatchRunRequest run_watch;
+  run_watch.set_run_id(std::string(lineage_run_id));
+  run_watch.set_after_sequence(1U);
+  run_watch.set_include_keepalives(true);
+  grpc::ClientContext run_context;
+  run_context.set_deadline(std::chrono::system_clock::now() + 20s);
+  auto run_reader = runs->WatchRun(&run_context, run_watch);
+
+  ::centurion::v1::WatchConsoleRequest console_watch;
+  console_watch.set_console_session_id("01992000-0000-7000-8000-000000000004");
+  console_watch.set_after_sequence(1U);
+  console_watch.set_include_keepalives(true);
+  grpc::ClientContext console_context;
+  console_context.set_deadline(std::chrono::system_clock::now() + 20s);
+  auto console_reader = consoles->WatchConsole(&console_context, console_watch);
+
+  ::centurion::v1::WatchModelsRequest model_watch;
+  model_watch.set_after_revision(model_cursor);
+  model_watch.set_include_keepalives(true);
+  grpc::ClientContext model_context;
+  model_context.set_deadline(std::chrono::system_clock::now() + 20s);
+  auto model_reader = consoles->WatchModels(&model_context, model_watch);
+
+  ::centurion::v1::WatchRunResponse run_response;
+  REQUIRE(run_reader->Read(&run_response));
+  CHECK_FALSE(run_response.has_event());
+  REQUIRE(run_response.has_keepalive());
+  CHECK(run_response.keepalive().last_sequence() == 1U);
+  ::centurion::v1::WatchConsoleResponse console_response;
+  REQUIRE(console_reader->Read(&console_response));
+  CHECK_FALSE(console_response.has_entry());
+  REQUIRE(console_response.has_keepalive());
+  CHECK(console_response.keepalive().last_sequence() == 1U);
+  ::centurion::v1::WatchModelsResponse model_response;
+  REQUIRE(model_reader->Read(&model_response));
+  CHECK_FALSE(model_response.has_revision());
+  REQUIRE(model_response.has_keepalive());
+  CHECK(model_response.keepalive().last_sequence() == model_cursor);
+
+  CHECK(scalar(harness.database_path, "SELECT count(*) FROM workflow_events;") == run_events_before);
+  CHECK(scalar(harness.database_path, "SELECT count(*) FROM console_entries;") == console_entries_before);
+  CHECK(scalar(harness.database_path, "SELECT count(*) FROM model_catalog_revisions;") == model_revisions_before);
+  run_context.TryCancel();
+  console_context.TryCancel();
+  model_context.TryCancel();
+  CHECK(run_reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+  CHECK(console_reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+  CHECK(model_reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+
+  ::centurion::v1::WatchRunRequest legacy;
+  legacy.set_run_id(std::string(lineage_run_id));
+  legacy.set_after_sequence(1U);
+  grpc::ClientContext legacy_context;
+  legacy_context.set_deadline(std::chrono::system_clock::now() + 600ms);
+  auto legacy_reader = runs->WatchRun(&legacy_context, legacy);
+  run_response.Clear();
+  CHECK_FALSE(legacy_reader->Read(&run_response));
+  CHECK_FALSE(run_response.has_event());
+  CHECK_FALSE(run_response.has_keepalive());
+  CHECK(legacy_reader->Finish().error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
 }
 
 TEST_CASE("idle TLS WatchRun and WatchModels observe client cancellation without a notifier wake",

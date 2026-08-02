@@ -736,6 +736,7 @@ auto watch_models_over_tcp(const tcp_endpoint& endpoint, std::uint64_t after_rev
   ::centurion::v1::WatchModelsRequest request;
   request.set_after_revision(after_revision);
   request.set_replay_only(replay_only);
+  request.set_include_keepalives(true);
   std::string encoded;
   if (!request.SerializeToString(&encoded)) {
     return std::unexpected(internal_error("serialize WatchModels request failed"));
@@ -771,8 +772,18 @@ auto watch_models_over_tcp(const tcp_endpoint& endpoint, std::uint64_t after_rev
       return std::unexpected(internal_error("daemon returned an unexpected WatchModels frame"));
     }
     ::centurion::v1::WatchModelsResponse response;
-    if (!response.ParseFromString((*frame)->payload_) || !response.has_revision() ||
-        response.revision().sequence() != cursor + 1U) {
+    if (!response.ParseFromString((*frame)->payload_)) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned an unparsable model catalog response"));
+    }
+    if (response.has_keepalive()) {
+      if (response.has_revision() || response.keepalive().last_sequence() != cursor) {
+        ::close(*fd);
+        return std::unexpected(internal_error("daemon returned a model keepalive with a mismatched cursor"));
+      }
+      continue;
+    }
+    if (!response.has_revision() || response.revision().sequence() != cursor + 1U) {
       ::close(*fd);
       return std::unexpected(internal_error("daemon returned a gapped model catalog revision"));
     }
@@ -839,6 +850,7 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
   request.set_console_session_id(session_id);
   request.set_after_sequence(after_sequence);
   request.set_replay_only(replay_only);
+  request.set_include_keepalives(true);
   std::string encoded;
   if (!request.SerializeToString(&encoded)) {
     return std::unexpected(internal_error("serialize WatchConsole request failed"));
@@ -851,6 +863,7 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
     ::close(*fd);
     return std::unexpected(internal_error("send WatchConsole request failed"));
   }
+  auto cursor = after_sequence;
   while (!stop.stop_requested()) {
     auto frame = read_frame(*fd, &stop);
     if (!frame) {
@@ -877,6 +890,17 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
       ::close(*fd);
       return std::unexpected(internal_error("daemon returned an unparsable WatchConsole response"));
     }
+    if (response.has_keepalive()) {
+      if (response.has_entry() || response.keepalive().last_sequence() != cursor) {
+        ::close(*fd);
+        return std::unexpected(internal_error("daemon returned a console keepalive with a mismatched cursor"));
+      }
+      continue;
+    }
+    if (!response.has_entry() || response.entry().sequence() <= cursor) {
+      ::close(*fd);
+      return std::unexpected(internal_error("daemon returned an invalid console entry cursor"));
+    }
     auto converted = entry_record(response.entry());
     if (!converted) {
       ::close(*fd);
@@ -886,6 +910,7 @@ auto watch_console_over_tcp(const tcp_endpoint& endpoint, std::string_view sessi
       ::close(*fd);
       return applied;
     }
+    cursor = response.entry().sequence();
   }
   ::close(*fd);
   return {};

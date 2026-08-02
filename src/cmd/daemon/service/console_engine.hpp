@@ -314,6 +314,9 @@ struct watch_models_request {
 /** @brief Non-blocking consumer for one committed model catalog revision. */
 using model_catalog_revision_sink = std::function<bool(const model_catalog_revision_value&)>;
 
+/** @brief Non-blocking consumer for a cursor-stable stream keepalive. */
+using stream_keepalive_sink = std::function<bool(std::uint64_t)>;
+
 /** @brief Canonical identity supplied to the shared daemon model-refresh boundary. */
 struct model_refresh_call {
   std::string principal_;
@@ -555,9 +558,18 @@ public:
       -> std::expected<console_model_selection_value, console_error>;
   auto select_model(const console_principal& principal, const select_console_model_call& request)
       -> std::expected<console_model_selection_value, console_error>;
+  /**
+   * @brief Follow committed catalog revisions and cursor-stable idle keepalives.
+   * @param principal Authorized console identity.
+   * @param request Durable revision cursor and replay policy.
+   * @param sink Consumer for committed catalog revisions.
+   * @param stop Cooperative cancellation token.
+   * @param keepalive Optional consumer for non-advancing keepalive cursors.
+   * @return Success at the requested replay or cancellation boundary; otherwise a typed console error.
+   */
   [[nodiscard]] auto watch_models(const console_principal& principal, const watch_models_request& request,
-                                  const model_catalog_revision_sink& sink, std::stop_token stop) const
-      -> std::expected<void, console_error>;
+                                  const model_catalog_revision_sink& sink, std::stop_token stop,
+                                  const stream_keepalive_sink& keepalive = {}) const -> std::expected<void, console_error>;
   /**
    * @brief Publish an in-process wake-up hint for a committed catalog revision.
    *
@@ -623,8 +635,18 @@ public:
       -> std::expected<committed_console_response_activity, console_error>;
   /** @brief Execute the durable prompt-compilation readiness probe. @return Success only when the schema seam is queryable. */
   [[nodiscard]] auto prompt_compilation_ready() const -> std::expected<void, console_error>;
+  /**
+   * @brief Follow committed console entries and cursor-stable idle keepalives.
+   * @param principal Authorized console identity.
+   * @param request Durable entry cursor and replay policy.
+   * @param sink Consumer for committed console entries.
+   * @param stop Cooperative cancellation token.
+   * @param keepalive Optional consumer for non-advancing keepalive cursors.
+   * @return Success at the requested replay or cancellation boundary; otherwise a typed console error.
+   */
   [[nodiscard]] auto watch(const console_principal& principal, const watch_console_request& request,
-                           const console_entry_sink& sink, std::stop_token stop) const -> std::expected<void, console_error>;
+                           const console_entry_sink& sink, std::stop_token stop,
+                           const stream_keepalive_sink& keepalive = {}) const -> std::expected<void, console_error>;
 
 private:
   database_factory_handle                 _database_factory;

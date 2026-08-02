@@ -1581,8 +1581,8 @@ auto console_engine::publish_catalog_revision(std::uint64_t sequence) -> void {
 }
 
 auto console_engine::watch_models(const console_principal& principal, const watch_models_request& request,
-                                  const model_catalog_revision_sink& sink, std::stop_token stop) const
-    -> std::expected<void, console_error> {
+                                  const model_catalog_revision_sink& sink, std::stop_token stop,
+                                  const stream_keepalive_sink& keepalive) const -> std::expected<void, console_error> {
   if (auto valid = validate_principal(principal); !valid)
     return std::unexpected(std::move(valid.error()));
   if (!sink)
@@ -1692,8 +1692,12 @@ auto console_engine::watch_models(const console_principal& principal, const watc
   const auto watched = watcher_stream.run(
       request.after_revision_,
       [&](const daemon::stream_record<model_catalog_revision_value>& record) -> bool {
-        if (record.kind_ != daemon::stream_record_kind::item) {
-          return true; // Keepalives carry no revision; the model sink models revisions only.
+        if (record.kind_ == daemon::stream_record_kind::keepalive) {
+          if (keepalive && !keepalive(record.cursor_)) {
+            consumer_rejected = true;
+            return false;
+          }
+          return true;
         }
         if (!sink(*record.item_)) {
           consumer_rejected = true;
@@ -3002,7 +3006,8 @@ auto console_engine::reconcile() -> std::expected<void, console_error> {
 }
 
 auto console_engine::watch(const console_principal& principal, const watch_console_request& request,
-                           const console_entry_sink& sink, std::stop_token stop) const -> std::expected<void, console_error> {
+                           const console_entry_sink& sink, std::stop_token stop, const stream_keepalive_sink& keepalive) const
+    -> std::expected<void, console_error> {
   if (auto valid = validate_principal(principal); !valid) {
     return std::unexpected(std::move(valid.error()));
   }
@@ -3157,8 +3162,12 @@ auto console_engine::watch(const console_principal& principal, const watch_conso
   const auto watched = watcher_stream.run(
       request.after_sequence_,
       [&](const daemon::stream_record<console_entry_value>& record) -> bool {
-        if (record.kind_ != daemon::stream_record_kind::item) {
-          return true; // Keepalives carry no transcript entry; the console sink models entries only.
+        if (record.kind_ == daemon::stream_record_kind::keepalive) {
+          if (keepalive && !keepalive(record.cursor_)) {
+            consumer_rejected = true;
+            return false;
+          }
+          return true;
         }
         if (!sink(*record.item_)) {
           consumer_rejected = true;

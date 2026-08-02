@@ -462,18 +462,74 @@ TEST_CASE("in-process gRPC canonical errors match the embedded adapter", "[grpc]
   }
 }
 
+TEST_CASE("in-process adapter exposes malformed deadline cancellation and replay outcomes without mutation",
+          "[grpc][inprocess][parity][negative]") {
+  parity_harness harness;
+
+  SECTION("malformed mutation") {
+    auto embedded = cdaemon::embedded_start_run(harness.database_path, make_start_request(""));
+    REQUIRE_FALSE(embedded.has_value());
+    grpc::ClientContext context;
+    ::centurion::v1::StartRunResponse response;
+    const auto status = harness.stub->StartRun(&context, make_start_request(""), &response);
+    REQUIRE(status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(status.error_details()));
+    CHECK(message_equal(detail, embedded.error().detail()));
+  }
+
+  SECTION("expired deadline") {
+    grpc::ClientContext context;
+    context.set_deadline(std::chrono::system_clock::now() - std::chrono::seconds(1));
+    ::centurion::v1::StartRunResponse response;
+    const auto status = harness.stub->StartRun(
+        &context, make_start_request("01990000-0000-7000-8000-000000000d02"), &response);
+    CHECK(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+    CHECK(response.run().id().empty());
+  }
+
+  SECTION("pre-cancelled stream") {
+    ::centurion::v1::WatchRunRequest request;
+    request.set_run_id(std::string(stream_run_id));
+    grpc::ClientContext context;
+    context.TryCancel();
+    auto reader = harness.stub->WatchRun(&context, request);
+    ::centurion::v1::WatchRunResponse response;
+    CHECK_FALSE(reader->Read(&response));
+    CHECK(reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+  }
+
+  SECTION("cross-adapter replay remains field-identical") {
+    const auto request = make_start_request("01990000-0000-7000-8000-000000000d03");
+    grpc::ClientContext context;
+    ::centurion::v1::StartRunResponse created;
+    REQUIRE(harness.stub->StartRun(&context, request, &created).ok());
+    auto replay = cdaemon::embedded_start_run(harness.database_path, request);
+    REQUIRE(replay.has_value());
+    CHECK(message_equal(created, *replay));
+  }
+
+  SECTION("unsupported field masks fail the shared contract explicitly") {
+    CHECK_FALSE(cs::rpc_semantics(cs::rpc_operation::start_run).accepts_field_mask_);
+    const std::vector<std::string_view> requested{"status"};
+    const std::vector<std::string_view> allowlist{"status"};
+    const std::vector<std::string_view> immutable;
+    const auto rejected = cs::validate_field_mask(requested, allowlist, immutable, false);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code() == cs::error_code::invalid_argument);
+  }
+}
+
 TEST_CASE("in-process gRPC applies the same request-size limit as the embedded adapter", "[grpc][inprocess][parity]") {
   parity_harness harness;
 
   const auto limit = cs::rpc_semantics(cs::rpc_operation::start_run).maximum_request_bytes_;
   // Keep the payload above the application limit but below gRPC's default 4 MiB
   // receive ceiling, so the request reaches the shared gate rather than being
-  // rejected by the transport itself. If the application limit is too large for
-  // that window, the assertion cannot isolate the application gate; skip it.
-  if (limit + 4096U >= 3U * 1024U * 1024U) {
-    SUCCEED("start_run request limit is outside the isolable window; application-gate parity not asserted here");
-    return;
-  }
+  // rejected by the transport itself. This corpus must never turn an unavailable
+  // isolating window into a passing no-op: a changed policy must either keep this
+  // case observable or update the adapter's explicit message-limit contract.
+  REQUIRE(limit + 4096U < 3U * 1024U * 1024U);
 
   auto request = make_start_request("01990000-0000-7000-8000-000000000d01");
   (*request.mutable_input()->mutable_fields())["pad"].set_string_value(std::string(limit + 4096U, 'x'));
@@ -664,6 +720,66 @@ TEST_CASE("in-process gRPC WatchRun replay streams the same events in the same o
     CHECK(sequence > previous);
     previous = sequence;
   }
+}
+
+TEST_CASE("in-process WatchRun gates cursor-stable keepalives behind the additive request opt-in",
+          "[grpc][inprocess][keepalive][compatibility]") {
+  using namespace std::chrono_literals;
+  parity_harness             harness;
+  constexpr std::string_view idle_run_id = "01990000-0000-7000-8000-0000000000d1";
+  auto                       database = cstore::database::open(cstore::options{.path_ = harness.database_path, .create_ = false});
+  REQUIRE(database.has_value());
+  cstore::workflow_repository repository(*database);
+  create_run(repository, idle_run_id, "01990000-0000-7000-8000-0000000000d2");
+
+  ::centurion::v1::WatchRunRequest modern;
+  modern.set_run_id(std::string(idle_run_id));
+  modern.set_include_keepalives(true);
+  grpc::ClientContext modern_context;
+  modern_context.set_deadline(std::chrono::system_clock::now() + 2s);
+  auto                              modern_reader = harness.stub->WatchRun(&modern_context, modern);
+  ::centurion::v1::WatchRunResponse response;
+  REQUIRE(modern_reader->Read(&response));
+  REQUIRE(response.has_event());
+  CHECK(response.event().sequence() == 1U);
+  response.Clear();
+  REQUIRE(modern_reader->Read(&response));
+  CHECK_FALSE(response.has_event());
+  REQUIRE(response.has_keepalive());
+  CHECK(response.keepalive().last_sequence() == 1U);
+  modern_context.TryCancel();
+  CHECK(modern_reader->Finish().error_code() == grpc::StatusCode::CANCELLED);
+
+  ::centurion::v1::WatchRunRequest legacy;
+  legacy.set_run_id(std::string(idle_run_id));
+  legacy.set_after_sequence(1U);
+  grpc::ClientContext legacy_context;
+  legacy_context.set_deadline(std::chrono::system_clock::now() + 600ms);
+  auto legacy_reader = harness.stub->WatchRun(&legacy_context, legacy);
+  response.Clear();
+  CHECK_FALSE(legacy_reader->Read(&response));
+  CHECK_FALSE(response.has_event());
+  CHECK_FALSE(response.has_keepalive());
+  CHECK(legacy_reader->Finish().error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+
+  ::centurion::v1::WatchRunRequest terminal;
+  terminal.set_run_id(std::string(stream_run_id));
+  terminal.set_include_keepalives(true);
+  grpc::ClientContext terminal_context;
+  terminal_context.set_deadline(std::chrono::system_clock::now() + 2s);
+  auto        terminal_reader = harness.stub->WatchRun(&terminal_context, terminal);
+  std::size_t terminal_events = 0U;
+  while (terminal_reader->Read(&response)) {
+    CHECK(response.has_event());
+    CHECK_FALSE(response.has_keepalive());
+    ++terminal_events;
+  }
+  CHECK(terminal_reader->Finish().ok());
+  CHECK(terminal_events == 4U);
+
+  auto events = repository.events(idle_run_id, 0U);
+  REQUIRE(events.has_value());
+  CHECK(events->size() == 1U);
 }
 
 TEST_CASE("in-process gRPC WatchRun records one internal audit outcome for a non-resumable oversized replay item",

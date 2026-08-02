@@ -557,7 +557,15 @@ auto console_service::watch_models(const ::centurion::v1::WatchModelsRequest& re
         target->set_availability_evidence(protobuf_evidence(revision.availability_stale_));
         return sink(response);
       },
-      stop);
+      stop,
+      [&sink, include = request.include_keepalives()](std::uint64_t cursor) {
+        if (!include) {
+          return true;
+        }
+        ::centurion::v1::WatchModelsResponse response;
+        response.mutable_keepalive()->set_last_sequence(cursor);
+        return sink(response);
+      });
   if (!watched)
     return std::unexpected(adapter_error(std::move(watched.error())));
   return {};
@@ -582,7 +590,15 @@ auto console_service::watch(const ::centurion::v1::WatchConsoleRequest& request,
         *response.mutable_entry() = std::move(*converted);
         return sink(response);
       },
-      stop);
+      stop,
+      [&sink, include = request.include_keepalives()](std::uint64_t cursor) {
+        if (!include) {
+          return true;
+        }
+        ::centurion::v1::WatchConsoleResponse response;
+        response.mutable_keepalive()->set_last_sequence(cursor);
+        return sink(response);
+      });
   if (!watched) {
     return std::unexpected(adapter_error(std::move(watched.error())));
   }

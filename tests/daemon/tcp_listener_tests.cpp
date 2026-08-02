@@ -1470,11 +1470,18 @@ TEST_CASE("loopback WatchRun terminates an oversized item with internal and the 
     REQUIRE(send_request(fd, method_watch_run, watch_run_payload(run_id, cursor, replay_only)));
 
     for (auto sequence = cursor + 1U; sequence <= 3U; ++sequence) {
-      auto frame = read_frame(fd);
-      REQUIRE(frame.has_value());
-      REQUIRE(frame->kind_ == frame_message);
       ::centurion::v1::WatchRunResponse response;
-      REQUIRE(response.ParseFromString(frame->payload_));
+      do {
+        auto frame = read_frame(fd);
+        REQUIRE(frame.has_value());
+        REQUIRE(frame->kind_ == frame_message);
+        REQUIRE(response.ParseFromString(frame->payload_));
+        if (response.has_keepalive()) {
+          CHECK_FALSE(response.has_event());
+          CHECK(response.keepalive().last_sequence() == sequence - 1U);
+        }
+      } while (response.has_keepalive());
+      REQUIRE(response.has_event());
       REQUIRE(response.event().sequence() == sequence);
     }
 

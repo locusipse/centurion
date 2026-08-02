@@ -186,11 +186,14 @@ message WatchRunRequest {
   uint64 after_sequence = 2;
   bool replay_only = 3;
   optional string console_session_id = 4;
+  // Opts into additive idle responses; false preserves legacy event-only delivery.
+  bool include_keepalives = 5;
 }
 
-// WatchRunResponse contains one committed event in sequence order.
+// WatchRunResponse contains a committed event or non-advancing keepalive.
 message WatchRunResponse {
   RunEvent event = 1;
+  StreamKeepalive keepalive = 2;
 }
 
 // PrepareRunFollowRequest authorizes a bounded watch cursor through console lineage.

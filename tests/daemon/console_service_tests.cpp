@@ -1831,6 +1831,84 @@ auto current_catalog_high_water(const workspace& target) -> std::uint64_t {
 }
 } // namespace
 
+TEST_CASE("console and model watches expose cursor-stable keepalives without durable mutation",
+          "[daemon][console][watch][models][keepalive][cursor]") {
+  using namespace std::chrono_literals;
+  workspace target("watch-keepalives");
+  prepare(target);
+  centurion::service::console_engine           operations(target.database_path(), now);
+  centurion::service::console_service          adapter(operations);
+  ::centurion::v1::CreateConsoleSessionRequest create;
+  create.set_request_id("01990000-0000-7000-8000-0000000053e1");
+  auto created = adapter.create(create, alice);
+  REQUIRE(created.has_value());
+  {
+    auto database = centurion::store::database::open({.path_ = target.database_path(), .create_ = false});
+    REQUIRE(database.has_value());
+    centurion::store::console_repository repository(*database);
+    auto entry = repository.append_entry(alice, {.id_                 = "01990000-0000-7000-8000-0000000053e2",
+                                                 .console_session_id_ = created->session().id(),
+                                                 .kind_               = centurion::store::console_entry_kind::daemon_notice,
+                                                 .commit_key_         = std::string{"keepalive-tail"},
+                                                 .content_json_       = R"json({"message":"tail"})json",
+                                                 .created_at_         = now() + 1ms});
+    REQUIRE(entry.has_value());
+    REQUIRE(entry->sequence_ == 1U);
+  }
+  const auto                           model_cursor           = current_catalog_high_water(target);
+  const auto                           console_entries_before = row_count(target, "console_entries");
+  const auto                           model_revisions_before = row_count(target, "model_catalog_revisions");
+  std::stop_source                     console_stop;
+  std::stop_source                     model_stop;
+  bool                                 console_keepalive  = false;
+  bool                                 model_keepalive    = false;
+  bool                                 console_unexpected = false;
+  bool                                 model_unexpected   = false;
+  ::centurion::v1::WatchConsoleRequest console_watch;
+  console_watch.set_console_session_id(created->session().id());
+  console_watch.set_after_sequence(1U);
+  console_watch.set_include_keepalives(true);
+  auto                                console_future = std::async(std::launch::async, [&] {
+    return adapter.watch(
+        console_watch, alice,
+        [&](const ::centurion::v1::WatchConsoleResponse& response) {
+          console_unexpected = response.has_entry();
+          console_keepalive  = response.has_keepalive() && response.keepalive().last_sequence() == 1U;
+          console_stop.request_stop();
+          return true;
+        },
+        console_stop.get_token());
+  });
+  ::centurion::v1::WatchModelsRequest model_watch;
+  model_watch.set_after_revision(model_cursor);
+  model_watch.set_include_keepalives(true);
+  auto model_future = std::async(std::launch::async, [&] {
+    return adapter.watch_models(
+        model_watch, alice,
+        [&](const ::centurion::v1::WatchModelsResponse& response) {
+          model_unexpected = response.has_revision();
+          model_keepalive  = response.has_keepalive() && response.keepalive().last_sequence() == model_cursor;
+          model_stop.request_stop();
+          return true;
+        },
+        model_stop.get_token());
+  });
+  REQUIRE(console_future.wait_for(20s) == std::future_status::ready);
+  REQUIRE(model_future.wait_for(2s) == std::future_status::ready);
+  auto console_result = console_future.get();
+  auto model_result   = model_future.get();
+  REQUIRE_FALSE(console_result.has_value());
+  REQUIRE_FALSE(model_result.has_value());
+  CHECK(console_result.error().code() == centurion::service::error_code::cancelled);
+  CHECK(model_result.error().code() == centurion::service::error_code::cancelled);
+  CHECK(console_keepalive);
+  CHECK(model_keepalive);
+  CHECK_FALSE(console_unexpected);
+  CHECK_FALSE(model_unexpected);
+  CHECK(row_count(target, "console_entries") == console_entries_before);
+  CHECK(row_count(target, "model_catalog_revisions") == model_revisions_before);
+}
+
 // The completion_source is the open-ended live case (terminal_source is always
 // false; completion_source returns true only for a replay-only caller). This pins
 // that a replay-only resume at or past a cursor drains exactly the tail after that
