@@ -31,15 +31,16 @@ is absent, and REPL/TUI are available only under explicit loopback profiles
 because the gRPC listeners do not expose the ConsoleService unary surface.
 Generalized-turn list/watch operations, service-method parity beyond the
 supported gRPC operation sets, and transport-capability advertisement remain
-explicit follow-ons outside this closing slice. Aggregate release proof remains
-the closure gate.
+explicit follow-ons outside this closing slice. Aggregate release proof was the
+final closure gate; it has now passed.
 The supported in-process, Unix, and TLS operation sets now pass a shared
 malformed-input, authorization, deadline/cancellation, request-replay,
 reconnect, message-limit, and bounded-stream corpus. Artifact transfer now has
 explicit zero/boundary/binary, cancellation/resume, digest, and non-leaking
 authorization fault coverage, and the deterministic provider simulator covers
 fragmented repeated tool calls, partial/ambiguous responses, and deadline
-stalls. GAP-009 and GAP-013 remain open until the aggregate release gates pass.
+stalls. GAP-009 and GAP-013 are closed; the broader follow-ons remain roadmap
+work.
 The canonical service-error runtime seam now maps every declared
 code, supplies deterministic retryability, rejects unbounded or non-allowlisted
 metadata and typed details, preserves non-leaking not-found authorization, and
@@ -140,8 +141,9 @@ that common run slice over configured Unix or TLS gRPC; capability-gated
 artifact transfer and full REPL/TUI use remain blocked on the missing gRPC
 HealthService and ConsoleService unary registrations. Supported-operation parity
 is covered; broader service/client methods and transport-capability
-advertisement remain explicit follow-ons. Aggregate release readiness remains
-the closure gate. The declared `ListAgentTurns` and `WatchAgentTurn` methods
+advertisement remain explicit follow-ons. Aggregate release readiness was the
+final closure gate; it has now passed, closing GAP-009 and GAP-013. The declared
+`ListAgentTurns` and `WatchAgentTurn` methods
 also remain unimplemented follow-ons. Generalized
 attempts now compile and freeze the complete executable adapter/capability,
 prompt/tokenizer, tool-presentation, exact response-schema, identity,
@@ -252,9 +254,10 @@ The accepted decisions are implemented only through later gated slices:
    archive, completion ownership, and in-process, Unix, and optional mutual-TLS
    listeners are delivered. The supported operation sets have parity coverage;
    service/client methods beyond those sets remain.
-7. Advertise capabilities and close GAP-009/GAP-013 only after transport parity,
-   crash, migration, compatibility, artifact, security, installed-distribution,
-   sanitizer, release, and Linux-container gates pass.
+7. **Closure complete:** capability readiness is fail-closed, and the transport
+   parity, crash, migration, compatibility, artifact, security,
+   installed-distribution, sanitizer, release, and Linux-container gates pass;
+   GAP-009 and GAP-013 are closed.
 
 At the present milestone the ADRs, aligned documentation, additive wire freeze
 with generated-schema integration and golden compatibility fixtures,
@@ -263,9 +266,10 @@ migration-0016/0018 substrate, bounded generalized runtime consumer,
 service-error mapping/validation seam and shipped embedded/loopback operation
 semantics are complete. Shared bounded-stream infrastructure and authorized
 artifact transfer through the daemon/loopback plane are also complete.
-Generalized-turn list/watch operations remain a planned follow-on, and aggregate
-release readiness remains the closing gate. On the gRPC path the pinned
-dependency is vendored and the bounded completion-ownership runtime adapter — completion
+Generalized-turn list/watch operations remain a planned follow-on. Aggregate
+release readiness has passed and closes GAP-009 and GAP-013. On the gRPC path
+the pinned dependency is vendored and the bounded completion-ownership runtime
+adapter — completion
 records crossing into `centurion.async` through the I/O executor, the
 structured RPC scope, and the stop-admission/cancel/drain/fence/join shutdown
 ordering of ADR-0032 — is implemented. The in-process, owner-only Unix-socket,
@@ -473,8 +477,8 @@ scripted responses, Auto availability fallback, pinned-route blocking,
 ambiguous recovery, command/picker parity, live picker refresh, reconnect, and
 workflow-selection isolation without real credentials or provider quota. The
 documentation closeout is part of that slice. Final aggregate release-gate
-verification remains the next closeout task; these results do not close the
-broader workflow model-routing or generalized tool-loop roadmap.
+verification has passed and closes GAP-009 and GAP-013; these results do not
+close the broader workflow model-routing or generalized tool-loop roadmap.
 
 Accepted
 [ADR-0018](adr/0018-durable-run-control-and-safe-quiescence.md) now freezes the
@@ -523,8 +527,8 @@ post-commit workflow wake-up. Catalog-version-8 console execution, REPL/TUI
 projection and selection, capability-gated answer preparation, and
 transaction-boundary/race coverage have now landed. Health advertises
 `centurion.interactions = 1` only while list and answer are both executable.
-This completes the interaction operator slice without closing the broader
-GAP-002 workflow-language or GAP-013 control-plane contracts.
+This completes the interaction operator slice without expanding into the
+broader GAP-002 workflow-language or post-closure service-plane follow-ons.
 
 Operator entry points are now stable for this slice:
 
@@ -1195,8 +1199,8 @@ fake plus host-native and installed interactive scenarios have also landed,
 covering multi-provider qualification, commands, picker refresh, Auto fallback,
 pin blocking, ambiguous recovery, reconnect, and workflow isolation. This
 documentation closeout records those results. Final aggregate release-gate
-verification remains, and durable schema or client presence alone still
-advertises no capability.
+verification has passed, closing GAP-009 and GAP-013. Durable schema or client
+presence alone still advertises no capability.
 
 ### Deliverables
 

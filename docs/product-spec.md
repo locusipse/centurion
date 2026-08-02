@@ -60,7 +60,9 @@ service has boundary, cancellation/resume, digest, and non-leaking authorization
 fault coverage. Missing gRPC service methods, transport-capability
 advertisement, and generalized-turn list/watch remain explicit roadmap
 follow-ons outside this closing slice. Aggregate release evidence is the
-remaining GAP-009/GAP-013 closure gate.
+final GAP-009/GAP-013 closure gate; that matrix has passed, so both gaps are
+closed. Those broader follow-ons remain roadmap work and are not implied by the
+closure.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
 the product boundary for the first workspace-backed tool, and the additive

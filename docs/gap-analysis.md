@@ -36,11 +36,11 @@ than optimistic retry.
 | GAP-006 | P0 | Unbounded event-history replay | Continue-as-new, snapshots, history limits, and compatibility markers |
 | GAP-007 | P1 | Incomplete remote authorization | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for selected-workspace owner grants; broader principal, scope, credential lifecycle, and audit model |
 | GAP-008 | P1 | Remote workspace and artifact identity | [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) for registered-root identity and installed mapping; broader checkout, artifact transfer, and Git credential contract |
-| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md), [ADR-0033](adr/0033-model-attempt-predispatch-state-boundary.md); M2 persistence and the shared interactive/workflow generalized supervisor, reconstructable adapter freezing, ordered tool/checkpoint loop, safe `Auto` handoff, per-attempt pending/dispatch ordering, durable usage inspection, global budgets, and the deterministic fault corpus are implemented; aggregate closure evidence is the remaining gate |
+| GAP-009 | P1 | Partial model-turn ambiguity and route provenance | **Closed 2026-08-02.** [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md), [ADR-0033](adr/0033-model-attempt-predispatch-state-boundary.md), the generalized runtime, and the [M6 aggregate release evidence](roadmap.md#closing-contract-delivery-sequence) close the accepted ambiguity, provenance, durability, budget, and fault-injection contract. Generalized-turn list/watch remains a follow-on. |
 | GAP-010 | P1 | Context correctness and injection controls | Trust/sensitivity metadata, selection rules, tokenization, and regression fixtures |
 | GAP-011 | P1 | Configuration and secret lifecycle | Precedence, snapshots, reloadability, validation, and secret references |
 | GAP-012 | P1 | Missing quantitative targets | Recovery, scale, latency, storage, and concurrency budgets |
-| GAP-013 | P1 | Protobuf operational details | [ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md) for the accepted canonical RPC, artifact, authenticated transport, completion, configuration, and dependency design; runtime/listener implementation and supported-operation parity landed; aggregate closure evidence is the remaining gate, while broader service/client methods and capability advertisement remain follow-ons |
+| GAP-013 | P1 | Protobuf operational details | **Closed 2026-08-02.** [ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md), the implemented supported service plane, and the [M6 aggregate release evidence](roadmap.md#closing-contract-delivery-sequence) close the accepted wire, RPC, artifact, authenticated-transport, and parity contract. Broader service/client methods and transport-capability advertisement remain follow-ons. |
 | GAP-014 | P1 | SQLite operational failure behavior | Disk-full, corruption, locking, backup, WAL, migration, and single-daemon lock handling |
 | GAP-015 | P1 | Testing lacks a deterministic simulator | Virtual time, deterministic executor, fault injection, fuzzing, and invariant checking |
 | GAP-016 | P1 | MVP is too broad | Walking-skeleton delivery sequence with independent exit gates |
@@ -57,9 +57,9 @@ of GAP-001/GAP-002 without closing either gap. ADR-0020 records the bounded
 read-only workspace/tool portion of GAP-005; the broader P0 isolation decision
 remains open.
 
-ADR-0031 and ADR-0032 now close the outstanding architecture-decision
-prerequisite for the targeted GAP-009 and GAP-013 work. They do not close either
-gap: their additive common, generalized-turn inspection, and artifact service
+ADR-0031 and ADR-0032 close the architecture-decision prerequisite for the
+targeted GAP-009 and GAP-013 work. Their additive common, generalized-turn
+inspection, and artifact service
 wire schemas plus golden compatibility fixtures have landed. Generalized-turn
 persistence, typed repositories, admission, and the handoff compiler have also
 landed, including exact canonical response-schema snapshot and handoff binding;
@@ -76,11 +76,13 @@ all declared domain-code mappings, non-leaking not-found authorization, and
 unauthenticated credential failures across embedded and loopback adapters.
 `ListAgentTurns`/`WatchAgentTurn`, gRPC service/client methods beyond the run
 slice, transport-capability advertisement, and broader service readiness remain
-explicit follow-ons outside this closing slice. Aggregate release evidence
-remains unimplemented. The supported in-process, Unix, and TLS operation sets
-now have negative, replay, reconnect, limit, and
+explicit follow-ons outside this closing slice. The supported in-process, Unix,
+and TLS operation sets have negative, replay, reconnect, limit, and
 bounded-stream parity coverage; the generalized provider simulator and artifact
-service also have the closing fault matrices. The
+service have the closing fault matrices. The aggregate release matrix passed
+debug, unsuppressed sanitizer, release, migration, Protobuf compatibility,
+host-native, installed-distribution, Linux-container, and secret-redaction
+gates. GAP-009 and GAP-013 are therefore closed. The
 artifact runtime, field-mask/deadline semantics, secure service configuration,
 vendored gRPC dependency, completion runtime, and composed authenticated gRPC
 listeners are implemented.
@@ -223,10 +225,10 @@ closing them:
   filters, explanation, refresh/watch reload, and revision-fenced apply/cancel
   behavior have now landed too. Bounded generalized interactive/workflow turn
   supervision, repeated tool/checkpoint continuation, safe `Auto` handoff, and
-  executable runtime-capability probes have also landed. Aggregate release
-  proof and the still-declared generalized-turn list/watch work remain open, so
-  this accepted slice does not close GAP-009. The artifact and authenticated
-  gRPC transport slices no longer count as missing GAP-009 implementation.
+  executable runtime-capability probes have also landed. The aggregate release
+  proof has passed, closing GAP-009. The still-declared generalized-turn
+  list/watch work remains a follow-on, as do broader artifact and authenticated
+  gRPC surfaces outside the accepted closure contract.
   [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) now accepts
   the design for one sequential read-only tool: durable admission before
   dispatch, generation-fenced single-assignment terminal results, exact
@@ -248,8 +250,8 @@ closing them:
   budget and terminal lineage after reopen;
   foreign or mismatched-console requests retain one non-leaking not-found
   projection. `centurion.agent.generalized_turns` is gated by the complete
-  executable chat-runtime probes. Aggregate release proof remains open, so
-  GAP-009 is not closed.
+  executable chat-runtime probes. The aggregate release proof has passed, so
+  GAP-009 is closed.
   Their architecture is now fixed by
   [ADR-0031](adr/0031-generalized-durable-agent-turns-and-provider-neutral-handoffs.md):
   append-only provider-neutral checkpoints, complete pre-dispatch adapter
@@ -262,8 +264,8 @@ closing them:
   are implemented. Authorized bounded `GetAgentTurn` inspection and fail-closed
   generalized runtime capability readiness are implemented without claiming
   the follow-on `ListAgentTurns`, `WatchAgentTurn`, broader protocol-client, or
-  transport-capability-advertisement surfaces. Aggregate release readiness is
-  still the closure gate.
+  transport-capability-advertisement surfaces. Aggregate release readiness has
+  passed and closes GAP-009 without claiming those surfaces.
 - **GAP-010** — [ADR-0013](adr/0013-authority-preserving-console-context-snapshots.md)
   and [ADR-0021](adr/0021-console-bound-workflow-agent-context.md), with
   migrations 0006 and 0014, implement an authority-preserving console-context slice:
@@ -279,7 +281,7 @@ closing them:
   and the context-selection, compaction, and prompt-injection regression fixtures
   required for full GAP-010 closure.
 
-Other P1/P2 gaps are unstarted in code except GAP-013 (partial: `centurion.v1`
+Other P1/P2 gaps are unstarted in code except GAP-013 (closed: `centurion.v1`
 error-detail and pagination messages, idempotent `StartRun`, embedded daemon
 ingress, and gap-free cursor-based live following now exist. The follow path
 uses in-process post-commit hints when available and a configurable SQLite poll
@@ -312,8 +314,8 @@ The secure configuration, vendored gRPC runtime, completion ownership, composed
 in-process/Unix/default-off mutual-TLS listeners, and authenticated TLS artifact
 and watch streaming have landed. Supported-operation parity is covered;
 broader service/client methods and transport-capability advertisement remain
-follow-ons. Aggregate transport/release evidence remains pending, so GAP-013
-remains open)
+follow-ons. The aggregate transport/release evidence has passed, closing
+GAP-013 without claiming those follow-ons)
 and GAP-011/GAP-019
 (partial, pulled forward by ADR-0003's containerized dev-stack slice: the
 `~/.centurion/` configuration/credential-directory layout, its
@@ -551,7 +553,7 @@ credential references, checkout policy, and artifact-transfer policy.
 local registered-root, owner-grant, selected-revision, and installed mapping
 slice. Remote principal, credential, checkout, and artifact policy remain open.
 
-### GAP-009 — Model-turn ambiguity
+### GAP-009 — Model-turn ambiguity (closed 2026-08-02)
 
 Persist model requests and turns with explicit states:
 
@@ -602,8 +604,8 @@ generalized-runtime readiness gating are implemented, including durable
 per-attempt and checked aggregate usage projection. Deterministic fixtures now
 cover fragmented repeated tool batches, partial and ambiguous terminal
 responses, and deadline stalls. List/watch inspection remains a planned
-follow-on; aggregate release evidence is the remaining gate, so GAP-009 remains
-open.
+follow-on. The aggregate release evidence has passed, so GAP-009 is closed
+without claiming that follow-on.
 
 Trusted capability provenance follows
 [ADR-0017](adr/0017-sqlite-model-registry-and-discovery-readiness.md).
@@ -667,7 +669,7 @@ envelope for:
 - graceful-shutdown deadline;
 - default model retry, failover, and token ceilings.
 
-### GAP-013 — Protobuf completeness
+### GAP-013 — Protobuf completeness (closed 2026-08-02)
 
 The `centurion.v1` contract adds a canonical error detail model, pagination,
 field masks, deadline/cancellation rules, API-capability negotiation, message
@@ -691,9 +693,10 @@ are also implemented. Their supported operation sets now share a
 malformed-input, authorization, deadline/cancellation, request-replay,
 reconnect, message-limit, and bounded-stream parity corpus. Service methods and
 clients beyond that supported set, transport-capability advertisement, and
-aggregate transport/release evidence are not implemented. The broader methods
-and advertisement are follow-ons outside this closing slice; aggregate evidence
-is the remaining GAP-013 gate.
+broader methods are not implemented. Those methods and
+transport-capability advertisement are follow-ons outside this closing slice.
+The aggregate transport/release evidence has passed and closes GAP-013 without
+claiming them.
 
 ADR-0019 fixes additive interaction-service evolution, selected-console
 authorization, bounded pages and answers, capability gating, and old-client
@@ -712,8 +715,8 @@ listeners are implemented, with artifact and watch streaming additionally
 served by the authenticated TLS adapter. The artifact fault corpus now covers
 zero, chunk/total boundary, binary, cancellation/resume, digest, and non-leaking
 authorization behavior. Missing service/client methods and capability
-advertisement remain planned follow-ons; aggregate release evidence is the
-remaining gate, so GAP-013 remains open.
+advertisement remain planned follow-ons. The aggregate release evidence has
+passed, so GAP-013 is closed without claiming those follow-ons.
 
 The additive `model.proto` catalog, explanation, current-selection,
 revision-fenced mutation, and durable catalog-watch messages are also
@@ -737,8 +740,9 @@ daemon/loopback plane. The authenticated gRPC listeners, secure configuration,
 vendored gRPC runtime, and TLS artifact/watch streaming are implemented, and
 the supported adapter operations have normalized negative/replay/reconnect and
 bounded-stream parity coverage. Missing service/client methods and
-transport-capability advertisement remain planned follow-ons; aggregate
-transport/release evidence is the remaining gate, so GAP-013 remains open.
+transport-capability advertisement remain planned follow-ons. The aggregate
+transport/release evidence has passed, so GAP-013 is closed without claiming
+those follow-ons.
 
 ### GAP-014 — SQLite operations
 

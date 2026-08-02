@@ -1496,7 +1496,8 @@ tests reject hostile endpoint and certificate values before listener mutation.
 Protocol-only clients beyond the run slice, service-method
 parity across adapters, and transport-capability advertisement remain explicit
 follow-ons outside the accepted closing slice. Aggregate release evidence is
-the remaining gap-closure gate.
+the final gap-closure gate; the accepted matrix has passed, so GAP-009 and
+GAP-013 are closed without claiming those broader follow-ons.
 
 ### Service boundary
 

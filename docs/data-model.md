@@ -68,8 +68,8 @@ Owner-authorized bounded `GetAgentTurn` inspection and fail-closed
 generalized-runtime capability/readiness publication are implemented;
 the deterministic continuation/fallback corpus now covers fragmented tool
 calls, repeated batches, partial/ambiguous responses, and stalled deadlines.
-List/watch inspection remains a planned non-blocking extension; aggregate
-GAP-009 closure evidence remains pending.
+List/watch inspection remains a planned non-blocking extension. The aggregate
+release matrix has passed, so GAP-009 is closed without claiming that extension.
 All other domains (signals, prompts, messages, skills, context,
 integration sagas, configuration, budgets, logs,
 schedules) are design only.
@@ -87,7 +87,8 @@ I/O, startup reconciliation, and artifact health/readiness projections. The
 artifact fault matrix covers zero/boundary/binary publication,
 cancellation/resume, digest enforcement, and non-leaking authorization.
 List/watch inspection and broader service capabilities remain later extensions;
-aggregate release proof remains the closing gate.
+the aggregate release proof has passed and closes GAP-009 and GAP-013 without
+claiming those extensions.
 
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) governs the
 workspace/tool evolution implemented by `0011_workspace_registry_tools`. Its
