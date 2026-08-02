@@ -9,7 +9,9 @@
 #include <centurion/v1/health.pb.h>
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -2039,22 +2041,68 @@ static_assert(tcp_test_token.size() == 64);
 class fake_model_server {
   std::filesystem::path _ready_path;
   pid_t                 _pid{-1};
+  int                   _watchdog_writer{-1};
   std::string           _base_url;
 
 public:
-  explicit fake_model_server(std::string_view fixture = "chat_success.json")
+  explicit fake_model_server(std::string_view fixture = "chat_success.json", int extra_watchdog_fd = -1, int exit_notify_fd = -1)
       : _ready_path(std::filesystem::temp_directory_path() /
                     std::format("centurion-daemon-model-ready-{}-{}.json", static_cast<long>(::getpid()),
                                 std::chrono::steady_clock::now().time_since_epoch().count())) {
     const auto scenario = std::filesystem::path(CENTURION_DAEMON_FIXTURES) / fixture;
-    _pid                = ::fork();
+    int        watchdog[2]{};
+    if (::pipe(watchdog) != 0) {
+      throw std::runtime_error("failed to create fake CLIProxyAPI watchdog pipe");
+    }
+    const auto reader_flags            = ::fcntl(watchdog[0], F_GETFD);
+    const auto writer_flags            = ::fcntl(watchdog[1], F_GETFD);
+    const auto configured_writer       = writer_flags >= 0 && ::fcntl(watchdog[1], F_SETFD, writer_flags | FD_CLOEXEC) == 0;
+    const auto configured_writer_flags = configured_writer ? ::fcntl(watchdog[1], F_GETFD) : -1;
+    if (reader_flags < 0 || writer_flags < 0 || (reader_flags & FD_CLOEXEC) != 0 || !configured_writer ||
+        configured_writer_flags < 0 || (configured_writer_flags & FD_CLOEXEC) == 0) {
+      ::close(watchdog[0]);
+      ::close(watchdog[1]);
+      throw std::runtime_error("failed to configure fake CLIProxyAPI watchdog descriptor inheritance");
+    }
+    std::vector<std::string> arguments{CENTURION_PYTHON_EXECUTABLE,
+                                       CENTURION_FAKE_CLIPROXYAPI,
+                                       "--scenario",
+                                       scenario.string(),
+                                       "--ready-file",
+                                       _ready_path.string(),
+                                       "--watchdog-fd",
+                                       std::to_string(watchdog[0])};
+    if (extra_watchdog_fd >= 0) {
+      arguments.insert(arguments.end(), {"--watchdog-fd", std::to_string(extra_watchdog_fd)});
+    }
+    if (exit_notify_fd >= 0) {
+      arguments.insert(arguments.end(), {"--exit-notify-fd", std::to_string(exit_notify_fd)});
+    }
+    std::vector<char*> argv;
+    argv.reserve(arguments.size() + 1U);
+    for (auto& argument : arguments) {
+      argv.push_back(argument.data());
+    }
+    argv.push_back(nullptr);
+    _pid = ::fork();
     if (_pid == 0) {
-      ::execl(CENTURION_PYTHON_EXECUTABLE, CENTURION_PYTHON_EXECUTABLE, CENTURION_FAKE_CLIPROXYAPI, "--scenario",
-              scenario.c_str(), "--ready-file", _ready_path.c_str(), static_cast<char*>(nullptr));
+      ::close(watchdog[1]);
+      ::execv(CENTURION_PYTHON_EXECUTABLE, argv.data());
       std::_Exit(127);
     }
-    if (_pid < 0)
+    if (_pid < 0) {
+      ::close(watchdog[0]);
+      ::close(watchdog[1]);
       throw std::runtime_error("failed to fork fake CLIProxyAPI");
+    }
+    ::close(watchdog[0]);
+    _watchdog_writer = watchdog[1];
+    if (extra_watchdog_fd >= 0) {
+      ::close(extra_watchdog_fd);
+    }
+    if (exit_notify_fd >= 0) {
+      ::close(exit_notify_fd);
+    }
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (std::chrono::steady_clock::now() < deadline) {
       std::ifstream ready(_ready_path);
@@ -2074,8 +2122,16 @@ public:
   ~fake_model_server() {
     stop();
   }
+
+  fake_model_server(const fake_model_server&)                    = delete;
+  auto operator=(const fake_model_server&) -> fake_model_server& = delete;
+
   [[nodiscard]] auto base_url() const -> std::string_view {
     return _base_url;
+  }
+
+  [[nodiscard]] auto pid() const -> pid_t {
+    return _pid;
   }
 
   [[nodiscard]] auto chat_request_count() const -> std::size_t {
@@ -2119,6 +2175,10 @@ private:
   }
 
   auto stop() noexcept -> void {
+    if (_watchdog_writer >= 0) {
+      ::close(_watchdog_writer);
+      _watchdog_writer = -1;
+    }
     if (_pid > 0) {
       ::kill(_pid, SIGTERM);
       static_cast<void>(::waitpid(_pid, nullptr, 0));
@@ -2128,6 +2188,81 @@ private:
     std::filesystem::remove(_ready_path, ignored);
   }
 };
+
+auto fake_process_gone(pid_t pid, std::chrono::seconds timeout) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    errno = 0;
+    if (::kill(pid, 0) == -1 && errno == ESRCH) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
+auto pipe_reached_eof(int fd, std::chrono::seconds timeout) -> bool {
+  ::pollfd   descriptor{.fd = fd, .events = POLLIN | POLLHUP, .revents = 0};
+  const auto ready = ::poll(std::addressof(descriptor), 1,
+                            static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(timeout).count()));
+  if (ready <= 0) {
+    return false;
+  }
+  char byte{};
+  return ::read(fd, std::addressof(byte), 1) == 0;
+}
+
+TEST_CASE("daemon CLIProxyAPI fake exits without holding CTest capture pipes when its launcher crashes",
+          "[daemon][model][fixture][lifecycle][crash]") {
+  int cleanup_to_fake[2]{};
+  int fake_to_test[2]{};
+  int pid_to_test[2]{};
+  REQUIRE(::pipe(cleanup_to_fake) == 0);
+  REQUIRE(::pipe(fake_to_test) == 0);
+  REQUIRE(::pipe(pid_to_test) == 0);
+  const auto launcher = ::fork();
+  REQUIRE(launcher >= 0);
+  if (launcher == 0) {
+    ::close(cleanup_to_fake[1]);
+    ::close(fake_to_test[0]);
+    ::close(pid_to_test[0]);
+    try {
+      fake_model_server fake("chat_success.json", cleanup_to_fake[0], fake_to_test[1]);
+      const auto        fake_pid = fake.pid();
+      if (::write(pid_to_test[1], std::addressof(fake_pid), sizeof(fake_pid)) != sizeof(fake_pid)) {
+        std::_Exit(1);
+      }
+      ::raise(SIGKILL);
+      std::_Exit(1);
+    } catch (...) {
+      std::_Exit(1);
+    }
+  }
+  ::close(cleanup_to_fake[0]);
+  ::close(fake_to_test[1]);
+  ::close(pid_to_test[1]);
+
+  pid_t fake_pid{-1};
+  REQUIRE(::read(pid_to_test[0], std::addressof(fake_pid), sizeof(fake_pid)) == sizeof(fake_pid));
+  ::close(pid_to_test[0]);
+  REQUIRE(fake_pid > 0);
+
+  int launcher_status{};
+  REQUIRE(::waitpid(launcher, std::addressof(launcher_status), 0) == launcher);
+  REQUIRE(WIFSIGNALED(launcher_status));
+  CHECK(WTERMSIG(launcher_status) == SIGKILL);
+
+  const auto capture_pipe_closed = pipe_reached_eof(fake_to_test[0], std::chrono::seconds(3));
+  const auto fake_exited         = fake_process_gone(fake_pid, std::chrono::seconds(3));
+  CHECK(capture_pipe_closed);
+  CHECK(fake_exited);
+
+  ::close(cleanup_to_fake[1]);
+  if (!fake_exited) {
+    static_cast<void>(::kill(fake_pid, SIGKILL));
+  }
+  ::close(fake_to_test[0]);
+}
 
 TEST_CASE("daemon restart recovers original version-1 chat input with selected workspace under zero-tool authority",
           "[daemon][console][chat][model][compatibility][restart][recovery]") {
