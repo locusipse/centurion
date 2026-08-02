@@ -11,7 +11,8 @@
         "status": 200,
         "headers": {"Content-Type": "text/event-stream"},
         "stream": [
-          {"id":"provider-tool-request-one","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-one","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\",\"offset\":0}"}},{"index":1,"id":"provider-call-read-two","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\",\"offset\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}},
+          {"id":"provider-tool-request-one","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-one","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note"}},{"index":1,"id":"provider-call-read-two","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note"}}]} ,"finish_reason":null}]},
+          {"id":"provider-tool-request-one","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":".txt\",\"offset\":0}"}},{"index":1,"function":{"arguments":".txt\",\"offset\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11}},
           "[DONE]"
         ]
       }
@@ -22,7 +23,8 @@
         "status": 200,
         "headers": {"Content-Type": "text/event-stream"},
         "stream": [
-          {"id":"provider-tool-request-two","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-three","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note.txt\",\"offset\":2}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":16,"completion_tokens":2,"total_tokens":18}},
+          {"id":"provider-tool-request-two","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"provider-call-read-three","type":"function","function":{"name":"workspace.read_file.v1","arguments":"{\"path\":\"note"}}]},"finish_reason":null}]},
+          {"id":"provider-tool-request-two","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":".txt\",\"offset\":2}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":16,"completion_tokens":2,"total_tokens":18}},
           "[DONE]"
         ]
       }
@@ -33,7 +35,8 @@
         "status": 200,
         "headers": {"Content-Type": "text/event-stream"},
         "stream": [
-          {"id":"provider-grounded-answer","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"grounded after two reads"},"finish_reason":"stop"}],"usage":{"prompt_tokens":24,"completion_tokens":5,"total_tokens":29}},
+          {"id":"provider-grounded-answer","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"grounded "},"finish_reason":null}]},
+          {"id":"provider-grounded-answer","model":"gpt-5.4-mini-2026-07-17","choices":[{"index":0,"delta":{"content":"after two reads"},"finish_reason":"stop"}],"usage":{"prompt_tokens":24,"completion_tokens":5,"total_tokens":29}},
           "[DONE]"
         ]
       }

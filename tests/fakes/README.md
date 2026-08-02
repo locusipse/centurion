@@ -61,3 +61,12 @@ inventory, while the changed, empty, and duplicate catalogs exercise refresh
 and fail-closed transitions. `model_adapter_profiles.json` covers the three
 compiled adapter profiles with fragmented content, tool calls, structured
 output, exact/alias/mismatched identities, and stable provider failure shapes.
+
+Daemon-facing generalized-turn scripts live in `tests/daemon/fixtures/` and
+are exercised through this same fake without network access or provider
+credentials. `chat_workspace_tool_twice.json` deliberately splits every
+tool-call argument and terminal response across legal SSE events. The partial,
+ambiguous, and deadline fixtures model the three non-success terminal
+boundaries: an explicit `length` finish, a disconnect after dispatched output,
+and a response stalled before any terminal bytes. The fake contract test
+consumes each script so an added fixture cannot be silently skipped.

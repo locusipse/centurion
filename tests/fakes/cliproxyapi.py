@@ -326,8 +326,13 @@ class _CLIProxyAPIHandler(BaseHTTPRequestHandler):
             if disconnect_after is not None and index >= int(disconnect_after):
                 self._abort_connection()
                 return
-            self.wfile.write(fragment)
-            self.wfile.flush()
+            try:
+                self.wfile.write(fragment)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                # Deadline fixtures intentionally let the client abandon a
+                # stalled stream before any terminal event is sent.
+                return
 
     def _send_partial(self, status: int, body: bytes, expected_length: int, headers: JsonObject) -> None:
         self.send_response(status)
