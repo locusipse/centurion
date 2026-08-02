@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -298,6 +299,35 @@ auto wait_for_listener(std::uint16_t port, std::chrono::milliseconds timeout = s
   return false;
 }
 
+auto unix_listener_accepts(const std::filesystem::path& socket) -> bool {
+  const auto& native = socket.native();
+  ::sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  if (native.empty() || native.size() >= sizeof(address.sun_path)) {
+    return false;
+  }
+  std::memcpy(address.sun_path, native.c_str(), native.size());
+  const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return false;
+  }
+  const bool connected = ::connect(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0;
+  ::close(fd);
+  return connected;
+}
+
+auto wait_for_unix_listener(const std::filesystem::path& socket,
+                            std::chrono::milliseconds timeout = std::chrono::seconds(5)) -> bool {
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (unix_listener_accepts(socket)) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return false;
+}
+
 auto configure_endpoint(process_workspace& workspace, std::uint16_t port) -> void {
   {
     std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
@@ -512,8 +542,16 @@ TEST_CASE("daemon resolves listener configuration and bearer token at the invoca
                        "1", "--max-workflows", "1"},
                       out_path, err_path, workspace.home_directory());
 
-  REQUIRE(wait_for_listener(port));
+  // The compatibility TCP listener binds before the owner-only service-plane
+  // listener. Prove both are accepting before invoking the one-shot
+  // healthcheck, whose contract requires every configured listener to be
+  // ready. Instrumented startup can otherwise expose the interval between the
+  // two binds without indicating a daemon or healthcheck failure.
+  REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
+  REQUIRE(wait_for_unix_listener(workspace.config_directory() / "runtime" / "centuriond-v1.sock",
+                                 std::chrono::seconds(15)));
   const auto healthcheck = run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck"});
+  INFO(healthcheck.err);
   CHECK(exited_successfully(healthcheck.status));
   const auto token = read_file(workspace.config_directory() / "token");
   REQUIRE(token.size() == bearer_token.size());

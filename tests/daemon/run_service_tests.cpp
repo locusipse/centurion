@@ -1884,7 +1884,10 @@ TEST_CASE("follow_run exposes non-advancing keepalives without durable mutation"
   create_follow_run(writer, follow_run_id, "01981000-0000-7000-8000-00000000c101");
   auto                                           follower_db = open_database(workspace.path() / "centurion.db", false);
   centurion::store::workflow_repository          follower_repo(follower_db);
-  centurion::service::run_service                service(follower_repo, fixed_time, &notifier, 20ms);
+  // Keep the producer's durable recheck and the consumer's keepalive on a
+  // realistic interval. A 20 ms interval makes their independent steady-clock
+  // waits race under instrumentation instead of testing the wire contract.
+  centurion::service::run_service                service(follower_repo, fixed_time, &notifier, 200ms);
   std::stop_source                               stop;
   std::vector<::centurion::v1::WatchRunResponse> delivered;
   auto                                           request = watch_request(follow_run_id);
@@ -1900,7 +1903,7 @@ TEST_CASE("follow_run exposes non-advancing keepalives without durable mutation"
         },
         stop.get_token());
   });
-  REQUIRE(pending.wait_for(2s) == std::future_status::ready);
+  REQUIRE(pending.wait_for(10s) == std::future_status::ready);
   auto result = pending.get();
   INFO((result.has_value() ? std::string_view{} : result.error().message()));
   REQUIRE(result.has_value());
