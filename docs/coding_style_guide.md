@@ -125,6 +125,43 @@ code, in the same change** — never deferred to "later." A missing or stale doc
 comment is a defect, exactly like a failing test. When you generate or modify a
 declaration, write or update its comment in the same edit.
 
+### File-level documentation
+
+Every repository-authored C++ source file (`*.cppm`, `*.cpp`, and `*.hpp`)
+starts with a Doxygen file comment. Put it before the global module fragment,
+module declaration, include guard, `#pragma once`, or first include. A required
+legal notice may precede it. Vendored and generated sources are exempt; when the
+project owns the generator or template, make it emit the file comment.
+
+The comment is the file's orientation layer. A reader should be able to read it
+before the code and understand:
+
+- **what the file owns** — its role and primary responsibility;
+- **how it works** — the important control flow, data flow, or implementation
+  strategy, at a stable architectural level; and
+- **how it fits** — the modules, translation units, services, or files that
+  provide its inputs, consume its outputs, or share an important invariant with
+  it.
+
+Use `@file` followed by a one-line `@brief`, then prose for the mechanism and
+relationships. Use `@see` for useful navigational references. Do not mechanically
+repeat every import/include or narrate functions line by line; record the
+relationships and behavior that help a new reader form the correct mental model.
+
+Apply the rule according to the file kind:
+
+- A `*.cppm` comment names the module's boundary, summarizes what it exports or
+  implements, and identifies its architecturally significant upstream and
+  downstream modules.
+- A `*.cpp` comment identifies the implementation, executable entry point, test,
+  or adapter it contributes to and the contract it implements or exercises.
+- A `*.hpp` comment identifies the exceptional header contract, why it remains a
+  header, and its significant providers and consumers.
+
+Keep the file comment synchronized with changes to ownership, behavior, or
+dependencies in the same change. Moving a responsibility between files therefore
+requires updating both files' comments.
+
 **What must be documented.** Every exported entity in a module interface unit
 (`*.cppm`): public types, their member functions, free functions, template
 parameters, enums. Non-exported implementation details use plain `//` comments
@@ -167,6 +204,17 @@ fix, even though the lint is non-fatal (`WARN_AS_ERROR = NO`).
 Putting layout, naming, and documentation together:
 
 ```cpp
+/**
+ * @file
+ * @brief Defines the public session value used by the example service.
+ *
+ * The module owns session identity and exposes it as a lifetime-bound view. The
+ * example service constructs sessions and passes them to the example repository
+ * for persistence; neither collaborator owns the identity contract.
+ *
+ * @see centurion.example_service
+ * @see centurion.example_repository
+ */
 export module centurion.example;
 
 import std;
