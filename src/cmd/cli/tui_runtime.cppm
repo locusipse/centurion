@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the public entry point and options for the terminal TUI.
+ *
+ * Top-level CLI dispatch invokes this module; its implementation composes all private TUI components with the console
+ * transport boundary.
+ * @see centurion.cli
+ * @see centurion.cli.console_controller
+ */
 module;
 
 #include "ingress.hpp"

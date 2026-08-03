@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares lifecycle and dependencies for the remote mutual-TLS listener.
+ *
+ * Engine composition supplies frozen service-plane policy, executors, stores, and console services through this
+ * private boundary; the listener owns only authenticated transport adaptation.
+ * @see centurion.config:service_plane
+ * @see centurion.daemon.grpc_runtime
+ */
 #pragma once
 
 #include <chrono>

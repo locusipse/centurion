@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the OpenAI-compatible chat request and streaming codec API.
+ *
+ * The module bridges provider-neutral model messages with bounded OpenAI JSON and SSE representations while leaving
+ * routing, retries, and durable tool semantics to daemon-owned policy.
+ * @see centurion.model
+ * @see centurion.http.sse
+ */
 export module centurion.model.openai_chat;
 
 import centurion.http.sse;

@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Verifies structured ownership of gRPC completion operations.
+ *
+ * The scenario exercises admission, executor resumption, cancellation, duplicate completions, queue shutdown, and
+ * destruction races in `centurion.daemon.grpc_runtime`.
+ */
+
 // Scenario 1963 — "Happy path: gRPC runtime obeys existing structured
 // concurrency" (task 5290, ADR-0032 "gRPC completion and shutdown ownership").
 //

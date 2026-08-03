@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares lifecycle and dependencies for the loopback TCP listener.
+ *
+ * Engine composition supplies executors, services, notifier, token, and resource limits through this private boundary;
+ * the listener contributes only authenticated framed transport behavior.
+ * @see local_reference.hpp
+ * @see console_service.hpp
+ */
 #pragma once
 
 #include "database_factory_handle.hpp"

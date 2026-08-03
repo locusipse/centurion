@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines terminal-local control recognition and completion.
+ *
+ * REPL and TUI input paths use this module for controls such as detach and local completion that must never be sent to
+ * the daemon as console commands or chat text.
+ * @see centurion.cli.repl
+ * @see centurion.cli.tui_controls
+ */
 export module centurion.cli.local_controls;
 
 import std;

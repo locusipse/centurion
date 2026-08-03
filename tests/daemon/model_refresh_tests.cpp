@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies serialized model discovery and registry refresh.
+ *
+ * The suite exercises refresh coordination, provider failures, qualification, atomic generation commits, health
+ * evidence, redaction, and concurrent requests across refresh and store layers.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <chat_prerequisites.hpp>
 

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements deterministic workflow replay and worker execution.
+ *
+ * Workers load durable history from `centurion.store`, invoke the selected evaluator, validate emitted commands, and
+ * atomically append decisions while using `centurion.notify` only to wake observers.
+ * @see centurion.workflow
+ * @see centurion.store
+ */
 module centurion.workflow;
 
 import centurion.async;

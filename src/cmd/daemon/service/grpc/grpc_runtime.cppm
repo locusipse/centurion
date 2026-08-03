@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the daemon's structured gRPC completion-runtime primitives.
+ *
+ * Unix, in-process, and TLS listeners use these adapters to bind completion queues to Centurion executors with bounded
+ * admission, cancellation, shutdown, and single-completion guarantees.
+ * @see centurion.async
+ * @see grpc_cq_pump.hpp
+ */
 export module centurion.daemon.grpc_runtime;
 
 import std;

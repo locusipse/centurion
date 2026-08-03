@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies workflow definitions, runs, history, commands, and recovery queries.
+ *
+ * The suite covers immutable versioned definitions, admission, event sequencing, command idempotency, ownership fences,
+ * terminal outcomes, cancellation, leases, and replay reconstruction.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.store;

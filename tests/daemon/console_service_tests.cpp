@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable console, health, model, workspace, and watch operations.
+ *
+ * The suite composes ConsoleService with its engine and repositories to exercise authorization, command routing, chat
+ * admission, snapshots, reconnection, model selection, and capability publication.
+ */
 #include "console_engine.hpp"
 #include "console_service.hpp"
 #include "run_control_console_bridge.hpp"

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the daemon-owned read-only workspace tool executor.
+ *
+ * The module validates canonical relative requests and executes them under frozen store limits and workspace authority;
+ * model protocol code owns admission, persistence, and continuation.
+ * @see centurion.store
+ * @see centurion.daemon.model:tool_protocol
+ */
 export module centurion.daemon.workspace_read;
 
 import centurion.async;

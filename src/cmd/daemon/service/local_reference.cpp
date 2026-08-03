@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the authenticated loopback reference protocol dispatcher.
+ *
+ * Framed local requests are decoded, authenticated, audited, and routed to canonical run, console, workspace, agent,
+ * interaction, and artifact services with bounded streaming callbacks.
+ * @see local_reference.hpp
+ * @see tcp_listener.hpp
+ */
 #include "local_reference.hpp"
 
 #include "console_service.hpp"

@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Defines the small runtime metadata surface for `centurion.v1`.
+ *
+ * Tests and startup checks use this module to verify the package and linked schema set while generated Protobuf types
+ * remain isolated behind their established C++ integration boundary.
+ * @see protocol_bridge.cpp
+ */
 export module centurion.protocol;
 
 import std;

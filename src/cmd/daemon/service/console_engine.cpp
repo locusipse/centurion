@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements durable console sessions, commands, chat admission, and watches.
+ *
+ * The engine authorizes principals, mutates console state through repositories, freezes model/workspace authority for
+ * new turns, and emits monotonic snapshots consumed by ConsoleService.
+ * @see console_engine.hpp
+ * @see chat_prerequisites.hpp
+ */
 #include "console_engine.hpp"
 
 #include "console_command.hpp"

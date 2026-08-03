@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements embedded run admission through the daemon application boundary.
+ *
+ * Inputs are translated into canonical StartRun semantics backed by a supplied database factory, keeping embedded
+ * callers aligned with authenticated listener behavior.
+ * @see ingress.hpp
+ * @see run_service.hpp
+ */
 #include "ingress.hpp"
 
 #include <format>

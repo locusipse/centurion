@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines deterministic workflow evaluation, commands, and worker supervision.
+ *
+ * The module separates pure history evaluation from live activity scheduling and persists every durable decision
+ * through `centurion.store`; daemon composition supplies evaluators and execution policy.
+ * @see centurion.activity
+ * @see centurion.store
+ */
 export module centurion.workflow;
 
 import centurion.async;

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements owned pumping of a gRPC completion queue.
+ *
+ * A dedicated lifecycle drains completion tags into the module-based completion adapter and coordinates shutdown so no
+ * callback or coroutine resumes after its listener is destroyed.
+ * @see grpc_cq_pump.hpp
+ * @see centurion.daemon.grpc_runtime
+ */
 #include "grpc_cq_pump.hpp"
 
 #include <atomic>

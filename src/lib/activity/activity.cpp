@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements durable activity-worker execution for `centurion.activity`.
+ *
+ * The worker claims scheduled activities from `centurion.store`, invokes their asynchronous handlers through
+ * `centurion.async`, and commits fenced completion or failure results for workflow replay.
+ * @see centurion.activity
+ * @see centurion.store
+ */
 module centurion.activity;
 
 import centurion.async;

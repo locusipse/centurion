@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements authenticated loopback TCP ingress for run operations.
+ *
+ * The adapter resolves the shared endpoint and bearer token, exchanges bounded framed requests with `centuriond`, and
+ * maps protocol responses into transport-neutral CLI outcomes.
+ * @see tcp_ingress.hpp
+ * @see ingress.hpp
+ */
 #include "tcp_ingress.hpp"
 
 #include <arpa/inet.h>

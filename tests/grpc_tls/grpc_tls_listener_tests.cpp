@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Verifies mutual-TLS listener identity, authorization, and service behavior.
+ *
+ * The scenarios cover certificate material, fingerprint principals, scopes, remote binding, canonical RPC parity,
+ * streaming, resource bounds, rotation, and fail-closed startup or peer rejection.
+ */
+
 // Scenario 1968 — "Error path: TLS identity and authorization fail closed"
 // (task 5293, ADR-0032 "Transport parity, identity, and secure configuration" +
 // "gRPC completion and shutdown ownership").

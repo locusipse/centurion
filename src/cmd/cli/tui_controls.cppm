@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines TUI keys, focus state, local editor actions, and user intents.
+ *
+ * The runtime feeds decoded input through this module, and the view consumes the resulting intents without owning
+ * console transport or durable state.
+ * @see centurion.cli.tui_runtime
+ * @see centurion.cli.tui_view
+ */
 export module centurion.cli.tui_controls;
 
 import centurion.cli.tui_state;

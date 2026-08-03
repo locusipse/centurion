@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements canonical RPC audit recording and redaction.
+ *
+ * Calls record bounded transport, principal, operation, outcome, and timing evidence through the store audit repository
+ * while excluding payloads and secrets according to operation semantics.
+ * @see rpc_audit.hpp
+ * @see rpc_semantics.hpp
+ */
 #include "rpc_audit.hpp"
 
 #include <array>

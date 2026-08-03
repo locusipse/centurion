@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements TUI frame rendering and the terminal event-loop adapter.
+ *
+ * The view projects immutable TUI state into ANSI output, translates terminal callbacks into intents, and leaves all
+ * durable console mutations to the runtime and controller.
+ * @see centurion.cli.tui_view
+ * @see centurion.cli.tui_state
+ */
 module;
 
 #include <ftxui/component/app.hpp>

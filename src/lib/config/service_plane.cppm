@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the restart-bound Unix and mutual-TLS service-plane policy.
+ *
+ * This partition models listener identities, certificate principals, resource ceilings, and structured launcher
+ * projections consumed by daemon configuration and gRPC listener composition.
+ * @see centurion.config
+ * @see centurion.daemon.grpc_runtime
+ */
 export module centurion.config:service_plane;
 
 import :error;

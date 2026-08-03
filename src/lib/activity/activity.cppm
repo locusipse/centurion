@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the public durable activity-worker contract.
+ *
+ * This module connects typed activity handlers to the store-backed claim, heartbeat, cancellation, and completion
+ * lifecycle consumed by workflow execution and daemon supervision.
+ * @see centurion.store
+ * @see centurion.workflow
+ */
 export module centurion.activity;
 
 import centurion.async;

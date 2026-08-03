@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies generalized turn, checkpoint, adapter, tool, and budget persistence.
+ *
+ * The suite exercises admission, immutable snapshots, lineage, dispatch evidence, ordered tool batches, terminal
+ * single-assignment, recovery queries, authority revisions, and retention constraints.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

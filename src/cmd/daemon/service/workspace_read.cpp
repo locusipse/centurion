@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements contained, bounded reads from a registered workspace root.
+ *
+ * Paths are normalized and traversed from a retained root descriptor using no-follow handle-relative opens; regular
+ * file bytes are range-limited, hashed, and encoded for durable model-tool results.
+ * @see centurion.daemon.workspace_read
+ * @see centurion.daemon.model:tool_protocol
+ */
 module;
 
 #include <cerrno>

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies bounded asynchronous HTTP transport and trust policy.
+ *
+ * The suite covers URL classification, headers and bodies, buffering, streaming, cancellation, timeouts, response limits,
+ * executor behavior, and trusted-host restrictions in `centurion.http`.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <csignal>
 #include <fcntl.h>

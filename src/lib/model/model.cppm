@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines provider-neutral model requests, responses, streams, and failures.
+ *
+ * Provider codecs implement this contract while daemon-owned routing, qualification, and turn supervision consume it
+ * without depending on provider-specific wire formats.
+ * @see centurion.http
+ * @see centurion.model.openai_chat
+ */
 export module centurion.model;
 
 import centurion.http;

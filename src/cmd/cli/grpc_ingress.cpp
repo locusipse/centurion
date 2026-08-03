@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements Unix and mutual-TLS gRPC ingress for the CLI.
+ *
+ * The adapter resolves authenticated endpoint profiles, negotiates advertised capabilities, and implements bounded
+ * run and artifact operations using generated `centurion.v1` stubs.
+ * @see grpc_ingress.hpp
+ * @see centurion.config:service_plane
+ */
 #include "grpc_ingress.hpp"
 
 #include "centurion/v1/artifact.grpc.pb.h"

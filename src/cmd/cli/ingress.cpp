@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Implements common CLI ingress error-to-exit-code mapping.
+ *
+ * All transport adapters report through the private ingress vocabulary declared in `ingress.hpp`, allowing command
+ * dispatch to preserve one stable process-exit contract.
+ * @see ingress.hpp
+ */
 #include "ingress.hpp"
 
 #include <utility>

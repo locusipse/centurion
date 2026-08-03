@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the reusable replay-to-live watch transition algorithm.
+ *
+ * Run and console watches page durable events from a cursor, close the replay/live race, then consume notifications
+ * while preserving monotonic progress, cancellation, and bounded retry behavior.
+ * @see centurion.notify
+ * @see centurion.daemon.bounded_stream
+ */
 export module centurion.daemon.replay_follow;
 
 import std;

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines stable identities for Centurion's built-in workflow definitions.
+ *
+ * Store reconciliation and daemon admission share these constants so each built-in version retains an immutable
+ * durable identity across startup, replay, and protocol presentation.
+ * @see centurion.store
+ * @see centurion.workflow
+ */
 export module centurion.identity;
 
 import std;

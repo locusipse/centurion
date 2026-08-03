@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines and verifies model-adapter compatibility fixtures.
+ *
+ * Reviewed provider identities and capabilities are exercised against bounded request, stream, usage, tool-call, and
+ * error fixtures before qualification can publish a route generation.
+ * @see centurion.daemon.model:reviewed_manifest
+ * @see centurion.daemon.model:adapter_profiles
+ */
 export module centurion.daemon.model:compatibility_contract;
 
 import :tool_protocol;

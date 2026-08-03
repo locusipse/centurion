@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Aggregates the daemon-owned model registry and execution partitions.
+ *
+ * Engine and service composition import this module to reach reviewed manifests, qualification, refresh, adapter
+ * compatibility, and durable tool-protocol behavior through one daemon-private boundary.
+ * @see centurion.model
+ * @see centurion.daemon.model:qualification
+ */
 export module centurion.daemon.model;
 
 // The daemon's model-facing surface as one module. Each partition was

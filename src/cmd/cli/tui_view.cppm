@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines terminal rendering and view-loop contracts for the TUI.
+ *
+ * The runtime supplies reduced state and receives user intents through this module, which owns viewport layout and
+ * presentation but no transport or persistence behavior.
+ * @see centurion.cli.tui_runtime
+ * @see centurion.cli.tui_controls
+ */
 export module centurion.cli.tui_view;
 
 import centurion.cli.console_controller;

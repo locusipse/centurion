@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the trusted asynchronous HTTP client contract.
+ *
+ * The module models bounded requests, responses, streaming callbacks, trust classification, and transport failures
+ * used primarily by provider-neutral model clients.
+ * @see centurion.async
+ * @see centurion.model
+ */
 export module centurion.http;
 
 import centurion.async;

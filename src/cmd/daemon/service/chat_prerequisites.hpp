@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the synchronized chat-readiness and route-selection gate.
+ *
+ * Console and refresh services query this private boundary so provider availability, qualification, selection, and
+ * fallback policy remain daemon-owned and are frozen before turn admission.
+ * @see console_engine.hpp
+ * @see centurion.daemon.model:refresh
+ */
 #pragma once
 
 #include <array>

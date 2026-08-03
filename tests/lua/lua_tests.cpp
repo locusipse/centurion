@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies sandboxed Lua workflow evaluation and durable host calls.
+ *
+ * The suite covers language/API versions, command decoding, replay, instruction and memory ceilings, forbidden libraries,
+ * malformed workflows, deterministic results, and store-backed host behavior.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.async;

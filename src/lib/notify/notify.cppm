@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the process-local notifier used to wake durable run observers.
+ *
+ * Workflow and service layers publish best-effort change signals through this module; observers always re-read the
+ * authoritative store, so missed or duplicate notifications cannot change correctness.
+ * @see centurion.store
+ * @see centurion.workflow
+ */
 export module centurion.notify;
 
 import std;

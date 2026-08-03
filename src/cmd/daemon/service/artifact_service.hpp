@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the daemon's canonical ArtifactService application adapter.
+ *
+ * Generated artifact requests enter this private contract before transport-specific framing; run authorization,
+ * durable repositories, staging roots, and download sinks are explicit dependencies.
+ * @see artifact_service.cpp
+ * @see rpc_dispatch.hpp
+ */
 #pragma once
 
 #include "artifact_reconcile.hpp"

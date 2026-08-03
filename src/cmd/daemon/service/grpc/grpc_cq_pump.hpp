@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Declares the private gRPC completion-queue pump lifecycle.
+ *
+ * Listener implementations use this exceptional header to bridge generated gRPC queue events into
+ * `centurion.daemon.grpc_runtime` while retaining explicit startup and shutdown ownership.
+ * @see centurion.daemon.grpc_runtime
+ */
 #pragma once
 
 #include <expected>

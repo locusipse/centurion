@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares TLS material digests and authenticated-principal resolution.
+ *
+ * The TLS listener uses this private seam to prove restart-bound certificates and map peers through the shared
+ * service-plane policy before invoking application services.
+ * @see tls_listener.hpp
+ * @see centurion.config:service_plane
+ */
 #pragma once
 
 #include <optional>

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the embedded reference surface for canonical service operations.
+ *
+ * The header exposes private composition hooks for in-process run and artifact calls while preserving shared RPC audit
+ * and dispatch semantics.
+ * @see embedded_reference.cpp
+ * @see local_reference.hpp
+ */
 #pragma once
 
 #include "rpc_audit.hpp"

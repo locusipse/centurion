@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements durable console coordination for the REPL and TUI.
+ *
+ * The controller serializes console operations, reduces streamed snapshots, reconnects bounded watches, and exposes
+ * transport-neutral views consumed by both terminal front ends.
+ * @see centurion.cli.console_controller
+ * @see console_ingress.hpp
+ */
 module;
 
 #include "console_ingress.hpp"

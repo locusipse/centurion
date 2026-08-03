@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable pause, resume, cancel, and generation fencing.
+ *
+ * The suite drives legal and conflicting run-control transitions, activity stop policy, request replay, event emission,
+ * and worker-visible generations in `centurion.store`.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

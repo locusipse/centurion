@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements exact model discovery qualification and route generation.
+ *
+ * Provider inventory is normalized, matched against the reviewed manifest and compatibility evidence, then compiled
+ * into deterministic qualified candidates that the durable registry can publish.
+ * @see centurion.daemon.model:qualification
+ * @see centurion.daemon.model:reviewed_manifest
+ */
 module centurion.daemon.model;
 
 import centurion.crypto;

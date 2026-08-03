@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the command-neutral cryptography and identity-generation API.
+ *
+ * Store, configuration, protocol, and model code use this module for hashes, encodings, secure comparisons, random
+ * tokens, and UUIDv7 identities without depending directly on vendored libraries.
+ * @see centurion.store
+ * @see centurion.config
+ */
 export module centurion.crypto;
 
 import std;

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the reviewed model identities and capability facts trusted by Centurion.
+ *
+ * Qualification compares provider discovery only against this closed manifest; adapter profiles and registry
+ * generations therefore derive from explicit reviewed evidence rather than provider self-description alone.
+ * @see centurion.daemon.model:qualification
+ * @see centurion.daemon.model:compatibility_contract
+ */
 export module centurion.daemon.model:reviewed_manifest;
 
 import std;

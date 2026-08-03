@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the CLI-private loopback console ingress contract.
+ *
+ * This exceptional header shares wire records and console operations between the conventional TCP implementation and
+ * module-based console controller without exposing them as public reusable APIs.
+ * @see console_controller.cppm
+ * @see tcp_ingress.hpp
+ */
 #pragma once
 
 #include "ingress.hpp"

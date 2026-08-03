@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the canonical workspace registry and selection service.
+ *
+ * Loopback adapters invoke this private Protobuf-facing boundary; repository transactions own workspace identities,
+ * owner grants, selection fences, revisions, and replay-safe request outcomes.
+ * @see workspace_service.cpp
+ * @see run_service.hpp
+ */
 #pragma once
 
 #include "run_service.hpp"

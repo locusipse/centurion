@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares lifecycle and dependencies for the owner-only Unix listener.
+ *
+ * Engine composition uses this private header to bind the service-plane socket to canonical services and executors
+ * without exposing generated gRPC types through the daemon module interface.
+ * @see centurion.config:service_plane
+ * @see grpc_cq_pump.hpp
+ */
 #pragma once
 
 #include <chrono>

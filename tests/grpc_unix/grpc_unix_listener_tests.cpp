@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Verifies owner-local Unix gRPC listener lifecycle and semantics.
+ *
+ * The scenarios exercise socket permissions and cleanup, explicit local identity, supported service parity, watches,
+ * resource limits, cancellation, restart, and rejection of unsafe filesystem state.
+ */
+
 // Scenario 1967 — "Happy path: a local Unix socket authenticates an explicit
 // principal" (task 5292, ADR-0032 "Transport parity, identity, and secure
 // configuration" + "gRPC completion and shutdown ownership" + decision 835).

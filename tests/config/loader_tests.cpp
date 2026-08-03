@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies layered typed configuration loading through the `etc` adapter.
+ *
+ * The suite checks source precedence, provenance, parse failures, and closed-key behavior that daemon configuration
+ * composition relies on before constructing runtime policy.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import etc.config;

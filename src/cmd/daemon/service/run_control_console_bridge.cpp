@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements console run-control commands through canonical run policy.
+ *
+ * Pause, resume, and cancel requests are translated from console invocations into fenced durable transitions and
+ * worker signals, then reflected back into the console event stream.
+ * @see run_control_console_bridge.hpp
+ * @see run_service.hpp
+ */
 #include "run_control_console_bridge.hpp"
 
 #include "run_service.hpp"

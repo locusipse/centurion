@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements deterministic reduction of console events into TUI state.
+ *
+ * Snapshot, run, interaction, model, workspace, and local UI events update bounded projections that the renderer can
+ * consume without performing transport operations.
+ * @see centurion.cli.tui_state
+ * @see centurion.cli.console_controller
+ */
 module centurion.cli.tui_state;
 
 import std;

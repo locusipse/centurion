@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies authenticated loopback listener framing and service routing.
+ *
+ * The suite exercises socket lifecycle, bearer tokens, frame limits, malformed input, concurrent connections, streaming,
+ * cancellation, and canonical run/console dispatch through the real TCP boundary.
+ */
 #include "console_engine.hpp"
 #include "run_service.hpp"
 #include "tcp_listener.hpp"

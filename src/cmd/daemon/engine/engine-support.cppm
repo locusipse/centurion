@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines small time and store helpers shared by daemon engine partitions.
+ *
+ * Keeping these deterministic conversions in one partition prevents lifecycle and supervision code from duplicating
+ * durable timestamp policy.
+ * @see centurion.daemon:core
+ * @see centurion.daemon:supervision
+ */
 export module centurion.daemon:support;
 
 import centurion.store;

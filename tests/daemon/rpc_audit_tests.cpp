@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies transport-neutral RPC audit evidence and redaction.
+ *
+ * The suite drives canonical operation contexts and store failures to prove identity, timing, outcome, payload exclusion,
+ * and consistent recording across embedded, loopback, Unix, and TLS transports.
+ */
 #include "rpc_audit.hpp"
 #include "rpc_semantics.hpp"
 

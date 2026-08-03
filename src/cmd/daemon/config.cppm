@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines daemon-specific configuration composition and invocation policy.
+ *
+ * The module combines shared Centurion paths and service-plane settings with the closed daemon schema, environment,
+ * CLI flags, container bind opt-in, store options, and engine configuration consumed by `centuriond` startup.
+ * @see centurion.config
+ * @see centurion.daemon
+ */
 export module centurion.daemon.config;
 
 import centurion.config;

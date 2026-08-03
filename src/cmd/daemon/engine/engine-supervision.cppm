@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements daemon recovery and structured worker supervision.
+ *
+ * The partition reopens recoverable workflows and activities, starts bounded child loops, observes failures, and
+ * coordinates cancellation and shutdown for the engine composition root.
+ * @see centurion.daemon
+ * @see centurion.workflow
+ */
 module;
 
 #include <console_engine.hpp>

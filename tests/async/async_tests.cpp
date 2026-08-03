@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies Centurion's structured coroutine and executor primitives.
+ *
+ * The suite covers scheduling, timers, cancellation, task/stream completion, executor affinity, destruction while
+ * suspended, and libuv-backed progress for `centurion.async`.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 

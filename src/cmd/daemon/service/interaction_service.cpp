@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements authorized interaction listing and answer submission.
+ *
+ * The service projects pending durable interactions, validates ownership and answer schemas, commits one legal answer,
+ * and signals the owning run to resume.
+ * @see interaction_service.hpp
+ * @see run_service.hpp
+ */
 #include "interaction_service.hpp"
 
 #include <array>

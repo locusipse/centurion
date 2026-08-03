@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies restart-bound Unix and mutual-TLS service-plane policy.
+ *
+ * The suite covers closed JSON parsing, paths and permissions, certificate principals, limits, listener consistency,
+ * and structured launcher projection in `centurion.config:service_plane`.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <cstdlib>
 #include <unistd.h>

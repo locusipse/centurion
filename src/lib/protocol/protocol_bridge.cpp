@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Bridges generated `centurion.v1` descriptors into the protocol module.
+ *
+ * This conventional translation unit includes the generated Protobuf headers and exposes a narrow C linkage used by
+ * `centurion.protocol`, preventing those headers from leaking through the C++ module interface.
+ * @see centurion.protocol
+ */
 #include <centurion/v1/activity.pb.h>
 #include <centurion/v1/agent.pb.h>
 #include <centurion/v1/artifact.pb.h>

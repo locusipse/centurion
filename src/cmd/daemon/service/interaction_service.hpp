@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the canonical interaction application service.
+ *
+ * Console and transport adapters invoke this private Protobuf-facing boundary, which coordinates authorization with
+ * the interaction and console repositories.
+ * @see interaction_service.cpp
+ * @see interaction_console_bridge.hpp
+ */
 #pragma once
 
 #include "run_service.hpp"

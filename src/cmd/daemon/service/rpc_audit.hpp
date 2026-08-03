@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares transport-neutral RPC audit context and recording.
+ *
+ * Every listener and embedded adapter uses this private boundary around canonical dispatch so audit identity and
+ * redaction do not vary by transport.
+ * @see rpc_dispatch.hpp
+ * @see rpc_semantics.hpp
+ */
 #pragma once
 
 #include "rpc_semantics.hpp"

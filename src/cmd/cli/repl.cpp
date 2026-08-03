@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the interactive line editor and REPL event loop.
+ *
+ * Terminal input is decoded and edited locally, submitted through the console controller, and rendered alongside
+ * asynchronously observed run and console updates.
+ * @see centurion.cli.repl
+ * @see centurion.cli.console_controller
+ */
 module;
 
 #include "ingress.hpp"

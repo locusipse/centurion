@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the terminal REPL options, editor, and execution entry point.
+ *
+ * The module combines local line-editing behavior with the transport-neutral console controller while keeping daemon
+ * commands and model work on the authenticated service boundary.
+ * @see centurion.cli.console_controller
+ * @see centurion.cli.local_controls
+ */
 export module centurion.cli.repl;
 
 import centurion.cli.console_controller;

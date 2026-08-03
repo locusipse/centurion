@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable activity repository state transitions and fences.
+ *
+ * The suite covers scheduling, claiming, heartbeat, completion, retry, cancellation, lease expiry, ownership generations,
+ * and workflow linkage within `centurion.store` transactions.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.store;

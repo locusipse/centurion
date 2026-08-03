@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the bounded incremental Server-Sent Events parser.
+ *
+ * Incoming HTTP chunks are normalized into complete SSE events while enforcing line, field, event, and buffer limits
+ * needed by streaming model-provider codecs.
+ * @see centurion.http.sse
+ * @see centurion.model.openai_chat
+ */
 module centurion.http.sse;
 
 import std;

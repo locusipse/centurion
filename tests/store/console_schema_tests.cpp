@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies console-related migration schema and database constraints.
+ *
+ * The suite inspects tables, indexes, foreign keys, triggers, defaults, and reversible migration behavior that enforce
+ * console and interaction invariants below repository code.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

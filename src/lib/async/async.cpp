@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Implements Centurion's executor, timer, task, and stream primitives.
+ *
+ * The implementation adapts libuv scheduling into structured C++ coroutines, preserving executor affinity,
+ * cancellation, and bounded ownership for the daemon's asynchronous subsystems.
+ * @see centurion.async
+ */
 module;
 
 #include <uv.h>

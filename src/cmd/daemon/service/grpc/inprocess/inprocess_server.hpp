@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares lifecycle and channel access for the in-process gRPC server.
+ *
+ * Engine composition and parity tests use this exceptional private header to host the canonical service slice without
+ * creating filesystem or network authority.
+ * @see embedded_reference.hpp
+ * @see grpc_cq_pump.hpp
+ */
 #pragma once
 
 #include <chrono>

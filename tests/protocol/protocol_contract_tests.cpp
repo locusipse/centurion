@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies the linked `centurion.v1` descriptor and wire contract.
+ *
+ * The suite checks package identity, schema inventory, generated descriptors, stable field/service expectations, and
+ * golden compatibility evidence shared by clients, daemon adapters, and Buf gates.
+ */
 #include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/agent.pb.h>

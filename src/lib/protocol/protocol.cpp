@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements runtime access to the linked Protobuf package metadata.
+ *
+ * The module delegates descriptor discovery to the C++ bridge translation unit and presents stable package and schema
+ * names to protocol compatibility checks without exporting generated headers through a module boundary.
+ * @see centurion.protocol
+ * @see protocol_bridge.cpp
+ */
 module;
 
 extern "C" auto centurion_protocol_api_package() noexcept -> const char*;

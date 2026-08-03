@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies canonical artifact service and restart reconciliation behavior.
+ *
+ * The suite exercises authorization, metadata, resumable upload/download, publication, digest validation, filesystem
+ * failures, request replay, and staged-state recovery across service and store boundaries.
+ */
 #include "artifact_service.hpp"
 
 #include <catch2/catch_test_macros.hpp>

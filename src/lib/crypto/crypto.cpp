@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Implements Centurion's vendored cryptographic and UUID operations.
+ *
+ * The implementation confines Botan and uuidv7-h behind the `centurion.crypto` boundary and provides stable digest,
+ * encoding, identity, and constant-time comparison behavior to higher layers.
+ * @see centurion.crypto
+ */
 module;
 
 #include <botan_all.h>

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies bounded daemon stream ordering and completion semantics.
+ *
+ * The suite drives producer, consumer, cancellation, overflow, and terminal races against
+ * `centurion.daemon.bounded_stream`, which underpins watches and artifact downloads.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.daemon.bounded_stream;

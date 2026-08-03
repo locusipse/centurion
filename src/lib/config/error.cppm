@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines errors shared by the configuration module partitions.
+ *
+ * The partition gives configuration parsing and filesystem validation one stable error vocabulary without exposing
+ * implementation-specific JSON or operating-system failures to callers.
+ * @see centurion.config
+ * @see centurion.config:service_plane
+ */
 export module centurion.config:error;
 
 import etc.error;

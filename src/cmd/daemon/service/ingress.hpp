@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the daemon-private embedded run ingress seam.
+ *
+ * Engine and tests use this exceptional header to admit runs without transport framing while still traversing the
+ * canonical service and persistence rules.
+ * @see run_service.hpp
+ * @see embedded_reference.hpp
+ */
 #pragma once
 
 #include "database_factory_handle.hpp"

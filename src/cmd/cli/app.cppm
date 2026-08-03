@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the top-level Centurion CLI command model and runner.
+ *
+ * The module owns command-line parsing and public invocation options and composes protocol ingress with the REPL and
+ * TUI application layers.
+ * @see centurion.cli.repl
+ * @see centurion.cli.tui_runtime
+ */
 export module centurion.cli;
 
 import std;

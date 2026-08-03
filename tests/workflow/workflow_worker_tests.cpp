@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies deterministic workflow-worker replay and supervision.
+ *
+ * The suite drives evaluators, command validation, activity scheduling, history commits, notifier wakeups, cancellation,
+ * failures, lease recovery, and concurrent workers across workflow and store modules.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>

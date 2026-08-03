@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the transport-neutral console controller and view projections.
+ *
+ * REPL and TUI code issue commands through this module and observe reduced session, run, interaction, workspace, and
+ * model state without depending on the loopback wire framing.
+ * @see centurion.cli.repl
+ * @see centurion.cli.tui_state
+ */
 module;
 
 #include "console_ingress.hpp"

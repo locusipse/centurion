@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the `centuriond` composition root and durable engine lifecycle.
+ *
+ * The engine opens and reconciles the store, constructs evaluators, model and tool runtimes, services and listeners,
+ * then supervises workflow/activity execution until bounded shutdown.
+ * @see centurion.daemon
+ * @see centurion.daemon:supervision
+ */
 module;
 
 #include <artifact_readiness.hpp>

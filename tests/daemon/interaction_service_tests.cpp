@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies interaction service transitions and console integration.
+ *
+ * The suite covers owner-scoped listing, answer validation, request replay, conflict fences, workflow release signals,
+ * and the bridge injected into the console engine.
+ */
 #include "interaction_console_bridge.hpp"
 #include "interaction_service.hpp"
 

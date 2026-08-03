@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the canonical per-operation RPC semantics registry.
+ *
+ * Every supported method is mapped to its idempotency, streaming, deadline, request-identity, capability, and audit
+ * rules, which dispatch and transport adapters query rather than redefining locally.
+ * @see rpc_semantics.hpp
+ * @see rpc_dispatch.hpp
+ */
 #include "rpc_semantics.hpp"
 
 #include <algorithm>

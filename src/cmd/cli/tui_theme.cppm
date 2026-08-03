@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines terminal color themes and theme selection.
+ *
+ * Controls and rendering share these immutable palette values while the theme implementation owns catalog lookup and
+ * user configuration resolution.
+ * @see centurion.cli.tui_controls
+ * @see centurion.cli.tui_view
+ */
 export module centurion.cli.tui_theme;
 
 import std;

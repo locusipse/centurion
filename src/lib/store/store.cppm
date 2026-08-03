@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines Centurion's complete typed persistence contract.
+ *
+ * This module exposes SQLite-backed repositories and state-machine values to workflow workers and daemon application
+ * services; callers request legal transitions rather than issuing SQL or mutating durable rows directly.
+ * @see centurion.activity
+ * @see centurion.workflow
+ */
 export module centurion.store;
 
 import etc.error;

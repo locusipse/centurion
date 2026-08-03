@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable console sessions, entries, commands, and links.
+ *
+ * The suite exercises ownership, sequence ordering, request replay, session lifecycle, run associations, snapshots, and
+ * bounded pagination used by ConsoleService.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>

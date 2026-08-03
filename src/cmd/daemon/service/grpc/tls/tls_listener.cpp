@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the bounded mutual-TLS gRPC listener.
+ *
+ * The listener validates configured material, authenticates peer fingerprints, registers the supported unary and
+ * streaming services, and routes them through shared audit and dispatch boundaries.
+ * @see tls_listener.hpp
+ * @see tls_identity.hpp
+ */
 #include "tls_listener.hpp"
 
 #include "artifact_readiness.hpp"

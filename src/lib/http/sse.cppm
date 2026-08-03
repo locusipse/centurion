@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines bounded Server-Sent Events decoding primitives.
+ *
+ * The parser accepts incremental byte chunks and emits typed events with deterministic limit and syntax failures for
+ * HTTP streaming consumers such as the OpenAI-compatible chat codec.
+ * @see centurion.http
+ * @see centurion.model.openai_chat
+ */
 export module centurion.http.sse;
 
 import std;

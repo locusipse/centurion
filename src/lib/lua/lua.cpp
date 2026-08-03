@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the sandboxed Lua workflow evaluator.
+ *
+ * The implementation constrains allocation and instruction use, exposes only the versioned durable host API, and
+ * converts Lua decisions into `centurion.workflow` evaluation results backed by store history.
+ * @see centurion.lua
+ * @see centurion.workflow
+ */
 module;
 
 #include <cstdlib>

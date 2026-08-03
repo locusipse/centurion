@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements coroutine-safe ownership of gRPC completion operations.
+ *
+ * Completion tags resolve exactly once into cancellation-aware awaitables and are drained through an executor so gRPC
+ * threads never unexpectedly run application continuations inline.
+ * @see centurion.daemon.grpc_runtime
+ * @see grpc_cq_pump.hpp
+ */
 module centurion.daemon.grpc_runtime;
 
 import std;

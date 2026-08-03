@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies CLI parsing, ingress, console control, REPL, and TUI behavior.
+ *
+ * The suite composes private CLI and daemon seams to exercise command routing, transport failure mapping, reconnects,
+ * local controls, model/workspace operations, state reduction, and terminal rendering.
+ */
 #include "console_engine.hpp"
 #include "console_ingress.hpp"
 #include "grpc_ingress.hpp"

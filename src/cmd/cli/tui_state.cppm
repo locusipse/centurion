@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the TUI's complete view state and event vocabulary.
+ *
+ * The runtime reduces controller events through this module, controls inspect it to produce intents, and the view
+ * renders it as a terminal frame.
+ * @see centurion.cli.tui_controls
+ * @see centurion.cli.tui_view
+ */
 export module centurion.cli.tui_state;
 
 import centurion.cli.console_controller;

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies artifact-root startup readiness and containment checks.
+ *
+ * The suite supplies safe and hostile filesystem layouts to `artifact_readiness`, proving canonical roots, permissions,
+ * separation, and failure redaction before artifact capability publication.
+ */
 #include "artifact_readiness.hpp"
 
 #include <catch2/catch_test_macros.hpp>

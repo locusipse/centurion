@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable interaction creation, answering, and ownership rules.
+ *
+ * The suite covers schema validation, pending queries, single-assignment, request replay, expiry/conflict behavior, run
+ * linkage, and event sequencing consumed by the interaction service.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

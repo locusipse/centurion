@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares console command descriptors, parsing, and completion results.
+ *
+ * The REPL/TUI protocol and console engine share this private catalog so help, completion, ambiguity, and dispatch use
+ * one authoritative command grammar.
+ * @see console_engine.hpp
+ * @see console_service.hpp
+ */
 #pragma once
 
 #include <cstddef>

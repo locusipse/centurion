@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the shared structured-asynchrony primitives used by Centurion.
+ *
+ * The module exposes executors, timers, coroutine tasks, and bounded streams; daemon services and workers compose
+ * these primitives while durable recovery remains the responsibility of the store and workflow layers.
+ * @see centurion.store
+ * @see centurion.workflow
+ */
 export module centurion.async;
 
 import std;

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the authenticated loopback TCP listener and framing loop.
+ *
+ * The listener owns socket acceptance, connection limits, bearer-token authentication, bounded frames, cancellation,
+ * and streaming writes before delegating decoded requests to `local_reference`.
+ * @see tcp_listener.hpp
+ * @see local_reference.hpp
+ */
 #include "tcp_listener.hpp"
 
 #include "agent_service.hpp"

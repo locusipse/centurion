@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the canonical run application service and error vocabulary.
+ *
+ * All transport and console bridges share this private Protobuf-facing contract for run ownership, lifecycle control,
+ * replayable watching, and stable status translation.
+ * @see run_service.cpp
+ * @see rpc_semantics.hpp
+ */
 #pragma once
 
 #include <centurion/v1/common.pb.h>

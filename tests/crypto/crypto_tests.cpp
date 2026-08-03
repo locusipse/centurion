@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies the command-neutral cryptographic wrapper contract.
+ *
+ * The suite exercises stable digests, base encodings, secure comparison, random tokens, and UUIDv7 generation while
+ * keeping Botan and uuidv7-h behind `centurion.crypto`.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.crypto;

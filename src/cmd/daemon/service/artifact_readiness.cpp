@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements startup validation for artifact roots and filesystem policy.
+ *
+ * The checks establish whether staging and publication directories are canonical, private, distinct, and usable before
+ * artifact capability is exposed or reconciliation begins.
+ * @see artifact_readiness.hpp
+ * @see artifact_reconcile.hpp
+ */
 #include "artifact_readiness.hpp"
 
 #include <cerrno>

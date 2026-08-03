@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies exact provider inventory qualification and model route seeds.
+ *
+ * The suite compares reviewed manifests, discovery observations, compatibility fixtures, capability facts, generation
+ * hashes, and fail-closed classification in the daemon model policy.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.daemon.model;

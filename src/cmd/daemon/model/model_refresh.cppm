@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines model-refresh requests, results, health, and coordination.
+ *
+ * Console services and engine startup use this partition to serialize provider discovery and publish qualified store
+ * generations without exposing provider transport details.
+ * @see centurion.store
+ * @see centurion.daemon.model:qualification
+ */
 module;
 
 #include "chat_prerequisites.hpp"

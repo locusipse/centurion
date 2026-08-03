@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies the bounded OpenAI-compatible chat codec.
+ *
+ * The suite covers request JSON, streaming and non-streaming responses, ordered tool calls, usage, finish reasons,
+ * malformed shapes, chunk boundaries, and every configured decode limit.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.http.sse;

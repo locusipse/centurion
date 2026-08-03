@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies process-local run notification and subscription lifecycles.
+ *
+ * The suite exercises delivery, filtering, RAII removal, moves, concurrent publication, and teardown while preserving
+ * the invariant that the durable store—not notifications—is authoritative.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.notify;

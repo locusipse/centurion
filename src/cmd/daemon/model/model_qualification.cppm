@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines daemon policy for qualifying discovered model inventory.
+ *
+ * The partition turns reviewed manifest entries and observed provider facts into immutable store seeds and reports
+ * whether a compiled adapter can safely serve a required capability.
+ * @see centurion.store
+ * @see centurion.daemon.model:reviewed_manifest
+ */
 export module centurion.daemon.model:qualification;
 
 import centurion.store;

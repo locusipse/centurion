@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the daemon's durable model/tool execution protocol.
+ *
+ * Generalized turn supervision uses this partition to compile requests and advance bounded model continuations under
+ * frozen route, checkpoint, workspace, tool, cancellation, and global-budget authority.
+ * @see centurion.model.openai_chat
+ * @see centurion.store
+ */
 export module centurion.daemon.model:tool_protocol;
 
 import centurion.model.openai_chat;

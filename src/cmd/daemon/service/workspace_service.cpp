@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements authorized workspace registration, selection, and removal.
+ *
+ * The service validates mode-specific paths and revisions, uses request ledgers for replay-safe mutations, and projects
+ * durable workspace/grant state into the `centurion.v1` contract.
+ * @see workspace_service.hpp
+ * @see centurion.daemon.workspace_read
+ */
 #include "workspace_service.hpp"
 
 #include <algorithm>

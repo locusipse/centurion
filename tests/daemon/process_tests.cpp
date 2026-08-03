@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies `centuriond` as an external process across lifecycle modes.
+ *
+ * The suite launches the built daemon to exercise configuration, migrations, loopback binding, healthcheck behavior,
+ * signals, exit status, and filesystem ownership beyond in-process engine tests.
+ */
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>

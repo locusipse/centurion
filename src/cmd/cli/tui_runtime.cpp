@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the terminal TUI orchestration loop.
+ *
+ * The runtime coordinates the console controller, linked run observers, state reducer, controls, themes, and renderer
+ * while serializing cross-thread events into one terminal-owned loop.
+ * @see centurion.cli.tui_runtime
+ * @see centurion.cli.tui_state
+ */
 module;
 
 #include "ingress.hpp"

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the public daemon engine, migration, and run-mode API.
+ *
+ * The process entry point supplies resolved configuration through this module; private partitions own composition,
+ * recovery, services, providers, tools, and worker supervision.
+ * @see centurion.daemon.config
+ * @see centurion.daemon:core
+ */
 export module centurion.daemon;
 
 // The engine composition root and its classified error live in partitions that

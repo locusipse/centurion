@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the bounded OpenAI-compatible chat completion codec.
+ *
+ * The codec serializes provider-neutral requests and incrementally decodes JSON or SSE responses, including ordered
+ * tool calls and usage, into the contracts consumed by daemon model adapters.
+ * @see centurion.model.openai_chat
+ * @see centurion.http.sse
+ */
 module centurion.model.openai_chat;
 
 import etc.json;

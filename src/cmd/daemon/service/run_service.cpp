@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements canonical run admission, inspection, control, and watching.
+ *
+ * The service authorizes ownership, applies request-ledger and generation fences, mutates workflow repositories, and
+ * combines durable replay with notifier wakeups for bounded watch streams.
+ * @see run_service.hpp
+ * @see centurion.daemon.replay_follow
+ */
 #include "run_service.hpp"
 
 #include <algorithm>

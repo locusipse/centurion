@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements bounded generalized-agent-turn inspection RPCs.
+ *
+ * Requests are authorized against run ownership and projected from durable turn and tool-call repositories into the
+ * versioned `centurion.v1` agent contract.
+ * @see agent_service.hpp
+ * @see run_service.hpp
+ */
 #include "agent_service.hpp"
 
 #include <algorithm>

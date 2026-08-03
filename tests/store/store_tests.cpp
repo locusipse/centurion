@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies database lifecycle, migration, durability, and core store behavior.
+ *
+ * This suite supplies the store test executable entry point and covers connection options, migration checksums and
+ * reversibility, transaction guarantees, error mapping, and foundational repository invariants.
+ */
 #include <catch2/catch_session.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>

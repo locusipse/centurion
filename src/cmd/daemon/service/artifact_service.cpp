@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements authorized artifact metadata, upload, publication, and download.
+ *
+ * The service validates run ownership and resumable offsets, coordinates filesystem staging with durable repository
+ * transitions, and streams bounded verified bytes through the shared RPC boundary.
+ * @see artifact_service.hpp
+ * @see artifact_reconcile.hpp
+ */
 #include "artifact_service.hpp"
 
 #include "artifact_readiness.hpp"

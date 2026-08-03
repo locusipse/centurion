@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies reversible schema evolution for generalized durable turns.
+ *
+ * The suite migrates representative legacy and current databases forward and backward while checking checkpoint,
+ * adapter, authority, budget, tool, artifact, and lineage constraints.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

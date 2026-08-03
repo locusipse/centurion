@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the authenticated loopback console protocol client.
+ *
+ * The adapter frames console RPCs and watches over `tcp_ingress`, validates bounded responses, and translates wire
+ * records into the private contracts consumed by the console controller.
+ * @see console_ingress.hpp
+ * @see tcp_ingress.hpp
+ */
 #include "console_ingress.hpp"
 
 #include <arpa/inet.h>

@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Defines Centurion's shared daemon and client configuration contract.
+ *
+ * The module owns configuration paths, endpoint profiles, precedence inputs, and loopback-token operations used by
+ * both command applications; service-plane policy is separated into `centurion.config:service_plane`.
+ * @see centurion.config:service_plane
+ */
 export module centurion.config;
 
 export import :error;

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies incremental bounded Server-Sent Events parsing.
+ *
+ * The suite splits valid and malformed streams across arbitrary chunks and checks fields, line endings, UTF-8 bytes,
+ * limits, reset behavior, and terminal flushing in `centurion.http.sse`.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.http.sse;

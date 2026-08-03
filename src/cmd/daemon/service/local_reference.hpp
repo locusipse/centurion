@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares loopback request decoding and canonical service routing.
+ *
+ * The TCP listener invokes this private boundary after framing; it centralizes authentication, dispatch, and response
+ * encoding while application services own durable behavior.
+ * @see tcp_listener.hpp
+ * @see rpc_dispatch.hpp
+ */
 #pragma once
 
 #include "console_service.hpp"

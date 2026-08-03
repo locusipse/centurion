@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies the closed console command grammar and catalog.
+ *
+ * The suite covers parsing, aliases, ambiguity, forbidden syntax, bounded arguments, help, and completion so REPL/TUI
+ * presentation and daemon dispatch remain aligned.
+ */
 #include "console_command.hpp"
 
 #include <algorithm>

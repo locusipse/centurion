@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares restart reconciliation for staged and published artifacts.
+ *
+ * Startup uses this private contract to compare durable artifact state with bounded filesystem evidence and converge
+ * interrupted uploads or publications before serving artifact operations.
+ * @see artifact_service.hpp
+ * @see artifact_readiness.hpp
+ */
 #pragma once
 
 #include <cstddef>

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies provider-neutral model requests, failures, and response normalization.
+ *
+ * The suite exercises HTTP failure classification, retry guidance, bounded metadata, streaming adapters, usage, and
+ * cancellation shared by daemon-owned provider integrations.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.http;

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares canonical RPC gating and stream-dispatch helpers.
+ *
+ * Embedded, loopback, Unix, and TLS adapters share this private contract so transport differences cannot bypass
+ * authorization, idempotency, audit, deadline, cancellation, or watch semantics.
+ * @see rpc_audit.hpp
+ * @see rpc_semantics.hpp
+ */
 #pragma once
 
 #include "rpc_audit.hpp"

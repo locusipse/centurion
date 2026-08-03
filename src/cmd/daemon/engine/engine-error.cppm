@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Defines errors emitted by daemon composition and lifecycle operations.
+ *
+ * Engine startup, migration, listener, and supervision failures use this partition to report one stable error type to
+ * the process entry point without exposing subsystem-specific exceptions.
+ * @see centurion.daemon
+ */
 export module centurion.daemon:error;
 
 import etc.error;

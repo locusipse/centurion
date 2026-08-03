@@ -1,4 +1,14 @@
-// centuriond entry point. Process-level concerns only: the healthcheck probe,
+/**
+ * @file
+ * @brief Provides the `centuriond` process entry point and lifecycle boundary.
+ *
+ * Startup resolves configuration, logging, protocol linkage, healthcheck mode, migrations, and engine execution; all
+ * durable runtime policy remains delegated to `centurion.daemon` and its service composition.
+ * @see centurion.daemon
+ * @see centurion.daemon.config
+ */
+
+// Process-level concerns only: the healthcheck probe,
 // startup logging, exit codes, process signal handling, and the daemon's
 // lifetime loop. The command-line surface and effective-configuration
 // assembly live in centurion.daemon.config; the centurion.daemon module

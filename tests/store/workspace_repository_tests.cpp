@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies workspace identities, grants, selections, and tool snapshots.
+ *
+ * The suite exercises registration modes, revisions, owner scopes, selection/removal fences, compiled read-tool
+ * reconciliation, immutable agent authority, tool-call attempts, results, and retention.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

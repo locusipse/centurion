@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the canonical authorization, semantics, audit, and invocation gate.
+ *
+ * Transport adapters submit normalized calls here; the gate verifies operation support and scopes, applies deadlines
+ * and cancellation, records audit evidence, and invokes exactly one application operation.
+ * @see rpc_dispatch.hpp
+ * @see rpc_semantics.hpp
+ */
 #include "rpc_dispatch.hpp"
 
 #include "centurion/v1/common.pb.h"

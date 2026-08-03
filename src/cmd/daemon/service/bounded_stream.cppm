@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the shared bounded producer-to-consumer stream adapter.
+ *
+ * Daemon watch and artifact operations use this module to preserve ordering, cursor progress, cancellation, overflow
+ * classification, and single terminal completion across transport implementations.
+ * @see rpc_dispatch.hpp
+ * @see centurion.async
+ */
 export module centurion.daemon.bounded_stream;
 
 import std;

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements concurrent observers for runs linked to a console.
+ *
+ * Each observer follows one durable run through the ingress seam, applies bounded reconnect policy, and delivers
+ * monotonic status updates back to the console controller or terminal UI.
+ * @see centurion.cli.linked_run_observers
+ * @see centurion.cli.console_controller
+ */
 module;
 
 #include "ingress.hpp"

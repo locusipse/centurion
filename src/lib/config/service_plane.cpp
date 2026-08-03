@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Implements validation and launcher projection for service-plane policy.
+ *
+ * It parses the closed Unix and mutual-TLS configuration, verifies resource limits and credential references, and
+ * renders structured listener inputs for daemon composition without producing shell commands.
+ * @see centurion.config:service_plane
+ */
 module;
 
 #include <sys/stat.h>

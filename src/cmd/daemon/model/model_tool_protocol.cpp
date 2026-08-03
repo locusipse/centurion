@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements durable model turns with bounded workspace tool continuations.
+ *
+ * The loop validates frozen adapter and tool snapshots, dispatches model requests, admits ordered tool calls, executes
+ * authorized reads, persists terminal evidence, and reconstructs provider-neutral continuation after restart.
+ * @see centurion.daemon.model:tool_protocol
+ * @see centurion.daemon.workspace_read
+ */
 module centurion.daemon.model;
 
 import centurion.daemon.workspace_read;

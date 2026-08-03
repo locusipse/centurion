@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements provider-neutral model failure and HTTP-response normalization.
+ *
+ * The implementation classifies bounded provider responses into stable failures, retry guidance, usage, and model
+ * metadata consumed by daemon routing and qualification policy.
+ * @see centurion.model
+ * @see centurion.http
+ */
 module centurion.model;
 
 import etc.json;

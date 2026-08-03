@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements serialized discovery, qualification, and model-registry refresh.
+ *
+ * Refresh operations obtain provider inventory through chat prerequisites, qualify the complete snapshot, and commit
+ * an atomic generation while retaining bounded health and failure evidence.
+ * @see centurion.daemon.model:refresh
+ * @see chat_prerequisites.hpp
+ */
 module;
 
 #include "chat_prerequisites.hpp"

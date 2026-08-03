@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable activity-worker execution and recovery semantics.
+ *
+ * The suite exercises claim fencing, handler completion, failure mapping, cancellation, heartbeat, and restart behavior
+ * across `centurion.activity`, `centurion.async`, and the activity repository.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

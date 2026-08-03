@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements Protobuf ConsoleService and health projections.
+ *
+ * The adapter validates RPC semantics, translates generated messages to console-engine operations, and streams bounded
+ * console/model updates without owning durable business rules.
+ * @see console_service.hpp
+ * @see console_engine.hpp
+ */
 #include "console_service.hpp"
 
 #include "artifact_readiness.hpp"

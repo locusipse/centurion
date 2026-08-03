@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines lifecycle management for console-linked run watchers.
+ *
+ * The controller and terminal front ends use this module to start, reap, and stop bounded background observations
+ * without coupling their state reducers to transport threads.
+ * @see centurion.cli.console_controller
+ * @see ingress.hpp
+ */
 module;
 
 #include "ingress.hpp"

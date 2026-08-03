@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies canonical run service, dispatch, and watch semantics.
+ *
+ * The suite covers admission replay, ownership, inspection, pause/resume/cancel fences, durable cursors, notification
+ * races, deadlines, cancellation, and transport-neutral RPC gating.
+ */
 #include "rpc_dispatch.hpp"
 #include "rpc_semantics.hpp"
 #include "run_service.hpp"

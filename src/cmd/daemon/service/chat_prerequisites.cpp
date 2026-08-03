@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements chat readiness and frozen model-route selection.
+ *
+ * The gate combines provider transport evidence with qualified registry state, supports availability-only Auto
+ * fallback, and returns exact routes used by console admission and model refresh.
+ * @see chat_prerequisites.hpp
+ * @see console_engine.hpp
+ */
 #include "chat_prerequisites.hpp"
 
 #include <algorithm>

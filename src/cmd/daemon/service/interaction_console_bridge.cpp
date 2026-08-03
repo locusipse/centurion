@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements console operations backed by the durable interaction service.
+ *
+ * The bridge adapts console list and answer commands to interaction repositories and signals newly released workflow
+ * work without duplicating interaction authorization or transition policy.
+ * @see interaction_console_bridge.hpp
+ * @see interaction_service.hpp
+ */
 #include "interaction_console_bridge.hpp"
 
 #include "interaction_service.hpp"

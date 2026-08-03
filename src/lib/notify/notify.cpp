@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements in-process run-change notification subscriptions.
+ *
+ * Registrations attach callbacks to run identities and detach through RAII, allowing workflow writers to wake local
+ * watchers without making notifications part of durable state.
+ * @see centurion.notify
+ * @see centurion.workflow
+ */
 module centurion.notify;
 
 import std;

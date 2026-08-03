@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares artifact-root readiness checks used during daemon startup.
+ *
+ * The header carries the narrow filesystem-validation seam shared by engine composition and artifact reconciliation
+ * without exposing service implementation details through a public module.
+ * @see artifact_service.hpp
+ * @see artifact_reconcile.hpp
+ */
 #pragma once
 
 #include <cstdint>

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies shared configuration paths, precedence, endpoints, and tokens.
+ *
+ * The suite exercises `centurion.config` against malformed files, environment overrides, owner-only credential rules,
+ * endpoint profiles, and deterministic defaults used by daemon and CLI startup.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <cstdlib>
 

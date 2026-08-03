@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies workspace registry, grant, selection, and removal services.
+ *
+ * The suite exercises authorization, mode/path validation, request replay, revision conflicts, active-turn fences,
+ * selection release, and Protobuf projection across service and repository layers.
+ */
 #include "workspace_service.hpp"
 
 #include <catch2/catch_test_macros.hpp>

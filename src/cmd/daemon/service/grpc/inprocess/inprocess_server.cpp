@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the in-process gRPC server used for canonical parity paths.
+ *
+ * The server registers the supported service slice against an in-process channel and routes calls through the same
+ * application services, dispatch semantics, and completion runtime as external listeners.
+ * @see inprocess_server.hpp
+ * @see centurion.daemon.grpc_runtime
+ */
 #include "inprocess_server.hpp"
 
 #include "embedded_reference.hpp"

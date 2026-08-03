@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the daemon engine's shared configuration and composition types.
+ *
+ * This partition centralizes database factories, transport settings, engine modes, child-fault controls, and model
+ * dependencies shared by the public engine interface, implementation, and supervision partition.
+ * @see centurion.daemon
+ * @see centurion.daemon:supervision
+ */
 export module centurion.daemon:core;
 
 import :error;

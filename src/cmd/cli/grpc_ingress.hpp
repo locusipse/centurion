@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares CLI-private gRPC endpoint, capability, run, and artifact operations.
+ *
+ * The header isolates generated gRPC integration from the module-based CLI and presents the same ingress result
+ * vocabulary used by the loopback adapter.
+ * @see ingress.hpp
+ * @see grpc_ingress.cpp
+ */
 #pragma once
 
 #include "ingress.hpp"

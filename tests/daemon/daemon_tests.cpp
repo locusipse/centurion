@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies integrated daemon composition, recovery, and service behavior.
+ *
+ * The suite exercises migrations, engine modes, worker supervision, generalized turns, built-in definitions, services,
+ * artifacts, workspaces, model routing, fault injection, and process-loss recovery.
+ */
 #include "agent_service.hpp"
 #include "run_service.hpp"
 #include "tcp_listener.hpp"

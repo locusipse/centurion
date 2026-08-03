@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements CLI argument dispatch and transport selection.
+ *
+ * Parsed commands are routed to loopback TCP or configured gRPC ingress adapters, while interactive commands are
+ * handed to the REPL or TUI; the CLI never executes daemon work locally.
+ * @see centurion.cli
+ * @see ingress.hpp
+ */
 module;
 
 #include "console_ingress.hpp"

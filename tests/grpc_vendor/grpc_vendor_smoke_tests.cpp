@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Verifies that the vendored gRPC and Protobuf toolchain links and runs.
+ *
+ * This focused smoke test creates representative generated/runtime objects so dependency packaging failures are caught
+ * independently of Centurion's service implementations.
+ */
+
 // gRPC vendor build-smoke (task 5289, ADR-0032).
 //
 // This asserts only that the vendored gRPC C++ runtime, the grpc_cpp_plugin

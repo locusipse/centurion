@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements mutual-TLS certificate identity and material verification.
+ *
+ * Peer certificates and configured key material are reduced to exact fingerprints and mapped to closed principal and
+ * scope records before remote RPC dispatch is authorized.
+ * @see tls_identity.hpp
+ * @see centurion.config:service_plane
+ */
 #include "tls_identity.hpp"
 
 #include <fstream>

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the daemon-owned console application engine.
+ *
+ * This private boundary coordinates repositories, model readiness, command parsing, run/interaction bridges, and
+ * snapshot observation independently of loopback or gRPC framing.
+ * @see console_service.hpp
+ * @see console_command.hpp
+ */
 #pragma once
 
 #include "chat_prerequisites.hpp"

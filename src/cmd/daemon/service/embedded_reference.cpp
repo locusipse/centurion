@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the embedded canonical RPC reference adapter.
+ *
+ * In-process callers traverse the same semantics, dispatch, audit, authorization, run, and artifact boundaries used by
+ * network listeners, providing a reference path for parity tests and engine composition.
+ * @see embedded_reference.hpp
+ * @see rpc_dispatch.hpp
+ */
 #include "embedded_reference.hpp"
 
 #include "rpc_dispatch.hpp"

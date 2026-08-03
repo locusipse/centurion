@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the built-in TUI theme catalog and configuration lookup.
+ *
+ * Theme identifiers resolve to stable palettes used only by terminal rendering; configuration failures fall back
+ * deterministically without affecting console or daemon state.
+ * @see centurion.cli.tui_theme
+ * @see centurion.cli.tui_view
+ */
 module centurion.cli.tui_theme;
 
 import std;

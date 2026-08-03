@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies qualified model registry generations and console selection.
+ *
+ * The suite exercises atomic refresh, exact candidates, health evidence, Auto and pin selection, revision fences,
+ * fallback inputs, adapter metadata, and replay-safe mutations.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sqlite3.h>
 

@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Parses and validates the CLI's closed endpoint-profile configuration.
+ *
+ * This implementation turns `client.json` into loopback, Unix, or mutual-TLS settings while validating canonical
+ * targets and credential files before the CLI transport adapters consume them.
+ * @see centurion.config
+ */
 module centurion.config;
 
 import etc.json;

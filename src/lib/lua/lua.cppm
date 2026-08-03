@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines the sandboxed Lua evaluator factory and compatibility surface.
+ *
+ * Daemon composition uses this module to create resource-bounded evaluators for versioned workflow definitions; the
+ * resulting evaluator speaks only the durable command protocol owned by `centurion.workflow`.
+ * @see centurion.workflow
+ * @see centurion.store
+ */
 export module centurion.lua;
 
 import centurion.workflow;

@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies durable generalized model turns and workspace-tool continuations.
+ *
+ * The suite covers snapshot validation, request rendering, ordered tool admission, budgets, provider responses, fallback,
+ * checkpoint reconstruction, fault boundaries, and restart-safe result reuse.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import centurion.daemon.model;

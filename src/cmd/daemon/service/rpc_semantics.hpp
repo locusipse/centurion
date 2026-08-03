@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares canonical RPC operation identities and behavioral contracts.
+ *
+ * The private registry is the single service-plane source for request validation, idempotency, resumability,
+ * capabilities, authorization scopes, deadlines, and status mapping.
+ * @see rpc_dispatch.hpp
+ * @see rpc_audit.hpp
+ */
 #pragma once
 
 #include "run_service.hpp"

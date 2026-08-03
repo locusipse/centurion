@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the transport-neutral Protobuf console service adapter.
+ *
+ * Loopback and service-plane listeners invoke this private contract to expose console, health, and model operations
+ * backed by one shared console engine and RPC semantics table.
+ * @see console_engine.hpp
+ * @see rpc_semantics.hpp
+ */
 #pragma once
 
 #include "console_engine.hpp"

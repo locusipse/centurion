@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines a type-erased database-connection factory for private services.
+ *
+ * Service adapters retain this exceptional header-only handle so tests and engine composition can supply connection
+ * factories without coupling conventional translation units to module implementation types.
+ * @see console_engine.hpp
+ * @see ingress.hpp
+ */
 #pragma once
 
 #include <memory>

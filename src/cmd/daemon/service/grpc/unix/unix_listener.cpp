@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the owner-local Unix-domain gRPC listener.
+ *
+ * The listener safely creates and removes the configured socket, registers the supported service slice, and funnels
+ * calls through shared completion, audit, authorization, and dispatch machinery.
+ * @see unix_listener.hpp
+ * @see centurion.daemon.grpc_runtime
+ */
 #include "unix_listener.hpp"
 
 #include "centurion/v1/run.grpc.pb.h"

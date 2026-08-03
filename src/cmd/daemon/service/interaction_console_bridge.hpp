@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares interaction operations injected into the console engine.
+ *
+ * This private factory boundary prevents the console layer from opening repositories directly and allows engine
+ * composition to supply durable interaction behavior and release notifications.
+ * @see console_engine.hpp
+ * @see interaction_service.hpp
+ */
 #pragma once
 
 #include "console_engine.hpp"

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements shared configuration paths, precedence, and loopback credentials.
+ *
+ * The module resolves built-in, file, environment, and invocation settings and safely creates or reads the
+ * owner-only token used by the daemon and host CLI.
+ * @see centurion.config
+ * @see centurion.crypto
+ */
 module;
 
 #include <fcntl.h>

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the CLI-private loopback endpoint and run ingress operations.
+ *
+ * This exceptional header connects conventional socket code to the module-based CLI through the common request,
+ * outcome, and error types in `ingress.hpp`.
+ * @see ingress.hpp
+ * @see console_ingress.hpp
+ */
 #pragma once
 
 #include "ingress.hpp"

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Defines compiled provider-adapter profiles for qualified model routes.
+ *
+ * Profiles bind reviewed compatibility evidence to provider-neutral request construction and response decoding so a
+ * frozen route can be executed without rereading mutable discovery state.
+ * @see centurion.daemon.model:compatibility_contract
+ * @see centurion.model
+ */
 export module centurion.daemon.model:adapter_profiles;
 
 import :compatibility_contract;

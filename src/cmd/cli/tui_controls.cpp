@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements terminal input decoding and intent reduction for the TUI.
+ *
+ * Key events are translated into local editing, focus, scrolling, picker, and console intents using current view state
+ * and theme-independent control rules.
+ * @see centurion.cli.tui_controls
+ * @see centurion.cli.tui_state
+ */
 module centurion.cli.tui_controls;
 
 import centurion.cli.console_controller;

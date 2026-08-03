@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements Centurion's SQLite schema, migrations, and durable repositories.
+ *
+ * The implementation owns transactional state transitions and replay fences for workflows, activities, consoles,
+ * generalized turns, tools, models, artifacts, and workspaces consumed by workers and daemon services.
+ * @see centurion.store
+ * @see centurion.workflow
+ */
 module;
 
 #include <sqlite3.h>

@@ -1,3 +1,11 @@
+/**
+ * @file
+ * @brief Verifies semantic parity between embedded and in-process gRPC calls.
+ *
+ * The scenario compares canonical statuses, payloads, idempotency, audit evidence, deadlines, cancellation, and watch
+ * behavior so the in-process adapter cannot diverge from the reference service path.
+ */
+
 // Scenario 1966 — "Happy path: embedded and in-process gRPC are semantically
 // identical" (task 5291, ADR-0032 "Transport parity, identity, and secure
 // configuration" + "One application authority and one semantic contract").

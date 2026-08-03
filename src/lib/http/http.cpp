@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements bounded asynchronous HTTP transport over libcurl and libuv.
+ *
+ * Requests are validated against the declared trust policy, dispatched through the shared executor, and returned as
+ * cancellation-aware buffered or streaming results for model-provider adapters.
+ * @see centurion.http
+ * @see centurion.async
+ */
 module;
 
 #include <curl/curl.h>

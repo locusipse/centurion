@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies contained and bounded workspace file reads.
+ *
+ * The suite probes normalization, ranges, encodings, digests, symlink and traversal attacks, special files, cancellation,
+ * queue limits, and root-descriptor containment in `centurion.daemon.workspace_read`.
+ */
 #include <catch2/catch_test_macros.hpp>
 #include <sys/socket.h>
 #include <sys/stat.h>

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares run-control behavior injected into the console engine.
+ *
+ * This factory seam keeps console command routing independent of repository implementation while sharing canonical
+ * control transitions, polling, and notification behavior with RunService.
+ * @see console_engine.hpp
+ * @see run_service.hpp
+ */
 #pragma once
 
 #include "console_engine.hpp"

@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Implements the closed console command catalog and parser.
+ *
+ * User input is matched against versioned command descriptors with bounded arguments and forbidden syntax checks before
+ * the console engine dispatches any daemon operation.
+ * @see console_command.hpp
+ * @see console_engine.hpp
+ */
 #include "console_command.hpp"
 
 #include <algorithm>

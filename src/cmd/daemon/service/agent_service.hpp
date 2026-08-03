@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares the daemon-private generalized-agent service adapter.
+ *
+ * This exceptional header connects generated agent messages to store repositories and the shared run-authorization
+ * boundary used by transport adapters.
+ * @see agent_service.cpp
+ * @see rpc_dispatch.hpp
+ */
 #pragma once
 
 #include "run_service.hpp"

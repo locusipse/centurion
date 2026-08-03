@@ -1,3 +1,10 @@
+/**
+ * @file
+ * @brief Verifies daemon configuration schema declarations and validation.
+ *
+ * The suite proves supported keys, bounds, override names, and rejection behavior remain aligned between the shared
+ * loader, daemon composition, and documented configuration contract.
+ */
 #include <catch2/catch_test_macros.hpp>
 
 import etc.config;

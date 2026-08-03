@@ -1,3 +1,12 @@
+/**
+ * @file
+ * @brief Declares transport-neutral CLI ingress requests, outcomes, and failures.
+ *
+ * This exceptional private header is the seam shared by conventional TCP/gRPC translation units and the module-based
+ * CLI application; it contains no transport execution policy.
+ * @see tcp_ingress.hpp
+ * @see grpc_ingress.hpp
+ */
 #pragma once
 
 #include <cstdint>
