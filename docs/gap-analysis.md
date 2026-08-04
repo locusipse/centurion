@@ -174,8 +174,15 @@ listeners are implemented.
   `filesystem.workspace.read` keys exist and are advertised only when the
   `workspace.tools.enabled` opt-in is set and the compiled definition is
   reconciled at its frozen digest — so a default daemon still advertises no
-  workspace tool. Scoping advertisement to the requesting principal and
-  transport, and any stronger launcher provenance, remain unimplemented.
+  workspace tool. Advertisement is now also scoped to the requesting principal
+  and transport: a tool key is withheld unless a non-empty authenticated
+  principal is asking over a same-host owner transport, so a caller on the
+  remote mutual-TLS surface and a composition root that threads no caller both
+  see the keys absent. That axis is enforced but **not yet observable as
+  differentiation**: the loopback listener mints one principal from one shared
+  bearer token, so every authenticated caller of it evaluates identically.
+  Per-principal differentiation needs per-principal credentials and stays
+  GAP-007 work, as does any stronger launcher provenance.
   Writable/process tools, platform sandboxing, secrets, network,
   resource/process-tree policy, and their escape tests remain open, so GAP-005
   is not closed.

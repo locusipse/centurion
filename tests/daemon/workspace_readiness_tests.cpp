@@ -17,9 +17,13 @@ import centurion.store;
 namespace {
 
 using centurion::service::advertise_workspace_capability;
+using centurion::service::authorize_workspace_capability;
+using centurion::service::capability_transport;
 using centurion::service::evaluate_workspace_runtime_readiness;
+using centurion::service::is_local_capability_transport;
 using centurion::service::is_workspace_capability;
 using centurion::service::is_workspace_tool_capability;
+using centurion::service::workspace_capability_caller;
 using centurion::service::workspace_capability_configuration;
 using centurion::service::workspace_capability_probe;
 using centurion::service::workspace_read_file_model_capability;
@@ -59,6 +63,34 @@ constexpr auto now() -> centurion::store::timestamp {
 // that quietly relaxes one conjunct is caught rather than absorbed.
 constexpr workspace_runtime_readiness all_ready{.registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = true};
 
+// Exactly the authorization axis the loopback listener composes for a frame that
+// already passed `authenticate_frame`: the one-way digest principal every
+// authenticated caller of that listener shares, on that listener's fixed
+// transport. Cases about the configured and operational axes hold this fixed so
+// each axis stays independently pinned; the authorization axis has its own cases.
+auto authenticated_loopback() -> workspace_capability_caller {
+  return {.principal_ = "centurion:loopback:token-sha256:"
+                        "3f786850e387550fdab836ed7e6dc881de23001b8b7bd9b0dd8bcbbdd21fdb5b",
+          .transport_ = capability_transport::loopback};
+}
+
+auto advertised_to_authenticated_loopback(std::string_view capability, const workspace_capability_configuration& configuration,
+                                          const workspace_runtime_readiness& readiness) -> std::optional<std::uint32_t> {
+  return advertise_workspace_capability(capability, configuration, readiness, authenticated_loopback());
+}
+
+// Every caller shape the policy can be handed, paired with whether the
+// authorization axis admits it for a model-facing tool key.
+const std::vector<std::pair<workspace_capability_caller, bool>> caller_matrix{
+    {workspace_capability_caller{}, false},
+    {{.principal_ = {}, .transport_ = capability_transport::loopback}, false},
+    {{.principal_ = "centurion:embedded:local", .transport_ = capability_transport::unspecified}, false},
+    {{.principal_ = "remote-builder", .transport_ = capability_transport::mutual_tls}, false},
+    {{.principal_ = "centurion:embedded:local", .transport_ = capability_transport::in_process}, true},
+    {{.principal_ = "local-owner", .transport_ = capability_transport::unix_socket}, true},
+    {authenticated_loopback(), true},
+};
+
 } // namespace
 
 TEST_CASE("the four workspace keys are recognized and the two tool keys are distinguished", "[daemon][workspace][capability]") {
@@ -82,18 +114,18 @@ TEST_CASE("registry and selection advertise on their own operational evidence an
   // The console-plane keys carry no configuration gate: an operator may register
   // and select a workspace on a daemon that offers the model no tool at all.
   const workspace_capability_configuration disabled{.tools_enabled_ = false};
-  CHECK(advertise_workspace_capability(workspace_registry_capability, disabled, all_ready) == 1U);
-  CHECK(advertise_workspace_capability(workspace_selection_capability, disabled, all_ready) == 1U);
+  CHECK(advertised_to_authenticated_loopback(workspace_registry_capability, disabled, all_ready) == 1U);
+  CHECK(advertised_to_authenticated_loopback(workspace_selection_capability, disabled, all_ready) == 1U);
 
   // Each layer answers only for itself: an unqueryable selection schema does not
   // pull the registry down, and vice versa.
   const workspace_runtime_readiness registry_only{.registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
-  CHECK(advertise_workspace_capability(workspace_registry_capability, disabled, registry_only) == 1U);
-  CHECK(advertise_workspace_capability(workspace_selection_capability, disabled, registry_only) == std::nullopt);
+  CHECK(advertised_to_authenticated_loopback(workspace_registry_capability, disabled, registry_only) == 1U);
+  CHECK(advertised_to_authenticated_loopback(workspace_selection_capability, disabled, registry_only) == std::nullopt);
 
   const workspace_runtime_readiness selection_only{.registry_ready_ = false, .selection_ready_ = true, .read_tool_ready_ = true};
-  CHECK(advertise_workspace_capability(workspace_registry_capability, disabled, selection_only) == std::nullopt);
-  CHECK(advertise_workspace_capability(workspace_selection_capability, disabled, selection_only) == 1U);
+  CHECK(advertised_to_authenticated_loopback(workspace_registry_capability, disabled, selection_only) == std::nullopt);
+  CHECK(advertised_to_authenticated_loopback(workspace_selection_capability, disabled, selection_only) == 1U);
 }
 
 TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime", "[daemon][workspace][capability]") {
@@ -103,23 +135,23 @@ TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime
 
   for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability}) {
     // Configured and operational is the only combination that advertises.
-    CHECK(advertise_workspace_capability(key, enabled, all_ready) == 1U);
+    CHECK(advertised_to_authenticated_loopback(key, enabled, all_ready) == 1U);
     // Configured but not operational stays absent rather than degrading to `0`:
     // a zero is not a dispatch rejection at the RPC gate, so a zero here would
     // admit calls the runtime cannot serve.
-    CHECK(advertise_workspace_capability(key, enabled, tool_unready) == std::nullopt);
+    CHECK(advertised_to_authenticated_loopback(key, enabled, tool_unready) == std::nullopt);
     // Operational but not configured is the default daemon: the read runtime is
     // compiled in and deliberately not offered.
-    CHECK(advertise_workspace_capability(key, disabled, all_ready) == std::nullopt);
-    CHECK(advertise_workspace_capability(key, disabled, tool_unready) == std::nullopt);
+    CHECK(advertised_to_authenticated_loopback(key, disabled, all_ready) == std::nullopt);
+    CHECK(advertised_to_authenticated_loopback(key, disabled, tool_unready) == std::nullopt);
   }
 
   // The tool key and its model capability are two names for one runtime slice,
   // so they can never disagree for any input.
   for (const auto& configuration : {enabled, disabled})
     for (const auto& readiness : {all_ready, tool_unready, workspace_runtime_readiness{}})
-      CHECK(advertise_workspace_capability(workspace_read_file_tool_capability, configuration, readiness) ==
-            advertise_workspace_capability(workspace_read_file_model_capability, configuration, readiness));
+      CHECK(advertised_to_authenticated_loopback(workspace_read_file_tool_capability, configuration, readiness) ==
+            advertised_to_authenticated_loopback(workspace_read_file_model_capability, configuration, readiness));
 }
 
 // The tool keys are gated on the opt-in and `read_tool_ready_` only, and
@@ -136,29 +168,104 @@ TEST_CASE("an unqueryable selection schema does not withhold the workspace tool 
       .registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
 
   for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
-    CHECK(advertise_workspace_capability(key, enabled, selection_unready) == 1U);
+    CHECK(advertised_to_authenticated_loopback(key, enabled, selection_unready) == 1U);
   // The selection key itself still reports its own unreadiness by absence, so
   // this is an independence property and not a hole in the selection gate.
-  CHECK(advertise_workspace_capability(workspace_selection_capability, enabled, selection_unready) == std::nullopt);
-  CHECK(advertise_workspace_capability(workspace_registry_capability, enabled, selection_unready) == 1U);
+  CHECK(advertised_to_authenticated_loopback(workspace_selection_capability, enabled, selection_unready) == std::nullopt);
+  CHECK(advertised_to_authenticated_loopback(workspace_registry_capability, enabled, selection_unready) == 1U);
 }
 
 TEST_CASE("no workspace key is advertised when nothing is operational", "[daemon][workspace][capability]") {
   const workspace_capability_configuration enabled{.tools_enabled_ = true};
   for (const auto key : {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,
                          workspace_read_file_model_capability})
-    CHECK(advertise_workspace_capability(key, enabled, workspace_runtime_readiness{}) == std::nullopt);
+    CHECK(advertised_to_authenticated_loopback(key, enabled, workspace_runtime_readiness{}) == std::nullopt);
   // A capability that does not exist in this daemon is refused even when
   // everything it might depend on is ready, so no future mutation, process, or
   // Git key can be advertised by accident.
   for (const auto key : {"filesystem.workspace.write", "process.workspace.exec", "git.local.read"})
-    CHECK(advertise_workspace_capability(key, enabled, all_ready) == std::nullopt);
+    CHECK(advertised_to_authenticated_loopback(key, enabled, all_ready) == std::nullopt);
+}
+
+TEST_CASE("the authorization axis admits only an authenticated caller on a same-host owner transport",
+          "[daemon][workspace][capability][authorization]") {
+  // The local/remote split this axis rests on. `unspecified` is the struct's
+  // default, so the first assertion is also the "a composition root that names no
+  // transport gets nothing" guarantee.
+  CHECK_FALSE(is_local_capability_transport(capability_transport::unspecified));
+  CHECK_FALSE(is_local_capability_transport(capability_transport::mutual_tls));
+  CHECK(is_local_capability_transport(capability_transport::in_process));
+  CHECK(is_local_capability_transport(capability_transport::loopback));
+  CHECK(is_local_capability_transport(capability_transport::unix_socket));
+
+  for (const auto& [caller, admitted] : caller_matrix) {
+    for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
+      CHECK(authorize_workspace_capability(key, caller) == admitted);
+    // The two operator-facing console keys are outside this axis entirely: they
+    // govern whether an *operator* may register or select a workspace, and
+    // withholding them would deny Register/Unregister/List/Show/Select on every
+    // deployment that has always had them. Their per-request authorization is the
+    // console-lineage check inside `workspace_service`, not this one.
+    CHECK(authorize_workspace_capability(workspace_registry_capability, caller));
+    CHECK(authorize_workspace_capability(workspace_selection_capability, caller));
+    // The axis never invents authority for a key this daemon does not implement.
+    CHECK_FALSE(authorize_workspace_capability("filesystem.workspace.write", caller));
+    CHECK_FALSE(authorize_workspace_capability("centurion.console", caller));
+  }
+}
+
+TEST_CASE("an unauthorized caller withholds the workspace tool keys even when configured and operational",
+          "[daemon][workspace][capability][authorization]") {
+  const workspace_capability_configuration enabled{.tools_enabled_ = true};
+  for (const auto& [caller, admitted] : caller_matrix) {
+    for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability}) {
+      // Both other axes are fully satisfied here, so the authorization axis is
+      // the only thing that can decide — this is the case that fails if the
+      // conjunct is dropped from `advertise_workspace_capability`.
+      const auto expected = admitted ? std::optional<std::uint32_t>{1U} : std::nullopt;
+      CHECK(advertise_workspace_capability(key, enabled, all_ready, caller) == expected);
+    }
+    // ...and the console keys keep advertising off their own operational evidence
+    // for every caller, so the new axis cannot regress the operator plane.
+    CHECK(advertise_workspace_capability(workspace_registry_capability, enabled, all_ready, caller) == 1U);
+    CHECK(advertise_workspace_capability(workspace_selection_capability, enabled, all_ready, caller) == 1U);
+  }
+}
+
+// The milestone constraint, asserted rather than argued: adding an axis may only
+// ever remove keys from the advertised set. Over the complete cross product of
+// keys, configurations, readiness states, and caller shapes, a key advertised to
+// *some* caller is always also advertised to the fully authorized one — so no
+// input exists for which the three-axis decision advertises something the
+// two-axis decision (equivalently: the fully authorized caller) did not.
+TEST_CASE("no caller can widen advertisement beyond what a fully authorized caller sees",
+          "[daemon][workspace][capability][authorization]") {
+  const workspace_runtime_readiness tool_unready{.registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = false};
+  const workspace_runtime_readiness registry_only{.registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
+  std::size_t                       narrowed = 0;
+  for (const auto key : {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,
+                         workspace_read_file_model_capability})
+    for (const auto& configuration :
+         {workspace_capability_configuration{.tools_enabled_ = true}, workspace_capability_configuration{.tools_enabled_ = false}})
+      for (const auto& readiness : {all_ready, tool_unready, registry_only, workspace_runtime_readiness{}}) {
+        const auto authorized_ceiling = advertise_workspace_capability(key, configuration, readiness, authenticated_loopback());
+        for (const auto& [caller, admitted] : caller_matrix) {
+          const auto actual = advertise_workspace_capability(key, configuration, readiness, caller);
+          if (actual.has_value())
+            CHECK(actual == authorized_ceiling);
+          else if (authorized_ceiling.has_value())
+            ++narrowed;
+        }
+      }
+  // Guard the guard: the property above is vacuous unless some combination
+  // actually narrows, which is exactly the unauthorized-caller/tool-key corner.
+  CHECK(narrowed > 0);
 }
 
 TEST_CASE("the composed probe evaluates readiness at most once and only when a workspace key is asked for",
           "[daemon][workspace][capability]") {
   std::size_t evaluations = 0;
-  const auto  probe       = workspace_capability_probe({.tools_enabled_ = true}, [&evaluations] {
+  const auto  probe       = workspace_capability_probe({.tools_enabled_ = true}, authenticated_loopback(), [&evaluations] {
     ++evaluations;
     return all_ready;
   });
@@ -179,7 +286,7 @@ TEST_CASE("the composed probe chains to its successor and fails an unowned key c
   const auto artifact = [](std::string_view capability) -> std::optional<std::uint32_t> {
     return capability == centurion::service::artifact_metadata_capability ? std::optional<std::uint32_t>{1U} : std::nullopt;
   };
-  const auto chained = workspace_capability_probe({.tools_enabled_ = false}, [] { return all_ready; }, artifact);
+  const auto chained = workspace_capability_probe({.tools_enabled_ = false}, authenticated_loopback(), [] { return all_ready; }, artifact);
   CHECK(chained(centurion::service::artifact_metadata_capability) == 1U);
   // The workspace link answers its own keys and never delegates them, so a
   // successor cannot resurrect a key the workspace policy refused.
@@ -188,14 +295,30 @@ TEST_CASE("the composed probe chains to its successor and fails an unowned key c
   CHECK(chained("centurion.console.models_catalog") == std::nullopt);
 
   // An empty successor is a terminal fail-closed link, never an allow-all.
-  const auto terminal = workspace_capability_probe({.tools_enabled_ = true}, [] { return all_ready; });
+  const auto terminal = workspace_capability_probe({.tools_enabled_ = true}, authenticated_loopback(), [] { return all_ready; });
   CHECK(terminal(centurion::service::artifact_metadata_capability) == std::nullopt);
 
   // An absent readiness source is the fail-closed default too: a composition
   // root that supplies no evaluation advertises nothing rather than everything.
-  const auto unevaluated = workspace_capability_probe({.tools_enabled_ = true}, {});
+  const auto unevaluated = workspace_capability_probe({.tools_enabled_ = true}, authenticated_loopback(), {});
   CHECK(unevaluated(workspace_registry_capability) == std::nullopt);
   CHECK(unevaluated(workspace_read_file_tool_capability) == std::nullopt);
+
+  // A default-constructed caller is the third fail-closed default: a composition
+  // root that installs the probe without threading a caller advertises the
+  // operator plane it always did and no model-facing tool.
+  const auto uncalled = workspace_capability_probe({.tools_enabled_ = true}, {}, [] { return all_ready; });
+  CHECK(uncalled(workspace_registry_capability) == 1U);
+  CHECK(uncalled(workspace_selection_capability) == 1U);
+  CHECK(uncalled(workspace_read_file_tool_capability) == std::nullopt);
+  CHECK(uncalled(workspace_read_file_model_capability) == std::nullopt);
+
+  // The probe owns its caller by value, so a caller buffer that dies before the
+  // probe does cannot make the answer change or read freed memory.
+  auto       borrowed = workspace_capability_probe({.tools_enabled_ = true}, authenticated_loopback(), [] { return all_ready; });
+  const auto copied   = borrowed;
+  borrowed            = {};
+  CHECK(copied(workspace_read_file_tool_capability) == 1U);
 }
 
 TEST_CASE("the operational axis is evaluated against the live store", "[daemon][workspace][capability][store]") {

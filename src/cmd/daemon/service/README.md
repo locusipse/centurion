@@ -75,7 +75,10 @@ Resolution order is: the console's own keys, then the injected probe chain, then
 `nullopt`. **`nullopt` is the answer for any key nobody owns**, which is what
 makes an unknown or unmet capability a rejection rather than a default-allow.
 
-Two axes decide a workspace key (`workspace_readiness.hpp`):
+Three axes decide a workspace key (`workspace_readiness.hpp`). They are conjuncts
+folded into a single helper inside `advertise_workspace_capability`, so a new key
+cannot be added that skips one, and so an added axis can only ever *shrink* the
+advertised set:
 
 - **configured** — `workspace.tools.enabled`, frozen at startup. It gates only
   the model-facing tool keys (`workspace.read_file.v1`,
@@ -89,6 +92,24 @@ Two axes decide a workspace key (`workspace_readiness.hpp`):
   digest for the tool layer. Evaluated on the connection the dispatch already
   opened, lazily and at most once per probe, so a call that names no workspace key
   pays nothing.
+- **authorized** — the requesting principal and the ingress transport, threaded
+  in per dispatch by the composition root (`tcp_listener::dispatch` derives the
+  principal *before* building the probe, precisely so the probe can consume it).
+  Like the configuration axis it gates only the model-facing tool keys: it admits
+  them for a non-empty authenticated principal on a same-host owner transport
+  (`in_process`, `loopback`, `unix_socket`) and withholds them from the remote
+  `mutual_tls` surface, mirroring the service-plane rule that a certificate
+  principal can never hold the owner-only `centurion.local.v1` scope. The
+  operator-facing registry and selection keys are outside it — their per-request
+  authorization is the console-lineage check inside `workspace_service`, and
+  withholding them would deny an operator RPCs every deployment has always had.
+
+  **Honest limit:** the loopback listener derives one principal from one shared
+  bearer token, so this axis evaluates identically for every authenticated caller
+  of that listener. It is enforced and it narrows an unthreaded or remote caller,
+  but it cannot yet be observed to differentiate two authenticated operators.
+  That is GAP-007 work. `evaluate_workspace_runtime_readiness` is deliberately
+  principal-independent so the operational axis stays separable from this one.
 
 Presence in the health map differs by key on purpose. The registry and selection
 keys have been in the published contract since the registry landed and clients

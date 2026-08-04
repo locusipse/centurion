@@ -657,8 +657,11 @@ being rejected later by the store.
 `workspace.tools.enabled` governs **advertisement**, not authority. Left at its
 `false` default the daemon's health map carries no `workspace.read_file.v1` and
 no `filesystem.workspace.read` key, so a client fails closed on both. Set
-`true`, the daemon advertises them — and only then, and only while the compiled
-tool definition is reconciled at its exact frozen digest. It grants no model
+`true`, the daemon advertises them — and only then, only while the compiled
+tool definition is reconciled at its exact frozen digest, and only to an
+authenticated caller on a same-host owner transport (with one shared bearer
+token that is every authenticated loopback caller, so this last condition does
+not yet distinguish operators from one another). It grants no model
 capability either way: what a turn may actually call remains gated by the
 durable owner grant and the frozen per-turn snapshot.
 

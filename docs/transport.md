@@ -48,7 +48,7 @@ restated here.
 | Embedded in-process adapter (no socket)                 | Built   | `ingress.{hpp,cpp}` `start_run_embedded` |
 | Durable `(principal, request_id)` ledger on mutations   | Built   | ADR-0005 |
 | Fail-closed capability advertisement (health + pre-dispatch gate) | Built | `advertised_capability`, `artifact_readiness`, `workspace_readiness` — see [service/README.md](../src/cmd/daemon/service/README.md#capability-advertisement) |
-| Advertisement scoped to the requesting principal/transport | Planned | one shared loopback bearer token means there is no principal to differentiate against yet (GAP-007) |
+| Advertisement scoped to the requesting principal/transport | Built (not yet differentiating) | the workspace tool keys carry an authorization axis — `dispatch()` threads this listener's principal and its fixed `loopback` transport into `workspace_capability_probe`. One shared bearer token means every authenticated caller resolves to the same principal, so the axis is enforced but cannot yet differentiate one operator from another (GAP-007) |
 | Distinct wire error code for unauthenticated/permission | Partial | maps to `invalid_argument` — the `centurion.v1.ErrorCode` enum has no dedicated value |
 | gRPC transport adapter                                  | Planned | ADR-0032 (accepted) |
 | `service_surface` port (transport-agnostic dispatch)    | Planned | arrives with the second adapter — see [Boundary](#the-transport-boundary) |

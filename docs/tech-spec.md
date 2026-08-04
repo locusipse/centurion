@@ -1397,12 +1397,16 @@ session. These keys and defaults are accepted design. The workspace tool
 runtime has landed, and the corresponding `~/.centurion/config` parser entries
 now exist as validated `workspace.tools.*` keys resolved through the GAP-011
 precedence order. Health advertisement has landed for the workspace keys: each
-is emitted only when configured and operational, so the default
-`workspace.tools.enabled = false` advertises no tool. The generalized interactive and workflow paths
+is emitted only when configured, operational, and authorized for the requesting
+principal on its ingress transport, so the default
+`workspace.tools.enabled = false` advertises no tool. The authorization axis
+withholds the model-facing tool keys from a caller with no authenticated
+principal and from the remote mutual-TLS surface; with one shared loopback
+bearer token it is enforced but cannot yet be observed to differentiate two
+authenticated operators (GAP-007). The generalized interactive and workflow paths
 now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
-console routing authority. Broader tool classes, advertisement scoped to the
-requesting principal and transport,
+console routing authority. Broader tool classes, per-principal advertisement differentiation,
 `ListAgentTurns`/`WatchAgentTurn`, gRPC clients beyond the run slice,
 service-method parity across adapters, and transport-capability advertisement
 remain roadmap work. The accepted release matrix has passed, closing GAP-009

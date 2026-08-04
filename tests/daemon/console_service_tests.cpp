@@ -29,6 +29,15 @@ import centurion.daemon.model;
 
 namespace {
 
+// The authorization axis the loopback listener composes for an authenticated
+// frame. Health cases that are about the configured or operational axes hold it
+// fixed and authorized; the unauthorized emission shape has its own case.
+auto loopback_caller() -> centurion::service::workspace_capability_caller {
+  return {.principal_ = "centurion:loopback:token-sha256:"
+                        "3f786850e387550fdab836ed7e6dc881de23001b8b7bd9b0dd8bcbbdd21fdb5b",
+          .transport_ = centurion::service::capability_transport::loopback};
+}
+
 class workspace {
   std::filesystem::path _root;
 
@@ -335,7 +344,7 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   // configuration rather than the struct's default member initializer.
   const centurion::service::workspace_capability_configuration configuration{};
   const auto                                                   workspace_probe =
-      centurion::service::workspace_capability_probe(configuration, [&probe_workspaces, &probe_tools] {
+      centurion::service::workspace_capability_probe(configuration, loopback_caller(), [&probe_workspaces, &probe_tools] {
         return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
       });
   centurion::service::console_service adapter(operations, workspace_probe);
@@ -464,7 +473,7 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
 
   centurion::service::console_engine operations(target.database_path(), now);
   const auto                         probe =
-      centurion::service::workspace_capability_probe({.tools_enabled_ = true}, [&probe_workspaces, &probe_tools] {
+      centurion::service::workspace_capability_probe({.tools_enabled_ = true}, loopback_caller(), [&probe_workspaces, &probe_tools] {
         return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
       });
   centurion::service::console_service adapter(operations, probe);
@@ -481,7 +490,7 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
   // configuration axis — not the reconciled definition — is what makes them
   // appear.
   const auto opted_out =
-      centurion::service::workspace_capability_probe({.tools_enabled_ = false}, [&probe_workspaces, &probe_tools] {
+      centurion::service::workspace_capability_probe({.tools_enabled_ = false}, loopback_caller(), [&probe_workspaces, &probe_tools] {
         return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
       });
   centurion::service::console_service unconfigured(operations, opted_out);
@@ -489,6 +498,29 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
   CHECK(without_opt_in.capabilities().at("centurion.workspace.registry") == 1U);
   CHECK_FALSE(without_opt_in.capabilities().contains("workspace.read_file.v1"));
   CHECK_FALSE(without_opt_in.capabilities().contains("filesystem.workspace.read"));
+
+  // Task 5770: with the opt-in set and the definition reconciled — both other
+  // axes satisfied, exactly as in the positive case above — a caller the
+  // authorization axis refuses gets no tool key *emitted at all*. That is the
+  // load-bearing shape: the dispatch gate rejects only on an absent value, so an
+  // unauthorized tool key must be missing from the map rather than present as
+  // `0`. The operator-facing keys are untouched, so the axis cannot deny an
+  // operator the registry and selection RPCs they have always had.
+  const auto unauthorized = centurion::service::workspace_capability_probe(
+      {.tools_enabled_ = true},
+      {.principal_ = "remote-builder", .transport_ = centurion::service::capability_transport::mutual_tls},
+      [&probe_workspaces, &probe_tools] {
+        return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+      });
+  centurion::service::console_service remote(operations, unauthorized);
+  const auto                          to_remote = remote.health();
+  CHECK(to_remote.capabilities().at("centurion.workspace.registry") == 1U);
+  CHECK(to_remote.capabilities().at("centurion.workspace.selection") == 1U);
+  CHECK_FALSE(to_remote.capabilities().contains("workspace.read_file.v1"));
+  CHECK_FALSE(to_remote.capabilities().contains("filesystem.workspace.read"));
+  // Absent, not zero — asserted against the gate's own rule rather than restated.
+  CHECK(remote.advertised_capability("workspace.read_file.v1") == std::nullopt);
+  CHECK(remote.advertised_capability("filesystem.workspace.read") == std::nullopt);
 }
 
 // Task 5303: the pre-dispatch capability gate consults advertised_capability,

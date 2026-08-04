@@ -93,10 +93,30 @@ to `false`, and an operational probe of the registry schema plus
 the compiled definition's name, capability, and digest against the binary's
 frozen constants. The selection schema is probed for its own key but is not a
 precondition of the tool keys — whether it should be is open task 5850. They are
-advertised at `1` only when the daemon is both
-configured and operational, and are absent otherwise — so a default deployment
-still advertises neither. Advertisement is not yet scoped to the requesting
-principal or transport. The `workspace.tools.enabled` opt-in governs only the
+advertised at `1` only when the daemon is
+configured, operational, **and** authorized for the requesting caller, and are
+absent otherwise — so a default deployment still advertises neither.
+
+The authorization axis is the requesting principal and the ingress transport,
+threaded into advertisement by the composition root that serves the call. It
+admits a model-facing tool key only for a non-empty authenticated principal
+arriving on a same-host owner transport (in-process, loopback, or the owner-only
+Unix socket); a mutual-TLS principal is not authorized for it, matching the
+service-plane rule that a certificate principal can never be granted the
+owner-only `centurion.local.v1` scope. Because the axis is a conjunct it can
+only withhold a key, never introduce one.
+
+**What this axis does not yet do.** The loopback listener derives every principal
+from one shared bearer token, so every authenticated caller of that listener
+presents the *same* principal and the axis evaluates identically for all of
+them: it is enforced, but it **cannot currently be observed to differentiate one
+authenticated operator from another**. What it does narrow today is a
+composition that threads no caller and a caller on a remote transport. Real
+per-principal differentiation needs per-principal credentials and remains
+GAP-007 work. The TLS listener composes no workspace probe at all today (so
+these keys are absent there regardless); wiring one is separate open work.
+
+The `workspace.tools.enabled` opt-in governs only the
 model-facing keys; it does not gate the registry and selection keys, and
 therefore never withholds `RegisterWorkspace`, `List`, `Show`, or `Select` from
 an operator. Remaining M3+ runtime and any stronger launcher provenance remain

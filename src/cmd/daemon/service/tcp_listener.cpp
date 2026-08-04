@@ -671,21 +671,32 @@ struct tcp_listener::impl {
       // capability probe the dispatch gate consults; the confined roots mirror the
       // startup layout (parent of the database / "artifacts").
       const auto artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
+      // The authenticated caller identity for this dispatch. It is derived here,
+      // ahead of the capability probe, because the probe's authorization axis
+      // consumes it (task 5854 corrected the earlier ordering, where a comment
+      // claimed the principal was already in scope while the binding sat ~12
+      // lines below the probe it was supposed to feed).
+      //
+      // Every frame reaching this point already passed `authenticate_frame`, so
+      // the principal is the one-way SHA-256 mapping of the *validated* shared
+      // token. That means it is identical for every authenticated caller of this
+      // listener — see the authorization-axis note in workspace_readiness.hpp.
+      const auto principal = loopback_token_principal(configuration_.expected_token_);
       // The workspace probe fronts the artifact probe in one fail-closed chain.
       // Its operational axis is evaluated against *this* dispatch's connection —
       // the repositories above — and only if a workspace key is actually asked
       // for, so a gated call that names another capability pays nothing and a
       // health call pays exactly one evaluation.
       //
-      // This is also the seam task 5770 threads the principal and transport
-      // through: both are already in scope here (`principal` below, and the
-      // transport is fixed per listener), so scoping advertisement to a caller
-      // means adding fields to `workspace_capability_configuration` and an
-      // authorization axis to `advertise_workspace_capability` — no reshaping of
-      // the probe chain, the emission sites, or the console adapter.
+      // The authorization axis is the caller below: this listener's transport is
+      // fixed (`capability_transport::loopback`, a same-host owner surface per
+      // ADR-0003/ADR-0004) and its principal is the one just derived. The probe
+      // owns a copy of both, so it is scoped to this dispatch exactly as the
+      // memoized readiness is.
       store::tool_registry_repository tool_registry(*database);
       auto                            capabilities = workspace_capability_probe(
           {.tools_enabled_ = configuration_.workspace_tools_enabled_},
+          {.principal_ = principal, .transport_ = capability_transport::loopback},
           [&workspace_repository, &tool_registry] {
             return evaluate_workspace_runtime_readiness(workspace_repository, tool_registry);
           },
@@ -699,7 +710,6 @@ struct tcp_listener::impl {
       store::artifact_repository artifact_repository(*database);
       artifact_service artifacts(artifact_repository, console_repository, artifact_root / "staging", artifact_root / "published",
                                  configuration_.artifact_chunk_bytes_, configuration_.artifact_total_bytes_);
-      const auto       principal = loopback_token_principal(configuration_.expected_token_);
       rpc_audit_recorder audit(audit_repository);
       const rpc_gate_context gate{.call_             = call_context,
                                   .principal_        = principal,
