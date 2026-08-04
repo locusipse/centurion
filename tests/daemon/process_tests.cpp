@@ -232,8 +232,52 @@ auto redirect_to(const std::filesystem::path& path, int target) -> bool {
   return redirected;
 }
 
+// The first execution of a freshly linked image pays a one-time platform cost
+// that has nothing to do with the daemon's own work: macOS validates the whole
+// code signature on first exec and caches the result per file, and the
+// sanitizer-instrumented centuriond and centurion-cli binaries are several
+// hundred megabytes each. Measured here, that first exec takes six to eight
+// seconds while every later one takes about 0.15 — so whichever case happens to
+// spawn a binary first silently spends its entire per-command budget on image
+// validation and fails, while an isolated rerun passes because the kernel's
+// cache is already warm. Pay the cost once per executable, up front and outside
+// any assertion deadline, so the budgets below measure the process rather than
+// the loader.
+auto warm_executable(std::string_view executable) -> void {
+  static std::vector<std::string> warmed;
+  if (std::ranges::find(warmed, executable) != warmed.end()) {
+    return;
+  }
+  warmed.emplace_back(executable);
+
+  // Everything the child touches is prepared before the fork: a forked child
+  // may only call async-signal-safe functions, and allocating there can wedge
+  // it on an inherited allocator lock.
+  std::string          program(executable);
+  std::string          help("--help");
+  std::array<char*, 3> argv{program.data(), help.data(), nullptr};
+  const auto           pid = ::fork();
+  REQUIRE(pid >= 0);
+  if (pid == 0) {
+    const int null_fd = ::open("/dev/null", O_WRONLY);
+    if (null_fd < 0 || ::dup2(null_fd, STDOUT_FILENO) < 0 || ::dup2(null_fd, STDERR_FILENO) < 0) {
+      ::_exit(126);
+    }
+    ::execv(argv.front(), argv.data());
+    ::_exit(127);
+  }
+
+  // The exit status is deliberately ignored. This is a warm-up, not a probe:
+  // exec alone pays the validation cost, and every behavioral claim about the
+  // binary belongs to a test case rather than to this helper. The budget only
+  // has to exceed the cold-start cost it exists to absorb.
+  child_process warming(pid);
+  static_cast<void>(warming.wait(std::chrono::seconds(120)));
+}
+
 auto spawn(std::string_view executable, const std::vector<std::string>& arguments, const std::filesystem::path& out_path,
            const std::filesystem::path& err_path, const std::filesystem::path& home) -> child_process {
+  warm_executable(executable);
   const auto pid = ::fork();
   REQUIRE(pid >= 0);
   if (pid == 0) {
