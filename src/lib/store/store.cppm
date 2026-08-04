@@ -1028,6 +1028,29 @@ public:
   /** @brief Attach to an open database. @param target Database that outlives this repository. */
   explicit workspace_repository(database& target) noexcept;
 
+  /**
+   * @brief Probe that the workspace registry schema this repository queries is present and current.
+   *
+   * Compiles a `LIMIT 0` projection over `workspaces` and `workspace_grants`
+   * against the live schema. A database migrated below `0011` — or one whose
+   * registry columns have drifted — fails at prepare time, so a capability
+   * advertiser can refuse to advertise the registry instead of admitting calls
+   * that would fail later at their first statement. The probe reads no row, so
+   * it costs one prepare and never contends with a writer.
+   * @return Success when the registry schema is queryable, otherwise a classified store error.
+   */
+  [[nodiscard]] auto probe_registry() const -> std::expected<void, error>;
+
+  /**
+   * @brief Probe that the console workspace-selection schema is present and current.
+   *
+   * The selection surface is a distinct executable layer from the registry — it
+   * lives in its own table with its own authority triggers — so it carries its
+   * own probe rather than being inferred from @ref probe_registry.
+   * @return Success when the selection schema is queryable, otherwise a classified store error.
+   */
+  [[nodiscard]] auto probe_selection() const -> std::expected<void, error>;
+
   /** @brief Create or exactly replay one root and owner grant. @param request Canonical registration values. @return Registered root and grant, or a conflict/error. */
   auto register_root(const workspace_registration& request) -> std::expected<registered_workspace, error>;
 

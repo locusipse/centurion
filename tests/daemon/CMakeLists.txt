@@ -204,6 +204,22 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.artifact.readiness."
   PROPERTIES LABELS "daemon;artifact;readiness;service;unit")
 
+add_executable(centurion_workspace_readiness_tests workspace_readiness_tests.cpp)
+
+set_target_properties(centurion_workspace_readiness_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_workspace_readiness_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::options
+          centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+
+target_compile_definitions(centurion_workspace_readiness_tests PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
+
+catch_discover_tests(
+  centurion_workspace_readiness_tests
+  TEST_PREFIX "centurion.daemon.workspace.readiness."
+  PROPERTIES LABELS "daemon;workspace;readiness;capability;service;unit")
+
 add_executable(centurion_workspace_read_tests workspace_read_tests.cpp)
 
 set_target_properties(centurion_workspace_read_tests PROPERTIES CXX_MODULE_STD ON)

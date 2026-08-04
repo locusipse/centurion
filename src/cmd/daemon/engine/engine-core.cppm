@@ -74,15 +74,16 @@ export struct engine_configuration {
   engine_mode                                  mode_{engine_mode::continuous}; /**< Engine lifecycle mode. */
   activity::supervisor_config activity_supervisor_{4, std::chrono::milliseconds(250)}; /**< Activity admission policy. */
   workflow::supervisor_config workflow_supervisor_{
-      1, std::chrono::milliseconds(250), nullptr, {}};                      /**< Workflow admission policy. */
-  std::chrono::milliseconds         console_projection_poll_interval_{250}; /**< Console projection refresh policy. */
-  bool                              start_run_{false};             /**< Start the builtin workflow during initialization. */
-  std::string                       start_input_json_{"{}"};       /**< Input for the optional builtin workflow run. */
-  std::optional<std::string>        start_request_id_;             /**< Optional UUIDv7 idempotency key. */
-  transport_config                  transport_{};                  /**< Daemon TCP service adapter policy. */
-  config::service_plane_snapshot    service_plane_{};              /**< Restart-bound authenticated gRPC listener policy. */
-  model_client_config               model_{};                      /**< Model-module production settings. */
-  engine_test_configuration         test_{};                       /**< Test-only deterministic seams. */
+      1, std::chrono::milliseconds(250), nullptr, {}};                   /**< Workflow admission policy. */
+  std::chrono::milliseconds      console_projection_poll_interval_{250}; /**< Console projection refresh policy. */
+  bool                           start_run_{false};                      /**< Start the builtin workflow during initialization. */
+  std::string                    start_input_json_{"{}"};                /**< Input for the optional builtin workflow run. */
+  std::optional<std::string>     start_request_id_;                      /**< Optional UUIDv7 idempotency key. */
+  transport_config               transport_{};                           /**< Daemon TCP service adapter policy. */
+  config::service_plane_snapshot service_plane_{};                       /**< Restart-bound authenticated gRPC listener policy. */
+  model_client_config            model_{};                               /**< Model-module production settings. */
+  engine_test_configuration      test_{};                                /**< Test-only deterministic seams. */
+  bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1); see `centurion::daemon::runtime_configuration::on_supervisor_terminal_` for

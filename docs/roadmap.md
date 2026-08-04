@@ -160,8 +160,9 @@ Walking skeleton 3's M1-M4 foundations and its provider codec plus bounded
 sequential M5 loop, restart-boundary fault coverage, and isolated host-native
 plus installed end-to-end proof have landed. The credential-free final release
 matrix is green; the validated `workspace.tools.*` startup configuration
-surface has landed, and capability advertisement remains, so health does not
-advertise the read capability.
+surface has landed, and workspace capability advertisement is now fail-closed
+on both a configuration and an operational axis, so a daemon left at the
+default `workspace.tools.enabled = false` still advertises no read capability.
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus
@@ -211,8 +212,9 @@ isolated installed E2E now proves launcher-owned mapping add/remove, workspace
 selection/status, grounded continuation, disconnect/restart reuse, read-only
 model authority, retention, and unchanged workflow/run operations. Final
 release validation is complete; the validated `workspace.tools.*` startup
-configuration surface has landed, capability advertisement remains, and health
-still advertises no filesystem capability.
+configuration surface has landed, workspace capability advertisement is now
+fail-closed rather than unconditional, and health still advertises no
+filesystem capability at the default `workspace.tools.enabled = false`.
 Those implementation slices remain ordered below.
 
 ### Closing-contract delivery sequence

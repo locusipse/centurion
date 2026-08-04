@@ -648,6 +648,14 @@ being rejected later by the store.
 | `workspace.tools.read.deadline_ms` | `10000` | snapshotted |
 | `workspace.tools.read.blocking_queue_admission_ms` | `1000` | snapshotted |
 
+`workspace.tools.enabled` governs **advertisement**, not authority. Left at its
+`false` default the daemon's health map carries no `workspace.read_file.v1` and
+no `filesystem.workspace.read` key, so a client fails closed on both. Set
+`true`, the daemon advertises them — and only then, and only while the compiled
+tool definition is reconciled at its exact frozen digest. It grants no model
+capability either way: what a turn may actually call remains gated by the
+durable owner grant and the frozen per-turn snapshot.
+
 These keys nest in `~/.centurion/config`
 (`{"workspace":{"tools":{"read":{"max_read_bytes":65536}}}}`) and each has a
 derived `CENTURION_WORKSPACE_TOOLS_*` environment override; no CLI flag is

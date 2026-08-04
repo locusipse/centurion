@@ -91,18 +91,19 @@ export struct runtime_configuration {
   std::chrono::milliseconds activity_poll_interval_{250};           /**< Durable supervisor polling interval. */
   std::chrono::milliseconds workflow_poll_interval_{250};           /**< Durable workflow-supervisor polling interval. */
   std::chrono::milliseconds console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token           shutdown_token_{};               /**< Cancellation token; the process edge (main.cpp) supplies one
-                                                                   derived from its `std::stop_source` in continuous mode, embedded
-                                                                   and test callers may supply their own, and this library never
-                                                                   installs a signal handler of its own. */
-  bool                              start_run_{false};       /**< Start the builtin workflow through the embedded service. */
-  std::string                       start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
-  std::optional<std::string>        start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
-  transport_config                  transport_{};      /**< Loopback TCP transport policy resolved by the invocation edge. */
-  config::service_plane_snapshot    service_plane_{};  /**< Restart-bound authenticated gRPC listener policy. */
-  std::optional<std::string>        model_base_url_{}; /**< Optional CLIProxyAPI base URL probed during startup. */
-  std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names allowed for the model transport. */
-  std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
+  std::stop_token           shutdown_token_{};              /**< Cancellation token; the process edge (main.cpp) supplies one
+                                                                  derived from its `std::stop_source` in continuous mode, embedded
+                                                                  and test callers may supply their own, and this library never
+                                                                  installs a signal handler of its own. */
+  bool                           start_run_{false};         /**< Start the builtin workflow through the embedded service. */
+  std::string                    start_input_json_{"{}"};   /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string>     start_request_id_{};       /**< Optional UUIDv7 idempotency key for the embedded start. */
+  transport_config               transport_{};              /**< Loopback TCP transport policy resolved by the invocation edge. */
+  config::service_plane_snapshot service_plane_{};          /**< Restart-bound authenticated gRPC listener policy. */
+  std::optional<std::string>     model_base_url_{};         /**< Optional CLIProxyAPI base URL probed during startup. */
+  std::vector<std::string>       trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
+  std::optional<std::string>     model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
+  bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1). Invoked synchronously, from a supervisor's own coroutine, the moment

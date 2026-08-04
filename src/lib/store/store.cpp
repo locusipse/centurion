@@ -5620,6 +5620,41 @@ auto find_authorized_workspace(sqlite3* connection, std::string_view principal, 
 workspace_repository::workspace_repository(database& target) noexcept : _database(&target) {
 }
 
+namespace {
+
+// Prepare and step one `LIMIT 0` projection so the statement is compiled against
+// the live schema without reading a row. A missing table or renamed column fails
+// at prepare time, which is exactly the evidence a readiness probe needs, and the
+// query touches no data so it costs one prepare and no page reads.
+auto probe_schema(sqlite3* connection, std::string_view sql, std::string_view description) -> std::expected<void, error> {
+  statement query;
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_step(query.get()) != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, description));
+  return {};
+}
+
+} // namespace
+
+auto workspace_repository::probe_registry() const -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot probe the workspace registry in a closed database"));
+  return probe_schema(_database->_impl->connection,
+                      "SELECT w.id, w.revision, w.status, g.principal, g.scopes_json "
+                      "FROM workspaces AS w LEFT JOIN workspace_grants AS g ON g.workspace_id = w.id LIMIT 0",
+                      "probe workspace registry schema");
+}
+
+auto workspace_repository::probe_selection() const -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot probe workspace selection in a closed database"));
+  return probe_schema(_database->_impl->connection,
+                      "SELECT console_session_id, workspace_id, workspace_revision, workspace_grant_id, released_at "
+                      "FROM console_session_workspaces LIMIT 0",
+                      "probe workspace selection schema");
+}
+
 auto workspace_repository::register_root(const workspace_registration& request) -> std::expected<registered_workspace, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot register a workspace in a closed database"));

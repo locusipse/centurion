@@ -128,6 +128,13 @@ public:
     async::blocking_executor* blocking_executor_{}; /**< Bounded synchronous service/store executor. */
     async::thread_executor*   writer_executor_{};   /**< Process-owned serialized queue for every mutating SQLite transaction. */
     console_engine* console_engine_{}; /**< Required daemon-owned console operations, reconciled before socket readiness. */
+    // Resolved `workspace.tools.enabled`, frozen for the daemon invocation. It is
+    // the configuration axis of workspace capability advertisement and nothing
+    // else: it decides whether the daemon *tells* a client the workspace read
+    // tool is on offer. It grants no authority, registers no tool, and does not
+    // enable or disable the read runtime, which is gated per turn by the durable
+    // grant and snapshot. Default `false` fails advertisement closed.
+    bool workspace_tools_enabled_{false}; /**< Frozen `workspace.tools.enabled`; advertisement opt-in only. */
     std::function<void(std::string_view, bool, bool)> control_signal_{}; /**< Stop workflow/activity work after control commit. */
     bool                                              bind_all_interfaces_{
         false}; /**< ADR-0004 container-only opt-in; see the class doc comment. Never set from a CLI flag. */

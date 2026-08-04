@@ -168,7 +168,14 @@ listeners are implemented.
   landed: `workspace.tools.*` schema entries resolve through the GAP-011
   precedence order, fail closed against the compiled ceilings, and declare a
   startup-only-versus-snapshotted reload classification. Capability
-  advertisement and any stronger launcher provenance remain unimplemented.
+  advertisement is now fail-closed for every workspace key: the registry and
+  selection keys carry live schema evidence instead of a constant `1`, and the
+  per-tool `workspace.read_file.v1` and per-capability
+  `filesystem.workspace.read` keys exist and are advertised only when the
+  `workspace.tools.enabled` opt-in is set and the compiled definition is
+  reconciled at its frozen digest — so a default daemon still advertises no
+  workspace tool. Scoping advertisement to the requesting principal and
+  transport, and any stronger launcher provenance, remain unimplemented.
   Writable/process tools, platform sandboxing, secrets, network,
   resource/process-tree policy, and their escape tests remain open, so GAP-005
   is not closed.

@@ -11,6 +11,7 @@
 
 #include "artifact_readiness.hpp"
 #include "console_command.hpp"
+#include "workspace_readiness.hpp"
 
 #include <cstdint>
 #include <google/protobuf/util/json_util.h>
@@ -688,8 +689,6 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
               interaction_answer != catalog.commands_.end() && interaction_answer->available_
           ? 1U
           : 0U;
-  (*response.mutable_capabilities())["centurion.workspace.registry"]      = 1U;
-  (*response.mutable_capabilities())["centurion.workspace.selection"]     = 1U;
   (*response.mutable_capabilities())["centurion.console.chat"]            = readiness.ready() ? 1U : 0U;
   (*response.mutable_capabilities())["centurion.agent.generalized_turns"] = readiness.ready() ? 1U : 0U;
   for (const auto& capability : readiness.capabilities_) {
@@ -701,14 +700,33 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   // gate consults through advertised_capability, which fails an unmet key closed).
   for (const auto key : {artifact_metadata_capability, artifact_download_capability, artifact_upload_capability})
     (*response.mutable_capabilities())[std::string(key)] = advertised_capability(key).value_or(0U);
+  // The two console-plane workspace keys have been part of the published health
+  // contract since the registry landed, and clients index them directly, so they
+  // keep their guaranteed presence and carry their readiness in the value —
+  // exactly the artifact treatment above. What changed is that the value is now
+  // derived from the same fail-closed probe the dispatch gate consults instead of
+  // being the constant `1`.
+  for (const auto key : {workspace_registry_capability, workspace_selection_capability})
+    (*response.mutable_capabilities())[std::string(key)] = advertised_capability(key).value_or(0U);
+  // The two model-facing workspace tool keys are new, and the contract for a new
+  // key is absence until its complete runtime slice lands (protos/README.md
+  // health negotiation). They are therefore emitted only when advertised: an
+  // unconfigured or non-operational daemon carries no entry at all rather than a
+  // zero a client might mistake for a key it can negotiate down to.
+  for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
+    if (const auto advertised = advertised_capability(key))
+      (*response.mutable_capabilities())[std::string(key)] = *advertised;
   return response;
 }
 
 auto console_service::advertised_capability(std::string_view capability) const -> std::optional<std::uint32_t> {
-  // Baseline surfaces the daemon always serves once the listener is ready; these
-  // need no store evidence, so they never touch the memoized projection.
-  if (capability == "centurion.console" || capability == "centurion.workspace.registry" ||
-      capability == "centurion.workspace.selection")
+  // The one baseline surface the daemon always serves once the listener is ready;
+  // it needs no store evidence, so it never touches the memoized projection.
+  // `centurion.workspace.registry` and `centurion.workspace.selection` used to sit
+  // here as unconditional `1`s. They no longer do: they are resolved by the
+  // injected workspace probe below, so a daemon whose registry schema is not
+  // queryable stops claiming a registry it cannot serve.
+  if (capability == "centurion.console")
     return 1U;
   // The remaining console-owned keys are all derived from three probes (model
   // catalog, chat readiness, command catalog) that each open a fresh SQLite

@@ -30,6 +30,11 @@ consumed by the `centurion.daemon` module through Protobuf-free headers.
   messages directly): `run_service`, `console_service` / `console_engine` /
   `console_command`, `workspace_service`, `interaction_service`, the
   `*_console_bridge`s, `chat_prerequisites`, and the embedded `ingress`.
+- **Capability advertisement** — `artifact_readiness` and `workspace_readiness`:
+  fail-closed probes that decide which keys `console_service::health()` publishes
+  and which the pre-dispatch gate admits. Each is chained behind the console's own
+  keys at composition time, so a key nobody in the chain owns fails closed. See
+  [Capability advertisement](#capability-advertisement) below.
 - **Transport** — `tcp_listener`: the loopback TCP framing that fronts those
   services (ADR-0003, "the narrowest framing first"; ADR-0004 for the
   container-only bind opt-in). gRPC will be a sibling adapter here.
@@ -57,6 +62,39 @@ because of the exception.
 
 For the line-by-line request lifecycle, read `tcp_listener.cpp` — it is not
 duplicated here on purpose.
+
+## Capability advertisement
+
+`CheckResponse.capabilities` is the daemon's honest description of what it can
+serve, and the pre-dispatch gate (`authorize_rpc_capability`) admits an operation
+only when the key its `rpc_semantics` entry declares resolves. Both read the same
+function — `console_service::advertised_capability` — so health can never promise
+something dispatch would refuse.
+
+Resolution order is: the console's own keys, then the injected probe chain, then
+`nullopt`. **`nullopt` is the answer for any key nobody owns**, which is what
+makes an unknown or unmet capability a rejection rather than a default-allow.
+
+Two axes decide a workspace key (`workspace_readiness.hpp`):
+
+- **configured** — `workspace.tools.enabled`, frozen at startup. It gates only
+  the model-facing tool keys (`workspace.read_file.v1`,
+  `filesystem.workspace.read`); the operator-facing `centurion.workspace.registry`
+  and `centurion.workspace.selection` have no configuration gate, because the tool
+  opt-in governs what a *model* may call, not whether an operator may register a
+  workspace.
+- **operational** — live evidence that the layer's runtime slice is executable:
+  `LIMIT 0` schema probes for the registry and selection layers, and a
+  primary-key read of the compiled tool definition compared against its frozen
+  digest for the tool layer. Evaluated on the connection the dispatch already
+  opened, lazily and at most once per probe, so a call that names no workspace key
+  pays nothing.
+
+Presence in the health map differs by key on purpose. The registry and selection
+keys have been in the published contract since the registry landed and clients
+index them, so they are always present and carry readiness in their value. The
+two tool keys are new, and a new key is **absent** until its complete runtime
+slice lands — never a zero a client could mistake for something negotiable.
 
 ## Reading order
 

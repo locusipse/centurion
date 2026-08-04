@@ -19,8 +19,11 @@ import std;
 // `centurion.daemon.config` so it can be linked — and therefore tested —
 // independently of the `centuriond` entry point. It declares configuration and
 // nothing else: no capability is advertised, no tool is registered, and no
-// model-facing authority is granted or widened here. Consumers of the frozen
-// settings arrive in later milestones.
+// model-facing authority is granted or widened here. Its first consumer is
+// `centurion::service::workspace_capability_probe`, which reads
+// `enabled_` as the configuration axis of capability *advertisement* — what the
+// daemon tells a client it is offering. Authority remains where it already was:
+// the durable owner grant and the frozen per-turn snapshot.
 
 namespace centurion::daemon::config_policy {
 
@@ -77,15 +80,19 @@ export inline constexpr std::size_t workspace_tool_entry_count = 8;
  *
  * Keys are dotted so the documented `~/.centurion/config` file addresses them
  * as nested objects and the derived `CENTURION_WORKSPACE_TOOLS_*` variables
- * name the same settings. `workspace.tools.enabled` defaults to `false`, which
- * is a declaration of the intended opt-in and not yet a switch: no runtime path
- * reads it in this milestone, so neither value changes daemon behavior, and in
- * particular `false` does not disable the read-tool runtime that already exists.
+ * name the same settings. `workspace.tools.enabled` defaults to `false`, and
+ * that default is what keeps a stock daemon advertising no workspace tool: it
+ * is the configuration axis of capability advertisement and nothing more.
+ * Setting it `true` makes the daemon advertise `workspace.read_file.v1` and
+ * `filesystem.workspace.read` when their runtime is operational; it does not
+ * grant, widen, or revoke any model authority, and `false` does not disable the
+ * read-tool runtime that already exists — that runtime remains gated per turn by
+ * the durable owner grant and the frozen snapshot.
  */
 export inline constexpr std::array<ecfg::entry, workspace_tool_entry_count> workspace_tool_entries{
     ecfg::entry{.key_         = "workspace.tools.enabled",
                 .default_     = ecfg::value{false},
-                .description_ = "declared opt-in for the workspace tool surface; no runtime path reads it yet"},
+                .description_ = "opt-in for advertising the workspace tool surface; grants no authority"},
     ecfg::entry{.key_         = "workspace.tools.read.max_path_bytes",
                 .default_     = ecfg::value{static_cast<std::int64_t>(workspace_read_ceilings.maximum_path_bytes_)},
                 .description_ = "canonical relative-path byte ceiling",
@@ -118,8 +125,8 @@ export inline constexpr std::array<ecfg::entry, workspace_tool_entry_count> work
 
 /** @brief Effective workspace-tool configuration frozen for one daemon invocation. */
 export struct workspace_tool_settings {
-  bool                              enabled_{false}; /**< Declared opt-in for the workspace tool surface; read by no runtime path yet. */
-  store::workspace_read_tool_limits read_limits_{};  /**< Configured read ceilings, never above the compiled defaults. */
+  bool enabled_{false}; /**< Opt-in for advertising the workspace tool surface; grants no authority. */
+  store::workspace_read_tool_limits read_limits_{}; /**< Configured read ceilings, never above the compiled defaults. */
 
   /** @brief Compare every effective setting. @return Whether both the opt-in flag and every ceiling match. */
   auto operator==(const workspace_tool_settings&) const -> bool = default;

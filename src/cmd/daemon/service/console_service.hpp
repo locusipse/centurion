@@ -40,8 +40,12 @@ public:
   /**
    * @brief Construct with an additional capability probe consulted for keys the console does not own.
    * @param engine Console engine backing the console/chat surfaces.
-   * @param capability_extension Fail-closed probe consulted for non-console capability keys (for
-   *        example the artifact-transfer capabilities); an empty probe advertises nothing extra.
+   * @param capability_extension Fail-closed probe consulted for non-console capability keys (the
+   *        workspace and artifact-transfer capabilities); an empty probe advertises nothing extra.
+   * @note A composition root that serves the workspace surface must supply a probe
+   *       chain including `workspace_capability_probe`. Without it the workspace
+   *       keys resolve to `nullopt` and the daemon advertises no workspace
+   *       capability — which is the fail-closed outcome, not a fallback.
    * @note The extension is consulted only after the console's own keys, so it never
    *       overrides a console capability and its `nullopt` for a key it does not own
    *       simply lets the daemon-wide gate fail that key closed.

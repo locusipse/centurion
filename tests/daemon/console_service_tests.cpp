@@ -8,6 +8,7 @@
 #include "console_engine.hpp"
 #include "console_service.hpp"
 #include "run_control_console_bridge.hpp"
+#include "workspace_readiness.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
@@ -311,8 +312,25 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
           "[daemon][console][pagination][health]") {
   workspace target("pagination");
   prepare(target);
-  centurion::service::console_engine  operations(target.database_path(), now);
-  centurion::service::console_service adapter(operations);
+  centurion::service::console_engine operations(target.database_path(), now);
+  // Health is asserted against the production probe chain. The console adapter
+  // owns no workspace key any more: an adapter composed without the workspace
+  // capability probe advertises the registry and selection keys as `0` and no
+  // tool key at all, which is the fail-closed default and not what a loopback or
+  // service-plane client sees. Composing the probe here keeps this case a test
+  // of advertisement policy rather than of a composition the daemon never uses.
+  auto probe_database =
+      centurion::store::database::open(centurion::store::options{.path_ = target.database_path(), .create_ = false});
+  REQUIRE(probe_database.has_value());
+  centurion::store::workspace_repository     probe_workspaces(*probe_database);
+  centurion::store::tool_registry_repository probe_tools(*probe_database);
+  // `workspace.tools.enabled` is left at its `false` default, which is what an
+  // unconfigured daemon resolves and what the two negative tool assertions below
+  // depend on.
+  const auto workspace_probe = centurion::service::workspace_capability_probe({}, [&probe_workspaces, &probe_tools] {
+    return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+  });
+  centurion::service::console_service adapter(operations, workspace_probe);
 
   for (const auto request_id : {"01990000-0000-7000-8000-000000005160", "01990000-0000-7000-8000-000000005161"}) {
     ::centurion::v1::CreateConsoleSessionRequest create;
@@ -405,6 +423,52 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(unavailable_command.has_value());
   REQUIRE(unavailable_command->result().has_result_entry());
   CHECK(unavailable_command->result().result_entry().content().DebugString().contains("unavailable"));
+}
+
+// The companion to the default-configuration health case above: with the
+// `workspace.tools.enabled` opt-in set and the compiled definition reconciled,
+// the two model-facing tool keys become present at version 1. This asserts the
+// emission path itself — that `health()` publishes an advertised tool key rather
+// than only that the policy would advertise it. It changes no model authority:
+// what a turn may call is still gated by the durable grant and frozen snapshot.
+TEST_CASE("health advertises the workspace tool keys once the opt-in is set and the definition is reconciled",
+          "[daemon][console][workspace][capability][health]") {
+  workspace target("workspace-tool-advertised");
+  prepare(target);
+  auto probe_database =
+      centurion::store::database::open(centurion::store::options{.path_ = target.database_path(), .create_ = false});
+  REQUIRE(probe_database.has_value());
+  centurion::store::workspace_repository     probe_workspaces(*probe_database);
+  centurion::store::tool_registry_repository probe_tools(*probe_database);
+  REQUIRE(probe_tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
+
+  centurion::service::console_engine operations(target.database_path(), now);
+  const auto                         probe =
+      centurion::service::workspace_capability_probe({.tools_enabled_ = true}, [&probe_workspaces, &probe_tools] {
+        return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+      });
+  centurion::service::console_service adapter(operations, probe);
+
+  const auto health = adapter.health();
+  CHECK(health.capabilities().at("centurion.workspace.registry") == 1U);
+  CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  REQUIRE(health.capabilities().contains("workspace.read_file.v1"));
+  CHECK(health.capabilities().at("workspace.read_file.v1") == 1U);
+  REQUIRE(health.capabilities().contains("filesystem.workspace.read"));
+  CHECK(health.capabilities().at("filesystem.workspace.read") == 1U);
+
+  // The same daemon with the opt-in cleared advertises neither tool key, so the
+  // configuration axis — not the reconciled definition — is what makes them
+  // appear.
+  const auto opted_out =
+      centurion::service::workspace_capability_probe({.tools_enabled_ = false}, [&probe_workspaces, &probe_tools] {
+        return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+      });
+  centurion::service::console_service unconfigured(operations, opted_out);
+  const auto                          without_opt_in = unconfigured.health();
+  CHECK(without_opt_in.capabilities().at("centurion.workspace.registry") == 1U);
+  CHECK_FALSE(without_opt_in.capabilities().contains("workspace.read_file.v1"));
+  CHECK_FALSE(without_opt_in.capabilities().contains("filesystem.workspace.read"));
 }
 
 // Task 5303: the pre-dispatch capability gate consults advertised_capability,

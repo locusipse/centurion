@@ -18,6 +18,7 @@
 #include "rpc_dispatch.hpp"
 #include "rpc_semantics.hpp"
 #include "run_service.hpp"
+#include "workspace_readiness.hpp"
 #include "workspace_service.hpp"
 
 #include <algorithm>
@@ -669,9 +670,27 @@ struct tcp_listener::impl {
       // Advertise the artifact-transfer capabilities' readiness through the same
       // capability probe the dispatch gate consults; the confined roots mirror the
       // startup layout (parent of the database / "artifacts").
-      const auto      artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
-      console_service consoles(*console_engine_,
-                               artifact_capability_probe(artifact_root / "staging", artifact_root / "published"));
+      const auto artifact_root = std::filesystem::path(configuration_.database_path_).parent_path() / "artifacts";
+      // The workspace probe fronts the artifact probe in one fail-closed chain.
+      // Its operational axis is evaluated against *this* dispatch's connection —
+      // the repositories above — and only if a workspace key is actually asked
+      // for, so a gated call that names another capability pays nothing and a
+      // health call pays exactly one evaluation.
+      //
+      // This is also the seam task 5770 threads the principal and transport
+      // through: both are already in scope here (`principal` below, and the
+      // transport is fixed per listener), so scoping advertisement to a caller
+      // means adding fields to `workspace_capability_configuration` and an
+      // authorization axis to `advertise_workspace_capability` — no reshaping of
+      // the probe chain, the emission sites, or the console adapter.
+      store::tool_registry_repository tool_registry(*database);
+      auto                            capabilities = workspace_capability_probe(
+          {.tools_enabled_ = configuration_.workspace_tools_enabled_},
+          [&workspace_repository, &tool_registry] {
+            return evaluate_workspace_runtime_readiness(workspace_repository, tool_registry);
+          },
+          artifact_capability_probe(artifact_root / "staging", artifact_root / "published"));
+      console_service consoles(*console_engine_, std::move(capabilities));
       // The artifact service is obtained per connection over the same fresh SQLite
       // handle as the other services, with the confined roots that back both the
       // capability probe above and the daemon's startup layout. Its handlers keep
