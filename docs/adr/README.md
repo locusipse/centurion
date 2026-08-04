@@ -87,7 +87,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0037 — In-process catalog-revision notifier for WatchModels live follow](0037-in-process-catalog-revision-notifier.md) (accepted; adds the in-process catalog-revision hint substrate that lets WatchModels follow live on ADR-0032's bounded adapter)
 - [0038 — Completed console history as checkpoint authority](0038-checkpoint-history-authority.md) (accepted)
 - [0039 — Terminal tool-authority violations](0039-terminal-tool-authority-violations.md) (accepted)
-- [0040 — Capability-gated workspace mutation and contained execution](0040-capability-gated-workspace-mutation-and-contained-execution.md) (proposed; extends ADR-0020 with separately grantable mutation, process, and Git-inspection capabilities without weakening its read-only boundary)
+- [0040 — Capability-gated workspace mutation and contained execution](0040-capability-gated-workspace-mutation-and-contained-execution.md) (accepted; extends ADR-0020 with separately grantable mutation, process, and Git-inspection capabilities without weakening its read-only boundary)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013
@@ -125,10 +125,11 @@ read-only filesystem primitive, durable tool admission/execution/recovery, and
 exact-result continuation. Broader workspace capability and GAP-005,
 GAP-007/GAP-008, and GAP-009 closure evidence remain open beyond this slice.
 [ADR-0040](0040-capability-gated-workspace-mutation-and-contained-execution.md)
-proposes extending — never replacing — that boundary with separately grantable
-mutation, process-execution, and Git-inspection capabilities. It is `proposed`;
-until it is accepted and implemented, ADR-0020's read-only surface stands
-unchanged and no session gains a capability it does not have today.
+extends — never replaces — that boundary with separately grantable mutation,
+process-execution, and Git-inspection capabilities. It is accepted but not yet
+implemented: no mutation, process, or Git capability exists, and ADR-0020's
+read-only surface stands unchanged until each milestone lands. No session gains
+a capability it does not have today.
 
 Workflow-started parity for the first read tool is fixed by
 [ADR-0021](0021-console-bound-workflow-agent-context.md): only a run durably

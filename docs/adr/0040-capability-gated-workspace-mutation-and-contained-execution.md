@@ -1,6 +1,6 @@
 # 0040 — Capability-gated workspace mutation and contained execution
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-08-03
 
 ## Context
