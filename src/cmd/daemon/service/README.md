@@ -75,10 +75,11 @@ Resolution order is: the console's own keys, then the injected probe chain, then
 `nullopt`. **`nullopt` is the answer for any key nobody owns**, which is what
 makes an unknown or unmet capability a rejection rather than a default-allow.
 
-Three axes decide a workspace key (`workspace_readiness.hpp`). They are conjuncts
-folded into a single helper inside `advertise_workspace_capability`, so a new key
-cannot be added that skips one, and so an added axis can only ever *shrink* the
-advertised set:
+Three axes decide a workspace key (`workspace_readiness.hpp`). They are
+conjuncts, and the authorization axis is folded into the single helper every
+branch of `advertise_workspace_capability` returns through, so no new key can be
+added that skips it, and so an added axis can only ever *shrink* the advertised
+set:
 
 - **configured** — `workspace.tools.enabled`, frozen at startup. It gates only
   the model-facing tool keys (`workspace.read_file.v1`,

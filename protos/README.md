@@ -88,10 +88,11 @@ single-call model/tool execution, crash recovery, and isolated installed proof
 have also landed, and the credential-free final release matrix is green.
 Startup configuration parsing has landed as the validated `workspace.tools.*`
 keys, and capability advertisement has landed with them. Both model-facing keys
-are resolved from two axes: the `workspace.tools.enabled` opt-in, which defaults
-to `false`, and an operational probe of the registry schema plus
+are resolved from three axes: the `workspace.tools.enabled` opt-in, which
+defaults to `false`; an operational probe of the registry schema plus
 the compiled definition's name, capability, and digest against the binary's
-frozen constants. The selection schema is probed for its own key but is not a
+frozen constants; and the authorization axis described below. The selection
+schema is probed for its own key but is not a
 precondition of the tool keys — whether it should be is open task 5850. They are
 advertised at `1` only when the daemon is
 configured, operational, **and** authorized for the requesting caller, and are

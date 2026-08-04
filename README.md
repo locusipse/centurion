@@ -659,10 +659,11 @@ being rejected later by the store.
 no `filesystem.workspace.read` key, so a client fails closed on both. Set
 `true`, the daemon advertises them — and only then, only while the compiled
 tool definition is reconciled at its exact frozen digest, and only to an
-authenticated caller on a same-host owner transport (with one shared bearer
-token that is every authenticated loopback caller, so this last condition does
-not yet distinguish operators from one another). It grants no model
-capability either way: what a turn may actually call remains gated by the
+authenticated caller on a same-host owner transport. One shared bearer token
+means every authenticated loopback caller resolves to the same principal, so
+this last condition does not yet distinguish operators from one another. It
+grants no model capability either way: what a turn may actually call remains
+gated by the
 durable owner grant and the frozen per-turn snapshot.
 
 These keys nest in `~/.centurion/config`

@@ -1396,9 +1396,10 @@ Policy may lower these values but cannot raise them for an already-admitted
 session. These keys and defaults are accepted design. The workspace tool
 runtime has landed, and the corresponding `~/.centurion/config` parser entries
 now exist as validated `workspace.tools.*` keys resolved through the GAP-011
-precedence order. Health advertisement has landed for the workspace keys: each
-is emitted only when configured, operational, and authorized for the requesting
-principal on its ingress transport, so the default
+precedence order. Health advertisement has landed for the workspace keys: the
+registry and selection keys are emitted only on live schema evidence, and the
+model-facing tool keys only when configured, operational, and authorized for the
+requesting principal on its ingress transport, so the default
 `workspace.tools.enabled = false` advertises no tool. The authorization axis
 withholds the model-facing tool keys from a caller with no authenticated
 principal and from the remote mutual-TLS surface; with one shared loopback
