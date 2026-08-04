@@ -2279,6 +2279,27 @@ TEST_CASE("daemon restart recovers original version-1 chat input with selected w
       [&](std::string_view text) { return provider.request_ledger_contains(text); });
 }
 
+// Hand-assigned fixed listener ports are not safe when the Catch2 binaries run
+// concurrently (task 5873): the loser of a collision fails `uv_tcp_bind`, its
+// `tcp_connect` still succeeds against the *winner's* daemon because every
+// end-to-end test shares `tcp_test_token`, and the request then commits into
+// the other test's database — surfacing much later as an unexplained missing
+// row. Reserving an ephemeral port from the kernel gives each daemon a listener
+// address no sibling test can be holding.
+auto reserve_ephemeral_port() -> std::uint16_t {
+  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  REQUIRE(fd >= 0);
+  ::sockaddr_in address{};
+  address.sin_family      = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port        = 0;
+  REQUIRE(::bind(fd, reinterpret_cast<const ::sockaddr*>(std::addressof(address)), sizeof(address)) == 0);
+  ::socklen_t size = sizeof(address);
+  REQUIRE(::getsockname(fd, reinterpret_cast<::sockaddr*>(std::addressof(address)), std::addressof(size)) == 0);
+  ::close(fd);
+  return ntohs(address.sin_port);
+}
+
 auto tcp_connect(std::uint16_t port) -> int {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -2366,9 +2387,22 @@ auto create_console_over_tcp(std::uint16_t port, std::string_view request_id) ->
   REQUIRE(tcp_send(fd, tcp_method_create_console, encoded));
   auto frame = tcp_read(fd);
   REQUIRE(frame.has_value());
-  REQUIRE(frame->kind_ == tcp_frame_message);
+  // Protobuf parsing is permissive, so a payload that is not a
+  // CreateConsoleSessionResponse still parses as a default-constructed message
+  // and the caller silently receives an empty session id. Report the daemon's
+  // actual answer here instead of letting the real failure resurface later as
+  // an unrelated assertion.
+  if (frame->kind_ != tcp_frame_message) {
+    ::centurion::v1::ErrorDetail detail;
+    const auto                   readable = detail.ParseFromString(frame->payload_) ? detail.DebugString() : frame->payload_;
+    ::close(fd);
+    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": " << readable);
+    return {};
+  }
   ::centurion::v1::CreateConsoleSessionResponse response;
   REQUIRE(response.ParseFromString(frame->payload_));
+  INFO(response.DebugString());
+  REQUIRE_FALSE(response.session().id().empty());
   ::close(fd);
   return response.session().id();
 }
@@ -4888,7 +4922,7 @@ TEST_CASE("agent duration boundary fences workspace read results before terminal
         std::ofstream note(project_root / "note.txt");
         note << "boundary bytes";
       }
-      const auto                                      port = static_cast<std::uint16_t>(48066U + index);
+      const auto                                      port = reserve_ephemeral_port();
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
         outcome = run_daemon_test(daemon_test_configuration{
