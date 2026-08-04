@@ -324,12 +324,20 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   REQUIRE(probe_database.has_value());
   centurion::store::workspace_repository     probe_workspaces(*probe_database);
   centurion::store::tool_registry_repository probe_tools(*probe_database);
+  // Reconcile the compiled definition so the operational axis is *satisfied*
+  // here. Without it `read_tool_ready_` is false and the tool keys would be
+  // absent on the operational axis alone, over-determining the negative below
+  // and leaving the configuration axis carrying no weight at this site.
+  REQUIRE(probe_tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
   // `workspace.tools.enabled` is left at its `false` default, which is what an
   // unconfigured daemon resolves and what the two negative tool assertions below
-  // depend on.
-  const auto workspace_probe = centurion::service::workspace_capability_probe({}, [&probe_workspaces, &probe_tools] {
-    return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
-  });
+  // depend on. The object is named so those assertions can pin *this*
+  // configuration rather than the struct's default member initializer.
+  const centurion::service::workspace_capability_configuration configuration{};
+  const auto                                                   workspace_probe =
+      centurion::service::workspace_capability_probe(configuration, [&probe_workspaces, &probe_tools] {
+        return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+      });
   centurion::service::console_service adapter(operations, workspace_probe);
 
   for (const auto request_id : {"01990000-0000-7000-8000-000000005160", "01990000-0000-7000-8000-000000005161"}) {
@@ -371,12 +379,13 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
   // The two tool keys are absent *because the `workspace.tools.enabled` opt-in
   // is clear in this composition* — not because the daemon has no compiled read
-  // tool. Anchor the negative to the configuration this probe was built with so
-  // it reads as one side of a gate; the enabled side is pinned by "health
-  // advertises the workspace tool keys once the opt-in is set and the definition
-  // is reconciled" below.
-  static constexpr centurion::service::workspace_capability_configuration unconfigured{};
-  REQUIRE_FALSE(unconfigured.tools_enabled_);
+  // tool: the definition was reconciled above, so the operational axis is
+  // satisfied and the opt-in is the only conjunct still false. The assertion is
+  // on the very object handed to `workspace_capability_probe`, so it constrains
+  // this composition rather than the struct's default. The enabled side is
+  // pinned by "health advertises the workspace tool keys once the opt-in is set
+  // and the definition is reconciled" below in this file.
+  REQUIRE_FALSE(configuration.tools_enabled_);
   CHECK_FALSE(health.capabilities().contains("workspace.read_file.v1"));
   CHECK_FALSE(health.capabilities().contains("filesystem.workspace.read"));
   REQUIRE(health.capabilities().contains("centurion.console.chat"));

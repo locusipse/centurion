@@ -89,9 +89,11 @@ have also landed, and the credential-free final release matrix is green.
 Startup configuration parsing has landed as the validated `workspace.tools.*`
 keys, and capability advertisement has landed with them. Both model-facing keys
 are resolved from two axes: the `workspace.tools.enabled` opt-in, which defaults
-to `false`, and an operational probe of the registry and selection schemas plus
+to `false`, and an operational probe of the registry schema plus
 the compiled definition's name, capability, and digest against the binary's
-frozen constants. They are advertised at `1` only when the daemon is both
+frozen constants. The selection schema is probed for its own key but is not a
+precondition of the tool keys — whether it should be is open task 5850. They are
+advertised at `1` only when the daemon is both
 configured and operational, and are absent otherwise — so a default deployment
 still advertises neither. Advertisement is not yet scoped to the requesting
 principal or transport. The `workspace.tools.enabled` opt-in governs only the

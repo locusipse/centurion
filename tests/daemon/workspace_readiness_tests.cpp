@@ -122,6 +122,27 @@ TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime
             advertise_workspace_capability(workspace_read_file_model_capability, configuration, readiness));
 }
 
+// The tool keys are gated on the opt-in and `read_tool_ready_` only, and
+// `read_tool_ready_` is derived from the registry schema plus the definition's
+// three frozen fields — the selection schema is probed for its own key and is
+// never consulted for the tool keys. Both cases above hold `selection_ready_`
+// and `read_tool_ready_` in agreement, so neither isolates that. Pinning it
+// here keeps the documented gate and the implemented gate from drifting apart
+// in either direction. Whether selection *should* be a precondition is open
+// task 5850; this case asserts today's rule, not a preference about it.
+TEST_CASE("an unqueryable selection schema does not withhold the workspace tool keys", "[daemon][workspace][capability]") {
+  const workspace_capability_configuration enabled{.tools_enabled_ = true};
+  const workspace_runtime_readiness selection_unready{
+      .registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
+
+  for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
+    CHECK(advertise_workspace_capability(key, enabled, selection_unready) == 1U);
+  // The selection key itself still reports its own unreadiness by absence, so
+  // this is an independence property and not a hole in the selection gate.
+  CHECK(advertise_workspace_capability(workspace_selection_capability, enabled, selection_unready) == std::nullopt);
+  CHECK(advertise_workspace_capability(workspace_registry_capability, enabled, selection_unready) == 1U);
+}
+
 TEST_CASE("no workspace key is advertised when nothing is operational", "[daemon][workspace][capability]") {
   const workspace_capability_configuration enabled{.tools_enabled_ = true};
   for (const auto key : {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,

@@ -355,7 +355,7 @@ rendering, the bounded file-reader/model-tool runtime, durable restart reuse, an
 isolated host-native/installed end-to-end coverage are implemented. Health
 advertises `workspace.read_file.v1` and `filesystem.workspace.read` at `1` only
 when `workspace.tools.enabled` is set — it defaults to `false` — and the runtime
-probe finds the registry and selection schemas queryable and the compiled tool
+probe finds the registry schema queryable and the compiled tool
 definition reconciled at the binary's frozen digest; otherwise both keys are
 absent. Advertising them tells a client what is on offer and grants nothing: a
 turn's authority is still the durable workspace grant and its frozen tool

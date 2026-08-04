@@ -782,6 +782,15 @@ TEST_CASE("loopback listener dispatches workspace registry queries through the a
           "[service][tcp][listener][workspace][authorization]") {
   fixture harness("workspace-service");
   std::filesystem::create_directories(harness.workspace.project_path());
+  // Reconcile the compiled read-tool definition even though this case asserts
+  // the tool keys *absent*: it satisfies the operational axis so the opt-in is
+  // the single variable separating this case from its enabled counterpart. With
+  // the definition left unreconciled the pair would vary two axes at once and
+  // would not fail a regression that dropped only the configuration conjunct.
+  {
+    centurion::store::tool_registry_repository tools(*harness.writer_database);
+    REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(fixed_time())).has_value());
+  }
   const int  fd           = connect_loopback(harness.port());
   const auto send_message = [fd](std::uint8_t method, const auto& message) {
     std::string payload;
@@ -849,7 +858,8 @@ TEST_CASE("loopback listener dispatches workspace registry queries through the a
   CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
   // The two model-facing tool keys are absent *because this daemon's
   // `workspace.tools.enabled` opt-in is clear* — its `false` default — not
-  // because the daemon has no compiled read tool. Anchor the negative to the
+  // because the daemon has no compiled read tool: it was reconciled above, so
+  // the operational axis is satisfied here. Anchor the negative to the
   // configuration the fixture actually built, so this reads as one side of a
   // gate rather than as a permanent absence. The other side is pinned end-to-end
   // over the same socket by "loopback listener advertises the workspace tool
