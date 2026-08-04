@@ -92,9 +92,11 @@ constexpr std::uint8_t method_command_catalog    = 11;
 constexpr std::uint8_t method_prepare_run_follow = 13;
 constexpr std::uint8_t method_list_interactions  = 17;
 constexpr std::uint8_t method_answer_interaction = 18;
-constexpr std::uint8_t method_register_workspace = 19;
-constexpr std::uint8_t method_list_workspaces    = 21;
-constexpr std::uint8_t method_show_workspace     = 22;
+constexpr std::uint8_t method_register_workspace   = 19;
+constexpr std::uint8_t method_unregister_workspace = 20;
+constexpr std::uint8_t method_list_workspaces      = 21;
+constexpr std::uint8_t method_show_workspace       = 22;
+constexpr std::uint8_t method_select_workspace     = 23;
 constexpr std::uint8_t method_get_agent_turn     = 29;
 // ArtifactService loopback method bytes (ADR-0032), written from the daemon's
 // wire contract, not read out of the implementation: the `centurion.v1` proto
@@ -909,6 +911,139 @@ TEST_CASE("loopback listener advertises the workspace tool keys once the opt-in 
   REQUIRE(health.capabilities().contains("filesystem.workspace.read"));
   CHECK(health.capabilities().at("filesystem.workspace.read") == 1U);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
+  ::close(fd);
+}
+
+// The dispatch consequence of a failing capability probe, over the real socket:
+// every operation bound to `centurion.workspace.registry` is refused before it
+// reaches a repository once the registry schema this daemon queries stops being
+// queryable. Advertisement is covered above; this is the effect the fail-closed
+// design exists to produce, and it is asserted end to end because the gate runs
+// in the listener's own per-dispatch probe chain, not in an adapter a test can
+// hand-compose.
+//
+// The probe is made to *fail* rather than merely report unready: dropping the
+// grants table the registry projection joins is exactly the schema drift
+// `probe_registry`'s `LIMIT 0` projection exists to detect. The selection
+// projection reads a different table and stays queryable, so the two layers
+// degrade independently — which is what makes the refusals below attributable
+// to the registry key rather than to a wholesale broken database.
+TEST_CASE("loopback listener refuses every registry-bound workspace operation when the registry probe fails",
+          "[service][tcp][listener][workspace][capability][authorization]") {
+  fixture harness("workspace-registry-probe-failure");
+  std::filesystem::create_directories(harness.workspace.project_path());
+
+  const auto send_on = [](int fd, std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  // Register one workspace first, so the refusals below are a change of daemon
+  // state and not a surface that never worked. This also gives ShowWorkspace and
+  // UnregisterWorkspace a real target: they are refused at the gate for the
+  // workspace they would otherwise have found.
+  ::centurion::v1::RegisterWorkspaceRequest registration;
+  registration.set_request_id("01990000-0000-7000-8000-000000005260");
+  registration.set_display_name("probe-failure project");
+  registration.mutable_registration()->set_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_HOST_NATIVE);
+  registration.mutable_registration()->set_canonical_host_path(harness.workspace.project_path().string());
+  registration.mutable_registration()->set_daemon_path(harness.workspace.project_path().string());
+  registration.mutable_registration()->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
+
+  std::string workspace_id;
+  {
+    const int healthy_fd = connect_loopback(harness.port());
+    send_on(healthy_fd, method_register_workspace, registration);
+    auto registered_frame = read_frame(healthy_fd);
+    REQUIRE(registered_frame.has_value());
+    REQUIRE(registered_frame->kind_ == frame_message);
+    ::centurion::v1::RegisterWorkspaceResponse registered;
+    REQUIRE(registered.ParseFromString(registered_frame->payload_));
+    workspace_id = registered.result().workspace().id();
+    REQUIRE_FALSE(workspace_id.empty());
+    REQUIRE(read_frame(healthy_fd)->kind_ == frame_end);
+    ::close(healthy_fd);
+  }
+
+  // Break the registry projection. Probes are built per dispatch on that
+  // dispatch's own connection, so a connection opened after this point sees the
+  // failure without any listener restart.
+  execute_sql(harness.workspace.database_path(), "drop table workspace_grants;");
+
+  const int fd = connect_loopback(harness.port());
+
+  // Health first: the registry key is still *present* — it has been in the
+  // published contract since the registry landed and clients index it — but now
+  // carries `0`, while selection still carries 1. This is the emission side of
+  // the asymmetry the gate is built around: a health `0` is not a gate pass,
+  // because the gate consults the probe (which answers `nullopt` here), never
+  // the health map's `.value_or(0U)` rendering of it.
+  ::centurion::v1::CheckRequest health_request;
+  health_request.set_service("centurion.v1.WorkspaceService");
+  send_on(fd, method_check_health, health_request);
+  auto health_frame = read_frame(fd);
+  REQUIRE(health_frame.has_value());
+  REQUIRE(health_frame->kind_ == frame_message);
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_frame->payload_));
+  REQUIRE(health.capabilities().contains("centurion.workspace.registry"));
+  CHECK(health.capabilities().at("centurion.workspace.registry") == 0U);
+  CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  // The canonical refusal: `unavailable`, naming the unresolved capability, one
+  // error frame and no partial result. Not a crash, not a hang, and not the
+  // SQLite failure the repository would have produced had the operation been
+  // admitted — the message is what proves the gate, and not the store, refused.
+  const auto refused_as_unavailable = [&](std::uint8_t method, const auto& message) {
+    send_on(fd, method, message);
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    REQUIRE(frame->kind_ == frame_error);
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(frame->payload_));
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+    CHECK(detail.message() == "required capability centurion.workspace.registry is not advertised");
+  };
+
+  // RegisterWorkspace is the case this exists for; the other three registry-bound
+  // operations share the key in `rpc_semantics` and must share its fate, so a
+  // change that gated only the mutating ones is caught here.
+  registration.set_request_id("01990000-0000-7000-8000-000000005261");
+  refused_as_unavailable(method_register_workspace, registration);
+
+  ::centurion::v1::ListWorkspacesRequest list;
+  refused_as_unavailable(method_list_workspaces, list);
+
+  ::centurion::v1::ShowWorkspaceRequest show;
+  show.set_workspace_id(workspace_id);
+  refused_as_unavailable(method_show_workspace, show);
+
+  ::centurion::v1::UnregisterWorkspaceRequest unregister;
+  unregister.set_request_id("01990000-0000-7000-8000-000000005262");
+  unregister.set_workspace_id(workspace_id);
+  unregister.set_expected_revision(1U);
+  refused_as_unavailable(method_unregister_workspace, unregister);
+
+  // SelectWorkspace is bound to `centurion.workspace.selection`, whose projection
+  // is untouched, so it must clear the capability gate. It still fails — its
+  // console and workspace do not resolve — but it must not fail as an
+  // unadvertised capability, which is what makes the four refusals above
+  // attributable to the registry key.
+  ::centurion::v1::SelectWorkspaceRequest select;
+  select.set_request_id("01990000-0000-7000-8000-000000005263");
+  select.set_console_session_id("01990000-0000-7000-8000-000000005264");
+  select.set_workspace_id(workspace_id);
+  select.set_expected_workspace_revision(1U);
+  send_on(fd, method_select_workspace, select);
+  auto select_frame = read_frame(fd);
+  REQUIRE(select_frame.has_value());
+  REQUIRE(select_frame->kind_ == frame_error);
+  ::centurion::v1::ErrorDetail select_detail;
+  REQUIRE(select_detail.ParseFromString(select_frame->payload_));
+  CHECK_FALSE(select_detail.message().contains("is not advertised"));
+
   ::close(fd);
 }
 

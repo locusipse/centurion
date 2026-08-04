@@ -302,6 +302,74 @@ TEST_CASE("canonical RPC idempotency and capability contracts are enforced, not 
         }).has_value());
 }
 
+// The dispatch half of the fail-closed workspace design. The advertisement half
+// (`workspace_readiness`, the console adapter, the listener health pair) decides
+// whether a key resolves; this pins what the gate does with that answer for the
+// five workspace operations, which is the effect the whole design exists to
+// produce. Written from `rpc_semantics.cpp`'s declared table and the refusal the
+// transport contract specifies, not from a captured message.
+TEST_CASE("the dispatch gate fails every workspace operation closed on an unresolved capability",
+          "[service][rpc][semantics][capability][workspace]") {
+  using centurion::service::authorize_rpc_capability;
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  // The binding under test, restated from the contract rather than read back
+  // from the table: the four operator-facing registry operations share one key,
+  // and explicit console selection is a separate key with its own evidence.
+  constexpr std::string_view registry  = "centurion.workspace.registry";
+  constexpr std::string_view selection = "centurion.workspace.selection";
+  const std::array<std::pair<rpc_operation, std::string_view>, 5> bound{{
+      {rpc_operation::register_workspace, registry},
+      {rpc_operation::unregister_workspace, registry},
+      {rpc_operation::list_workspaces, registry},
+      {rpc_operation::show_workspace, registry},
+      {rpc_operation::select_workspace, selection},
+  }};
+
+  // A probe that resolves exactly one key and fails every other closed — the
+  // shape `workspace_capability_probe` produces for a daemon whose registry
+  // schema is not queryable but whose selection schema is.
+  const auto only = [](std::string_view advertised, std::optional<std::uint32_t> version) {
+    return [advertised, version](std::string_view key) -> std::optional<std::uint32_t> {
+      return key == advertised ? version : std::nullopt;
+    };
+  };
+
+  for (const auto& [operation, capability] : bound) {
+    INFO(centurion::service::rpc_semantics(operation).name_);
+    CHECK(centurion::service::rpc_semantics(operation).capability_ == capability);
+
+    // Unresolved — the registry probe failed, or nobody owns the key at all.
+    // The refusal is the canonical structured one: `unavailable`, naming the
+    // capability, and produced before any repository is touched.
+    const auto denied = authorize_rpc_capability(operation, [](std::string_view) { return std::nullopt; });
+    REQUIRE_FALSE(denied.has_value());
+    CHECK(denied.error().code() == error_code::unavailable);
+    CHECK(denied.error().message() == std::format("required capability {} is not advertised", capability));
+
+    // Advertised at version 1 admits the operation.
+    CHECK(authorize_rpc_capability(operation, only(capability, 1U)).has_value());
+
+    // Load-bearing asymmetry, pinned deliberately: the gate rejects on an
+    // *absent* value, never on the value itself, so a capability present at `0`
+    // passes. That is why the registry and selection keys — which health always
+    // publishes, carrying readiness in the value via `.value_or(0U)` — must be
+    // resolved through the probe and not read out of the health map, and why the
+    // two model-facing tool keys are emitted only when advertised. A later change
+    // that "hardens" this gate to reject `0`, or that turns an unmet tool key
+    // into a published zero, is confronting a deliberate decision, not a bug.
+    CHECK(authorize_rpc_capability(operation, only(capability, 0U)).has_value());
+
+    // Per-key binding: advertising the *other* workspace key does not admit this
+    // operation, so a partially degraded daemon degrades per layer.
+    const auto other = capability == registry ? selection : registry;
+    const auto crossed = authorize_rpc_capability(operation, only(other, 1U));
+    REQUIRE_FALSE(crossed.has_value());
+    CHECK(crossed.error().code() == error_code::unavailable);
+  }
+}
+
 TEST_CASE("canonical RPC validation rejects size, unknown fields, UTF-8, enum and expired calls",
           "[service][rpc][semantics][validation]") {
   using namespace std::chrono_literals;
