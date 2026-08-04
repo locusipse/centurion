@@ -8,6 +8,7 @@
 # `centurion.daemon` module: the composition root and lifecycle API. main.cpp is
 # the process entry point and the only daemon translation unit outside a module.
 # ------------------------------------------------------------------------------
+add_subdirectory(config)
 add_subdirectory(service)
 add_subdirectory(model)
 add_subdirectory(engine)
@@ -38,6 +39,7 @@ set_target_properties(centuriond PROPERTIES CXX_MODULE_STD ON)
 target_link_libraries(
   centuriond
   PRIVATE centurion::daemon_app centurion::daemon_healthcheck
+          centurion::daemon_workspace_tool_config
           etc::argpcli
           centurion::config
           etc::config

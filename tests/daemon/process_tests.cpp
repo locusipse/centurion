@@ -307,7 +307,7 @@ auto wait_for_listener(std::uint16_t port, std::chrono::milliseconds timeout = s
 }
 
 auto unix_listener_accepts(const std::filesystem::path& socket) -> bool {
-  const auto& native = socket.native();
+  const auto&   native = socket.native();
   ::sockaddr_un address{};
   address.sun_family = AF_UNIX;
   if (native.empty() || native.size() >= sizeof(address.sun_path)) {
@@ -323,8 +323,8 @@ auto unix_listener_accepts(const std::filesystem::path& socket) -> bool {
   return connected;
 }
 
-auto wait_for_unix_listener(const std::filesystem::path& socket,
-                            std::chrono::milliseconds timeout = std::chrono::seconds(5)) -> bool {
+auto wait_for_unix_listener(const std::filesystem::path& socket, std::chrono::milliseconds timeout = std::chrono::seconds(5))
+    -> bool {
   const auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
     if (unix_listener_accepts(socket)) {
@@ -555,8 +555,7 @@ TEST_CASE("daemon resolves listener configuration and bearer token at the invoca
   // ready. Instrumented startup can otherwise expose the interval between the
   // two binds without indicating a daemon or healthcheck failure.
   REQUIRE(wait_for_listener(port, std::chrono::seconds(15)));
-  REQUIRE(wait_for_unix_listener(workspace.config_directory() / "runtime" / "centuriond-v1.sock",
-                                 std::chrono::seconds(15)));
+  REQUIRE(wait_for_unix_listener(workspace.config_directory() / "runtime" / "centuriond-v1.sock", std::chrono::seconds(15)));
   const auto healthcheck = run_command(workspace, CENTURION_DAEMON_BINARY, {"--healthcheck"});
   INFO(healthcheck.err);
   CHECK(exited_successfully(healthcheck.status));
@@ -587,6 +586,49 @@ TEST_CASE("non-transport daemon invocations leave the bearer token untouched", "
 
   const auto once = verify_no_token({"--once"});
   CHECK(exited_successfully(once.status));
+}
+
+TEST_CASE("an invalid workspace-tool configuration fails startup with a redacted diagnostic",
+          "[daemon][process][configuration][workspace]") {
+  process_workspace workspace;
+
+  // 262145 is one byte above the compiled read ceiling, and policy may lower
+  // but never raise a frozen limit. The daemon must refuse to start rather than
+  // carry the value to the store, and its diagnostic must name the key without
+  // disclosing the configuration file's path or the rejected value.
+  {
+    std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+    config << R"({"workspace":{"tools":{"read":{"max_read_bytes":262145}}}})";
+  }
+  const auto refused =
+      run_command(workspace, CENTURION_DAEMON_BINARY,
+                  {"--migrate-only", "--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS});
+
+  INFO(refused.err);
+  REQUIRE(WIFEXITED(refused.status));
+  CHECK(WEXITSTATUS(refused.status) == 2);
+  const auto diagnostic = refused.out + refused.err;
+  CHECK(diagnostic.contains("workspace.tools.read.max_read_bytes"));
+  CHECK_FALSE(diagnostic.contains("262145"));
+  CHECK_FALSE(diagnostic.contains(workspace.config_directory().string()));
+}
+
+TEST_CASE("a valid workspace-tool configuration is accepted at the invocation edge",
+          "[daemon][process][configuration][workspace]") {
+  process_workspace workspace;
+
+  // The same key at or below the ceiling resolves normally, so the refusal
+  // above is the bound doing its job rather than the key being unreadable.
+  {
+    std::ofstream config(workspace.config_directory() / "config", std::ios::binary | std::ios::trunc);
+    config << R"({"workspace":{"tools":{"enabled":true,"read":{"max_read_bytes":65536}}}})";
+  }
+  const auto accepted =
+      run_command(workspace, CENTURION_DAEMON_BINARY,
+                  {"--migrate-only", "--database", workspace.database_path().string(), "--migrations", CENTURION_MIGRATIONS});
+
+  INFO(accepted.err);
+  CHECK(exited_successfully(accepted.status));
 }
 
 TEST_CASE("daemon healthcheck probes the configured remote TLS bind address", "[daemon][process][healthcheck][service-plane]") {

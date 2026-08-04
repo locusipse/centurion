@@ -262,3 +262,17 @@ catch_discover_tests(
   centurion_tcp_listener_tests
   TEST_PREFIX "centurion.daemon.service.tcp."
   PROPERTIES LABELS "daemon;service;tcp;listener;integration")
+
+add_executable(centurion_workspace_tool_config_tests workspace_tool_config_tests.cpp)
+
+set_target_properties(centurion_workspace_tool_config_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_workspace_tool_config_tests
+  PRIVATE centurion::daemon_workspace_tool_config centurion::store etc::config centurion::options
+          centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_workspace_tool_config_tests
+  TEST_PREFIX "centurion.daemon.config.workspace-tools."
+  PROPERTIES LABELS "daemon;config;workspace;unit")

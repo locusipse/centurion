@@ -96,8 +96,9 @@ schema and typed workspace and tool-call repositories have landed. The daemon
 workspace service uses `rpc_requests` to retain exact bounded mutation responses and stable
 failures for principal-scoped replay. Compiled registry reconciliation,
 daemon-owned read execution, canonical call/result persistence, and the bounded
-sequential model/tool loop have also landed; configuration parsing and broader
-tool classes remain later slices.
+sequential model/tool loop have also landed, and the frozen limits are now
+resolved from validated `workspace.tools.*` startup configuration rather than
+from the struct defaults; broader tool classes remain later slices.
 
 ## Scope
 

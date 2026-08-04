@@ -6,8 +6,11 @@
  * CLI flags, container bind opt-in, store options, and engine configuration consumed by `centuriond` startup.
  * @see centurion.config
  * @see centurion.daemon
+ * @see centurion.daemon.workspace_tool_config
  */
 export module centurion.daemon.config;
+
+export import centurion.daemon.workspace_tool_config;
 
 import centurion.config;
 import centurion.daemon;
@@ -46,12 +49,11 @@ constexpr auto tcp_port = [](const ecfg::value& candidate) -> bool {
   return port >= 1 && port <= 65535;
 };
 
-// The daemon's configuration schema — the built-in tier of the GAP-011
-// precedence order. Keys are flat (undotted) so the documented
-// `~/.centurion/config` shape (`{"port": ...}`) and the `CENTURION_PORT`
-// variable name stay exactly as README.md specifies; the other keys extend
-// that same surface additively.
-constexpr auto daemon_schema = ecfg::schema{
+// The daemon's process and engine keys. They are flat (undotted) so the
+// documented `~/.centurion/config` shape (`{"port": ...}`) and the
+// `CENTURION_PORT` variable name stay exactly as README.md specifies; the
+// other keys extend that same surface additively.
+constexpr std::array process_entries{
     ecfg::entry{.key_         = "port",
                 .default_     = ecfg::value{std::int64_t{cfg::default_endpoint_port}},
                 .description_ = "loopback TCP listener port",
@@ -71,7 +73,39 @@ constexpr auto daemon_schema = ecfg::schema{
                 .description_ = "workflow evaluation admission bound",
                 .validator_   = positive},
 };
+
+// Concatenate two declaration groups into one entry array. The schema is a
+// single flat set by construction — `builder`/`view` are templated on one
+// schema object — so a group declared in another module is layered in here
+// rather than resolved through a second, separately tiered loader.
+template <std::size_t left_count, std::size_t right_count>
+constexpr auto layered(const std::array<ecfg::entry, left_count>& left, const std::array<ecfg::entry, right_count>& right)
+    -> std::array<ecfg::entry, left_count + right_count> {
+  std::array<ecfg::entry, left_count + right_count> combined{};
+  for (std::size_t index = 0; index < left_count; ++index) {
+    combined[index] = left[index];
+  }
+  for (std::size_t index = 0; index < right_count; ++index) {
+    combined[left_count + index] = right[index];
+  }
+  return combined;
+}
+
+// The daemon's configuration schema — the built-in tier of the GAP-011
+// precedence order — composed from the process keys above and the
+// workspace-tool keys owned by `centurion.daemon.workspace_tool_config`.
+constexpr auto                                daemon_entries = layered(process_entries, workspace_tool_entries);
+constexpr ecfg::schema<daemon_entries.size()> daemon_schema{daemon_entries};
 static_assert(daemon_schema.is_valid());
+
+// Every declared key, and the only text a configuration diagnostic may echo.
+constexpr auto declared_keys = [] {
+  std::array<std::string_view, daemon_schema.size()> keys{};
+  for (std::size_t index = 0; index < keys.size(); ++index) {
+    keys[index] = daemon_schema.entries_[index].key_;
+  }
+  return keys;
+}();
 
 // The command-line surface as one consteval argpcli declaration (ADR-0028).
 // Environment fallback, list splitting, and integer bounds are declaration
@@ -178,25 +212,25 @@ export struct parse_exit {
  * they do not enter the transport phase.
  */
 export struct invocation_configuration {
-  std::filesystem::path             database_path_;              /**< SQLite database path selected by the invocation. */
-  std::filesystem::path             migrations_path_{};          /**< SQL migration directory; empty selects the build default. */
-  run_mode                          mode_{run_mode::continuous}; /**< Requested daemon lifecycle mode. */
-  std::size_t                       max_activity_concurrency_{4};           /**< Logical activity admission limit. */
-  std::size_t                       max_workflow_concurrency_{1};           /**< Workflow evaluation admission limit. */
-  std::chrono::milliseconds         activity_poll_interval_{250};           /**< Activity-supervisor polling interval. */
-  std::chrono::milliseconds         workflow_poll_interval_{250};           /**< Workflow-supervisor polling interval. */
-  std::chrono::milliseconds         console_projection_poll_interval_{250}; /**< Console projection polling interval. */
-  std::stop_token                   shutdown_token_{};                      /**< Edge-provided cancellation token. */
-  bool                              start_run_{false}; /**< Whether to begin the builtin workflow through the embedded service. */
-  std::string                       start_input_json_{"{}"};       /**< Canonical JSON input for the embedded start. */
-  std::optional<std::string>        start_request_id_{};           /**< Optional UUIDv7 idempotency key for the embedded start. */
-  transport_config                  transport_{};                  /**< Resolved loopback TCP transport policy. */
-  cfg::service_plane_snapshot       service_plane_{};              /**< Restart-bound authenticated gRPC listener policy. */
-  std::optional<std::string>        model_base_url_{};             /**< Optional CLIProxyAPI base URL. */
-  std::vector<std::string>          trusted_http_hostnames_{};     /**< Explicit DNS names permitted for model transport. */
-  std::optional<std::string>        model_api_key_{};              /**< Optional CLIProxyAPI bearer credential. */
-  store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
-  std::function<void()>             on_supervisor_terminal_{}; /**< Optional edge wake hook for a supervisor terminal outcome. */
+  std::filesystem::path       database_path_;               /**< SQLite database path selected by the invocation. */
+  std::filesystem::path       migrations_path_{};           /**< SQL migration directory; empty selects the build default. */
+  run_mode                    mode_{run_mode::continuous};  /**< Requested daemon lifecycle mode. */
+  std::size_t                 max_activity_concurrency_{4}; /**< Logical activity admission limit. */
+  std::size_t                 max_workflow_concurrency_{1}; /**< Workflow evaluation admission limit. */
+  std::chrono::milliseconds   activity_poll_interval_{250}; /**< Activity-supervisor polling interval. */
+  std::chrono::milliseconds   workflow_poll_interval_{250}; /**< Workflow-supervisor polling interval. */
+  std::chrono::milliseconds   console_projection_poll_interval_{250}; /**< Console projection polling interval. */
+  std::stop_token             shutdown_token_{};                      /**< Edge-provided cancellation token. */
+  bool                        start_run_{false};       /**< Whether to begin the builtin workflow through the embedded service. */
+  std::string                 start_input_json_{"{}"}; /**< Canonical JSON input for the embedded start. */
+  std::optional<std::string>  start_request_id_{};     /**< Optional UUIDv7 idempotency key for the embedded start. */
+  transport_config            transport_{};            /**< Resolved loopback TCP transport policy. */
+  cfg::service_plane_snapshot service_plane_{};        /**< Restart-bound authenticated gRPC listener policy. */
+  std::optional<std::string>  model_base_url_{};       /**< Optional CLIProxyAPI base URL. */
+  std::vector<std::string>    trusted_http_hostnames_{}; /**< Explicit DNS names permitted for model transport. */
+  std::optional<std::string>  model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
+  workspace_tool_settings     workspace_tools_{};        /**< Validated startup workspace-tool configuration. */
+  std::function<void()>       on_supervisor_terminal_{}; /**< Optional edge wake hook for a supervisor terminal outcome. */
 };
 
 // One parsed invocation: the daemon configuration plus the healthcheck
@@ -234,7 +268,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .model_base_url_                   = std::move(configuration.model_base_url_),
       .trusted_http_hostnames_           = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_                    = std::move(configuration.model_api_key_),
-      .workspace_read_tool_limits_       = configuration.workspace_read_tool_limits_,
+      .workspace_read_tool_limits_       = configuration.workspace_tools_.read_limits_,
       .on_supervisor_terminal_           = std::move(configuration.on_supervisor_terminal_),
   };
 }
@@ -379,12 +413,16 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   }
   configuration.service_plane_ = *service_plane;
 
+  // Configuration failures fail closed with a bounded, redacted diagnostic: an
+  // invalid file names neither its host path nor the offending value, so a
+  // startup error can never disclose configuration contents to a terminal or a
+  // log.
   ecfg::builder<daemon_schema> assembling;
   const auto                   apply = [](std::expected<void, ecfg::error> applied) -> std::optional<parse_exit> {
     if (applied) {
       return std::nullopt;
     }
-    return parse_exit{.help_ = false, .message_ = std::string(applied.error().message())};
+    return parse_exit{.help_ = false, .message_ = redact_configuration_diagnostic(applied.error(), declared_keys)};
   };
   if (auto failed = apply(assembling.apply_json_file(layout->config_))) {
     return std::unexpected(std::move(*failed));
@@ -431,6 +469,11 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   configuration.transport_.bind_all_interfaces_ = container_bind_opt_in();
   configuration.max_activity_concurrency_       = static_cast<std::size_t>(effective.get<"max_activities">());
   configuration.max_workflow_concurrency_       = static_cast<std::size_t>(effective.get<"max_workflows">());
+  // The workspace-tool parse site GAP-011 records as missing: the ceilings
+  // threaded into the engine are now the resolved configuration rather than
+  // the struct defaults. `enabled_` is resolved and frozen here and consumed by
+  // no runtime path in this milestone — advertisement stays exactly as it is.
+  configuration.workspace_tools_ = workspace_tool_settings_from(effective);
   // Only a continuous invocation can reach the engine's transport phase.
   // Probes and bounded modes still resolve their read-only effective settings,
   // but neither create nor require the listener credential.

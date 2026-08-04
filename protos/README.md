@@ -80,8 +80,9 @@ reconciliation, and daemon-owned empty-or-read-tool agent snapshot admission are
 implemented. Provider tool rendering, the bounded filesystem executor, durable
 single-call model/tool execution, crash recovery, and isolated installed proof
 have also landed, and the credential-free final release matrix is green.
-Configuration parsing, remaining M3+ runtime, and any stronger launcher
-provenance remain later slices, so
+Startup configuration parsing has landed as the validated `workspace.tools.*`
+keys; capability advertisement, remaining M3+ runtime, and any stronger
+launcher provenance remain later slices, so
 `workspace.read_file.v1` and `filesystem.workspace.read` remain absent.
 
 ## Operational query and control contracts

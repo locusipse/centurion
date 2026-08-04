@@ -94,8 +94,9 @@ host-native and installed-distribution scenarios now prove a grounded answer,
 exact read/write Compose mapping lifecycle, read-only model authority,
 restart/reconnect continuation reuse, retained result bytes, and unchanged
 workflow/run inspection. The credential-free final release matrix is green.
-Configuration parsing and any stronger launcher provenance remain
-unimplemented; health does not advertise the read-tool capability.
+Startup configuration parsing for the workspace tool surface has landed; any
+stronger launcher provenance remains unimplemented, and health does not
+advertise the read-tool capability.
 
 [ADR-0022](adr/0022-versioned-builtin-workflow-evolution.md) preserves the
 shipped zero-tool `interactive.chat.turn` version 1 as an exact replay contract

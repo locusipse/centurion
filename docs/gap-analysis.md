@@ -164,8 +164,11 @@ listeners are implemented.
   scenarios now prove the grounded read turn, exact read/write mount lifecycle,
   restart/reconnect reuse, retention safety, read-only model authority, and
   unchanged non-chat operations. The credential-free final release matrix is
-  complete. Configuration parsing and any stronger launcher provenance remain
-  unimplemented.
+  complete. Startup configuration parsing for the workspace tool surface has
+  landed: `workspace.tools.*` schema entries resolve through the GAP-011
+  precedence order, fail closed against the compiled ceilings, and declare a
+  startup-only-versus-snapshotted reload classification. Capability
+  advertisement and any stronger launcher provenance remain unimplemented.
   Writable/process tools, platform sandboxing, secrets, network,
   resource/process-tree policy, and their escape tests remain open, so GAP-005
   is not closed.
@@ -327,9 +330,16 @@ database is never bind-mounted. The M4 slice now reads `~/.centurion/config`
 and writes/reads `~/.centurion/token` at runtime (including read-path
 permission repair and 64-hex format validation), and
 [ADR-0004](adr/0004-container-namespace-bind.md) resolves the
-container-namespace-bind question the dev-stack slice raised. Still open: the
+container-namespace-bind question the dev-stack slice raised. The workspace
+tool surface adds the gap's first reload-classified settings: every
+`workspace.tools.*` key resolves through the same tiers, validates against the
+compiled ceilings, declares whether it is startup-only or snapshotted per
+admission, and fails closed with a diagnostic that names at most a declared key
+— never a host path, a file's contents, or a rejected value. Still open: the
 "system"/"project" configuration tiers of the general GAP-011 order have no
-defined path. The installed bundle now provides transactional install/update,
+defined path, no setting is classified hot-reloadable yet because the daemon
+has no reload path, and secret references are undesigned. The installed bundle
+now provides transactional install/update,
 immutable release selection, persistent daemon/proxy data, uninstall/purge,
 image-provenance checks, and an operator recovery table. The rest of GAP-019's
 deployment/upgrade lifecycle — graceful drain, backup-before-upgrade,

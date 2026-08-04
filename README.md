@@ -595,7 +595,7 @@ compatible thereafter, and holds five entries:
 
 | Path                    | Contents                                                                 | Written by |
 |--------------------------|---------------------------------------------------------------------------|------------|
-| `~/.centurion/config`    | A JSON object of settings. The daemon accepts `port` (1-65535), `database`, `migrations`, `listen`, `max_activities`, and `max_workflows` — the keys of the schema declared in its composition root; each is also overridable by the matching `CENTURION_<KEY>` environment variable and its CLI flag. The CLI reads only `port`. Absent → built-in defaults apply; malformed JSON, an invalid value, or (for the daemon) an unknown key is a hard error, never a silent fallback. | The operator (optional) |
+| `~/.centurion/config`    | A JSON object of settings. The daemon accepts `port` (1-65535), `database`, `migrations`, `listen`, `max_activities`, and `max_workflows` — each also overridable by the matching `CENTURION_<KEY>` environment variable and its CLI flag — plus the nested `workspace.tools.*` keys below, which have an environment override but no flag. Those are the keys of the schema declared in its composition root. The CLI reads only `port`. Absent → built-in defaults apply; malformed JSON, an invalid value, or (for the daemon) an unknown key is a hard error, never a silent fallback. The resulting diagnostic names at most a declared key and never the file's path, its contents, or the rejected value. | The operator (optional) |
 | `~/.centurion/client.json` | Optional closed version-1 CLI/TUI endpoint profile. `transport` is `loopback`, `unix`, or `tls`; Unix accepts only a canonical `unix:/absolute/socket-path` target and otherwise uses the absolute `centurion-v1.sock` path beneath this configuration root's `runtime/`, so insecure profiles cannot name network authorities. TLS requires a target plus absolute readable `trust_roots`, client `certificate`, and client `private_key` references. `deadline_ms` is bounded to 1–300000. Absence preserves loopback compatibility. Run start/show/watch use configured Unix or mutual-TLS gRPC with deadlines, cancellation, and progress-aware cursor resumption. REPL/TUI and optional artifact operations fail closed on gRPC until those listeners expose their required unary ConsoleService and HealthService capability surfaces; verified artifact downloads require metadata, begin at offset zero, resume internally from accepted fixed-chunk offsets, and compare the complete bytes with immutable SHA-256 evidence. The client never substitutes local execution or filesystem authority. | The operator (optional) |
 | `~/.centurion/token`     | The daemon's loopback bearer token: 64 lowercase hex characters, owner-only (`0600`) permissions. | The daemon on native first use; the installed-stack installer seeds the same format before creating its file bind (question 814) |
 | `~/.centurion/service-plane.json` | Optional closed version-1 JSON policy validated and frozen at daemon invocation assembly. Absence admits only the owner-local Unix policy, reserving a socket path beneath `~/.centurion/runtime/`; remote TLS stays off. Enabling remote access requires an explicit bind, real readable trust-root/certificate files, an owner-only private key, and exact 64-character lowercase SHA-256 leaf-fingerprint mappings to principal/scopes. Unknown or duplicate fields, unsafe references, and inconsistent or excessive limits fail startup. | The operator (optional) |
@@ -627,14 +627,36 @@ tier is defined for Centurion configuration yet. The daemon applies the same
 tiering to every key in its configuration schema; the CLI resolves `port`
 through `centurion::config::resolve_endpoint_port` (no flag tier).
 
-**Accepted workspace-tool limits.** Version 1 freezes defaults of a 4 KiB
+**Workspace-tool configuration.** Version 1 freezes defaults of a 4 KiB
 canonical relative path, 256 KiB read, 384 KiB serialized result, eight
 sequential calls, eight model continuations, a ten-second read deadline, and a
 one-second blocking-queue admission timeout into the compiled
 `workspace.read_file.v1` definition and each admitted agent snapshot. Policy
-may lower but cannot raise them for an admitted session. These are target
-configuration ceilings only: no corresponding keys exist in the daemon's
-configuration schema yet, so `~/.centurion/config` does not accept them.
+may lower but cannot raise them for an admitted session, and the configuration
+schema enforces the same rule at startup: a value above the compiled ceiling,
+at or below zero, or of the wrong type fails the daemon closed rather than
+being rejected later by the store.
+
+| Key | Default | Reload class |
+|---|---|---|
+| `workspace.tools.enabled` | `false` | startup-only |
+| `workspace.tools.read.max_path_bytes` | `4096` | snapshotted |
+| `workspace.tools.read.max_read_bytes` | `262144` | snapshotted |
+| `workspace.tools.read.max_result_bytes` | `393216` | snapshotted |
+| `workspace.tools.read.max_sequential_calls_per_turn` | `8` | snapshotted |
+| `workspace.tools.read.max_continuations_per_turn` | `8` | snapshotted |
+| `workspace.tools.read.deadline_ms` | `10000` | snapshotted |
+| `workspace.tools.read.blocking_queue_admission_ms` | `1000` | snapshotted |
+
+These keys nest in `~/.centurion/config`
+(`{"workspace":{"tools":{"read":{"max_read_bytes":65536}}}}`) and each has a
+derived `CENTURION_WORKSPACE_TOOLS_*` environment override; no CLI flag is
+declared for them, so the invocation tier is unused on this surface. The reload
+class is the GAP-011 declaration of when a new value may bind: a startup-only
+key changes only across a controlled restart, and a snapshotted key binds at
+the next admission and never rebinds a turn already frozen. `enabled` gates
+whether the workspace tool surface is admitted at all; it defaults to off, and
+configuring it changes no capability the daemon advertises today.
 
 For the Compose stack, `scripts/compose.sh` validates that same JSON and
 precedence before invoking Docker. The resolved value is the host-loopback

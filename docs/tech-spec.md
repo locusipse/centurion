@@ -1394,11 +1394,12 @@ frozen into the immutable tool definition and each admitted agent snapshot:
 
 Policy may lower these values but cannot raise them for an already-admitted
 session. These keys and defaults are accepted design. The workspace tool
-runtime has landed; the corresponding `~/.centurion/config` parser entries and
-health advertisement remain. The generalized interactive and workflow paths
+runtime has landed, and the corresponding `~/.centurion/config` parser entries
+now exist as validated `workspace.tools.*` keys resolved through the GAP-011
+precedence order; health advertisement remains. The generalized interactive and workflow paths
 now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
-console routing authority. Broader tool classes, configuration parsing,
+console routing authority. Broader tool classes, capability advertisement,
 `ListAgentTurns`/`WatchAgentTurn`, gRPC clients beyond the run slice,
 service-method parity across adapters, and transport-capability advertisement
 remain roadmap work. The accepted release matrix has passed, closing GAP-009
