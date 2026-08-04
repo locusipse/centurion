@@ -345,15 +345,21 @@ fully resolved Compose JSON before changing the running daemon. It recreates onl
 repeated interrupted request resumes its journal; a failed request performs bounded
 compensation to the prior mapping, daemon model, and registry state. Removal asks
 the daemon to fence active selections/turns before changing a mount.
-Mount visibility will not grant model authority; the first eligible agent
-snapshot may expose only `workspace.read_file.v1` with
-`filesystem.workspace.read`. The stack commands and mapping lifecycle are
-implemented. The daemon reconciles that one compiled definition and atomically
+Mount visibility does not grant model authority; the only tool an eligible agent
+snapshot may expose is `workspace.read_file.v1`, carrying the single model
+capability `filesystem.workspace.read`. The stack commands and mapping lifecycle
+are implemented. The daemon reconciles that one compiled definition and atomically
 admits each workflow-owned agent session with either an immutable bounded read-tool
 snapshot or an empty snapshot according to its selected owner grant. Provider tool
 rendering, the bounded file-reader/model-tool runtime, durable restart reuse, and
-isolated host-native/installed end-to-end coverage are implemented. Health still
-does not advertise a read tool until the remaining configuration gate passes. Direct
+isolated host-native/installed end-to-end coverage are implemented. Health
+advertises `workspace.read_file.v1` and `filesystem.workspace.read` at `1` only
+when `workspace.tools.enabled` is set — it defaults to `false` — and the runtime
+probe finds the registry and selection schemas queryable and the compiled tool
+definition reconciled at the binary's frozen digest; otherwise both keys are
+absent. Advertising them tells a client what is on offer and grants nothing: a
+turn's authority is still the durable workspace grant and its frozen tool
+snapshot, and reads stay read-only. Direct
 CLI installed-stack mutations fail with guidance to use
 `centurion-stack workspace add/remove`. See
 [ADR-0020](docs/adr/0020-durable-read-only-workspace-tool-boundary.md).

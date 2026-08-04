@@ -364,8 +364,19 @@ TEST_CASE("console list pagination is stable and health advertises versioned con
   CHECK(health.capabilities().at("centurion.console.run_query") == 1U);
   CHECK(health.capabilities().at("centurion.console.run_control") == 0U);
   CHECK(health.capabilities().at("centurion.interactions") == 0U);
+  // Guaranteed presence: these two carry readiness in the value and are not
+  // gated on the model-facing opt-in, because they govern operator registration
+  // and selection rather than what a model may call.
   CHECK(health.capabilities().at("centurion.workspace.registry") == 1U);
   CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  // The two tool keys are absent *because the `workspace.tools.enabled` opt-in
+  // is clear in this composition* — not because the daemon has no compiled read
+  // tool. Anchor the negative to the configuration this probe was built with so
+  // it reads as one side of a gate; the enabled side is pinned by "health
+  // advertises the workspace tool keys once the opt-in is set and the definition
+  // is reconciled" below.
+  static constexpr centurion::service::workspace_capability_configuration unconfigured{};
+  REQUIRE_FALSE(unconfigured.tools_enabled_);
   CHECK_FALSE(health.capabilities().contains("workspace.read_file.v1"));
   CHECK_FALSE(health.capabilities().contains("filesystem.workspace.read"));
   REQUIRE(health.capabilities().contains("centurion.console.chat"));

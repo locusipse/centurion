@@ -465,9 +465,14 @@ struct fixture {
   std::optional<centurion::store::workflow_repository> writer;
   std::unique_ptr<centurion::service::console_engine>  console_engine;
   std::unique_ptr<centurion::service::tcp_listener>    listener;
+  // The resolved `workspace.tools.enabled` this listener was built with, kept so
+  // a health case can assert what its own daemon was configured to offer rather
+  // than restating a literal.
+  bool workspace_tools_enabled{false};
 
-  explicit fixture(std::string_view name, std::optional<std::pair<std::size_t, std::uint64_t>> artifact_limits = std::nullopt)
-      : workspace(name) {
+  explicit fixture(std::string_view name, std::optional<std::pair<std::size_t, std::uint64_t>> artifact_limits = std::nullopt,
+                   bool enable_workspace_tools = false)
+      : workspace(name), workspace_tools_enabled(enable_workspace_tools) {
     auto connection =
         centurion::store::database::open(centurion::store::options{.path_ = workspace.database_path(), .create_ = true});
     INFO((connection.has_value() ? std::string_view{} : connection.error().message()));
@@ -491,7 +496,8 @@ struct fixture {
         .io_executor_       = &io_executor,
         .blocking_executor_ = &blocking_executor,
         .writer_executor_   = &writer_executor,
-        .console_engine_    = console_engine.get(),
+        .console_engine_          = console_engine.get(),
+        .workspace_tools_enabled_ = enable_workspace_tools,
     };
     if (artifact_limits) {
       configuration.artifact_chunk_bytes_ = artifact_limits->first;
@@ -835,10 +841,63 @@ TEST_CASE("loopback listener dispatches workspace registry queries through the a
   REQUIRE(health_frame.has_value());
   ::centurion::v1::CheckResponse health;
   REQUIRE(health.ParseFromString(health_frame->payload_));
+  // The registry and selection keys carry their readiness in the value and are
+  // advertised on every deployment: they govern whether an *operator* may
+  // register and select a workspace, and are deliberately not gated on the
+  // model-facing opt-in.
   CHECK(health.capabilities().at("centurion.workspace.registry") == 1U);
   CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  // The two model-facing tool keys are absent *because this daemon's
+  // `workspace.tools.enabled` opt-in is clear* — its `false` default — not
+  // because the daemon has no compiled read tool. Anchor the negative to the
+  // configuration the fixture actually built, so this reads as one side of a
+  // gate rather than as a permanent absence. The other side is pinned end-to-end
+  // over the same socket by "loopback listener advertises the workspace tool
+  // keys once the opt-in is set and the definition is reconciled"; together the
+  // two cases fail any change that starts advertising unconditionally.
+  REQUIRE_FALSE(harness.workspace_tools_enabled);
   CHECK_FALSE(health.capabilities().contains("workspace.read_file.v1"));
   CHECK_FALSE(health.capabilities().contains("filesystem.workspace.read"));
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+  ::close(fd);
+}
+
+// The enabled side of the gate asserted above, over the real socket rather than
+// against a hand-composed adapter: the listener's own probe chain, built per
+// dispatch on that dispatch's connection, must publish both tool keys at version
+// 1 once the opt-in is set and the compiled definition is reconciled at its
+// frozen digest. This advertises; it grants nothing. What a turn may actually
+// call is still gated by the durable workspace grant and the frozen agent
+// snapshot, and no runtime behavior changes with the flag.
+TEST_CASE("loopback listener advertises the workspace tool keys once the opt-in is set and the definition is reconciled",
+          "[service][tcp][listener][workspace][capability][health]") {
+  fixture harness("workspace-tool-advertised", std::nullopt, true);
+  REQUIRE(harness.workspace_tools_enabled);
+  centurion::store::tool_registry_repository tools(*harness.writer_database);
+  REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(fixed_time())).has_value());
+
+  const int  fd           = connect_loopback(harness.port());
+  const auto send_message = [fd](std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  ::centurion::v1::CheckRequest health_request;
+  health_request.set_service("centurion.v1.WorkspaceService");
+  send_message(method_check_health, health_request);
+  auto health_frame = read_frame(fd);
+  REQUIRE(health_frame.has_value());
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_frame->payload_));
+  CHECK(health.capabilities().at("centurion.workspace.registry") == 1U);
+  CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  // Version 1 exactly. These keys are never emitted as `0`: an absent value is
+  // what `authorize_rpc_capability` rejects on, so a zero would pass the gate.
+  REQUIRE(health.capabilities().contains("workspace.read_file.v1"));
+  CHECK(health.capabilities().at("workspace.read_file.v1") == 1U);
+  REQUIRE(health.capabilities().contains("filesystem.workspace.read"));
+  CHECK(health.capabilities().at("filesystem.workspace.read") == 1U);
   REQUIRE(read_frame(fd)->kind_ == frame_end);
   ::close(fd);
 }

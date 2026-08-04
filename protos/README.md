@@ -68,8 +68,14 @@ of `centurion.workspace.selection` covers explicit console selection, and
 version 1 of `workspace.read_file.v1` means the complete schema, compiled
 registry, selected-workspace grant, bounded executor, and installed mapping (if
 applicable) are executable. The only model capability associated with that tool
-is `filesystem.workspace.read`. Contract or mount presence is insufficient:
-each health key remains absent or `0` until its complete runtime slice lands.
+is `filesystem.workspace.read`. Contract or mount presence is insufficient, and
+the two layers publish their unreadiness differently. The console-plane
+`centurion.workspace.registry` and `centurion.workspace.selection` keys are
+always present and carry their readiness in the value. The model-facing
+`workspace.read_file.v1` and `filesystem.workspace.read` keys are instead absent
+until advertised and are never emitted as `0`, because dispatch authorization
+rejects only on an *absent* value — a zero would pass the gate rather than close
+it.
 
 The additive contract, generated C++ integration, canonical workspace store,
 daemon service, durable request replay, loopback dispatch, CLI/TUI workspace
@@ -81,9 +87,18 @@ implemented. Provider tool rendering, the bounded filesystem executor, durable
 single-call model/tool execution, crash recovery, and isolated installed proof
 have also landed, and the credential-free final release matrix is green.
 Startup configuration parsing has landed as the validated `workspace.tools.*`
-keys; capability advertisement, remaining M3+ runtime, and any stronger
-launcher provenance remain later slices, so
-`workspace.read_file.v1` and `filesystem.workspace.read` remain absent.
+keys, and capability advertisement has landed with them. Both model-facing keys
+are resolved from two axes: the `workspace.tools.enabled` opt-in, which defaults
+to `false`, and an operational probe of the registry and selection schemas plus
+the compiled definition's name, capability, and digest against the binary's
+frozen constants. They are advertised at `1` only when the daemon is both
+configured and operational, and are absent otherwise — so a default deployment
+still advertises neither. Advertisement is not yet scoped to the requesting
+principal or transport. The `workspace.tools.enabled` opt-in governs only the
+model-facing keys; it does not gate the registry and selection keys, and
+therefore never withholds `RegisterWorkspace`, `List`, `Show`, or `Select` from
+an operator. Remaining M3+ runtime and any stronger launcher provenance remain
+later slices.
 
 ## Operational query and control contracts
 
