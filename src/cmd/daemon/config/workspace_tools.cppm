@@ -3,8 +3,9 @@
  * @brief Defines the validated startup configuration surface for workspace tooling.
  *
  * The module owns the workspace-tool configuration entries layered into the daemon schema, their GAP-011
- * startup-only/reloadable/snapshotted classification, the typed projection consumed by daemon composition, the
- * reload gate that enforces the classification, and the bounded redacted rendering of a configuration failure.
+ * startup-only/reloadable/snapshotted classification, the typed projection consumed by daemon composition, an
+ * as-yet-uncalled reload gate expressing that classification, and the bounded redacted rendering of a
+ * configuration failure.
  * @see centurion.daemon.config
  * @see centurion.store
  */
@@ -29,8 +30,19 @@ namespace ecfg = etc::config;
  * @brief GAP-011 reload classification every workspace-tool setting declares.
  *
  * GAP-011 requires each setting to state whether it is startup-only, hot
- * reloadable, or snapshotted per run/activity. The classification is data, and
- * @ref validate_workspace_tool_reload is the gate that enforces it.
+ * reloadable, or snapshotted per run/activity. This milestone only declares the
+ * classification as data. The daemon has no reload path — `docs/gap-analysis.md`
+ * records that under GAP-011 — so @ref validate_workspace_tool_reload enforces
+ * nothing today: it has no production caller and is exercised only by tests. It
+ * is an unwired seam, kept so the rule is expressed and tested before a reload
+ * path exists.
+ *
+ * That seam has no scheduled owner. No bullet in the M1–M5 controlled-coding-
+ * authority roadmap delivers a configuration reload path; the bullet that owns
+ * this module, [slug: parse-workspace-tool-config], is scoped to the startup
+ * surface and its classification only. A reload path remains unscheduled
+ * GAP-011 work, and the gate should be deleted rather than left standing if that
+ * work is never planned.
  */
 export enum class reload_class {
   startup_only, /**< Only a controlled daemon restart may change the value. */
@@ -65,14 +77,15 @@ export inline constexpr std::size_t workspace_tool_entry_count = 8;
  *
  * Keys are dotted so the documented `~/.centurion/config` file addresses them
  * as nested objects and the derived `CENTURION_WORKSPACE_TOOLS_*` variables
- * name the same settings. `workspace.tools.enabled` defaults to `false`: the
- * surface is opt-in, so an operator who configures nothing gets exactly
- * today's behavior.
+ * name the same settings. `workspace.tools.enabled` defaults to `false`, which
+ * is a declaration of the intended opt-in and not yet a switch: no runtime path
+ * reads it in this milestone, so neither value changes daemon behavior, and in
+ * particular `false` does not disable the read-tool runtime that already exists.
  */
 export inline constexpr std::array<ecfg::entry, workspace_tool_entry_count> workspace_tool_entries{
     ecfg::entry{.key_         = "workspace.tools.enabled",
                 .default_     = ecfg::value{false},
-                .description_ = "admit the read-only workspace tool surface"},
+                .description_ = "declared opt-in for the workspace tool surface; no runtime path reads it yet"},
     ecfg::entry{.key_         = "workspace.tools.read.max_path_bytes",
                 .default_     = ecfg::value{static_cast<std::int64_t>(workspace_read_ceilings.maximum_path_bytes_)},
                 .description_ = "canonical relative-path byte ceiling",
@@ -105,10 +118,10 @@ export inline constexpr std::array<ecfg::entry, workspace_tool_entry_count> work
 
 /** @brief Effective workspace-tool configuration frozen for one daemon invocation. */
 export struct workspace_tool_settings {
-  bool                              enabled_{false}; /**< Whether the read-only workspace tool surface is admitted at all. */
+  bool                              enabled_{false}; /**< Declared opt-in for the workspace tool surface; read by no runtime path yet. */
   store::workspace_read_tool_limits read_limits_{};  /**< Configured read ceilings, never above the compiled defaults. */
 
-  /** @brief Compare every effective setting. @return Whether both the admission flag and every ceiling match. */
+  /** @brief Compare every effective setting. @return Whether both the opt-in flag and every ceiling match. */
   auto operator==(const workspace_tool_settings&) const -> bool = default;
 };
 
@@ -123,7 +136,7 @@ export struct workspace_tool_key {
 /**
  * @brief Declared classification of every workspace-tool key.
  *
- * `workspace.tools.enabled` is startup-only because admission of the surface is
+ * `workspace.tools.enabled` is startup-only because the opt-in is meant to be
  * decided once, before anything can observe it. Every ceiling is snapshotted:
  * the store freezes limits into a tool definition and into each admitted agent
  * snapshot, so a re-resolved ceiling can only bind at the next admission and
@@ -237,7 +250,11 @@ export template <const auto& source_schema>
 }
 
 /**
- * @brief Enforce the reload classification against a re-resolved configuration.
+ * @brief Express the reload classification as a check on a re-resolved configuration.
+ *
+ * Unwired: the daemon has no reload path, so nothing in production calls this
+ * and no configuration change is currently gated by it. See the @ref
+ * reload_class notes for why the seam exists and that it has no scheduled owner.
  *
  * A startup-only key that differs from the frozen invocation fails closed: the
  * candidate is refused whole rather than partially adopted. Snapshotted and

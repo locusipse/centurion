@@ -20,7 +20,7 @@ libraries below.
 |------|----------------|------|
 | `main.cpp` | `centuriond` exe | Process entry: healthcheck, lifecycle loop, signals. |
 | `config.cppm` | (module, owned by the exe) | Command-line schema + effective invocation resolution. Composition-root policy; nothing else links it. |
-| `config/` | `centurion::daemon_workspace_tool_config` (`centurion.daemon.workspace_tool_config`) | The workspace-tool configuration entries, their GAP-011 reload classification, the typed projection, the reload gate, and the redacted diagnostic. A library rather than part of `config.cppm` so a test target can link it. |
+| `config/` | `centurion::daemon_workspace_tool_config` (`centurion.daemon.workspace_tool_config`) | The workspace-tool configuration entries, their GAP-011 reload classification, the typed projection, an as-yet-uncalled reload gate (the daemon has no reload path), and the redacted diagnostic. A library rather than part of `config.cppm` so a test target can link it. |
 | `engine/` | `centurion::daemon_app` (`centurion.daemon`) | The composition root and lifecycle API. Production injects `runtime_configuration`; tests alone inject exported `engine_test_config`. See [engine/README.md](engine/README.md). |
 | `model/` | `centurion::daemon_model` (`centurion.daemon.model`) | Model qualification, refresh, adapter profiles, catalog. Clean C++ modules. |
 | `service/` | `centurion::daemon_service` (`centurion::service`) | Protobuf-facing application services + the transport adapter. The modules-first exception. See [service/README.md](service/README.md). |

@@ -653,10 +653,18 @@ These keys nest in `~/.centurion/config`
 derived `CENTURION_WORKSPACE_TOOLS_*` environment override; no CLI flag is
 declared for them, so the invocation tier is unused on this surface. The reload
 class is the GAP-011 declaration of when a new value may bind: a startup-only
-key changes only across a controlled restart, and a snapshotted key binds at
-the next admission and never rebinds a turn already frozen. `enabled` gates
-whether the workspace tool surface is admitted at all; it defaults to off, and
-configuring it changes no capability the daemon advertises today.
+key is intended to change only across a controlled restart, and a snapshotted
+key to bind at the next admission and never rebind a turn already frozen. The
+daemon has no reload path yet, so the classification is a declaration and
+nothing re-resolves configuration to check it against.
+
+`enabled` is resolved, validated, and frozen for the invocation like every
+other key here, but it is consumed by no runtime path in this milestone. It is
+not a kill switch: it gates no admission, advertises no capability, and — in
+particular — leaving it at its `false` default does **not** disable the
+read-only workspace read-tool runtime that already exists. Configuring either
+value changes no daemon behavior today; the first consumer arrives with
+capability advertisement.
 
 For the Compose stack, `scripts/compose.sh` validates that same JSON and
 precedence before invoking Docker. The resolved value is the host-loopback
