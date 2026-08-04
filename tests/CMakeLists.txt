@@ -33,6 +33,8 @@ set_tests_properties(
   centurion.installed-workspace-mapping
   PROPERTIES LABELS "installed;workspace;compose")
 
+add_subdirectory(support)
+
 add_subdirectory(architecture)
 add_subdirectory(protocol)
 add_subdirectory(grpc_vendor)

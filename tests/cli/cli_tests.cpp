@@ -50,6 +50,7 @@ import centurion.cli.tui_view;
 import centurion.daemon.model;
 import centurion.notify;
 import centurion.store;
+import centurion.test.process_warmup;
 import std;
 
 namespace {
@@ -1835,6 +1836,10 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
                           std::chrono::milliseconds startup_timeout = std::chrono::seconds(2),
                           const std::function<void()>& post_delivery = {},
                           std::span<const std::string_view> expected_after_delivery = {}) -> tui_pty_result {
+  // Paid before the pty is opened, so `startup_timeout` below budgets the CLI's
+  // own startup rather than the platform's one-time first-exec validation of a
+  // freshly linked image.
+  centurion::test::warm_executable(CENTURION_CLI_BINARY);
   tui_pty_result result;
   const auto     default_home = config_directory.parent_path() / "default-home";
   if (!use_tui_subcommand) {
@@ -1952,6 +1957,9 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
 
 auto exercise_shipped_repl(const std::filesystem::path& config_directory, std::string_view session_id,
                            std::string_view exit_input) -> tui_pty_result {
+  // Paid before the pty is opened, for the same reason as the TUI harness: the
+  // prompt deadline below must not absorb first-exec image validation.
+  centurion::test::warm_executable(CENTURION_CLI_BINARY);
   tui_pty_result        result;
   int                   master_fd{-1};
   int                   slave_fd{-1};

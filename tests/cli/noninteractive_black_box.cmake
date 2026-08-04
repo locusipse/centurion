@@ -7,6 +7,22 @@ file(MAKE_DIRECTORY "${TEST_ROOT}")
 set(input_path "${TEST_ROOT}/stdin.txt")
 file(WRITE "${input_path}" "input-that-must-not-be-consumed\n")
 
+# The first execution of a freshly linked image pays a one-time platform cost
+# unrelated to the CLI's own work: macOS validates the whole code signature on
+# first exec and caches the result per file, and the sanitizer-instrumented
+# centurion-cli binary is several hundred megabytes. That first exec takes six
+# to eight seconds while every later one takes about 0.1, so the measured
+# invocation below would spend its entire budget on image validation. Pay it
+# here, outside the measured invocation, under a budget generous enough that
+# only a genuinely wedged image can reach it. The output and status are
+# deliberately discarded: exec alone pays the validation, and every behavioral
+# claim about the binary belongs to the measured invocation.
+execute_process(
+  COMMAND "${CENTURION_EXECUTABLE}" --help
+  OUTPUT_QUIET
+  ERROR_QUIET
+  TIMEOUT 60)
+
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env "HOME=${TEST_ROOT}" "${CENTURION_EXECUTABLE}"
   INPUT_FILE "${input_path}"
