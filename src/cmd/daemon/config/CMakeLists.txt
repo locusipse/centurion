@@ -5,8 +5,8 @@
 #
 # Split out of ../config.cppm, which is compiled into `centuriond` itself and so
 # cannot be linked by a test target. This library carries the entries, the
-# GAP-011 reload classification, the typed projection, the reload gate, and the
-# redacted diagnostic; ../config.cppm layers its entries into the daemon schema
+# GAP-011 reload classification, the typed projection, and the redacted
+# diagnostic; ../config.cppm layers its entries into the daemon schema
 # and does the tiered assembly.
 # ------------------------------------------------------------------------------
 add_library(centurion_daemon_workspace_tool_config STATIC)

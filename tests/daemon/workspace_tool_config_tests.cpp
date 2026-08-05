@@ -136,38 +136,6 @@ TEST_CASE("every declared key carries a reload classification", "[daemon][config
   }
 }
 
-TEST_CASE("the reload gate refuses a startup-only change and admits a snapshotted one", "[daemon][config][workspace]") {
-  const policy::workspace_tool_settings frozen{.enabled_ = true, .read_limits_ = {}};
-
-  SECTION("an unchanged candidate is admitted") {
-    CHECK(policy::validate_workspace_tool_reload(frozen, frozen));
-  }
-
-  SECTION("a snapshotted ceiling may change") {
-    auto candidate                             = frozen;
-    candidate.read_limits_.maximum_read_bytes_ = 1024U;
-    candidate.read_limits_.read_deadline_      = std::chrono::milliseconds{5000};
-    CHECK(policy::validate_workspace_tool_reload(frozen, candidate));
-  }
-
-  SECTION("a startup-only key may not, and the refusal names only the key") {
-    auto candidate     = frozen;
-    candidate.enabled_ = false;
-
-    const auto refused = policy::validate_workspace_tool_reload(frozen, candidate);
-    REQUIRE_FALSE(refused);
-    CHECK(refused.error().contains("workspace.tools.enabled"));
-    CHECK(refused.error().size() <= policy::maximum_configuration_diagnostic_bytes);
-  }
-
-  SECTION("a startup-only change is refused whole even alongside admissible ones") {
-    auto candidate                             = frozen;
-    candidate.enabled_                         = false;
-    candidate.read_limits_.maximum_read_bytes_ = 1024U;
-    CHECK_FALSE(policy::validate_workspace_tool_reload(frozen, candidate));
-  }
-}
-
 TEST_CASE("a configuration diagnostic discloses neither host path, value, nor unknown key", "[daemon][config][workspace]") {
   constexpr std::array declared{std::string_view{"port"}, std::string_view{"workspace.tools.read.max_read_bytes"},
                                 std::string_view{"workspace.tools.enabled"}};

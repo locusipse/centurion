@@ -3,9 +3,8 @@
  * @brief Defines the validated startup configuration surface for workspace tooling.
  *
  * The module owns the workspace-tool configuration entries layered into the daemon schema, their GAP-011
- * startup-only/reloadable/snapshotted classification, the typed projection consumed by daemon composition, an
- * as-yet-uncalled reload gate expressing that classification, and the bounded redacted rendering of a
- * configuration failure.
+ * startup-only/reloadable/snapshotted classification, the typed projection consumed by daemon composition, and the
+ * bounded redacted rendering of a configuration failure.
  * @see centurion.daemon.config
  * @see centurion.store
  */
@@ -33,19 +32,18 @@ namespace ecfg = etc::config;
  * @brief GAP-011 reload classification every workspace-tool setting declares.
  *
  * GAP-011 requires each setting to state whether it is startup-only, hot
- * reloadable, or snapshotted per run/activity. This milestone only declares the
- * classification as data. The daemon has no reload path — `docs/gap-analysis.md`
- * records that under GAP-011 — so @ref validate_workspace_tool_reload enforces
- * nothing today: it has no production caller and is exercised only by tests. It
- * is an unwired seam, kept so the rule is expressed and tested before a reload
- * path exists.
+ * reloadable, or snapshotted per run/activity. This milestone declares the
+ * classification as data and nothing more. The daemon has no reload path —
+ * `docs/gap-analysis.md` records that under GAP-011 — so no code re-resolves
+ * configuration and no classification is enforced at runtime today.
  *
- * That seam has no scheduled owner. No bullet in the M1–M5 controlled-coding-
- * authority roadmap delivers a configuration reload path; the bullet that owns
- * this module, [slug: parse-workspace-tool-config], is scoped to the startup
- * surface and its classification only. A reload path remains unscheduled
- * GAP-011 work, and the gate should be deleted rather than left standing if that
- * work is never planned.
+ * An executable reload gate over this data was written, exercised only by
+ * tests, and removed: no bullet in the M1–M5 controlled-coding-authority
+ * roadmap delivers a configuration reload path, and the bullet that owns this
+ * module, [slug: parse-workspace-tool-config], is scoped to the startup surface
+ * and its classification only. The classification stays because it is that
+ * bullet's deliverable; whatever gate a future reload path needs is that path's
+ * to write against the rule declared here.
  */
 export enum class reload_class {
   startup_only, /**< Only a controlled daemon restart may change the value. */
@@ -132,12 +130,10 @@ export struct workspace_tool_settings {
   auto operator==(const workspace_tool_settings&) const -> bool = default;
 };
 
-/** @brief One declared workspace-tool key, its reload classification, and its change predicate. */
+/** @brief One declared workspace-tool key and its reload classification. */
 export struct workspace_tool_key {
   std::string_view key_;   /**< Dotted configuration key exactly as declared in the schema. */
   reload_class     class_; /**< GAP-011 classification governing when a new value may bind. */
-  bool (*unchanged_)(const workspace_tool_settings&,
-                     const workspace_tool_settings&); /**< Whether the key's value is equal in two resolutions. */
 };
 
 /**
@@ -150,56 +146,14 @@ export struct workspace_tool_key {
  * can never rebind a turn already frozen.
  */
 export inline constexpr std::array<workspace_tool_key, workspace_tool_entry_count> workspace_tool_classification{
-    workspace_tool_key{
-        .key_       = "workspace.tools.enabled",
-        .class_     = reload_class::startup_only,
-        .unchanged_ = [](const workspace_tool_settings& frozen,
-                         const workspace_tool_settings& candidate) { return frozen.enabled_ == candidate.enabled_; }},
-    workspace_tool_key{.key_   = "workspace.tools.read.max_path_bytes",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.maximum_path_bytes_ == candidate.read_limits_.maximum_path_bytes_;
-                           }},
-    workspace_tool_key{.key_   = "workspace.tools.read.max_read_bytes",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.maximum_read_bytes_ == candidate.read_limits_.maximum_read_bytes_;
-                           }},
-    workspace_tool_key{.key_   = "workspace.tools.read.max_result_bytes",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.maximum_result_bytes_ == candidate.read_limits_.maximum_result_bytes_;
-                           }},
-    workspace_tool_key{.key_   = "workspace.tools.read.max_sequential_calls_per_turn",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.maximum_sequential_calls_per_turn_ ==
-                                    candidate.read_limits_.maximum_sequential_calls_per_turn_;
-                           }},
-    workspace_tool_key{.key_   = "workspace.tools.read.max_continuations_per_turn",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.maximum_continuations_per_turn_ ==
-                                    candidate.read_limits_.maximum_continuations_per_turn_;
-                           }},
-    workspace_tool_key{.key_   = "workspace.tools.read.deadline_ms",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.read_deadline_ == candidate.read_limits_.read_deadline_;
-                           }},
-    workspace_tool_key{.key_   = "workspace.tools.read.blocking_queue_admission_ms",
-                       .class_ = reload_class::snapshotted,
-                       .unchanged_ =
-                           [](const workspace_tool_settings& frozen, const workspace_tool_settings& candidate) {
-                             return frozen.read_limits_.blocking_queue_admission_ ==
-                                    candidate.read_limits_.blocking_queue_admission_;
-                           }},
+    workspace_tool_key{.key_ = "workspace.tools.enabled", .class_ = reload_class::startup_only},
+    workspace_tool_key{.key_ = "workspace.tools.read.max_path_bytes", .class_ = reload_class::snapshotted},
+    workspace_tool_key{.key_ = "workspace.tools.read.max_read_bytes", .class_ = reload_class::snapshotted},
+    workspace_tool_key{.key_ = "workspace.tools.read.max_result_bytes", .class_ = reload_class::snapshotted},
+    workspace_tool_key{.key_ = "workspace.tools.read.max_sequential_calls_per_turn", .class_ = reload_class::snapshotted},
+    workspace_tool_key{.key_ = "workspace.tools.read.max_continuations_per_turn", .class_ = reload_class::snapshotted},
+    workspace_tool_key{.key_ = "workspace.tools.read.deadline_ms", .class_ = reload_class::snapshotted},
+    workspace_tool_key{.key_ = "workspace.tools.read.blocking_queue_admission_ms", .class_ = reload_class::snapshotted},
 };
 
 /**
@@ -254,43 +208,6 @@ export template <const auto& source_schema>
           .read_deadline_            = milliseconds(effective.template get<"workspace.tools.read.deadline_ms">()),
           .blocking_queue_admission_ = milliseconds(effective.template get<"workspace.tools.read.blocking_queue_admission_ms">()),
       }};
-}
-
-/**
- * @brief Express the reload classification as a check on a re-resolved configuration.
- *
- * Unwired: the daemon has no reload path, so nothing in production calls this
- * and no configuration change is currently gated by it. See the @ref
- * reload_class notes for why the seam exists and that it has no scheduled owner.
- *
- * A startup-only key that differs from the frozen invocation fails closed: the
- * candidate is refused whole rather than partially adopted. Snapshotted and
- * reloadable differences are admitted, since a snapshotted value binds at the
- * next admission and can never rebind a frozen turn. The diagnostic names only
- * declared configuration keys, so it carries no host path, file content, or
- * configured value.
- *
- * @param frozen Settings frozen at daemon startup.
- * @param candidate Re-resolved settings offered as a reload.
- * @return Success when no startup-only key changed, otherwise a bounded redacted refusal.
- */
-export [[nodiscard]] auto validate_workspace_tool_reload(const workspace_tool_settings& frozen,
-                                                         const workspace_tool_settings& candidate)
-    -> std::expected<void, std::string> {
-  std::string offending;
-  for (const workspace_tool_key& declared : workspace_tool_classification) {
-    if (declared.class_ != reload_class::startup_only || declared.unchanged_(frozen, candidate)) {
-      continue;
-    }
-    if (!offending.empty()) {
-      offending.append(", ");
-    }
-    offending.append(declared.key_);
-  }
-  if (offending.empty()) {
-    return {};
-  }
-  return std::unexpected(std::format("refusing reload: startup-only configuration changed ({})", offending));
 }
 
 /** @brief Byte ceiling on a redacted configuration diagnostic. */
