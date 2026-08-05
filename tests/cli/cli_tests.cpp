@@ -14,6 +14,7 @@
 
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
+#include <cerrno>
 #include <centurion/v1/artifact.grpc.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
@@ -24,6 +25,7 @@
 #include <centurion/v1/workspace.pb.h>
 #include <fcntl.h>
 #include <grpcpp/grpcpp.h>
+#include <poll.h>
 #include <signal.h>
 #include <sqlite3.h>
 #include <sys/socket.h>
@@ -894,8 +896,28 @@ class capability_projection_server {
     }
   }
 
+  // The listener is polled rather than blocked on, so the stop request alone is
+  // enough to end this loop. That is what lets the destructor join before it
+  // closes: `accept` is entered only when a connection is already queued, so the
+  // descriptor is never closed out from under a blocked call and its number is
+  // never freed while this thread might still name it. Waking a blocked `accept`
+  // with `::shutdown` instead is not portable — on macOS `shutdown` on a
+  // listening socket leaves `accept` blocked, and it was the `close` that
+  // followed which actually unblocked it, which is exactly the reuse window
+  // being removed here.
   auto serve(std::stop_token stop) -> void {
     while (!stop.stop_requested()) {
+      ::pollfd   waiting{.fd = _listener, .events = POLLIN, .revents = 0};
+      const auto ready = ::poll(&waiting, 1, 20);
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return;
+      }
+      if (ready == 0) {
+        continue;
+      }
       const auto fd = ::accept(_listener, nullptr, nullptr);
       if (fd < 0) {
         return;
@@ -939,10 +961,15 @@ public:
   }
 
   ~capability_projection_server() {
+    // The listener is closed only after the serve thread has been joined.
+    // `close` releases the fd *number*, which the kernel is then free to hand to
+    // any thread in this process; closing before the join left a window in which
+    // the serve thread's `accept` could target a descriptor that now belongs to
+    // something else. The join is bounded by `serve`'s poll interval, which is
+    // what makes the stop request sufficient on its own.
     _thread.request_stop();
-    ::shutdown(_listener, SHUT_RDWR);
-    ::close(_listener);
     _thread.join();
+    ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
   }
@@ -2686,6 +2713,41 @@ TEST_CASE("a failed reconnect retains no command advertised by the previously co
   CHECK_FALSE(controller.connect().has_value());
   CHECK(controller.state().commands_.empty());
   CHECK(controller.state().command_catalog_version_ == 0U);
+}
+
+// The case above drives the *last* of connect()'s failure paths — the catalog
+// RPC. That alone cannot distinguish the fix that ships (clearing the catalog at
+// the top of connect(), before the first fallible step) from a clearing placed
+// just around the catalog call, which would leave the previous daemon's commands
+// advertised whenever an earlier step fails. This case drives the earliest
+// reachable failure path instead: a client profile that selects a non-loopback
+// transport is rejected before endpoint resolution and before any socket is
+// opened, so it passes only if the clear really does precede every fallible
+// step.
+TEST_CASE("a reconnect that fails before the daemon is contacted retains no previously advertised command",
+          "[cli][console][catalog][capability][reconnect][fail-closed]") {
+  capability_projection_server       server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.state().commands_.size() == 1);
+  CHECK(controller.state().command_catalog_version_ == 1U);
+
+  // The server keeps serving; only the client's selected transport changes, so a
+  // reachable daemon cannot mask the assertion.
+  {
+    std::ofstream profile(server.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
+    profile << R"json({"schema_version":1,"transport":"unix","target":"unix:/definitely/not/a/daemon.sock"})json";
+  }
+
+  const auto reconnected = controller.connect();
+  REQUIRE_FALSE(reconnected.has_value());
+  CHECK(reconnected.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+  CHECK(controller.state().commands_.empty());
+  CHECK(controller.state().command_catalog_version_ == 0U);
+  // failed_precondition is the transport check's own code, which is what pins
+  // the failure to that early path rather than to a later one: endpoint
+  // resolution reports invalid_argument and the catalog RPC reports unavailable.
+  CHECK(controller.state().last_error_.has_value());
 }
 
 TEST_CASE("CLI exit-code mapping is exhaustive", "[cli][exit-code][unit]") {
