@@ -22,6 +22,11 @@ import centurion.daemon.healthcheck;
 import centurion.test.process_warmup;
 import std;
 
+// The spawn helper below copies the caller's environment before forking so it can
+// hand execve a block with HOME already substituted, instead of calling the
+// non-async-signal-safe ::setenv in the child.
+extern "C" char** environ;
+
 namespace {
 
 constexpr std::string_view bearer_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -109,8 +114,18 @@ public:
     return _pid;
   }
 
+  // Both failure modes yield an empty optional, so each one names itself before
+  // returning: "the process outlived its budget" and "waitpid failed" demand
+  // opposite investigations, and a bare `false` at the caller's
+  // REQUIRE(status.has_value()) distinguishes neither. UNSCOPED_INFO is used
+  // rather than INFO because a scoped capture would be discarded when this frame
+  // returns, long before the caller asserts.
   auto wait(std::chrono::milliseconds timeout) -> std::optional<int> {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto started  = std::chrono::steady_clock::now();
+    const auto deadline = started + timeout;
+    const auto elapsed  = [started] {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+    };
     while (std::chrono::steady_clock::now() < deadline) {
       int        status{};
       const auto waited = ::waitpid(_pid, &status, WNOHANG);
@@ -119,10 +134,17 @@ public:
         return status;
       }
       if (waited < 0) {
+        const int failure = errno;
+        UNSCOPED_INFO("child_process::wait: waitpid(" << _pid << ") failed after " << elapsed() << "ms of a "
+                                                      << timeout.count() << "ms budget: errno " << failure << " ("
+                                                      << std::generic_category().message(failure) << ")");
         return std::nullopt;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    UNSCOPED_INFO("child_process::wait: pid " << _pid << " was still running when its " << timeout.count()
+                                              << "ms budget expired after " << elapsed()
+                                              << "ms; the process outlived the deadline rather than failing to be reaped");
     return std::nullopt;
   }
 };
@@ -238,24 +260,47 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
   // Paid before the fork so the deadlines below measure the daemon rather than
   // the platform's one-time first-exec image validation.
   centurion::test::warm_executable(executable);
+
+  // Everything the child touches is prepared before the fork: a forked child may
+  // only call async-signal-safe functions, and both the argv construction that
+  // used to live below the fork and ::setenv can wedge it on an inherited
+  // allocator or environ lock. HOME is substituted into a copy of the parent's
+  // environment here and handed to execve, so the child's whole path from fork to
+  // exec is open/dup2/close/execve and nothing else.
+  std::vector<std::string> storage;
+  storage.reserve(arguments.size() + 1U);
+  storage.emplace_back(executable);
+  storage.insert(storage.end(), arguments.begin(), arguments.end());
+  std::vector<char*> argv;
+  argv.reserve(storage.size() + 1U);
+  for (auto& argument : storage) {
+    argv.push_back(argument.data());
+  }
+  argv.push_back(nullptr);
+
+  constexpr std::string_view home_assignment = "HOME=";
+  std::vector<std::string>   environment;
+  for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+    if (std::string_view(*entry).starts_with(home_assignment)) {
+      continue;
+    }
+    environment.emplace_back(*entry);
+  }
+  environment.emplace_back(std::format("{}{}", home_assignment, home.string()));
+  std::vector<char*> envp;
+  envp.reserve(environment.size() + 1U);
+  for (auto& variable : environment) {
+    envp.push_back(variable.data());
+  }
+  envp.push_back(nullptr);
+
   const auto pid = ::fork();
   REQUIRE(pid >= 0);
   if (pid == 0) {
-    if (!redirect_to(out_path, STDOUT_FILENO) || !redirect_to(err_path, STDERR_FILENO) ||
-        ::setenv("HOME", home.c_str(), 1) != 0) {
+    if (!redirect_to(out_path, STDOUT_FILENO) || !redirect_to(err_path, STDERR_FILENO)) {
       ::_exit(126);
     }
-    std::vector<std::string> storage;
-    storage.reserve(arguments.size() + 1U);
-    storage.emplace_back(executable);
-    storage.insert(storage.end(), arguments.begin(), arguments.end());
-    std::vector<char*> argv;
-    argv.reserve(storage.size() + 1U);
-    for (auto& argument : storage) {
-      argv.push_back(argument.data());
-    }
-    argv.push_back(nullptr);
-    ::execv(argv.front(), argv.data());
+    ::execve(argv.front(), argv.data(), envp.data());
     ::_exit(127);
   }
   return child_process(pid);
