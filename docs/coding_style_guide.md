@@ -10,7 +10,8 @@ conventions that must be followed by hand.
 Layout is owned by `.clang-format` — run it, don't hand-format:
 
 ```sh
-/opt/homebrew/opt/llvm/bin/clang-format -i <file>
+/opt/homebrew/opt/llvm/bin/clang-format -i <file>   # host (macOS, Homebrew)
+/usr/lib/llvm-22/bin/clang-format -i <file>         # linux-container* presets
 ```
 
 **Use the pinned toolchain's `clang-format`, not whichever one `PATH` finds
@@ -21,14 +22,17 @@ not a bug. Formatting evidence is only comparable between two people when both
 ran the same binary; this has already cost a review, in which one measurement
 reported 23 violations in a file another measured as clean.
 
-The formatter to use is the one shipping with the host LLVM already pinned for
-the compiler in [toolchain-parity.md](toolchain-parity.md) — Homebrew LLVM
-under `/opt/homebrew/opt/llvm`. That document is the source of truth for the
-pinned major; this one does not restate it. Confirm the binary before
-reporting any formatting result:
+The formatter to use is the one shipping with the LLVM already pinned for the
+compiler on whichever platform you are building on — see the Clang/LLVM row of
+the pinned-versions table in [toolchain-parity.md](toolchain-parity.md), which
+is the source of truth for both the pinned major and each platform's prefix;
+this one does not restate them. Under the `linux-container*` presets the
+Homebrew prefix does not exist at all. Confirm the binary before reporting any
+formatting result:
 
 ```sh
-/opt/homebrew/opt/llvm/bin/clang-format --version
+/opt/homebrew/opt/llvm/bin/clang-format --version   # host (macOS, Homebrew)
+/usr/lib/llvm-22/bin/clang-format --version         # linux-container* presets
 ```
 
 A standalone `clang-format` formula, an LLVM installed by another package
