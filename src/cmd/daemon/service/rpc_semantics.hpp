@@ -144,6 +144,18 @@ using rpc_capability_probe = std::function<std::optional<std::uint32_t>(std::str
  *       a *degraded* (version-zero) capability — the health map projects console command
  *       availability, so doing so would, for example, make a durable agent-turn read
  *       require a configured model provider.
+ * @note The refusal's code and message are uniform across every operation. A
+ *       `centurion.v1.WorkspaceService` method additionally carries a typed
+ *       `WorkspaceErrorDetail` whose `reason` is `CAPABILITY_UNAVAILABLE` and whose
+ *       `required_capability` names the unresolved key, so a client can distinguish an
+ *       unavailable capability from a generic failure. No other operation carries it:
+ *       the detail is workspace-shaped and must not be widened onto a surface where no
+ *       workspace operation was attempted. The reason is deliberately uniform — the
+ *       three advertisement axes collapse into one `nullopt` before reaching this gate,
+ *       and reporting which axis failed would disclose deployment configuration and
+ *       per-principal authorization to a caller that was just refused.
+ * @note Which operations are *admitted* is unchanged by the detail; this reports on a
+ *       refusal that already happens.
  */
 [[nodiscard]] auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_probe& probe)
     -> std::expected<void, error>;

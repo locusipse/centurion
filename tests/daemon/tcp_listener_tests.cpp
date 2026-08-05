@@ -996,6 +996,15 @@ TEST_CASE("loopback listener refuses every registry-bound workspace operation wh
   // error frame and no partial result. Not a crash, not a hang, and not the
   // SQLite failure the repository would have produced had the operation been
   // admitted — the message is what proves the gate, and not the store, refused.
+  //
+  // The typed detail is asserted here, on the bytes that actually crossed the
+  // socket, rather than only against the in-process gate. That matters because
+  // the detail has to survive three steps a unit test does not exercise: the
+  // canonical error contract's typed-detail validator (which fails an unaccepted
+  // detail closed by rewriting the whole error to `internal`), `error::detail()`
+  // packing it into `ErrorDetail.details`, and the frame encoder serializing it.
+  // A client parsing this frame is exactly what the enum value and the field
+  // exist for, so this is the assertion that proves the producer reaches one.
   const auto refused_as_unavailable = [&](std::uint8_t method, const auto& message) {
     send_on(fd, method, message);
     auto frame = read_frame(fd);
@@ -1003,8 +1012,25 @@ TEST_CASE("loopback listener refuses every registry-bound workspace operation wh
     REQUIRE(frame->kind_ == frame_error);
     ::centurion::v1::ErrorDetail detail;
     REQUIRE(detail.ParseFromString(frame->payload_));
+    // Unchanged by the typed detail: both were the contract before it existed and
+    // remain the contract, so a client reading only these two fields is unaffected.
     CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
     CHECK(detail.message() == "required capability centurion.workspace.registry is not advertised");
+    // Exactly one detail, and it is the workspace one. `internal` here would mean
+    // the detail was rejected by the error contract rather than attached.
+    REQUIRE(detail.details_size() == 1);
+    ::centurion::v1::WorkspaceErrorDetail workspace_detail;
+    REQUIRE(detail.details(0).UnpackTo(&workspace_detail));
+    CHECK(workspace_detail.reason() == ::centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE);
+    REQUIRE(workspace_detail.has_required_capability());
+    CHECK(workspace_detail.required_capability() == "centurion.workspace.registry");
+    // The key named is the one the gate refused on, which the client can already
+    // read out of the health map above — so it can correlate the refusal to the
+    // `0` it just saw, which is the whole point of naming it.
+    CHECK(health.capabilities().at(workspace_detail.required_capability()) == 0U);
+    // No unvalidated caller input echoed back on a pre-validation refusal.
+    CHECK_FALSE(workspace_detail.has_workspace_id());
+    CHECK_FALSE(workspace_detail.has_current_revision());
   };
 
   // RegisterWorkspace is the case this exists for; the other three registry-bound
@@ -1043,6 +1069,17 @@ TEST_CASE("loopback listener refuses every registry-bound workspace operation wh
   ::centurion::v1::ErrorDetail select_detail;
   REQUIRE(select_detail.ParseFromString(select_frame->payload_));
   CHECK_FALSE(select_detail.message().contains("is not advertised"));
+  // And it must not be typed as a capability refusal either. A workspace failure
+  // that is genuinely something else — here, an unresolvable console and
+  // workspace — carries whatever detail its own path produces, but never reason
+  // 8, which now belongs exclusively to the capability gate. Without this, a
+  // producer that stamped `CAPABILITY_UNAVAILABLE` onto every workspace failure
+  // would still satisfy the four positive assertions above.
+  for (const auto& carried : select_detail.details()) {
+    ::centurion::v1::WorkspaceErrorDetail typed;
+    if (carried.UnpackTo(&typed))
+      CHECK(typed.reason() != ::centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE);
+  }
 
   ::close(fd);
 }

@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/artifact.pb.h>
 #include <centurion/v1/health.pb.h>
+#include <centurion/v1/workspace.pb.h>
 
 import centurion.notify;
 import centurion.store;
@@ -481,8 +482,89 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
         return probed == key ? std::optional<std::uint32_t>{} : std::optional<std::uint32_t>{1U};
       };
       CHECK_FALSE(authorize_rpc_capability(operation, everything_else).has_value());
+
+      // The typed detail, asserted exhaustively here rather than only for the
+      // workspace rows, because the property that matters is a *negative* one and
+      // a negative is only worth anything when it is checked against everything.
+      // `WorkspaceErrorDetail` is workspace-shaped: attaching it to an artifact or
+      // console refusal would tell a client a workspace operation failed when none
+      // was attempted. Enumerating all 37 operations means any future widening of
+      // the producer — including one that packs the detail unconditionally in the
+      // gate — fails here rather than shipping as a silently over-broad error.
+      //
+      // Expectation restated from the contract, not read back from the producer:
+      // a method of `centurion.v1.WorkspaceService` carries exactly one detail,
+      // and every other operation carries none.
+      const auto wire            = authorized.error().detail();
+      const auto expects_typed   = policy.name_.starts_with("centurion.v1.WorkspaceService.");
+      REQUIRE(wire.details_size() == (expects_typed ? 1 : 0));
+      if (expects_typed) {
+        ::centurion::v1::WorkspaceErrorDetail typed;
+        REQUIRE(wire.details(0).UnpackTo(&typed));
+        // Reason 8, the symbol that had no producer before this. It is uniform
+        // across every refusal by design: the configured, operational, and
+        // authorized axes collapse into one `nullopt` before reaching the gate,
+        // and reporting which axis failed would disclose deployment configuration
+        // and per-principal authorization to a caller that was just refused.
+        CHECK(typed.reason() == ::centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE);
+        // The key the client must negotiate, which it can already enumerate from
+        // the ungated `Health.Check` surface, so naming it discloses nothing new.
+        REQUIRE(typed.has_required_capability());
+        CHECK(typed.required_capability() == capability);
+        // No workspace identity: the gate runs before request validation, so any
+        // identity here would be unvalidated caller input echoed back.
+        CHECK_FALSE(typed.has_workspace_id());
+        CHECK_FALSE(typed.has_current_revision());
+      }
     }
   }
+}
+
+// The detail is additive and nothing else moved. Six milestone cycles were blocked
+// for claims outrunning the code, so the two client-observable facts that existed
+// before the producer are restated here as their own case: a client parsing only
+// `code` and `message` — every client shipped to date — must be unaffected, and the
+// admission decision must be untouched. This milestone is exactly read-only, so a
+// change to *whether* an operation is admitted is out of scope by construction.
+TEST_CASE("the capability refusal detail is additive and changes neither the refusal code, message, nor admission",
+          "[service][rpc][semantics][capability][workspace]") {
+  using centurion::service::authorize_rpc_capability;
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  constexpr auto registry = std::string_view{"centurion.workspace.registry"};
+  const auto     nothing  = [](std::string_view) { return std::optional<std::uint32_t>{}; };
+
+  const auto refused = authorize_rpc_capability(rpc_operation::register_workspace, nothing);
+  REQUIRE_FALSE(refused.has_value());
+  // Unchanged, and pinned end to end over a real socket by the listener suite.
+  CHECK(refused.error().code() == error_code::unavailable);
+  CHECK(refused.error().message() == std::format("required capability {} is not advertised", registry));
+  CHECK(refused.error().detail().code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+  // `unavailable` is a retryable classification and the detail must not have
+  // silently reclassified the failure by tripping the canonical error contract —
+  // an invalid typed detail is swallowed into an `internal` error, so this
+  // distinguishes "detail attached" from "detail rejected and error rewritten".
+  CHECK(refused.error().detail().retryable());
+
+  // Admission is untouched on every axis the gate has: an advertised key still
+  // admits, and the deliberately ungated rows are still ungated. If a producer
+  // change ever alters who is refused, it fails here.
+  const auto advertises_registry = [registry](std::string_view key) {
+    return key == registry ? std::optional<std::uint32_t>{1U} : std::optional<std::uint32_t>{};
+  };
+  CHECK(authorize_rpc_capability(rpc_operation::register_workspace, advertises_registry).has_value());
+  // Value-agnostic: a key present at `0` still passes.
+  const auto degraded_registry = [registry](std::string_view key) {
+    return key == registry ? std::optional<std::uint32_t>{0U} : std::optional<std::uint32_t>{};
+  };
+  CHECK(authorize_rpc_capability(rpc_operation::register_workspace, degraded_registry).has_value());
+  // An empty probe disables the gate for a workspace operation exactly as before,
+  // so no detail can be produced on a transport that supplies no probe.
+  CHECK(authorize_rpc_capability(rpc_operation::register_workspace, {}).has_value());
+  for (const auto operation : {rpc_operation::start_run, rpc_operation::get_run, rpc_operation::watch_run,
+                               rpc_operation::check_health})
+    CHECK(authorize_rpc_capability(operation, nothing).has_value());
 }
 
 TEST_CASE("canonical RPC validation rejects size, unknown fields, UTF-8, enum and expired calls",

@@ -9,13 +9,17 @@
  */
 #include "rpc_semantics.hpp"
 
+#include "centurion/v1/workspace.pb.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <format>
+#include <google/protobuf/any.pb.h>
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/reflection.h>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace centurion::service {
@@ -159,6 +163,63 @@ consteval auto only_the_declared_rows_omit_a_capability() -> bool {
 static_assert(only_the_declared_rows_omit_a_capability(),
               "every rpc_operation outside the baseline run/health surface must declare a capability key");
 
+// The workspace service's fully qualified method prefix. Workspace-ness is read
+// off the row's own `name_` rather than from a second hand-maintained list of
+// `rpc_operation` values: a list would have to be kept in step with the table by
+// hand, which is exactly the drift the `consteval` guard above exists to prevent
+// for the ungated set. Deriving it from data the row already carries means a
+// WorkspaceService operation added later is typed automatically and cannot be
+// forgotten, and no non-workspace operation can acquire the detail by accident.
+constexpr std::string_view workspace_service_prefix{"centurion.v1.WorkspaceService."};
+
+/**
+ * @brief Build the capability refusal, typed for the workspace service only.
+ *
+ * The refusal's code and message are identical for every operation and are the
+ * contract clients already depend on; this only decides whether a typed detail
+ * rides along with them.
+ *
+ * The detail is attached exclusively to `centurion.v1.WorkspaceService` methods
+ * because `WorkspaceErrorDetail` is a workspace-shaped message. Packing it onto,
+ * say, an artifact or console refusal would tell a client that a workspace
+ * operation failed when none was attempted. Non-workspace operations therefore
+ * keep the untyped refusal they have always returned, unchanged.
+ *
+ * `reason` is the only classification carried. The gate cannot say more than
+ * this and must not try: `advertise_workspace_capability` collapses the
+ * configured, operational, and authorized axes into a single `nullopt`, so by
+ * the time a key reaches this function the axis that failed is already
+ * unrecoverable — and deliberately so. Reporting *why* a capability is
+ * unavailable would disclose, to a caller that was just refused, whether the
+ * daemon has the feature configured at all and whether this principal in
+ * particular is unauthorized for it. Those are distinguishable probes into
+ * deployment configuration and into the authorization decision itself, so the
+ * uniform reason is the disclosure-minimizing answer as well as the only
+ * honest one.
+ *
+ * `required_capability` names the key, which is safe for a different reason: the
+ * capability vocabulary is already published to any caller by `Health.Check`,
+ * the deliberately ungated negotiation surface. Naming the key back on refusal
+ * reveals nothing a client could not already enumerate, and it is what makes the
+ * refusal actionable rather than merely opaque.
+ *
+ * `workspace_id` is deliberately left unset. The gate runs before the request is
+ * validated, so any identity here would be unvalidated caller-supplied input
+ * echoed back, and it would carry no information the caller did not just send.
+ */
+auto capability_refusal(const rpc_operation_semantics& policy) -> error {
+  auto message = std::format("required capability {} is not advertised", policy.capability_);
+  if (!policy.name_.starts_with(workspace_service_prefix))
+    return {error_code::unavailable, std::move(message)};
+  ::centurion::v1::WorkspaceErrorDetail detail;
+  detail.set_reason(::centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE);
+  detail.set_required_capability(std::string(policy.capability_));
+  ::google::protobuf::Any packed;
+  if (!packed.PackFrom(detail))
+    return {error_code::unavailable, std::move(message)};
+  return {error_code::unavailable, std::move(message), std::move(packed)};
+}
+
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
   while (index < value.size()) {
@@ -254,8 +315,7 @@ auto authorize_rpc_capability(rpc_operation operation, const rpc_capability_prob
   if (policy.capability_.empty() || !probe)
     return {};
   if (!probe(policy.capability_).has_value())
-    return std::unexpected(
-        error(error_code::unavailable, std::format("required capability {} is not advertised", policy.capability_)));
+    return std::unexpected(capability_refusal(policy));
   return {};
 }
 
