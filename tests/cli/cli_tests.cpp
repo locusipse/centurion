@@ -15,7 +15,6 @@
 #include <arpa/inet.h>
 #include <catch2/catch_test_macros.hpp>
 #include <cerrno>
-#include <centurion/v1/artifact.grpc.pb.h>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/health.pb.h>
 #include <centurion/v1/interaction.pb.h>
