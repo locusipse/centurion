@@ -473,8 +473,9 @@ export auto load_invocation(int argc, char** argv) -> std::expected<invocation, 
   // The workspace-tool parse site GAP-011 records as missing: the ceilings
   // threaded into the engine are now the resolved configuration rather than
   // the struct defaults. `enabled_` is resolved and frozen here and consumed by
-  // no runtime path in this milestone — advertisement stays exactly as it is,
-  // and its `false` default disables nothing the read-tool runtime already does.
+  // the capability seam, which withholds both model-facing workspace tool keys
+  // unless it is set — it gates advertisement only, so its `false` default
+  // still disables nothing the read-tool runtime already does.
   configuration.workspace_tools_ = workspace_tool_settings_from(effective);
   // Only a continuous invocation can reach the engine's transport phase.
   // Probes and bounded modes still resolve their read-only effective settings,

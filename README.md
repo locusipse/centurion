@@ -682,12 +682,12 @@ against — and, for the same reason, a snapshotted key's new value can today
 reach an admission only across a restart.
 
 `enabled` is resolved, validated, and frozen for the invocation like every
-other key here, but it is consumed by no runtime path in this milestone. It is
-not a kill switch: it gates no admission, advertises no capability, and — in
-particular — leaving it at its `false` default does **not** disable the
-read-only workspace read-tool runtime that already exists. Configuring either
-value changes no daemon behavior today; the first consumer arrives with
-capability advertisement.
+other key here. Its consumer is the capability seam described above: it gates
+whether `workspace.read_file.v1` and `filesystem.workspace.read` appear in the
+health map at all, and nothing else reads it. It is not a kill switch — it
+governs advertisement, not authority — so leaving it at its `false` default
+withholds both keys from clients but does **not** disable the read-only
+workspace read-tool runtime that already exists behind them.
 
 For the Compose stack, `scripts/compose.sh` validates that same JSON and
 precedence before invoking Docker. The resolved value is the host-loopback
