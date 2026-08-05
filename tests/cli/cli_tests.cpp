@@ -756,6 +756,217 @@ public:
   }
 };
 
+/**
+ * @brief Exact health capability projection a fake daemon should publish.
+ *
+ * A key absent from @ref capabilities_ is never written to the response, which is how the daemon publishes an
+ * unadvertised capability; a key present at `0` is written verbatim, which is how a degraded console-plane axis is
+ * published. The two must be indistinguishable from "unavailable" to every client surface.
+ */
+struct health_projection {
+  ::centurion::v1::HealthStatus        status_{::centurion::v1::HEALTH_STATUS_SERVING};
+  std::map<std::string, std::uint32_t> capabilities_{};
+};
+
+/**
+ * @brief Fake loopback daemon that answers `Check` with an operator-chosen capability projection.
+ *
+ * The server counts the workspace RPCs it receives so a test can prove the client refused *before* the wire rather
+ * than after the daemon rejected it, and it can be told to stop serving the command catalog so a reconnect to a
+ * differently-configured daemon can be observed.
+ */
+class capability_projection_server {
+  std::filesystem::path    _path;
+  int                      _listener{-1};
+  std::uint16_t            _port{};
+  health_projection        _projection;
+  std::atomic<bool>        _catalog_served{true};
+  std::atomic<std::size_t> _health_checks{};
+  std::atomic<std::size_t> _workspace_calls{};
+  std::jthread             _thread;
+
+  static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
+    auto* bytes = static_cast<unsigned char*>(buffer);
+    while (size > 0) {
+      const auto received = ::recv(fd, bytes, size, 0);
+      if (received <= 0) {
+        return false;
+      }
+      bytes += received;
+      size -= static_cast<std::size_t>(received);
+    }
+    return true;
+  }
+
+  static auto send_all(int fd, const void* buffer, std::size_t size) -> bool {
+    const auto* bytes = static_cast<const unsigned char*>(buffer);
+    while (size > 0) {
+      const auto written = ::send(fd, bytes, size, 0);
+      if (written <= 0) {
+        return false;
+      }
+      bytes += written;
+      size -= static_cast<std::size_t>(written);
+    }
+    return true;
+  }
+
+  static auto send_frame(int fd, const ::google::protobuf::MessageLite& message) -> void {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    std::array<unsigned char, 5> header{};
+    header[0]         = 1;
+    const auto length = static_cast<std::uint32_t>(payload.size());
+    header[1]         = static_cast<unsigned char>((length >> 24U) & 0xffU);
+    header[2]         = static_cast<unsigned char>((length >> 16U) & 0xffU);
+    header[3]         = static_cast<unsigned char>((length >> 8U) & 0xffU);
+    header[4]         = static_cast<unsigned char>(length & 0xffU);
+    REQUIRE(send_all(fd, header.data(), header.size()));
+    REQUIRE(send_all(fd, payload.data(), payload.size()));
+  }
+
+  auto handle(int fd) -> void {
+    std::array<unsigned char, 5> header{};
+    if (!receive_all(fd, header.data(), header.size())) {
+      return;
+    }
+    const auto  length = (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
+                         (static_cast<std::uint32_t>(header[3]) << 8U) | static_cast<std::uint32_t>(header[4]);
+    std::string payload(length, '\0');
+    if (!payload.empty() && !receive_all(fd, payload.data(), payload.size())) {
+      return;
+    }
+    REQUIRE(payload.starts_with(valid_token));
+    const auto request = std::string_view(payload).substr(valid_token.size());
+    switch (header[0]) {
+    case 8: {
+      _health_checks.fetch_add(1);
+      ::centurion::v1::CheckResponse response;
+      response.set_status(_projection.status_);
+      for (const auto& [key, version] : _projection.capabilities_) {
+        (*response.mutable_capabilities())[key] = version;
+      }
+      send_frame(fd, response);
+      break;
+    }
+    case 11: {
+      if (!_catalog_served.load()) {
+        return;
+      }
+      ::centurion::v1::GetConsoleCommandCatalogResponse response;
+      response.mutable_catalog()->set_version(1);
+      auto* command = response.mutable_catalog()->add_commands();
+      command->set_key("run.pause");
+      command->add_path("run");
+      command->add_path("pause");
+      command->set_summary("Pause a linked run.");
+      command->set_usage("/run pause <run-id>");
+      command->set_mutating(true);
+      // `available` and `required_capability` are deliberately left unset: a daemon that omits them advertises
+      // nothing, and the client must not synthesize availability from their absence.
+      send_frame(fd, response);
+      break;
+    }
+    case 21: {
+      _workspace_calls.fetch_add(1);
+      ::centurion::v1::ListWorkspacesResponse response;
+      send_frame(fd, response);
+      break;
+    }
+    case 23: {
+      _workspace_calls.fetch_add(1);
+      ::centurion::v1::SelectWorkspaceRequest parsed;
+      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      ::centurion::v1::SelectWorkspaceResponse response;
+      auto*                                    selection = response.mutable_result()->mutable_selection();
+      selection->set_console_session_id(parsed.console_session_id());
+      auto* workspace = selection->mutable_workspace();
+      workspace->set_id(parsed.workspace_id());
+      workspace->set_revision(parsed.expected_workspace_revision());
+      workspace->set_status(::centurion::v1::WORKSPACE_STATUS_ACTIVE);
+      workspace->set_registration_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_HOST_NATIVE);
+      workspace->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_ONLY);
+      send_frame(fd, response);
+      break;
+    }
+    default:
+      FAIL(std::format("unexpected capability projection method {}", header[0]));
+    }
+  }
+
+  auto serve(std::stop_token stop) -> void {
+    while (!stop.stop_requested()) {
+      const auto fd = ::accept(_listener, nullptr, nullptr);
+      if (fd < 0) {
+        return;
+      }
+      handle(fd);
+      ::close(fd);
+    }
+  }
+
+public:
+  explicit capability_projection_server(health_projection projection)
+      : _path(std::filesystem::temp_directory_path() /
+              std::format("centurion-cli-capability-{}", std::chrono::steady_clock::now().time_since_epoch().count())),
+        _projection(std::move(projection)) {
+    _listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(_listener >= 0);
+    const int reuse = 1;
+    REQUIRE(::setsockopt(_listener, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) == 0);
+    ::sockaddr_in address{};
+    address.sin_family      = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    REQUIRE(::bind(_listener, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
+    REQUIRE(::listen(_listener, 16) == 0);
+    ::socklen_t address_size = sizeof(address);
+    REQUIRE(::getsockname(_listener, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
+    _port = ntohs(address.sin_port);
+
+    std::filesystem::create_directories(config_directory());
+    {
+      std::ofstream config(config_directory() / "config", std::ios::binary | std::ios::trunc);
+      config << std::format(R"({{"port":{}}})", _port);
+    }
+    {
+      std::ofstream token(config_directory() / "token", std::ios::binary | std::ios::trunc);
+      token << valid_token << '\n';
+    }
+    std::filesystem::permissions(config_directory() / "token",
+                                 std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+                                 std::filesystem::perm_options::replace);
+    _thread = std::jthread([this](std::stop_token stop) { serve(stop); });
+  }
+
+  ~capability_projection_server() {
+    _thread.request_stop();
+    ::shutdown(_listener, SHUT_RDWR);
+    ::close(_listener);
+    _thread.join();
+    std::error_code ignored;
+    std::filesystem::remove_all(_path, ignored);
+  }
+
+  capability_projection_server(const capability_projection_server&)                    = delete;
+  auto operator=(const capability_projection_server&) -> capability_projection_server& = delete;
+
+  [[nodiscard]] auto config_directory() const -> std::filesystem::path {
+    return _path / "config";
+  }
+
+  [[nodiscard]] auto health_checks() const -> std::size_t {
+    return _health_checks.load();
+  }
+
+  [[nodiscard]] auto workspace_calls() const -> std::size_t {
+    return _workspace_calls.load();
+  }
+
+  auto stop_serving_catalog() -> void {
+    _catalog_served.store(false);
+  }
+};
+
 class linked_run_projection_server {
   static constexpr std::string_view session_id = "019b0000-0000-7000-8000-0000000000f1";
   static constexpr std::string_view run_id     = "019b0000-0000-7000-8000-0000000000f2";
@@ -2268,6 +2479,213 @@ TEST_CASE("workspace listing rejects a repeated non-advancing page token without
   CHECK(output.str().empty());
   CHECK(errors.str() == "daemon repeated a workspace-list page token\n");
   CHECK(server.page_tokens() == std::vector<std::string>{"", "page-2"});
+}
+
+TEST_CASE("workspace capability projection is read from the daemon and never synthesized locally",
+          "[cli][workspace][capability][fail-closed]") {
+  constexpr std::string_view registry  = "centurion.workspace.registry";
+  constexpr std::string_view selection = "centurion.workspace.selection";
+
+  SECTION("an omitted key projects as version zero rather than as an assumed capability") {
+    capability_projection_server server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+    const auto                   endpoint = centurion::cli::resolve_tcp_endpoint(server.config_directory());
+    REQUIRE(endpoint.has_value());
+    const auto projected = centurion::cli::workspace_capabilities_over_tcp(*endpoint);
+    REQUIRE(projected.has_value());
+    CHECK(projected->serving_);
+    CHECK(projected->registry_version_ == 0U);
+    CHECK(projected->selection_version_ == 0U);
+  }
+
+  SECTION("a key present at zero projects as zero rather than as present-and-therefore-available") {
+    capability_projection_server server({.status_       = ::centurion::v1::HEALTH_STATUS_SERVING,
+                                         .capabilities_ = {{std::string(registry), 0U}, {std::string(selection), 0U}}});
+    const auto                   endpoint = centurion::cli::resolve_tcp_endpoint(server.config_directory());
+    REQUIRE(endpoint.has_value());
+    const auto projected = centurion::cli::workspace_capabilities_over_tcp(*endpoint);
+    REQUIRE(projected.has_value());
+    CHECK(projected->serving_);
+    CHECK(projected->registry_version_ == 0U);
+    CHECK(projected->selection_version_ == 0U);
+  }
+
+  SECTION("an advertised key projects its exact daemon version") {
+    capability_projection_server server({.status_       = ::centurion::v1::HEALTH_STATUS_SERVING,
+                                         .capabilities_ = {{std::string(registry), 1U}, {std::string(selection), 1U}}});
+    const auto                   endpoint = centurion::cli::resolve_tcp_endpoint(server.config_directory());
+    REQUIRE(endpoint.has_value());
+    const auto projected = centurion::cli::workspace_capabilities_over_tcp(*endpoint);
+    REQUIRE(projected.has_value());
+    CHECK(projected->serving_);
+    CHECK(projected->registry_version_ == 1U);
+    CHECK(projected->selection_version_ == 1U);
+  }
+}
+
+TEST_CASE("root CLI workspace commands refuse before the wire unless the daemon advertises the capability",
+          "[cli][workspace][capability][fail-closed]") {
+  const std::string registry  = "centurion.workspace.registry";
+  const std::string selection = "centurion.workspace.selection";
+
+  const auto list_exit = [](const std::filesystem::path& config, std::string& errors) {
+    const std::array   arguments{std::string_view("workspace"), std::string_view("list"), std::string_view("--config-dir"),
+                                 std::string_view(config.c_str())};
+    std::ostringstream out;
+    std::ostringstream err;
+    const auto         code = centurion::cli::run_arguments(arguments, out, err);
+    errors                  = err.str();
+    return code;
+  };
+  const auto select_exit = [](const std::filesystem::path& config, std::string& errors) {
+    const std::array   arguments{std::string_view("workspace"),    std::string_view("select"),
+                                 std::string_view("--session"),    std::string_view("019b0000-0000-7000-8000-0000000000f0"),
+                                 std::string_view("--id"),         std::string_view("019b0000-0000-7000-8000-000000000001"),
+                                 std::string_view("--revision"),   std::string_view("1"),
+                                 std::string_view("--config-dir"), std::string_view(config.c_str())};
+    std::ostringstream out;
+    std::ostringstream err;
+    const auto         code = centurion::cli::run_arguments(arguments, out, err);
+    errors                  = err.str();
+    return code;
+  };
+
+  SECTION("both keys omitted") {
+    capability_projection_server server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+    std::string                  errors;
+    CHECK(list_exit(server.config_directory(), errors) == 1);
+    CHECK(errors == "daemon workspace capability is unavailable or degraded\n");
+    CHECK(select_exit(server.config_directory(), errors) == 1);
+    CHECK(errors == "daemon workspace capability is unavailable or degraded\n");
+    CHECK(server.health_checks() == 2);
+    CHECK(server.workspace_calls() == 0);
+  }
+
+  SECTION("both keys present at zero") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 0U}, {selection, 0U}}});
+    std::string errors;
+    CHECK(list_exit(server.config_directory(), errors) == 1);
+    CHECK(errors == "daemon workspace capability is unavailable or degraded\n");
+    CHECK(select_exit(server.config_directory(), errors) == 1);
+    CHECK(errors == "daemon workspace capability is unavailable or degraded\n");
+    CHECK(server.workspace_calls() == 0);
+  }
+
+  SECTION("each axis is gated independently rather than by the other axis") {
+    capability_projection_server registry_only(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 0U}}});
+    std::string errors;
+    CHECK(list_exit(registry_only.config_directory(), errors) == 0);
+    CHECK(errors.empty());
+    CHECK(select_exit(registry_only.config_directory(), errors) == 1);
+    CHECK(errors == "daemon workspace capability is unavailable or degraded\n");
+    CHECK(registry_only.workspace_calls() == 1);
+  }
+
+  SECTION("a not-serving daemon is refused even when both keys are advertised at version one") {
+    capability_projection_server degraded(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_NOT_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    std::string errors;
+    CHECK(list_exit(degraded.config_directory(), errors) == 1);
+    CHECK(errors == "daemon workspace capability is unavailable or degraded\n");
+    CHECK(degraded.workspace_calls() == 0);
+  }
+
+  SECTION("advertised capabilities admit the command") {
+    capability_projection_server advertised(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    std::string errors;
+    CHECK(list_exit(advertised.config_directory(), errors) == 0);
+    CHECK(errors.empty());
+    CHECK(select_exit(advertised.config_directory(), errors) == 0);
+    CHECK(errors.empty());
+    CHECK(advertised.workspace_calls() == 2);
+  }
+}
+
+TEST_CASE("console controller workspace operations refuse an omitted or zeroed capability",
+          "[cli][console][workspace][capability][fail-closed]") {
+  const std::string registry  = "centurion.workspace.registry";
+  const std::string selection = "centurion.workspace.selection";
+
+  SECTION("omitted registry key") {
+    capability_projection_server       server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+    centurion::cli::console_controller controller(server.config_directory());
+    REQUIRE(controller.connect().has_value());
+    const auto listed = controller.list_workspaces();
+    REQUIRE_FALSE(listed.has_value());
+    CHECK(listed.error().code_ == centurion::cli::ingress_error_code::unavailable);
+    CHECK(listed.error().message_ == "daemon workspace registry capability is unavailable or degraded");
+    CHECK(server.workspace_calls() == 0);
+    CHECK(controller.state().workspaces_.empty());
+  }
+
+  SECTION("registry key present at zero") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 0U}, {selection, 1U}}});
+    centurion::cli::console_controller controller(server.config_directory());
+    REQUIRE(controller.connect().has_value());
+    const auto listed = controller.list_workspaces();
+    REQUIRE_FALSE(listed.has_value());
+    CHECK(listed.error().code_ == centurion::cli::ingress_error_code::unavailable);
+    CHECK(server.workspace_calls() == 0);
+  }
+
+  SECTION("advertised registry key admits the projection") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    centurion::cli::console_controller controller(server.config_directory());
+    REQUIRE(controller.connect().has_value());
+    const auto listed = controller.list_workspaces();
+    REQUIRE(listed.has_value());
+    CHECK(listed->empty());
+    CHECK(server.workspace_calls() == 1);
+  }
+}
+
+TEST_CASE("a daemon command catalog that omits availability advertises nothing the client may execute",
+          "[cli][console][catalog][capability][fail-closed]") {
+  capability_projection_server       server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.state().commands_.size() == 1);
+  const auto& command = controller.state().commands_.front();
+  CHECK(command.key_ == "run.pause");
+  CHECK_FALSE(command.available_);
+  CHECK_FALSE(command.required_capability_.has_value());
+
+  std::ostringstream                 repl;
+  centurion::cli::console_entry_view help;
+  help.kind_                  = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+  help.status_                = "ok";
+  help.shows_command_catalog_ = true;
+  centurion::cli::render_repl_entry(repl, help, controller.state().commands_);
+  CHECK(repl.str().contains("[unavailable]"));
+  CHECK(centurion::cli::render_tui_entry_text(help, controller.state().commands_).contains("[unavailable]"));
+
+  centurion::cli::tui_state state;
+  state.daemon_.console_              = controller.state();
+  state.daemon_.console_.linked_runs_ = {{.run_id_ = "run-a", .relationship_ = "workflow"}};
+  auto       focus                    = centurion::cli::tui_focus::runs;
+  const auto reduced =
+      centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::run_pause));
+  CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
+  REQUIRE(reduced.state_.presentation_.transient_error_.has_value());
+  CHECK(reduced.state_.presentation_.transient_error_->contains("unavailable"));
+}
+
+TEST_CASE("a failed reconnect retains no command advertised by the previously connected daemon",
+          "[cli][console][catalog][capability][reconnect][fail-closed]") {
+  capability_projection_server       server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+  REQUIRE(controller.state().commands_.size() == 1);
+  CHECK(controller.state().command_catalog_version_ == 1U);
+
+  server.stop_serving_catalog();
+  CHECK_FALSE(controller.connect().has_value());
+  CHECK(controller.state().commands_.empty());
+  CHECK(controller.state().command_catalog_version_ == 0U);
 }
 
 TEST_CASE("CLI exit-code mapping is exhaustive", "[cli][exit-code][unit]") {

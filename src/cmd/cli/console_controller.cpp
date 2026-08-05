@@ -89,7 +89,12 @@ auto console_controller::pending_mutation() const noexcept -> const std::optiona
 
 auto console_controller::connect() -> std::expected<void, ingress_error> {
   _state.connection_ = console_connection_state::connecting;
-  auto layout        = config::resolve_paths(_config_directory);
+  // Every advertised command belongs to the daemon this controller is connected to. Drop the previous daemon's
+  // catalog before the first fallible step so a failed reconnect cannot leave a command advertised by a daemon that
+  // is no longer answering.
+  _state.commands_.clear();
+  _state.command_catalog_version_ = 0U;
+  auto layout                     = config::resolve_paths(_config_directory);
   if (!layout) {
     _state.connection_ = console_connection_state::disconnected;
     _state.last_error_ = std::string(layout.error().message());
@@ -121,7 +126,6 @@ auto console_controller::connect() -> std::expected<void, ingress_error> {
     return std::unexpected(std::move(catalog.error()));
   }
   _state.command_catalog_version_ = catalog->version_;
-  _state.commands_.clear();
   _state.commands_.reserve(catalog->commands_.size());
   for (auto& command : catalog->commands_) {
     console_command_view converted{.key_                 = std::move(command.key_),
