@@ -17,11 +17,30 @@ file(WRITE "${input_path}" "input-that-must-not-be-consumed\n")
 # only a genuinely wedged image can reach it. The output and status are
 # deliberately discarded: exec alone pays the validation, and every behavioral
 # claim about the binary belongs to the measured invocation.
+# The warm-up runs under its own sandboxed HOME for the same reason the
+# measured invocation below does: no invocation in this script may reach the
+# operator's real daemon configuration. `warmup-home` is a sibling of the
+# ${TEST_ROOT}/.centurion path the assertion below inspects, so sandboxing the
+# warm-up cannot mask or manufacture that assertion's outcome.
+file(MAKE_DIRECTORY "${TEST_ROOT}/warmup-home")
 execute_process(
-  COMMAND "${CENTURION_EXECUTABLE}" --help
+  COMMAND "${CMAKE_COMMAND}" -E env "HOME=${TEST_ROOT}/warmup-home"
+          "${CENTURION_EXECUTABLE}" --help
   OUTPUT_QUIET
   ERROR_QUIET
+  RESULT_VARIABLE warmup_result
   TIMEOUT 60)
+# Overrunning the budget, or exiting non-zero, means the warm-up itself is
+# wedged. Without this the failure surfaces sixty seconds later as the measured
+# invocation's `TIMEOUT 2` and reports a misleading exit-status mismatch, so say
+# what actually happened here — matching the WARN the C++ warm-up already emits
+# in tests/support/process_warmup.cppm. RESULT_VARIABLE holds a non-numeric
+# description on timeout, so this compares as a string rather than with EQUAL.
+if(NOT warmup_result STREQUAL "0")
+  message(WARNING
+          "warm-up exec of ${CENTURION_EXECUTABLE} did not succeed within 60s: ${warmup_result}; "
+          "the measured invocation below may still pay first-exec image validation")
+endif()
 
 execute_process(
   COMMAND "${CMAKE_COMMAND}" -E env "HOME=${TEST_ROOT}" "${CENTURION_EXECUTABLE}"
