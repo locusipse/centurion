@@ -372,6 +372,17 @@ TEST_CASE("keepalives carry the last durable cursor without advancing it", "[dae
   // advance at all. Deliver a durable item first, then go idle: every subsequent
   // keepalive must repeat that item's cursor, carry no domain item, and leave the
   // terminating failure's last-safe cursor on the item -- not past it.
+  //
+  // Neither section infers anything from elapsed wall time. Asserting a keepalive
+  // *count* against a wall-clock deadline is a real-time assumption a sanitizer
+  // build under load does not honour: with a 5ms interval and a 60ms deadline a
+  // single overshooting `wait_until` consumes the whole budget and no keepalive
+  // is emitted at all, because `run` only emits one when the wait timed out and
+  // the deadline is still ahead. The repetition invariant is therefore driven by
+  // the consumer, which ends the run itself once it has seen enough keepalives to
+  // prove repetition -- the run cannot terminate before they exist, however
+  // slowly they arrive. The deadline section keeps its short budget but asserts
+  // only what holds for however many keepalives the scheduler delivered.
   fake_source source;
   source.append({.cursor_ = 7U, .payload_ = "seven"});
   auto stream = make_stream(
@@ -381,26 +392,59 @@ TEST_CASE("keepalives carry the last durable cursor without advancing it", "[dae
   std::vector<stream_cursor> item_cursors;
   std::vector<stream_cursor> keepalive_cursors;
   std::stop_source           stop;
-  auto                       result = stream.run(
-      0U,
-      [&](const auto& record) {
-        if (record.kind_ == stream_record_kind::item) {
-          CHECK(record.item_.has_value());
-          item_cursors.push_back(record.cursor_);
-        } else {
+
+  SECTION("successive keepalives repeat the delivered cursor without advancing it") {
+    // Two keepalives is the smallest number that can show repetition. The
+    // deadline here is a hang backstop, not a budget: reaching it is a failure of
+    // the stream, never of the scheduler, so no assertion below depends on it.
+    constexpr std::size_t required_keepalives = 2U;
+
+    auto result = stream.run(
+        0U,
+        [&](const auto& record) {
+          if (record.kind_ == stream_record_kind::item) {
+            CHECK(record.item_.has_value());
+            item_cursors.push_back(record.cursor_);
+            return true;
+          }
           CHECK_FALSE(record.item_.has_value());
           keepalive_cursors.push_back(record.cursor_);
-        }
-        return true;
-      },
-      stop.get_token(), std::chrono::steady_clock::now() + 60ms);
+          return keepalive_cursors.size() < required_keepalives;
+        },
+        stop.get_token(), std::chrono::steady_clock::now() + 30s);
 
-  REQUIRE_FALSE(result.has_value());
-  CHECK(result.error().code() == stream_error_code::deadline_exceeded);
-  CHECK(item_cursors == std::vector<stream_cursor>{7U});
-  REQUIRE(keepalive_cursors.size() >= 2U);
-  CHECK(std::ranges::all_of(keepalive_cursors, [](stream_cursor cursor) { return cursor == 7U; }));
-  CHECK(result.error().last_committed_cursor_ == 7U);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code() == stream_error_code::cancelled);
+    CHECK(item_cursors == std::vector<stream_cursor>{7U});
+    REQUIRE(keepalive_cursors.size() == required_keepalives);
+    CHECK(std::ranges::all_of(keepalive_cursors, [](stream_cursor cursor) { return cursor == 7U; }));
+    CHECK(result.error().last_committed_cursor_ == 7U);
+  }
+
+  SECTION("the deadline leaves its last-safe cursor on the delivered item") {
+    auto result = stream.run(
+        0U,
+        [&](const auto& record) {
+          if (record.kind_ == stream_record_kind::item) {
+            CHECK(record.item_.has_value());
+            item_cursors.push_back(record.cursor_);
+          } else {
+            CHECK_FALSE(record.item_.has_value());
+            keepalive_cursors.push_back(record.cursor_);
+          }
+          return true;
+        },
+        stop.get_token(), std::chrono::steady_clock::now() + 60ms);
+
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().code() == stream_error_code::deadline_exceeded);
+    CHECK(item_cursors == std::vector<stream_cursor>{7U});
+    // Deliberately no count assertion: how many keepalives fit in the budget is a
+    // scheduling outcome. That none of them advances past the delivered cursor is
+    // not, and that is what this section is for.
+    CHECK(std::ranges::all_of(keepalive_cursors, [](stream_cursor cursor) { return cursor == 7U; }));
+    CHECK(result.error().last_committed_cursor_ == 7U);
+  }
 }
 
 TEST_CASE("slow consumer item overflow returns its last safe cursor and reconnects exactly once",
