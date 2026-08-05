@@ -8,6 +8,17 @@
  * spawns a built binary under a deadline — today the daemon process suite and
  * the CLI suite — so the cost is paid once per executable per test process
  * instead of being charged to whichever assertion happens to spawn first.
+ *
+ * @note Everything exported here requires an **active Catch2 run context**: the
+ * helpers report failure through `REQUIRE`/`WARN`, which abort when no run
+ * context is installed. `centurion::test_support` links Catch2 privately, so a
+ * hypothetical non-Catch2 consumer would still link (Catch2 propagates as
+ * `LINK_ONLY`) and then abort at first use. That trade is deliberate and
+ * preferred over an `errno`-returning surface: these helpers exist to make a
+ * wedged image *diagnosable inside a test report*, and Catch2's expansion and
+ * `WARN` output is the diagnostic. An error-code surface would move that
+ * reporting burden onto every call site, where it would be dropped. Call these
+ * only from a test case, a fixture, or a listener.
  */
 module;
 
