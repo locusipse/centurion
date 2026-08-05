@@ -10,13 +10,40 @@ conventions that must be followed by hand.
 Layout is owned by `.clang-format` — run it, don't hand-format:
 
 ```sh
-clang-format -i <file>
+/opt/homebrew/opt/llvm/bin/clang-format -i <file>
 ```
 
-It is the source of truth for whitespace, wrapping, include ordering, and
-brace/body layout. One consequence worth calling out: function bodies are **never
-collapsed onto one line** (`AllowShortFunctionsOnASingleLine: None`) — even a
-trivial accessor or an empty constructor body spans multiple lines.
+**Use the pinned toolchain's `clang-format`, not whichever one `PATH` finds
+first.** `.clang-format` is a versioned dialect — options are added, renamed,
+and given new defaults between LLVM releases — so two different formatters
+disagreeing about the same file under the same config is the expected outcome,
+not a bug. Formatting evidence is only comparable between two people when both
+ran the same binary; this has already cost a review, in which one measurement
+reported 23 violations in a file another measured as clean.
+
+The formatter to use is the one shipping with the host LLVM already pinned for
+the compiler in [toolchain-parity.md](toolchain-parity.md) — Homebrew LLVM
+under `/opt/homebrew/opt/llvm`. That document is the source of truth for the
+pinned major; this one does not restate it. Confirm the binary before
+reporting any formatting result:
+
+```sh
+/opt/homebrew/opt/llvm/bin/clang-format --version
+```
+
+A standalone `clang-format` formula, an LLVM installed by another package
+manager, or an editor-bundled copy can each shadow it under the same name. If
+plain `clang-format` does not report the pinned major, it is not the formatter
+this repository's config was written against — call the absolute path.
+
+There is no automated format gate: nothing in CI or `ctest` checks layout, so
+formatting is verified by running the pinned binary by hand.
+
+`.clang-format` is the source of truth for whitespace, wrapping, include
+ordering, and brace/body layout. One consequence worth calling out: function
+bodies are **never collapsed onto one line**
+(`AllowShortFunctionsOnASingleLine: None`) — even a trivial accessor or an
+empty constructor body spans multiple lines.
 
 ## Language and idioms
 

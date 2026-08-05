@@ -157,8 +157,14 @@ share the same not-found class.
 Health capability keys negotiate executable backing layers independently:
 `centurion.console.workflow_list`, `centurion.console.run_query`,
 `centurion.console.run_control`, and `centurion.interactions`. Contract presence
-does not imply runtime support. Version `0` or absence is unavailable, and the
-command catalog remains unavailable until the corresponding migration,
+does not imply runtime support. Version `0` or absence is unavailable. That rule
+binds **clients**; the daemon's own capability gate does not implement it.
+`authorize_rpc_capability` refuses on an *absent* key and never inspects the
+version, so a key present at `0` passes the gate exactly as a key present at `1`
+does. These four keys are always present and carry their readiness in the value,
+so the value is the only signal separating a backed layer from an unbacked one,
+and a client that negotiates on presence alone gets no protection from the gate.
+The command catalog remains unavailable until the corresponding migration,
 repository, application service, recovery/supervision path, adapter, and safe
 client rendering are all executable. The operational wire contract initially
 advanced the catalog schema to version 3 without enabling these commands.

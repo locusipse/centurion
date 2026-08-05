@@ -1397,14 +1397,16 @@ session. These keys and defaults are accepted design. The workspace tool
 runtime has landed, and the corresponding `~/.centurion/config` parser entries
 now exist as validated `workspace.tools.*` keys resolved through the GAP-011
 precedence order. Health advertisement has landed for the workspace keys: the
-registry and selection keys are emitted only on live schema evidence, and the
-model-facing tool keys only when configured, operational, and authorized for the
-requesting principal on its ingress transport, so the default
-`workspace.tools.enabled = false` advertises no tool. The authorization axis
-withholds the model-facing tool keys from a caller with no authenticated
-principal and from the remote mutual-TLS surface; with one shared loopback
-bearer token it is enforced but cannot yet be observed to differentiate two
-authenticated operators (GAP-007). The generalized interactive and workflow paths
+registry and selection keys are always present and carry live schema evidence
+in their value, and the model-facing tool keys are emitted only when
+configured, operational, and authorized for the requesting principal on its
+ingress transport, so the default `workspace.tools.enabled = false` advertises
+no tool. Why presence differs by key is owned by
+[the daemon service README](../src/cmd/daemon/service/README.md).
+The authorization axis withholds the model-facing tool keys from a caller with
+no authenticated principal and from the remote mutual-TLS surface; with one
+shared loopback bearer token it is enforced but cannot yet be observed to
+differentiate two authenticated operators (GAP-007). The generalized interactive and workflow paths
 now execute ordered bounded multi-call batches, reconstruct committed tool
 results after restart, and apply safe Auto fallback through frozen workflow or
 console routing authority. Broader tool classes, per-principal advertisement differentiation,

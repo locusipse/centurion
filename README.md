@@ -670,11 +670,16 @@ These keys nest in `~/.centurion/config`
 (`{"workspace":{"tools":{"read":{"max_read_bytes":65536}}}}`) and each has a
 derived `CENTURION_WORKSPACE_TOOLS_*` environment override; no CLI flag is
 declared for them, so the invocation tier is unused on this surface. The reload
-class is the GAP-011 declaration of when a new value may bind: a startup-only
-key is intended to change only across a controlled restart, and a snapshotted
-key to bind at the next admission and never rebind a turn already frozen. The
-daemon has no reload path yet, so the classification is a declaration and
-nothing re-resolves configuration to check it against.
+class is the GAP-011 declaration of when a new value may bind, and its two
+halves rest on different footing. Snapshotted binding already holds: admission
+freezes the resolved limits into the session's tool snapshot, and the turn's
+read ceilings and its per-turn call and continuation budgets are then taken
+from that frozen copy, so a turn already admitted never picks up a different
+value. That is why these keys are snapshotted rather than reloadable. Only the
+startup-only guarantee is still just a declaration: the daemon has no reload
+path, so nothing re-resolves configuration to check a startup-only key
+against — and, for the same reason, a snapshotted key's new value can today
+reach an admission only across a restart.
 
 `enabled` is resolved, validated, and frozen for the invocation like every
 other key here, but it is consumed by no runtime path in this milestone. It is
