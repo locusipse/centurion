@@ -389,8 +389,11 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
   // An empty expectation asserts a *deliberately* ungated operation: Health.Check is
   // the negotiation surface a client must reach before it can present a capability,
   // and the three baseline run operations have no key in the advertised set that
-  // names run execution (binding the console `run_query`/`run_control` projections
-  // would refuse a plain run read on every console-degraded deployment).
+  // names run execution. Binding the console `run_query`/`run_control` projections
+  // instead would not tighten anything: `console_service.cpp` resolves both to
+  // `available(...) ? 1U : 0U`, so the key is always present, and a gate that
+  // refuses only on an absent value could never refuse — gated in appearance,
+  // ungated in effect.
   constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> gates{{
       {rpc_operation::start_run, ""},
       {rpc_operation::get_run, ""},

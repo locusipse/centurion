@@ -122,13 +122,21 @@ static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::abort_a
 //     capabilities a daemon advertises by calling it, so requiring an advertised
 //     capability to reach it would be circular and would make a daemon whose
 //     health projection is degraded undiscoverable rather than merely degraded.
-//   - `StartRun`, `GetRun`, and `WatchRun` are the baseline run surface. No key
-//     in the advertised set names run execution; the nearest,
-//     `centurion.console.run_query` and `centurion.console.run_control`, project
-//     *console command* availability, so binding either here would refuse a plain
-//     run read on every deployment whose console is not ready. Whether the run
-//     surface should acquire a key of its own is a client-observable refusal, not
-//     a table edit, and is tracked separately (task 5301).
+//   - `StartRun`, `GetRun`, and `WatchRun` are the baseline run surface, ungated
+//     for two independent reasons. First, no key in the advertised set names run
+//     execution at all. Second — and this is the trap for anyone tempted to reach
+//     for the nearest neighbours — `centurion.console.run_query` and
+//     `centurion.console.run_control` are console-owned *projections*:
+//     `console_service.cpp` resolves both to `available(...) ? 1U : 0U`, so the
+//     key is always present and merely carries console-command readiness in its
+//     value. This gate refuses only on an absent value, never on the value
+//     itself, so binding either key here would not restrict a plain run read on a
+//     console-degraded daemon — it would install a gate incapable of ever
+//     refusing. That is strictly worse than declaring no key: the table would
+//     read as gated while nothing whatsoever is enforced, which is exactly the
+//     invisible hole this assertion exists to prevent. Giving the run surface a
+//     real gate therefore means minting a key whose probe can fail closed, and
+//     that is a client-observable refusal, not a table edit.
 //
 // Note the scope of this assertion: it constrains only whether a row declares a
 // key, not whether any transport supplies a probe. A gate context built with an
