@@ -7,9 +7,11 @@
  */
 #include "console_engine.hpp"
 #include "console_service.hpp"
+#include "rpc_semantics.hpp"
 #include "run_control_console_bridge.hpp"
 #include "workspace_readiness.hpp"
 
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <centurion/v1/console.pb.h>
 #include <centurion/v1/run.pb.h>
@@ -19,8 +21,11 @@
 #include <future>
 #include <google/protobuf/util/json_util.h>
 #include <numeric>
+#include <set>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -2429,4 +2434,158 @@ TEST_CASE("console replay hydrates complete turn and run lineage after reconnect
   CHECK(replayed[1].run_links(0).run_id() == admitted->run_id_);
   CHECK(replayed[1].run_links(0).source_entry_id() == replayed[0].id());
   CHECK(replayed[1].run_links(0).relationship() == ::centurion::v1::CONSOLE_RUN_RELATIONSHIP_CHAT_TURN);
+}
+
+// Task 5774: freeze the health capability surface as an *exhaustive partition*
+// rather than as the per-key spot checks the rest of this file (and
+// `tcp_listener_tests.cpp`) already carry. Those cases each name a key and assert
+// its presence or absence, which pins the keys that exist today but exerts no
+// pressure at all on a key added tomorrow: a new key silently joins whichever
+// emission loop its author happened to reach for, and no test fails.
+//
+// The partition being frozen has exactly two classes, and the difference between
+// them is load-bearing rather than cosmetic:
+//
+//   - **Always present, readiness in the value.** `centurion.console*`,
+//     `centurion.artifacts.*`, `centurion.workspace.registry`, and
+//     `centurion.workspace.selection`. These have been in the published contract
+//     since their layers landed and clients index them directly, so an unmet key
+//     is rendered `0` rather than removed.
+//   - **Absent unless advertised.** `workspace.read_file.v1` and
+//     `filesystem.workspace.read`. A new key's contract is absence until its
+//     whole runtime slice is executable (protos/README.md), and these two are
+//     model-facing.
+//
+// Why the asymmetry cannot be tidied away: `authorize_rpc_capability` is
+// **value-agnostic**. It refuses on an *absent* probe answer and never inspects
+// the version, so a key present at `0` passes the gate exactly as a key present
+// at `1` does. `protos/README.md` states the client-side contract as "Version `0`
+// or absence is unavailable", but that is a rule for *clients*; the daemon's own
+// gate does not implement it. A future change that "unified" the two emission
+// loops onto `.value_or(0U)` would therefore turn the model-facing keys into
+// permanently-advertised ones for any consumer that reads presence rather than
+// value — and, today, would break no spot check that names a key it did not
+// already know about. The set equations below are what make that mutation fail.
+TEST_CASE("health capability keys keep their frozen inventory and presence partition",
+          "[daemon][console][workspace][capability][health][golden]") {
+  // The always-present class, frozen as literal keys rather than as the exported
+  // `inline constexpr` string views. A golden that reads its expectations out of
+  // the same constants the producer emits would follow a renamed key instead of
+  // failing on it, and a renamed key is a wire break for every client that
+  // negotiates on it.
+  const std::set<std::string> always_present{
+      "centurion.agent.generalized_turns",
+      "centurion.artifacts.download",
+      "centurion.artifacts.metadata",
+      "centurion.artifacts.upload",
+      "centurion.console",
+      "centurion.console.chat",
+      "centurion.console.chat.agent_sessions",
+      "centurion.console.chat.builtin_chat_workflow",
+      "centurion.console.chat.console_response_activity",
+      "centurion.console.chat.deterministic_lua_activities",
+      "centurion.console.chat.durable_model_routing",
+      "centurion.console.chat.model_tool_loop",
+      "centurion.console.chat.prompt_compilation",
+      "centurion.console.command_catalog",
+      "centurion.console.models_catalog",
+      "centurion.console.models_refresh",
+      "centurion.console.models_selection",
+      "centurion.console.models_watch",
+      "centurion.console.run_control",
+      "centurion.console.run_query",
+      "centurion.console.workflow_list",
+      "centurion.interactions",
+      "centurion.workspace.registry",
+      "centurion.workspace.selection",
+  };
+  // The absent-unless-advertised class, likewise frozen as literals.
+  const std::set<std::string> conditional{"filesystem.workspace.read", "workspace.read_file.v1"};
+
+  workspace target("capability-surface-partition");
+  prepare(target);
+  auto probe_database =
+      centurion::store::database::open(centurion::store::options{.path_ = target.database_path(), .create_ = false});
+  REQUIRE(probe_database.has_value());
+  centurion::store::workspace_repository     probe_workspaces(*probe_database);
+  centurion::store::tool_registry_repository probe_tools(*probe_database);
+  // Reconciled at its frozen digest, so the *operational* axis is satisfied in
+  // every composition below and each case isolates one other axis.
+  REQUIRE(probe_tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
+  centurion::service::console_engine operations(target.database_path(), now);
+
+  const auto live_readiness = [&probe_workspaces, &probe_tools] {
+    return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+  };
+  const auto keys_of = [](const ::centurion::v1::CheckResponse& health) {
+    std::set<std::string> keys;
+    for (const auto& entry : health.capabilities())
+      keys.insert(entry.first);
+    return keys;
+  };
+  const auto health_for = [&operations](bool tools_enabled, centurion::service::workspace_capability_caller caller,
+                                        centurion::service::workspace_readiness_source readiness) {
+    centurion::service::console_service adapter(
+        operations, centurion::service::workspace_capability_probe({.tools_enabled_ = tools_enabled}, std::move(caller),
+                                                                   std::move(readiness)));
+    return adapter.health();
+  };
+  const auto remote_caller = centurion::service::workspace_capability_caller{
+      .principal_ = "remote-builder", .transport_ = centurion::service::capability_transport::mutual_tls};
+
+  // Every axis satisfied: the inventory is the always-present class plus exactly
+  // the two conditional keys, and nothing else. An added key of either class
+  // fails here and must be classified deliberately.
+  std::set<std::string> advertised_inventory = always_present;
+  advertised_inventory.insert(conditional.begin(), conditional.end());
+  const auto advertised = health_for(true, loopback_caller(), live_readiness);
+  CHECK(keys_of(advertised) == advertised_inventory);
+
+  // Each of the three axes withholds the conditional keys, and each withholds
+  // *exactly* them: the key set collapses to the always-present class with no
+  // other key gained or lost. Asserting set equality rather than the two negative
+  // `contains` checks is what catches a key that becomes conditional by accident.
+  //
+  // configuration — the `workspace.tools.enabled` opt-in is clear
+  CHECK(keys_of(health_for(false, loopback_caller(), live_readiness)) == always_present);
+  // authorization — an authenticated caller on a remote transport
+  CHECK(keys_of(health_for(true, remote_caller, live_readiness)) == always_present);
+  // operational — no layer of the workspace runtime is executable
+  const auto nothing_ready = [] { return centurion::service::workspace_runtime_readiness{}; };
+  const auto degraded      = health_for(true, loopback_caller(), nothing_ready);
+  CHECK(keys_of(degraded) == always_present);
+
+  // The asymmetry itself, both sides read off one response. `nothing_ready`
+  // makes the probe answer `nullopt` for all four workspace keys, so this is a
+  // single underlying state rendered two different ways — which is precisely the
+  // distinction a "tidying" change would erase.
+  REQUIRE(degraded.capabilities().contains("centurion.workspace.registry"));
+  CHECK(degraded.capabilities().at("centurion.workspace.registry") == 0U);
+  REQUIRE(degraded.capabilities().contains("centurion.workspace.selection"));
+  CHECK(degraded.capabilities().at("centurion.workspace.selection") == 0U);
+  for (const auto& key : conditional)
+    CHECK_FALSE(degraded.capabilities().contains(key));
+
+  // The class rule restated against the predicate the producer shares with the
+  // gate, so a third model-facing key inherits it rather than needing its own
+  // spot check: no key the daemon calls a workspace *tool* key may ever appear in
+  // a composition that does not advertise it, at `0` or at any other value.
+  for (const auto& key : keys_of(degraded))
+    CHECK_FALSE(centurion::service::is_workspace_tool_capability(key));
+  for (const auto& key : conditional)
+    CHECK(centurion::service::is_workspace_tool_capability(key));
+  CHECK_FALSE(centurion::service::is_workspace_tool_capability("centurion.workspace.registry"));
+  CHECK_FALSE(centurion::service::is_workspace_tool_capability("centurion.workspace.selection"));
+
+  // Why absence and not `0`, made executable next to the rendering above rather
+  // than left as prose. The dispatch gate refuses on an absent probe answer and
+  // is indifferent to the version, so `0` is not a refusal: the registry key
+  // published as `0` in `degraded` still refuses only because the *probe* — not
+  // the health map — answers `nullopt`. Emitting a tool key as `0` would hand a
+  // presence-reading consumer a key that the gate would equally have let through.
+  using centurion::service::authorize_rpc_capability;
+  const auto refuses_everything = [](std::string_view) { return std::optional<std::uint32_t>{}; };
+  const auto advertises_zero    = [](std::string_view) { return std::optional<std::uint32_t>{0U}; };
+  CHECK_FALSE(authorize_rpc_capability(centurion::service::rpc_operation::register_workspace, refuses_everything).has_value());
+  CHECK(authorize_rpc_capability(centurion::service::rpc_operation::register_workspace, advertises_zero).has_value());
 }
