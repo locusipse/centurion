@@ -25,10 +25,11 @@ that gives a deployed daemon a persistent, owner-only runtime-directory named
 volume for the Unix socket and a `centuriond --healthcheck` probe over the
 composed listeners. A protocol-only CLI run client now selects Unix or mutual-
 TLS gRPC from a closed endpoint profile, applies bounded deadlines and
-cancellation, and resumes watches from the last accepted durable cursor. Its
-capability and artifact-download surfaces fail closed while gRPC HealthService
-is absent, and REPL/TUI are available only under explicit loopback profiles
-because the gRPC listeners do not expose the ConsoleService unary surface.
+cancellation, and resumes watches from the last accepted durable cursor. It
+carries no client-side artifact or capability-negotiation surface — artifact
+transfer is served by the daemon alone — and REPL/TUI are available only under
+explicit loopback profiles because the gRPC listeners do not expose the
+ConsoleService unary surface.
 Generalized-turn list/watch operations, service-method parity beyond the
 supported gRPC operation sets, and transport-capability advertisement remain
 explicit follow-ons outside this closing slice. Aggregate release proof was the
@@ -137,9 +138,9 @@ authenticated TLS adapter now also serves `ArtifactService` and the
 `WatchRun`/`WatchConsole`/`WatchModels` streams through the shared application
 boundary; the in-process and Unix adapters retain their narrower
 `StartRun`/`GetRun`/`WatchRun` surface. The protocol-only run client consumes
-that common run slice over configured Unix or TLS gRPC; capability-gated
-artifact transfer and full REPL/TUI use remain blocked on the missing gRPC
-HealthService and ConsoleService unary registrations. Supported-operation parity
+that common run slice over configured Unix or TLS gRPC; it has no client-side
+artifact or capability-negotiation surface, and full REPL/TUI use remains
+blocked on the missing gRPC ConsoleService unary registrations. Supported-operation parity
 is covered; broader service/client methods and transport-capability
 advertisement remain explicit follow-ons. Aggregate release readiness was the
 final closure gate; it has now passed, closing GAP-009 and GAP-013. The declared

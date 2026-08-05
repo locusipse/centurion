@@ -76,15 +76,12 @@ dispatch boundary. The in-process and Unix adapters remain the narrower
 selects loopback, Unix gRPC, or mutual-TLS gRPC from a closed client profile,
 applies bounded deadlines and stop-token cancellation, and reconnects run
 watches from the last accepted durable sequence while resetting only the
-consecutive-failure budget after forward progress. Its artifact download
-adapter accepts bytes rather than workspace paths, requires advertised metadata
-and download capabilities, begins verified transfers at offset zero, resumes
-transport failures from the last complete metadata-sized chunk, and compares
-the complete content with immutable SHA-256 evidence. Because the current gRPC listeners do
-not register HealthService or the ConsoleService unary operations, capability-
-gated artifact calls and REPL/TUI startup fail closed on those endpoints; no
-client synthesizes capability state or executes a workflow, model, tool, or
-workspace operation locally. Generalized
+consecutive-failure budget after forward progress. `ArtifactService` remains a
+daemon-served surface; the CLI carries no client-side artifact adapter and no
+capability-negotiation adapter on any transport. Because the current gRPC
+listeners do not register the ConsoleService unary operations, REPL/TUI startup
+fails closed on those endpoints; no client synthesizes capability state or
+executes a workflow, model, tool, or workspace operation locally. Generalized
 runtime readiness and capability publication are implemented; broader service
 capabilities remain gated.
 Every delivered generalized-turn writer also compares its expected turn fence

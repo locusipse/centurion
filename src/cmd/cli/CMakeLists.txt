@@ -10,7 +10,7 @@ add_library(centurion::cli_app ALIAS centurion_cli_app)
 set(_cli_grpc_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(_cli_proto_root "${PROJECT_SOURCE_DIR}/protos")
 set(_cli_grpc_sources)
-foreach(_service IN ITEMS run artifact health)
+foreach(_service IN ITEMS run)
   add_custom_command(
     OUTPUT "${_cli_grpc_generated}/centurion/v1/${_service}.grpc.pb.cc"
            "${_cli_grpc_generated}/centurion/v1/${_service}.grpc.pb.h"

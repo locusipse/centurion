@@ -50,11 +50,10 @@ and `WatchModels` streams through the same daemon application authority. The
 in-process and Unix adapters remain the narrower
 `StartRun`/`GetRun`/`WatchRun` slice;
 the protocol-only run client now supports configured Unix and mutual-TLS gRPC
-with deadlines, cancellation, and durable-cursor reconnect. Optional capability
-negotiation and artifact download are implemented client-side but remain
-unavailable over gRPC until HealthService is registered there; REPL/TUI also
-fail closed because the listeners do not yet expose their required unary
-ConsoleService operations. The supported in-process, Unix, and TLS operation
+with deadlines, cancellation, and durable-cursor reconnect. Artifact transfer is
+a daemon-served surface only; the client carries no artifact or capability-
+negotiation adapter of its own. REPL/TUI fail closed because the listeners do
+not yet expose their required unary ConsoleService operations. The supported in-process, Unix, and TLS operation
 sets now have a shared negative/replay/reconnect parity corpus, and the artifact
 service has boundary, cancellation/resume, digest, and non-leaking authorization
 fault coverage. Missing gRPC service methods, transport-capability
