@@ -19,6 +19,7 @@
 
 import centurion.store;
 import centurion.daemon.healthcheck;
+import centurion.test.ephemeral_port;
 import centurion.test.process_warmup;
 import std;
 
@@ -319,19 +320,9 @@ auto run_command(process_workspace& workspace, std::string_view executable, cons
   return command_result{.status = *status, .out = read_file(out_path), .err = read_file(err_path)};
 }
 
-auto reserve_port() -> std::uint16_t {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  REQUIRE(fd >= 0);
-  ::sockaddr_in address{};
-  address.sin_family      = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port        = 0;
-  REQUIRE(::bind(fd, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
-  ::socklen_t size = sizeof(address);
-  REQUIRE(::getsockname(fd, reinterpret_cast<::sockaddr*>(&address), &size) == 0);
-  ::close(fd);
-  return ntohs(address.sin_port);
-}
+// Kernel-assigned rather than hand-picked, for the reason recorded with the
+// shared helper in tests/support/ephemeral_port.cppm.
+using centurion::test::reserve_ephemeral_port;
 
 auto listener_accepts(std::uint16_t port) -> bool {
   const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -585,7 +576,7 @@ TEST_CASE("daemon invocation enforces its declared argument bounds", "[daemon][p
 TEST_CASE("daemon resolves listener configuration and bearer token at the invocation edge",
           "[daemon][process][configuration][listener]") {
   process_workspace workspace;
-  const auto        port = reserve_port();
+  const auto        port = reserve_ephemeral_port();
 
   // Deliberately provide neither a --listen-port flag nor a token. The daemon
   // must resolve the configured port and mint the token before constructing
@@ -732,7 +723,7 @@ TEST_CASE("daemon binaries preserve run commands and recovery across signal-driv
           "[daemon][cli][process][signal][recovery]") {
   constexpr auto    process_timeout = std::chrono::seconds(15);
   process_workspace workspace;
-  const auto        port = reserve_port();
+  const auto        port = reserve_ephemeral_port();
   configure_endpoint(workspace, port);
 
   auto daemon = start_daemon(workspace, port);
