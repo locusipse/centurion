@@ -58,6 +58,24 @@ import std;
 namespace {
 
 constexpr std::string_view valid_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// Marks a fixture listener non-blocking so a polled `accept` can never block.
+/// See the note on `submit_disposition_server::serve` for why that matters.
+auto make_non_blocking(int fd) -> bool {
+  const auto flags = ::fcntl(fd, F_GETFL, 0);
+  return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+/// Clears `O_NONBLOCK` on a socket returned by `accept`. BSD-derived stacks —
+/// macOS among them — hand the accepted socket the *listener's* file status
+/// flags, so without this the fixtures' blocking reads would fail with EAGAIN
+/// instead of waiting for the request.
+auto restore_blocking(int fd) -> void {
+  const auto flags = ::fcntl(fd, F_GETFL, 0);
+  if (flags >= 0) {
+    ::fcntl(fd, F_SETFL, flags & ~O_NONBLOCK);
+  }
+}
 constexpr std::string_view efgh_sha256 = "\xe5"
                                          "\xe0"
                                          "\x88"
@@ -504,12 +522,46 @@ class submit_disposition_server {
     }
   }
 
+  // The listener is polled rather than blocked on, and is itself non-blocking.
+  // The three sibling projection fixtures in this file share this shape and
+  // refer back to this note.
+  //
+  // Polling is what lets the destructor join before it closes: `accept` is
+  // entered only when a connection is already queued, so the descriptor is
+  // never closed out from under a blocked call and its number is never freed
+  // while this thread might still name it. Waking a blocked `accept` with
+  // `::shutdown` is not an option — on macOS `shutdown` on a *listening* socket
+  // fails with ENOTCONN and leaves `accept` blocked, and it was the `close`
+  // that followed which actually unblocked it, which is exactly the descriptor
+  // reuse window being removed here.
+  //
+  // `O_NONBLOCK` closes the hole that polling leaves behind. `poll` reporting
+  // POLLIN is not a promise that `accept` will succeed: if the peer aborts in
+  // between, Linux drops the connection from the accept queue and a blocking
+  // `accept` waits forever — and with the join now ahead of the close, nothing
+  // is left that can break it loose, so the failure mode is an unbounded hang.
+  // Non-blocking, that race yields EAGAIN and the loop simply polls again.
   auto serve(std::stop_token stop) -> void {
     while (!stop.stop_requested()) {
-      const auto fd = ::accept(_listener, nullptr, nullptr);
-      if (fd < 0) {
+      ::pollfd   waiting{.fd = _listener, .events = POLLIN, .revents = 0};
+      const auto ready = ::poll(&waiting, 1, 20);
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
         return;
       }
+      if (ready == 0) {
+        continue;
+      }
+      const auto fd = ::accept(_listener, nullptr, nullptr);
+      if (fd < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED) {
+          continue;
+        }
+        return;
+      }
+      restore_blocking(fd);
       handle(fd);
       ::close(fd);
     }
@@ -529,6 +581,7 @@ public:
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     REQUIRE(::bind(_listener, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
     REQUIRE(::listen(_listener, 16) == 0);
+    REQUIRE(make_non_blocking(_listener));
     ::socklen_t address_size = sizeof(address);
     REQUIRE(::getsockname(_listener, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
     _port = ntohs(address.sin_port);
@@ -549,10 +602,12 @@ public:
   }
 
   ~submit_disposition_server() {
+    // Join before closing: `close` frees the fd *number*, which the kernel may
+    // hand straight to another thread in this process. The stop request alone
+    // ends `serve`, bounded by its poll interval.
     _thread.request_stop();
-    ::shutdown(_listener, SHUT_RDWR);
-    ::close(_listener);
     _thread.join();
+    ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
   }
@@ -692,12 +747,28 @@ class workspace_pagination_server {
     }
   }
 
+  // Polled, non-blocking listener; see `submit_disposition_server::serve`.
   auto serve(std::stop_token stop) -> void {
     while (!stop.stop_requested()) {
-      const auto fd = ::accept(_listener, nullptr, nullptr);
-      if (fd < 0) {
+      ::pollfd   waiting{.fd = _listener, .events = POLLIN, .revents = 0};
+      const auto ready = ::poll(&waiting, 1, 20);
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
         return;
       }
+      if (ready == 0) {
+        continue;
+      }
+      const auto fd = ::accept(_listener, nullptr, nullptr);
+      if (fd < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED) {
+          continue;
+        }
+        return;
+      }
+      restore_blocking(fd);
       handle(fd);
       ::close(fd);
     }
@@ -717,6 +788,7 @@ public:
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     REQUIRE(::bind(_listener, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
     REQUIRE(::listen(_listener, 16) == 0);
+    REQUIRE(make_non_blocking(_listener));
     ::socklen_t address_size = sizeof(address);
     REQUIRE(::getsockname(_listener, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
     _port = ntohs(address.sin_port);
@@ -737,10 +809,12 @@ public:
   }
 
   ~workspace_pagination_server() {
+    // Join before closing: `close` frees the fd *number*, which the kernel may
+    // hand straight to another thread in this process. The stop request alone
+    // ends `serve`, bounded by its poll interval.
     _thread.request_stop();
-    ::shutdown(_listener, SHUT_RDWR);
-    ::close(_listener);
     _thread.join();
+    ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
   }
@@ -896,15 +970,7 @@ class capability_projection_server {
     }
   }
 
-  // The listener is polled rather than blocked on, so the stop request alone is
-  // enough to end this loop. That is what lets the destructor join before it
-  // closes: `accept` is entered only when a connection is already queued, so the
-  // descriptor is never closed out from under a blocked call and its number is
-  // never freed while this thread might still name it. Waking a blocked `accept`
-  // with `::shutdown` instead is not portable — on macOS `shutdown` on a
-  // listening socket leaves `accept` blocked, and it was the `close` that
-  // followed which actually unblocked it, which is exactly the reuse window
-  // being removed here.
+  // Polled, non-blocking listener; see `submit_disposition_server::serve`.
   auto serve(std::stop_token stop) -> void {
     while (!stop.stop_requested()) {
       ::pollfd   waiting{.fd = _listener, .events = POLLIN, .revents = 0};
@@ -920,8 +986,12 @@ class capability_projection_server {
       }
       const auto fd = ::accept(_listener, nullptr, nullptr);
       if (fd < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED) {
+          continue;
+        }
         return;
       }
+      restore_blocking(fd);
       handle(fd);
       ::close(fd);
     }
@@ -941,6 +1011,7 @@ public:
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     REQUIRE(::bind(_listener, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
     REQUIRE(::listen(_listener, 16) == 0);
+    REQUIRE(make_non_blocking(_listener));
     ::socklen_t address_size = sizeof(address);
     REQUIRE(::getsockname(_listener, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
     _port = ntohs(address.sin_port);
@@ -1153,12 +1224,28 @@ class linked_run_projection_server {
     }
   }
 
+  // Polled, non-blocking listener; see `submit_disposition_server::serve`.
   auto serve(std::stop_token stop) -> void {
     while (!stop.stop_requested()) {
-      const auto fd = ::accept(_listener, nullptr, nullptr);
-      if (fd < 0) {
+      ::pollfd   waiting{.fd = _listener, .events = POLLIN, .revents = 0};
+      const auto ready = ::poll(&waiting, 1, 20);
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
         return;
       }
+      if (ready == 0) {
+        continue;
+      }
+      const auto fd = ::accept(_listener, nullptr, nullptr);
+      if (fd < 0) {
+        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED) {
+          continue;
+        }
+        return;
+      }
+      restore_blocking(fd);
       handle(fd);
       ::close(fd);
     }
@@ -1180,6 +1267,7 @@ public:
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     REQUIRE(::bind(_listener, reinterpret_cast<const ::sockaddr*>(&address), sizeof(address)) == 0);
     REQUIRE(::listen(_listener, 16) == 0);
+    REQUIRE(make_non_blocking(_listener));
     ::socklen_t address_size = sizeof(address);
     REQUIRE(::getsockname(_listener, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
     _port = ntohs(address.sin_port);
@@ -1200,10 +1288,12 @@ public:
   }
 
   ~linked_run_projection_server() {
+    // Join before closing: `close` frees the fd *number*, which the kernel may
+    // hand straight to another thread in this process. The stop request alone
+    // ends `serve`, bounded by its poll interval.
     _thread.request_stop();
-    ::shutdown(_listener, SHUT_RDWR);
-    ::close(_listener);
     _thread.join();
+    ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
   }
