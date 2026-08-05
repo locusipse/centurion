@@ -370,6 +370,118 @@ TEST_CASE("the dispatch gate fails every workspace operation closed on an unreso
   }
 }
 
+// Companion to the positional name binding above, for the other half of the row a
+// misordered or forgotten insertion corrupts. The name binding proves a row belongs
+// to its enumerator; this proves the row's *gate* does. Without an exhaustive
+// enumeration, a new operation that declares no capability, or one whose key is
+// silently retargeted at a neighbouring key, is indistinguishable from an operation
+// deliberately left open — and an operation with no declared key is not gated at all.
+//
+// The expectations below are restated from the contract each capability names, not
+// read back from `rpc_semantics.cpp`: a test that copies the table it checks proves
+// only that the table equals itself.
+TEST_CASE("every canonical RPC operation is bound to its declared capability, or deliberately to none",
+          "[service][rpc][semantics][binding][capability]") {
+  using centurion::service::authorize_rpc_capability;
+  using centurion::service::error_code;
+  using centurion::service::rpc_operation;
+
+  // An empty expectation asserts a *deliberately* ungated operation: Health.Check is
+  // the negotiation surface a client must reach before it can present a capability,
+  // and the three baseline run operations have no key in the advertised set that
+  // names run execution (binding the console `run_query`/`run_control` projections
+  // would refuse a plain run read on every console-degraded deployment).
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> gates{{
+      {rpc_operation::start_run, ""},
+      {rpc_operation::get_run, ""},
+      {rpc_operation::watch_run, ""},
+      {rpc_operation::prepare_run_follow, "centurion.console.run_query"},
+      {rpc_operation::pause_run, "centurion.console.run_control"},
+      {rpc_operation::resume_run, "centurion.console.run_control"},
+      {rpc_operation::cancel_run, "centurion.console.run_control"},
+      {rpc_operation::create_console, "centurion.console"},
+      {rpc_operation::get_console, "centurion.console"},
+      {rpc_operation::list_consoles, "centurion.console"},
+      {rpc_operation::close_console, "centurion.console"},
+      {rpc_operation::submit_console, "centurion.console"},
+      {rpc_operation::watch_console, "centurion.console"},
+      {rpc_operation::command_catalog, "centurion.console.command_catalog"},
+      {rpc_operation::refresh_models, "centurion.console.models_refresh"},
+      {rpc_operation::list_models, "centurion.console.models_catalog"},
+      {rpc_operation::explain_model, "centurion.console.models_catalog"},
+      {rpc_operation::get_console_model_selection, "centurion.console.models_selection"},
+      {rpc_operation::select_console_model, "centurion.console.models_selection"},
+      {rpc_operation::watch_models, "centurion.console.models_watch"},
+      {rpc_operation::check_health, ""},
+      {rpc_operation::list_interactions, "centurion.interactions"},
+      {rpc_operation::answer_interaction, "centurion.interactions"},
+      {rpc_operation::register_workspace, "centurion.workspace.registry"},
+      {rpc_operation::unregister_workspace, "centurion.workspace.registry"},
+      {rpc_operation::list_workspaces, "centurion.workspace.registry"},
+      {rpc_operation::show_workspace, "centurion.workspace.registry"},
+      {rpc_operation::select_workspace, "centurion.workspace.selection"},
+      {rpc_operation::get_agent_turn, "centurion.agent.generalized_turns"},
+      {rpc_operation::get_artifact, "centurion.artifacts.metadata"},
+      {rpc_operation::list_artifacts, "centurion.artifacts.metadata"},
+      {rpc_operation::download_artifact, "centurion.artifacts.download"},
+      {rpc_operation::begin_artifact_upload, "centurion.artifacts.upload"},
+      {rpc_operation::upload_artifact, "centurion.artifacts.upload"},
+      {rpc_operation::get_artifact_upload, "centurion.artifacts.upload"},
+      {rpc_operation::commit_artifact_upload, "centurion.artifacts.upload"},
+      {rpc_operation::abort_artifact_upload, "centurion.artifacts.upload"},
+  }};
+  static_assert(gates.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U,
+                "every enumerator must have a declared capability expectation");
+
+  // Same duplicate-plus-omission guard the name binding uses: a size check alone is
+  // satisfied by one enumerator listed twice and another never listed, which would
+  // leave the omitted operation's gate unchecked while the count still reads 37.
+  static_assert(
+      [](const auto& table) constexpr {
+        for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+          const auto  probed      = static_cast<rpc_operation>(value);
+          std::size_t occurrences = 0U;
+          for (const auto& entry : table) {
+            if (entry.first == probed) {
+              ++occurrences;
+            }
+          }
+          if (occurrences != 1U) {
+            return false;
+          }
+        }
+        return true;
+      }(gates),
+      "each rpc_operation enumerator must appear in the capability list exactly once");
+
+  // A probe that resolves nothing: the daemon advertises no capability at all.
+  const auto advertises_nothing = [](std::string_view) { return std::optional<std::uint32_t>{}; };
+
+  for (const auto& [operation, capability] : gates) {
+    const auto& policy = centurion::service::rpc_semantics(operation);
+    INFO(policy.name_);
+    CHECK(policy.capability_ == capability);
+
+    // The declaration is not merely recorded, it decides admission. A declared key
+    // fails closed against a daemon advertising nothing; an empty declaration admits.
+    const auto authorized = authorize_rpc_capability(operation, advertises_nothing);
+    if (capability.empty()) {
+      CHECK(authorized.has_value());
+    } else {
+      REQUIRE_FALSE(authorized.has_value());
+      CHECK(authorized.error().code() == error_code::unavailable);
+      CHECK(authorized.error().message() == std::format("required capability {} is not advertised", capability));
+
+      // Per-key, not per-daemon: advertising every *other* declared key still
+      // refuses this one, so retargeting a row at a neighbouring key is caught.
+      const auto everything_else = [key = capability](std::string_view probed) {
+        return probed == key ? std::optional<std::uint32_t>{} : std::optional<std::uint32_t>{1U};
+      };
+      CHECK_FALSE(authorize_rpc_capability(operation, everything_else).has_value());
+    }
+  }
+}
+
 TEST_CASE("canonical RPC validation rejects size, unknown fields, UTF-8, enum and expired calls",
           "[service][rpc][semantics][validation]") {
   using namespace std::chrono_literals;

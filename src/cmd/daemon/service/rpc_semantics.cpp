@@ -109,6 +109,48 @@ constexpr std::array policies{
 
 static_assert(policies.size() == static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U);
 
+// `authorize_rpc_capability` returns early on an empty `capability_`, so a row
+// that declares no key is not gated at all. That is the correct contract for
+// exactly the four rows named below, and it must never become true for a fifth
+// by omission — an operation added without a capability key would otherwise ship
+// as an ungated surface that looks identical, in the table, to one deliberately
+// left open. Freezing the ungated set here makes the distinction a build error
+// rather than a reading exercise: adding an operation without a key, or clearing
+// a key an operation already declares, fails to compile.
+//
+//   - `Health.Check` is the negotiation surface. A client discovers which
+//     capabilities a daemon advertises by calling it, so requiring an advertised
+//     capability to reach it would be circular and would make a daemon whose
+//     health projection is degraded undiscoverable rather than merely degraded.
+//   - `StartRun`, `GetRun`, and `WatchRun` are the baseline run surface. No key
+//     in the advertised set names run execution; the nearest,
+//     `centurion.console.run_query` and `centurion.console.run_control`, project
+//     *console command* availability, so binding either here would refuse a plain
+//     run read on every deployment whose console is not ready. Whether the run
+//     surface should acquire a key of its own is a client-observable refusal, not
+//     a table edit, and is tracked separately (task 5301).
+//
+// Note the scope of this assertion: it constrains only whether a row declares a
+// key, not whether any transport supplies a probe. A gate context built with an
+// empty `rpc_capability_probe` disables the check for every operation, which is a
+// per-transport wiring property this file cannot observe.
+consteval auto only_the_declared_rows_omit_a_capability() -> bool {
+  constexpr rpc_operation ungated[]{rpc_operation::start_run, rpc_operation::get_run, rpc_operation::watch_run,
+                                    rpc_operation::check_health};
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+    auto declared_ungated = false;
+    for (const auto operation : ungated)
+      if (operation == static_cast<rpc_operation>(value))
+        declared_ungated = true;
+    if (policies[value].capability_.empty() != declared_ungated)
+      return false;
+  }
+  return true;
+}
+
+static_assert(only_the_declared_rows_omit_a_capability(),
+              "every rpc_operation outside the baseline run/health surface must declare a capability key");
+
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
   while (index < value.size()) {
