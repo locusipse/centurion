@@ -160,8 +160,11 @@ TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime
 // never consulted for the tool keys. Both cases above hold `selection_ready_`
 // and `read_tool_ready_` in agreement, so neither isolates that. Pinning it
 // here keeps the documented gate and the implemented gate from drifting apart
-// in either direction. Whether selection *should* be a precondition is open
-// task 5850; this case asserts today's rule, not a preference about it.
+// in either direction. Whether selection *should* be a precondition was
+// settled: it should not. The advertised meaning was narrowed in
+// `protos/README.md` to what this probe actually checks, and the gate was left
+// alone — a selected workspace is a per-turn condition the tool's own
+// authorization resolves, not a precondition for advertising the tool.
 TEST_CASE("an unqueryable selection schema does not withhold the workspace tool keys", "[daemon][workspace][capability]") {
   const workspace_capability_configuration enabled{.tools_enabled_ = true};
   const workspace_runtime_readiness selection_unready{

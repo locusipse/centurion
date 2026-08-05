@@ -65,10 +65,13 @@ identity. Missing and unauthorized workspaces use the same not-found policy.
 Health negotiation keeps executable layers independent. Version 1 of
 `centurion.workspace.registry` covers register/unregister/list/show, version 1
 of `centurion.workspace.selection` covers explicit console selection, and
-version 1 of `workspace.read_file.v1` means the complete schema, compiled
-registry, selected-workspace grant, bounded executor, and installed mapping (if
-applicable) are executable. The only model capability associated with that tool
-is `filesystem.workspace.read`. Contract or mount presence is insufficient, and
+version 1 of `workspace.read_file.v1` means the workspace registry schema is
+queryable and the daemon's compiled read-tool definition is reconciled at its
+exact frozen digest — nothing more. It is not a statement that a workspace is
+selected, that a grant exists, or that an installed mapping resolves; those are
+per-turn conditions the tool's own authorization resolves at call time, and a
+turn is refused there when they do not hold. The only model capability
+associated with that tool is `filesystem.workspace.read`. Contract or mount presence is insufficient, and
 the two layers publish their unreadiness differently. The console-plane
 `centurion.workspace.registry` and `centurion.workspace.selection` keys are
 always present and carry their readiness in the value. The model-facing
