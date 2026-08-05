@@ -2587,7 +2587,7 @@ TEST_CASE("continuous daemon serves the builtin workflow over loopback TCP to a 
                      })
               .has_value());
 
-  constexpr std::uint16_t                         test_port = 47971;
+  const std::uint16_t                             test_port = reserve_ephemeral_port();
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -2761,7 +2761,7 @@ TEST_CASE("continuous daemon composes and hosts the service-plane Unix listener 
                      })
               .has_value());
 
-  constexpr std::uint16_t                         test_port = 47981;
+  const std::uint16_t                             test_port = reserve_ephemeral_port();
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -2842,7 +2842,7 @@ TEST_CASE("daemon startup fails before readiness when a composed listener's conf
       .database_path_  = workspace.database_path(),
       .mode_           = centurion::daemon::run_mode::continuous,
       .shutdown_token_ = stopped.get_token(),
-      .transport_      = {.enabled_ = true, .port_ = 47982, .token_ = std::string(tcp_test_token)},
+      .transport_      = {.enabled_ = true, .port_ = reserve_ephemeral_port(), .token_ = std::string(tcp_test_token)},
       .service_plane_  = composed_service_plane(runtime.socket()),
   });
   REQUIRE_FALSE(result.has_value());
@@ -2858,7 +2858,7 @@ TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower
                      })
               .has_value());
 
-  constexpr std::uint16_t                         test_port = 47972;
+  const std::uint16_t                             test_port = reserve_ephemeral_port();
   std::mutex                                      outcome_mutex;
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -2917,30 +2917,30 @@ TEST_CASE("continuous daemon shuts down cleanly with an active loopback follower
 TEST_CASE("raw CLIProxyAPI discovery does not overstate chat readiness", "[daemon][console][chat][model][readiness]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_models_raw.json");
-  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47974);
+  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), reserve_ephemeral_port());
 }
 
 TEST_CASE("absent CLIProxyAPI leaves non-chat console operations serving", "[daemon][console][chat][model][degraded]") {
   daemon_workspace workspace;
-  verify_degraded_chat_startup(workspace, std::nullopt, 47975);
+  verify_degraded_chat_startup(workspace, std::nullopt, reserve_ephemeral_port());
 }
 
 TEST_CASE("unreachable CLIProxyAPI leaves non-chat console operations serving", "[daemon][console][chat][model][degraded]") {
   daemon_workspace workspace;
-  verify_degraded_chat_startup(workspace, "http://127.0.0.1:1/v1", 47976);
+  verify_degraded_chat_startup(workspace, "http://127.0.0.1:1/v1", reserve_ephemeral_port());
 }
 
 TEST_CASE("unhealthy CLIProxyAPI leaves non-chat console operations serving", "[daemon][console][chat][model][degraded]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_models_unhealthy.json");
-  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47977);
+  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), reserve_ephemeral_port());
 }
 
 TEST_CASE("malformed CLIProxyAPI catalog leaves non-chat console operations serving",
           "[daemon][console][chat][model][degraded]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_models_malformed.json");
-  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), 47978);
+  verify_degraded_chat_startup(workspace, std::string(provider.base_url()), reserve_ephemeral_port());
 }
 
 TEST_CASE("interactive Auto distinguishes short and long rate limits and proven pre-effect transport",
@@ -2962,11 +2962,11 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
       routing_case{"chat_multi_success.json", centurion::daemon::model_child_fault::none, true,
                    "transport_unreachable_pre_effect", "openai/gpt-5.4-mini,openai/gpt-5.4", 2U, 1U},
   };
-  std::uint16_t port = 48090U;
   for (const auto& test : cases) {
     DYNAMIC_SECTION(test.fixture_) {
       daemon_workspace                                workspace;
       fake_model_server                               provider(test.fixture_);
+      const auto                                      port = reserve_ephemeral_port();
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
         outcome = run_daemon_test(
@@ -3027,7 +3027,6 @@ TEST_CASE("interactive Auto distinguishes short and long rate limits and proven 
         CHECK(inspected->snapshot().fallbacks(0).reason() == test.expected_failures_);
         CHECK(inspected->snapshot().fallbacks(0).checkpoint_id() == inspected->snapshot().attempts(1).input_checkpoint_id());
       }
-      ++port;
     }
   }
 }
@@ -3036,7 +3035,7 @@ TEST_CASE("pinned interactive route never crosses identity after a long rate lim
           "[daemon][console][chat][model][routing][pin][recovery][SCN-1949]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_success.json");
-  constexpr auto                                  port = std::uint16_t{48093};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon({.database_path_            = workspace.database_path(),
@@ -3087,7 +3086,7 @@ TEST_CASE("generalized protocol repair remains on the same frozen identity",
           "[daemon][console][chat][model][routing][repair][SCN-1949]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_protocol_repair.json");
-  constexpr auto                                  port = std::uint16_t{48141};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon_test({.database_path_            = workspace.database_path(),
@@ -3139,7 +3138,7 @@ TEST_CASE("same-route retry and Auto fallback share the frozen global attempt bu
           "[daemon][console][chat][model][routing][fallback][budget][SCN-1950]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_retry_fallback_budget.json");
-  constexpr auto                                  port = std::uint16_t{48142};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon_test({.database_path_            = workspace.database_path(),
@@ -3186,11 +3185,11 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
       recovery_case{"chat_multi_success.json", centurion::daemon::model_child_fault::none, true,
                     "transport_unreachable_pre_effect", "openai/gpt-5.4-mini,openai/gpt-5.4"},
   };
-  std::uint16_t port = 48094U;
   for (const auto& test : cases) {
     DYNAMIC_SECTION(test.fixture_) {
       daemon_workspace  workspace;
       fake_model_server provider(test.fixture_);
+      const auto        port  = reserve_ephemeral_port();
       const auto        child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
@@ -3239,7 +3238,6 @@ TEST_CASE("interactive failure classification survives daemon restart before rou
       daemon.join();
       REQUIRE(outcome.has_value());
       REQUIRE(outcome->has_value());
-      ++port;
     }
   }
 }
@@ -3256,11 +3254,11 @@ TEST_CASE("retry and failover pending boundaries survive restart without duplica
       recovery_case{"chat_rate_limit_short.json", "rate_limited_short", "openai/gpt-5.4-mini:initial,openai/gpt-5.4-mini:retry"},
       recovery_case{"chat_success.json", "rate_limited_long", "openai/gpt-5.4-mini:initial,openai/gpt-5.4:failover"},
   };
-  std::uint16_t port = 48147U;
   for (const auto& test : cases) {
     DYNAMIC_SECTION(test.first_failure_) {
       daemon_workspace  workspace;
       fake_model_server provider(test.fixture_);
+      const auto        port  = reserve_ephemeral_port();
       const auto        child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
@@ -3312,7 +3310,6 @@ TEST_CASE("retry and failover pending boundaries survive restart without duplica
       daemon.join();
       REQUIRE(outcome.has_value());
       REQUIRE(outcome->has_value());
-      ++port;
     }
   }
 }
@@ -3462,7 +3459,7 @@ TEST_CASE("degraded real-daemon restart consumes an exact checkpoint and replays
           "[daemon][console][chat][model][checkpoint][degraded][restart][recovery][SCN-1939]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_success.json");
-  constexpr auto    port            = std::uint16_t{47979};
+  const auto        port            = reserve_ephemeral_port();
   const auto        restarted_child = ::fork();
   REQUIRE(restarted_child >= 0);
   if (restarted_child == 0) {
@@ -3686,7 +3683,7 @@ TEST_CASE("generalized adapter corruption fails closed before provider dispatch"
           "[daemon][console][chat][model][adapter-snapshot][corruption][dispatch]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_success.json");
-  constexpr auto    port = std::uint16_t{47987};
+  const auto        port = reserve_ephemeral_port();
   REQUIRE(run_daemon_test({.database_path_ = workspace.database_path(), .mode_ = centurion::daemon::run_mode::migrate_only})
               .has_value());
   std::optional<std::expected<void, std::string>> outcome;
@@ -3739,7 +3736,7 @@ TEST_CASE("generalized turn records model streaming immediately after durable di
   using fault_point = centurion::daemon::tool_turn_fault_point;
   daemon_workspace  workspace;
   fake_model_server provider("chat_success.json");
-  constexpr auto    port  = std::uint16_t{48121};
+  const auto        port  = reserve_ephemeral_port();
   const auto        child = ::fork();
   REQUIRE(child >= 0);
   if (child == 0) {
@@ -3797,7 +3794,7 @@ TEST_CASE("generalized model attempt commit windows recover without duplicate di
     DYNAMIC_SECTION(test.name_) {
       daemon_workspace  workspace;
       fake_model_server provider("chat_success.json");
-      const auto        port  = static_cast<std::uint16_t>(48122U + index);
+      const auto        port  = reserve_ephemeral_port();
       const auto        child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
@@ -3907,7 +3904,7 @@ TEST_CASE("agent duration boundary fences provider responses before durable comm
       daemon_workspace                                workspace;
       fake_model_server                               provider("chat_success.json");
       std::atomic<std::int64_t>                       monotonic_milliseconds{};
-      const auto                                      port = static_cast<std::uint16_t>(48060U + index);
+      const auto                                      port = reserve_ephemeral_port();
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
         outcome = run_daemon_test(daemon_test_configuration{
@@ -3975,7 +3972,7 @@ TEST_CASE("bounded daemon model loop durably executes one workspace read and con
     std::ofstream note(project_root / "note.txt");
     note << "durable workspace bytes";
   }
-  constexpr auto                                  port = std::uint16_t{47984};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon(centurion::daemon::runtime_configuration{
@@ -4072,7 +4069,7 @@ TEST_CASE("generalized turn supervises three model continuations and two termina
     std::ofstream note(project_root / "note.txt");
     note << "two supervised reads";
   }
-  constexpr auto                                  port = std::uint16_t{48120};
+  const auto                                      port = reserve_ephemeral_port();
   std::atomic_size_t                              reads{};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -4332,7 +4329,7 @@ TEST_CASE("generalized malformed or denied tool batches perform no workspace eff
       }
       std::atomic_size_t                              reads{};
       std::optional<std::expected<void, std::string>> outcome;
-      const auto                                      port = static_cast<std::uint16_t>(48130U + index);
+      const auto                                      port = reserve_ephemeral_port();
       std::jthread                                    daemon([&](std::stop_token token) {
         outcome = run_daemon_test(daemon_test_configuration{
             .database_path_            = workspace.database_path(),
@@ -4403,7 +4400,7 @@ TEST_CASE("console-bound workflow agent shares workspace authority and freezes r
     std::ofstream note(project_root / "note.txt");
     note << "workflow workspace bytes";
   }
-  constexpr auto                                  port = std::uint16_t{48066};
+  const auto                                      port = reserve_ephemeral_port();
   std::atomic_size_t                              reads{};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -4569,7 +4566,7 @@ TEST_CASE("workflow profile ignores console pin and hands off across frozen prov
           "[daemon][console][workflow][agent][routing][fallback][budget][SCN-1948][SCN-1950]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("workflow_agent_cross_provider.json");
-  constexpr auto                                  port = std::uint16_t{48068};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon_test({.database_path_            = workspace.database_path(),
@@ -4648,7 +4645,7 @@ TEST_CASE("workflow global attempt budget stops before an extra fallback dispatc
           "[daemon][console][workflow][agent][routing][fallback][budget][SCN-1950]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_retry_fallback_budget.json");
-  constexpr auto                                  port = std::uint16_t{48069};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon_test({.database_path_            = workspace.database_path(),
@@ -4695,7 +4692,7 @@ TEST_CASE("workflow admission freezes empty tools for each unavailable selected 
     std::ofstream note(project_root / "note.txt");
     note << "must never be read";
   }
-  constexpr auto                                  port = std::uint16_t{48067};
+  const auto                                      port = reserve_ephemeral_port();
   std::atomic_size_t                              reads{};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -4827,7 +4824,7 @@ TEST_CASE("sequential tool budget rejects the excess continuation without anothe
     std::ofstream note(project_root / "note.txt");
     note << "one budgeted read";
   }
-  constexpr auto                                  port = std::uint16_t{48065};
+  const auto                                      port = reserve_ephemeral_port();
   std::atomic_size_t                              reads{};
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
@@ -5046,7 +5043,7 @@ FROM workspaces;
         std::ofstream note(project_root / "note.txt");
         note << "must not be read after authority drift";
       }
-      const auto port  = static_cast<std::uint16_t>(48070U + index);
+      const auto port  = reserve_ephemeral_port();
       const auto child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
@@ -5182,7 +5179,7 @@ TEST_CASE("workspace tool transaction boundaries recover from a reopened databas
         std::ofstream note(project_root / "note.txt");
         note << "restart-stable workspace bytes";
       }
-      const auto port  = static_cast<std::uint16_t>(48020U + index);
+      const auto port  = reserve_ephemeral_port();
       const auto child = ::fork();
       REQUIRE(child >= 0);
       if (child == 0) {
@@ -5313,7 +5310,7 @@ TEST_CASE("provider failure continuously commits one notice and admits a later t
           "[daemon][console][chat][model][failure][recovery]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_failure_then_success.json");
-  constexpr auto                                  port = std::uint16_t{47980};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon(centurion::daemon::runtime_configuration{
@@ -5357,7 +5354,7 @@ TEST_CASE("chat rejects an unrelated reported model identity",
           "[daemon][console][chat][model][identity][security-gate][SCN-1949]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_model_identity_mismatch.json");
-  constexpr auto                                  port = std::uint16_t{47983};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon(centurion::daemon::runtime_configuration{
@@ -5394,7 +5391,7 @@ TEST_CASE("terminal run committed before lagging response projection converges o
           "[daemon][console][chat][terminal][race][recovery]") {
   daemon_workspace                                workspace;
   fake_model_server                               provider("chat_success.json");
-  constexpr auto                                  port = std::uint16_t{47981};
+  const auto                                      port = reserve_ephemeral_port();
   std::optional<std::expected<void, std::string>> outcome;
   std::jthread                                    daemon([&](std::stop_token token) {
     outcome = run_daemon(centurion::daemon::runtime_configuration{
@@ -5465,7 +5462,7 @@ TEST_CASE("daemon restart closes a terminal child-fault attempt before provider 
           "[daemon][console][chat][ambiguity][restart][recovery][fault-matrix]") {
   daemon_workspace  workspace;
   fake_model_server provider("chat_recovered_ambiguity.json");
-  constexpr auto    port  = std::uint16_t{47982};
+  const auto        port  = reserve_ephemeral_port();
   const auto        child = ::fork();
   REQUIRE(child >= 0);
   if (child == 0) {
@@ -5575,10 +5572,11 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
                  "model_dispatch_no_outcome"},
   };
   fake_model_server provider("chat_success.json");
-  std::uint16_t     port = 47983;
-  for (const auto& test_case : cases) {
+  for (std::size_t index = 0; index < cases.size(); ++index) {
+    const auto& test_case = cases[index];
     DYNAMIC_SECTION(test_case.failure_class_) {
       daemon_workspace                                workspace;
+      const auto                                      port = reserve_ephemeral_port();
       std::optional<std::expected<void, std::string>> outcome;
       std::jthread                                    daemon([&](std::stop_token token) {
         outcome = run_daemon_test(daemon_test_configuration{
@@ -5594,8 +5592,8 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
         });
       });
 
-      const auto session = create_console_over_tcp(port, std::format("019c0000-0000-7000-8000-00000000f{:03}", port - 47982));
-      static_cast<void>(submit_chat_over_tcp(port, std::format("019c0000-0000-7000-8000-00000000f{:03}", port - 47979), session,
+      const auto session = create_console_over_tcp(port, std::format("019c0000-0000-7000-8000-00000000f{:03}", index + 1U));
+      static_cast<void>(submit_chat_over_tcp(port, std::format("019c0000-0000-7000-8000-00000000f{:03}", index + 4U), session,
                                              "exercise child fault"));
       wait_for_database_text(workspace.database_path(), "SELECT status FROM console_turns ORDER BY created_at LIMIT 1", "failed");
       CHECK(database_text(workspace.database_path(), "SELECT status FROM model_attempts LIMIT 1") == test_case.attempt_status_);
@@ -5641,7 +5639,6 @@ TEST_CASE("model child dispatch faults terminalize durable lineage and replay wi
       CHECK(table_row_count(workspace.database_path(), "model_usage") == 1);
       CHECK(database_text(workspace.database_path(),
                           "SELECT CAST(count(*) AS TEXT) FROM console_entries WHERE kind = 'daemon_notice'") == "1");
-      ++port;
     }
   }
 }
@@ -5750,7 +5747,7 @@ TEST_CASE("transport configuration controls listener admission independently of 
           .max_activity_concurrency_ = 1,
           .activity_poll_interval_   = std::chrono::milliseconds(1),
           .transport_                = {.enabled_       = true,
-                                        .port_          = 47051,
+                                        .port_          = reserve_ephemeral_port(),
                                         .token_         = "transport-zero-poll-test-token",
                                         .poll_interval_ = std::chrono::milliseconds::zero()},
       },
@@ -5953,23 +5950,26 @@ TEST_CASE("unmigrated injected store fails closed without closing or migrating t
 
 TEST_CASE("engine initialize() unwinds already-constructed phases in reverse within a hard deadline when start_transport fails",
           "[daemon][lifecycle][phases][shutdown]") {
-  daemon_workspace        workspace;
-  constexpr std::uint16_t occupied_port    = 48099;
-  constexpr auto          cleanup_deadline = std::chrono::seconds(5);
+  daemon_workspace workspace;
+  constexpr auto   cleanup_deadline = std::chrono::seconds(5);
 
   // Natural failure trigger (no fault-injection seam needed): pre-bind and
-  // listen on the loopback port the engine is told to use, so uv_tcp_bind()
-  // inside start_transport fails with EADDRINUSE. libuv sets SO_REUSEADDR on
-  // its own socket unconditionally, but that option does not let a second
-  // socket bind to a port another socket is actively listening on.
+  // listen on a kernel-assigned loopback port, then tell the engine to use
+  // that same port, so uv_tcp_bind() inside start_transport fails with
+  // EADDRINUSE. libuv sets SO_REUSEADDR on its own socket unconditionally,
+  // but that option does not let a second socket bind to a port another
+  // socket is actively listening on.
   const int blocker = ::socket(AF_INET, SOCK_STREAM, 0);
   REQUIRE(blocker >= 0);
   ::sockaddr_in address{};
   address.sin_family      = AF_INET;
-  address.sin_port        = htons(occupied_port);
+  address.sin_port        = 0;
   address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   REQUIRE(::bind(blocker, reinterpret_cast<::sockaddr*>(&address), sizeof(address)) == 0);
   REQUIRE(::listen(blocker, 1) == 0);
+  ::socklen_t address_size = sizeof(address);
+  REQUIRE(::getsockname(blocker, reinterpret_cast<::sockaddr*>(&address), &address_size) == 0);
+  const std::uint16_t occupied_port = ntohs(address.sin_port);
 
   std::vector<std::string>                             observed;
   std::optional<std::chrono::steady_clock::time_point> transport_started;
