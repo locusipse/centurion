@@ -295,8 +295,13 @@ TEST_CASE("canonical RPC idempotency and capability contracts are enforced, not 
         }).has_value());
 
   // The baseline run/health surface declares no capability and is never gated here.
-  // WatchRun's empty capability is a separately tracked gap (task 5301); wiring the
-  // capability field must not change its effective authorization.
+  // WatchRun's empty capability is the same deliberate choice, not an oversight: the
+  // advertised set has no key naming run execution, and the console `run_query`/
+  // `run_control` projections resolve to `available(...) ? 1U : 0U`, so binding one
+  // here would gate in appearance and never refuse. Whether the run surface should
+  // grow a key of its own is the open decision tracked by task 5882; until it does,
+  // wiring the capability field must not change this operation's effective
+  // authorization.
   CHECK(centurion::service::rpc_semantics(rpc_operation::watch_run).capability_.empty());
   CHECK(centurion::service::authorize_rpc_capability(rpc_operation::watch_run, [](std::string_view) {
           return std::nullopt;
