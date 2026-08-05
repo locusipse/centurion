@@ -39,6 +39,7 @@ import centurion.config;
 import centurion.http;
 import centurion.notify;
 import centurion.store;
+import centurion.test.ephemeral_port;
 import std;
 
 namespace {
@@ -2279,26 +2280,10 @@ TEST_CASE("daemon restart recovers original version-1 chat input with selected w
       [&](std::string_view text) { return provider.request_ledger_contains(text); });
 }
 
-// Hand-assigned fixed listener ports are not safe when the Catch2 binaries run
-// concurrently (task 5873): the loser of a collision fails `uv_tcp_bind`, its
-// `tcp_connect` still succeeds against the *winner's* daemon because every
-// end-to-end test shares `tcp_test_token`, and the request then commits into
-// the other test's database — surfacing much later as an unexplained missing
-// row. Reserving an ephemeral port from the kernel gives each daemon a listener
-// address no sibling test can be holding.
-auto reserve_ephemeral_port() -> std::uint16_t {
-  const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-  REQUIRE(fd >= 0);
-  ::sockaddr_in address{};
-  address.sin_family      = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port        = 0;
-  REQUIRE(::bind(fd, reinterpret_cast<const ::sockaddr*>(std::addressof(address)), sizeof(address)) == 0);
-  ::socklen_t size = sizeof(address);
-  REQUIRE(::getsockname(fd, reinterpret_cast<::sockaddr*>(std::addressof(address)), std::addressof(size)) == 0);
-  ::close(fd);
-  return ntohs(address.sin_port);
-}
+// Every daemon started below binds a kernel-assigned listener port rather than a
+// hand-picked one; the rationale for that rule lives with the shared helper in
+// tests/support/ephemeral_port.cppm.
+using centurion::test::reserve_ephemeral_port;
 
 auto tcp_connect(std::uint16_t port) -> int {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -2377,8 +2362,52 @@ auto tcp_read(int fd) -> std::optional<tcp_frame> {
   return frame;
 }
 
+// Closes a descriptor on every exit path, including the throw a failing Catch2
+// assertion performs. Helpers below assert between connect and close, so an
+// explicit `::close` at the end of the happy path leaks the descriptor exactly
+// when a test is already failing and the process is about to run more cases.
+class scoped_fd {
+  int _fd{-1};
+
+public:
+  explicit scoped_fd(int fd) noexcept : _fd(fd) {
+  }
+
+  ~scoped_fd() {
+    if (_fd >= 0) {
+      ::close(_fd);
+    }
+  }
+
+  scoped_fd(const scoped_fd&)                    = delete;
+  auto operator=(const scoped_fd&) -> scoped_fd& = delete;
+
+  [[nodiscard]] auto get() const noexcept -> int {
+    return _fd;
+  }
+};
+
+// Renders arbitrary frame bytes safely for a failure message: printable ASCII is
+// kept, everything else becomes \xNN. A protobuf payload is binary, and pasting
+// it raw into a test report can truncate the message at a NUL or scramble the
+// terminal.
+auto escape_payload(std::string_view payload) -> std::string {
+  std::string escaped;
+  escaped.reserve(payload.size());
+  for (const char byte : payload) {
+    const auto code = static_cast<unsigned char>(byte);
+    if (code >= 0x20U && code < 0x7fU && code != '\\') {
+      escaped.push_back(byte);
+    } else {
+      escaped += std::format("\\x{:02x}", code);
+    }
+  }
+  return escaped;
+}
+
 auto create_console_over_tcp(std::uint16_t port, std::string_view request_id) -> std::string {
-  const int fd = tcp_connect(port);
+  const scoped_fd connection(tcp_connect(port));
+  const int       fd = connection.get();
   REQUIRE(fd >= 0);
   ::centurion::v1::CreateConsoleSessionRequest request;
   request.set_request_id(request_id);
@@ -2393,17 +2422,24 @@ auto create_console_over_tcp(std::uint16_t port, std::string_view request_id) ->
   // actual answer here instead of letting the real failure resurface later as
   // an unrelated assertion.
   if (frame->kind_ != tcp_frame_message) {
+    // The decode is reported *alongside* the raw bytes, never instead of them.
+    // Protobuf parsing is permissive enough that ParseFromString succeeds on
+    // most arbitrary byte strings and then yields an empty DebugString(), so a
+    // `decoded : raw` conditional is effectively `decoded` — and a frame that is
+    // not an ErrorDetail would report nothing at all, which is precisely the
+    // case a failing test needs to see.
     ::centurion::v1::ErrorDetail detail;
-    const auto                   readable = detail.ParseFromString(frame->payload_) ? detail.DebugString() : frame->payload_;
-    ::close(fd);
-    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": " << readable);
+    const auto                   decoded =
+        detail.ParseFromString(frame->payload_) ? detail.DebugString() : std::string("<not decodable as ErrorDetail>");
+    FAIL("create console session returned frame kind " << static_cast<unsigned>(frame->kind_) << ": as ErrorDetail ["
+                                                       << decoded << "], raw payload [" << escape_payload(frame->payload_)
+                                                       << "]");
     return {};
   }
   ::centurion::v1::CreateConsoleSessionResponse response;
   REQUIRE(response.ParseFromString(frame->payload_));
   INFO(response.DebugString());
   REQUIRE_FALSE(response.session().id().empty());
-  ::close(fd);
   return response.session().id();
 }
 
