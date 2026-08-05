@@ -266,7 +266,10 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
   // used to live below the fork and ::setenv can wedge it on an inherited
   // allocator or environ lock. HOME is substituted into a copy of the parent's
   // environment here and handed to execve, so the child's whole path from fork to
-  // exec is open/dup2/close/execve and nothing else.
+  // exec is open/dup2/close/execve and nothing else. The fork-failure REQUIRE sits
+  // *below* the child block for the same reason: pid == 0 satisfies pid >= 0, so
+  // placing it above would run Catch2's assertion machinery — allocation, shared
+  // run-context mutation, stream formatting — inside the child.
   std::vector<std::string> storage;
   storage.reserve(arguments.size() + 1U);
   storage.emplace_back(executable);
@@ -295,7 +298,6 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
   envp.push_back(nullptr);
 
   const auto pid = ::fork();
-  REQUIRE(pid >= 0);
   if (pid == 0) {
     if (!redirect_to(out_path, STDOUT_FILENO) || !redirect_to(err_path, STDERR_FILENO)) {
       ::_exit(126);
@@ -303,6 +305,7 @@ auto spawn(std::string_view executable, const std::vector<std::string>& argument
     ::execve(argv.front(), argv.data(), envp.data());
     ::_exit(127);
   }
+  REQUIRE(pid >= 0);
   return child_process(pid);
 }
 
