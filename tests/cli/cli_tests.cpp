@@ -55,6 +55,11 @@ import centurion.store;
 import centurion.test.process_warmup;
 import std;
 
+// The pty spawn helpers below copy the caller's environment before forking so
+// they can hand `execve` a block with HOME already substituted, instead of
+// calling the non-async-signal-safe `::setenv` in the child.
+extern "C" char** environ;
+
 namespace {
 
 constexpr std::string_view valid_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -2190,27 +2195,55 @@ auto exercise_shipped_tui(const std::filesystem::path&      config_directory,
     result.wait_status_ = -1;
     return result;
   }
+  // Everything the child touches is prepared before the fork: a forked child may
+  // only call async-signal-safe functions, and both the argv construction that
+  // used to live below the fork and `::setenv` can wedge it on an allocator or
+  // environ lock inherited locked from another thread. HOME is substituted into
+  // a copy of the parent's environment here and handed to `execve`, so the
+  // child's whole path from fork to exec is close/login_tty/execve and nothing
+  // else. No Catch2 assertion sits between the fork and the child block either:
+  // child == 0 satisfies any `>= 0` check, so such an assertion would run
+  // Catch2's machinery — allocation, shared run-context mutation, stream
+  // formatting — inside the child.
+  std::vector<std::string> storage{CENTURION_CLI_BINARY};
+  if (use_tui_subcommand) {
+    storage.insert(storage.end(), {"tui", "--config-dir", config_directory.string()});
+  }
+  if (session_id) {
+    storage.insert(storage.end(), {"--session", *session_id});
+  }
+  std::vector<char*> argv;
+  argv.reserve(storage.size() + 1U);
+  for (auto& argument : storage) {
+    argv.push_back(argument.data());
+  }
+  argv.push_back(nullptr);
+
+  constexpr std::string_view home_assignment = "HOME=";
+  std::vector<std::string>   environment;
+  for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+    if (!use_tui_subcommand && std::string_view(*entry).starts_with(home_assignment)) {
+      continue;
+    }
+    environment.emplace_back(*entry);
+  }
+  if (!use_tui_subcommand) {
+    environment.emplace_back(std::format("{}{}", home_assignment, default_home.string()));
+  }
+  std::vector<char*> envp;
+  envp.reserve(environment.size() + 1U);
+  for (auto& variable : environment) {
+    envp.push_back(variable.data());
+  }
+  envp.push_back(nullptr);
+
   const auto child = ::fork();
   if (child == 0) {
     ::close(master_fd);
     if (::login_tty(slave_fd) != 0) {
       ::_exit(90);
     }
-    const auto config = config_directory.string();
-    if (!use_tui_subcommand) {
-      const auto home = default_home.string();
-      std::ignore     = ::setenv("HOME", home.c_str(), 1);
-    }
-    if (!use_tui_subcommand && session_id) {
-      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "--session", session_id->c_str(), nullptr);
-    } else if (!use_tui_subcommand) {
-      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, nullptr);
-    } else if (session_id) {
-      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "tui", "--config-dir", config.c_str(), "--session", session_id->c_str(),
-              nullptr);
-    } else {
-      ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "tui", "--config-dir", config.c_str(), nullptr);
-    }
+    ::execve(CENTURION_CLI_BINARY, argv.data(), envp.data());
     ::_exit(91);
   }
   if (child < 0) {
@@ -2300,16 +2333,26 @@ auto exercise_shipped_repl(const std::filesystem::path& config_directory, std::s
     result.wait_status_ = -1;
     return result;
   }
+  // argv is built before the fork for the same reason as the TUI harness above:
+  // the two `std::string` allocations that used to sit between `fork` and
+  // `execl` are not async-signal-safe. This child inherits the parent's
+  // environment unchanged, so `execv` is enough — no envp block is needed.
+  std::vector<std::string> storage{CENTURION_CLI_BINARY, "repl", "--config-dir", config_directory.string(), "--session",
+                                   std::string(session_id)};
+  std::vector<char*>       argv;
+  argv.reserve(storage.size() + 1U);
+  for (auto& argument : storage) {
+    argv.push_back(argument.data());
+  }
+  argv.push_back(nullptr);
+
   const auto child = ::fork();
   if (child == 0) {
     ::close(master_fd);
     if (::login_tty(slave_fd) != 0) {
       ::_exit(90);
     }
-    const auto config  = config_directory.string();
-    const auto session = std::string(session_id);
-    ::execl(CENTURION_CLI_BINARY, CENTURION_CLI_BINARY, "repl", "--config-dir", config.c_str(), "--session", session.c_str(),
-            nullptr);
+    ::execv(CENTURION_CLI_BINARY, argv.data());
     ::_exit(91);
   }
   if (child < 0) {
