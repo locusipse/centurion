@@ -116,8 +116,7 @@ auto wire_error_code(error_code code) -> std::string {
 }
 
 auto typed_error(error_code code, std::string message, ::centurion::v1::WorkspaceFailureReason reason,
-                 std::optional<std::string_view> workspace_id, std::optional<std::uint64_t> revision,
-                 std::optional<std::string_view> capability) -> error;
+                 std::optional<std::string_view> workspace_id, std::optional<std::uint64_t> revision) -> error;
 
 auto replay_error(const store::rpc_failure_outcome& failure) -> error {
   const auto code = failure.error_code_ == "unauthenticated"       ? error_code::unauthenticated
@@ -134,16 +133,16 @@ auto replay_error(const store::rpc_failure_outcome& failure) -> error {
                                                                    : error_code::internal;
   if (failure.error_message_ == "workspace remains selected or has an active turn")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_ACTIVE_SELECTION, std::nullopt,
-                       std::nullopt, std::nullopt);
+                       std::nullopt);
   if (failure.error_message_ == "workspace selection is fenced by an active turn")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_ACTIVE_TURN, std::nullopt,
-                       std::nullopt, std::nullopt);
+                       std::nullopt);
   if (failure.error_message_ == "workspace revision does not match")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH, std::nullopt,
-                       std::nullopt, std::nullopt);
+                       std::nullopt);
   if (failure.error_message_ == "workspace does not exist" || failure.error_message_ == "workspace or console does not exist")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE, std::nullopt,
-                       std::nullopt, std::nullopt);
+                       std::nullopt);
   return {code, failure.error_message_};
 }
 
@@ -173,18 +172,20 @@ auto store_error(store::error failure) -> error {
   std::unreachable();
 }
 
+// `WorkspaceErrorDetail::required_capability` is deliberately never set here.
+// Capability refusals are produced at the gate by
+// `rpc_semantics.cpp::capability_refusal`, which runs before this service is
+// reached, so no failure that reaches `typed_error` names a required
+// capability.
 auto typed_error(error_code code, std::string message, ::centurion::v1::WorkspaceFailureReason reason,
                  std::optional<std::string_view> workspace_id = std::nullopt,
-                 std::optional<std::uint64_t> revision = std::nullopt, std::optional<std::string_view> capability = std::nullopt)
-    -> error {
+                 std::optional<std::uint64_t> revision = std::nullopt) -> error {
   ::centurion::v1::WorkspaceErrorDetail detail;
   detail.set_reason(reason);
   if (workspace_id)
     detail.set_workspace_id(*workspace_id);
   if (revision)
     detail.set_current_revision(*revision);
-  if (capability)
-    detail.set_required_capability(*capability);
   ::google::protobuf::Any packed;
   if (!packed.PackFrom(detail))
     return {error_code::internal, "workspace error detail serialization failed"};
