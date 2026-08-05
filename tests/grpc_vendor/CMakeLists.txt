@@ -43,5 +43,7 @@ target_link_libraries(
   PRIVATE grpc++ protobuf::libprotobuf centurion::options
           Catch2::Catch2WithMain centurion_catch2_compat)
 
-catch_discover_tests(centurion_grpc_vendor_smoke_tests
-                     PROPERTIES LABELS "grpc;vendor;smoke")
+catch_discover_tests(
+  centurion_grpc_vendor_smoke_tests
+  TEST_PREFIX "centurion.grpc_vendor."
+  PROPERTIES LABELS "grpc;vendor;smoke")
