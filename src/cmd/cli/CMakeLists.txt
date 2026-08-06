@@ -10,6 +10,7 @@ add_library(centurion::cli_app ALIAS centurion_cli_app)
 set(_cli_grpc_generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(_cli_proto_root "${PROJECT_SOURCE_DIR}/protos")
 set(_cli_grpc_sources)
+set(_cli_grpc_outputs)
 foreach(_service IN ITEMS run)
   add_custom_command(
     OUTPUT "${_cli_grpc_generated}/centurion/v1/${_service}.grpc.pb.cc"
@@ -29,7 +30,43 @@ foreach(_service IN ITEMS run)
     VERBATIM)
   list(APPEND _cli_grpc_sources
        "${_cli_grpc_generated}/centurion/v1/${_service}.grpc.pb.cc")
+  list(APPEND _cli_grpc_outputs
+       "${_cli_grpc_generated}/centurion/v1/${_service}.grpc.pb.cc"
+       "${_cli_grpc_generated}/centurion/v1/${_service}.grpc.pb.h")
 endforeach()
+
+# Make the generated directory an AUTHORITATIVE output set: nothing may survive
+# in it that the `foreach` above does not currently produce (task 5907).
+#
+# CMake drops a removed service's custom command on reconfigure but does not
+# delete what that command already wrote. The orphaned header stays on disk and
+# keeps satisfying `#include`s, because the directory is on the include path --
+# and it is a SYSTEM include path, so `-Werror` never looks at it either. The
+# result is invisible to every incremental build and surfaces only on a fresh
+# configure, i.e. in CI or the linux-container* presets rather than in the
+# author's tree.
+#
+# This is not hypothetical. Commit e0931aa9 narrowed this `foreach` to `run`,
+# orphaning `generated/centurion/v1/artifact.grpc.pb.h`, which
+# tests/cli/cli_tests.cpp still included. build-debug, test-debug (829/829) and
+# build-asan were all green -- and all three were real runs against a stale
+# header that no longer had a producer. Any `rm -rf build/debug` would have
+# failed with "centurion/v1/artifact.grpc.pb.h file not found".
+#
+# Pruning here closes it structurally rather than by discipline: editing the
+# generator list edits this file, Ninja re-runs configure when this file
+# changes, and the prune runs on every configure. So the tree an incremental
+# build sees converges on the tree a fresh configure would produce, which is the
+# property e0931aa9 lacked.
+if(EXISTS "${_cli_grpc_generated}")
+  file(GLOB_RECURSE _cli_grpc_present "${_cli_grpc_generated}/*")
+  foreach(_present IN LISTS _cli_grpc_present)
+    if(NOT "${_present}" IN_LIST _cli_grpc_outputs)
+      message(STATUS "Removing orphaned CLI gRPC stub with no generator: ${_present}")
+      file(REMOVE "${_present}")
+    endif()
+  endforeach()
+endif()
 
 add_library(centurion_cli_grpc_generated STATIC ${_cli_grpc_sources})
 target_include_directories(centurion_cli_grpc_generated SYSTEM
