@@ -228,18 +228,6 @@ auto run_terminal_tui(const tui_runtime_options& options) -> std::expected<void,
     }
   });
 
-  // Negotiate the workspace controls before the first snapshot so the projection
-  // the TUI reducer gates its completions on is present from the opening frame
-  // (task 5911). The reducer cannot perform a round trip itself, and
-  // `refresh_workspace_controls` caches per connection, so this is the one place
-  // the TUI can pay for the read. `commands` is never reconnected in this
-  // function, so the negotiation holds for the life of the TUI; the follower
-  // thread's own watcher never negotiates, and `apply_snapshot` retains this
-  // advertisement across its unnegotiated snapshots rather than being clobbered
-  // by them. Should `commands` ever gain a reconnect, its `connect` clears the
-  // cache and the TUI fails closed on these two completions until the next
-  // negotiation — the safe direction.
-  static_cast<void>(commands.workspace_controls());
   tui_state initial;
   initial           = reduce_tui_state(initial, tui_console_snapshot_event{.state_ = commands.state()});
   initial           = reduce_tui_state(initial, *initial_models);

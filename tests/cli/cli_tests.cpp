@@ -2994,7 +2994,8 @@ TEST_CASE("the workspace tab-completions are offered only as far as the connecte
 
   SECTION("the free function given no negotiated projection completes nothing") {
     // The default argument is the fail-closed one, matching the value-initialised
-    // `console_workspace_controls_view` the controller starts every connection at.
+    // `console_workspace_controls_view` the console controller starts every connection at. The TUI does not rely on
+    // this default — it passes an explicitly ungated view — so this pins the REPL's fail-closed floor only.
     CHECK(centurion::cli::workspace_control_completions("/workspace").empty());
     CHECK(centurion::cli::workspace_control_completions("").empty());
   }
@@ -3802,10 +3803,6 @@ TEST_CASE("TUI Tab and Shift-Tab traverse the same completion ring in opposite d
   state.presentation_.input_        = "/";
   state.presentation_.input_cursor_ = 1;
   centurion::cli::tui_focus focus   = centurion::cli::tui_focus::input;
-  // The workspace completions are gated on the negotiated projection (task 5911);
-  // advertise both axes so this case keeps exercising the completion ring itself
-  // rather than the capability narrowing, which has its own test.
-  state.daemon_.console_.workspace_controls_ = {.negotiated_ = true, .list_available_ = true, .select_available_ = true};
 
   auto reduced =
       centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete_previous));
@@ -4514,12 +4511,8 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
                                          {.run_id_ = "run-b", .relationship_ = "workflow"}};
   centurion::cli::tui_focus focus     = centurion::cli::tui_focus::input;
 
-  // "/wo" spans one workflow command and both workspace controls; the latter two
-  // are gated on the negotiated projection (task 5911), so advertise both axes to
-  // keep this case about intent emission rather than the capability narrowing.
-  state.daemon_.console_.workspace_controls_ = {.negotiated_ = true, .list_available_ = true, .select_available_ = true};
-  state.presentation_.input_                 = "/wo";
-  state.presentation_.input_cursor_          = 3;
+  state.presentation_.input_        = "/wo";
+  state.presentation_.input_cursor_ = 3;
   auto reduced =
       centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
   REQUIRE(reduced.state_.presentation_.completions_.size() == 3);
@@ -4580,10 +4573,12 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
 
 TEST_CASE("TUI workspace controls survive snapshots published by a controller that never negotiated",
           "[cli][tui][state][workspace][completion][unit]") {
-  // `run_tui` negotiates the workspace projection once on the command controller, but the follower thread publishes
-  // snapshots from its own watcher, which never negotiates and whose `connect` zeroes the cache. Those snapshots
-  // arrive on the first follow and again on every console entry, so a wholesale overwrite of `workspace_controls_`
-  // leaves the completions dead in steady state rather than merely after a reconnect (task 5911).
+  // `run_tui` publishes snapshots from more than one controller, and a controller that never read the daemon's health
+  // projection carries an unnegotiated, all-false workspace view. Those snapshots arrive on the first follow and again
+  // on every console entry, so a wholesale overwrite of `workspace_controls_` would erase a negotiated advertisement
+  // in steady state rather than merely after a reconnect. No TUI controller negotiates today — the TUI completions are
+  // ungated pending the M2 asynchronous negotiation — so this pins the reducer's merge directly, which is the
+  // precondition that work builds on.
   centurion::cli::tui_state state;
   state.daemon_.console_.workspace_controls_ = {.negotiated_ = true, .list_available_ = true, .select_available_ = true};
 
@@ -4602,15 +4597,9 @@ TEST_CASE("TUI workspace controls survive snapshots published by a controller th
 
   // Repeated republication — one per incoming console entry — must not erode the advertisement either.
   reduced = centurion::cli::reduce_tui_state(reduced, centurion::cli::tui_console_snapshot_event{.state_ = follower_projection});
-
-  reduced.presentation_.input_        = "/workspace";
-  reduced.presentation_.input_cursor_ = 10;
-  centurion::cli::tui_focus focus     = centurion::cli::tui_focus::input;
-  const auto                completed =
-      centurion::cli::reduce_tui_input(reduced, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
-  REQUIRE(completed.state_.presentation_.completions_.size() == 2U);
-  CHECK(completed.state_.presentation_.completions_[0] == "/workspace list");
-  CHECK(completed.state_.presentation_.completions_[1] == "/workspace select <id> <revision>");
+  CHECK(reduced.daemon_.console_.workspace_controls_.negotiated_);
+  CHECK(reduced.daemon_.console_.workspace_controls_.list_available_);
+  CHECK(reduced.daemon_.console_.workspace_controls_.select_available_);
 
   // A controller that did negotiate remains authoritative in both directions, so a daemon that stops advertising an
   // axis still revokes the affordance.
@@ -4968,10 +4957,6 @@ TEST_CASE("REPL and TUI expose identical completion and help for every advertise
   REQUIRE(controller.create_session("catalog parity").has_value());
   REQUIRE(controller.state().commands_.size() == 20U);
 
-  // Negotiate before snapshotting: the TUI reducer gates its workspace
-  // completions on the projection carried in the state it is handed, so parity
-  // with the controller is only meaningful once that projection is populated.
-  static_cast<void>(controller.workspace_controls());
   centurion::cli::tui_state state;
   state.daemon_.console_            = controller.state();
   state.presentation_.input_        = "/";

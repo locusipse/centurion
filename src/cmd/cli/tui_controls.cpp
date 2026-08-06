@@ -21,6 +21,17 @@ constexpr std::size_t compact_columns                   = 80;
 constexpr std::size_t compact_rows                      = 18;
 constexpr std::size_t maximum_model_picker_search_bytes = 256;
 
+// The TUI offers both `/workspace` usages unconditionally. Gating them on the daemon's advertisement needs a health
+// round trip, and the only place the TUI could pay for one is startup — squarely on the critical path the shipped-TUI
+// tests budget against. That shape is deferred to M2, where the negotiation becomes asynchronous and reaches the
+// reducer as a snapshot event; until then this is the pre-gating behaviour, unchanged.
+//
+// Passing no projection would not be equivalent: `workspace_control_completions`' default argument is the fail-closed
+// value-initialised view, which withholds both usages. That default serves the REPL, which does negotiate; using it
+// here would narrow the TUI rather than leave it as it was.
+constexpr console_workspace_controls_view ungated_workspace_controls{
+    .negotiated_ = false, .list_available_ = true, .select_available_ = true};
+
 struct decoded_character {
   char32_t    value_{};
   std::size_t bytes_{1};
@@ -681,7 +692,7 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
   case tui_key::complete:
     if (view.completions_.empty()) {
       view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
-      auto workspace    = workspace_control_completions(view.input_, result.state_.daemon_.console_.workspace_controls_);
+      auto workspace    = workspace_control_completions(view.input_, ungated_workspace_controls);
       view.completions_.insert(view.completions_.end(), std::make_move_iterator(workspace.begin()),
                                std::make_move_iterator(workspace.end()));
       std::ranges::sort(view.completions_);
@@ -699,7 +710,7 @@ auto reduce_tui_input(const tui_state& state, tui_focus& focus, const tui_input_
   case tui_key::complete_previous:
     if (view.completions_.empty()) {
       view.completions_ = console_completions(result.state_.daemon_.console_.commands_, view.input_);
-      auto workspace    = workspace_control_completions(view.input_, result.state_.daemon_.console_.workspace_controls_);
+      auto workspace    = workspace_control_completions(view.input_, ungated_workspace_controls);
       view.completions_.insert(view.completions_.end(), std::make_move_iterator(workspace.begin()),
                                std::make_move_iterator(workspace.end()));
       std::ranges::sort(view.completions_);
