@@ -91,7 +91,11 @@ auto console_controller::connect() -> std::expected<void, ingress_error> {
   _state.connection_ = console_connection_state::connecting;
   // Every advertised command belongs to the daemon this controller is connected to. Drop the previous daemon's
   // catalog before the first fallible step so a failed reconnect cannot leave a command advertised by a daemon that
-  // is no longer answering.
+  // is no longer answering. The endpoint is dropped for the same reason and is the load-bearing half: it is what
+  // `require_endpoint` hands to every RPC, so retaining it past a failed reconnect would keep *executing* against
+  // the previous daemon rather than merely describing it. Discovery, settings, and transport-selection failures all
+  // return before the endpoint is reassigned, so the reset must happen here rather than on each failure path.
+  _endpoint.reset();
   _state.commands_.clear();
   _state.command_catalog_version_ = 0U;
   auto layout                     = config::resolve_paths(_config_directory);

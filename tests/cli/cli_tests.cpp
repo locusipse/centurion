@@ -2789,6 +2789,45 @@ TEST_CASE("a reconnect that fails before the daemon is contacted retains no prev
   CHECK(controller.state().last_error_.has_value());
 }
 
+// The two cases above cover the *display* half of the failed-reconnect invariant:
+// a failed connect() advertises no command belonging to the previous daemon. This
+// is the execution half, and it is the consequential one. `require_endpoint`
+// returns a retained `_endpoint` without reconnecting, so an endpoint surviving a
+// failed reconnect does not merely describe the previous daemon — it keeps sending
+// RPCs to it. Only the catalog-RPC path used to reset it, which left the four
+// earlier failure paths pointed at a daemon this controller is no longer connected
+// to.
+TEST_CASE("a reconnect that fails before the daemon is contacted retains no previously resolved endpoint",
+          "[cli][console][workspace][reconnect][fail-closed]") {
+  const std::string            registry  = "centurion.workspace.registry";
+  const std::string            selection = "centurion.workspace.selection";
+  capability_projection_server server(
+      {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+  centurion::cli::console_controller controller(server.config_directory());
+  REQUIRE(controller.connect().has_value());
+  // The endpoint is live and reaches the wire, so a later refusal cannot be an
+  // artefact of the controller never having had a usable endpoint.
+  REQUIRE(controller.list_workspaces().has_value());
+  REQUIRE(server.workspace_calls() == 1);
+
+  // Same early failure path as the case above: the transport check rejects this
+  // profile before endpoint resolution and before any socket is opened.
+  {
+    std::ofstream profile(server.config_directory() / "client.json", std::ios::binary | std::ios::trunc);
+    profile << R"json({"schema_version":1,"transport":"unix","target":"unix:/definitely/not/a/daemon.sock"})json";
+  }
+  REQUIRE_FALSE(controller.connect().has_value());
+
+  // The fake daemon is still listening and still advertising both keys, so a
+  // retained endpoint would carry this call through to the wire and raise the
+  // workspace count. `require_endpoint` must instead find no endpoint held,
+  // attempt a reconnect, and surface that reconnect's failure.
+  const auto listed = controller.list_workspaces();
+  REQUIRE_FALSE(listed.has_value());
+  CHECK(listed.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
+  CHECK(server.workspace_calls() == 1);
+}
+
 TEST_CASE("CLI exit-code mapping is exhaustive", "[cli][exit-code][unit]") {
   using centurion::cli::exit_code_for;
   using centurion::cli::ingress_error_code;
