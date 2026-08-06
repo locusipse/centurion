@@ -5,6 +5,7 @@
  * The suite composes ConsoleService with its engine and repositories to exercise authorization, command routing, chat
  * admission, snapshots, reconnection, model selection, and capability publication.
  */
+#include "artifact_readiness.hpp"
 #include "console_engine.hpp"
 #include "console_service.hpp"
 #include "rpc_semantics.hpp"
@@ -2588,4 +2589,137 @@ TEST_CASE("health capability keys keep their frozen inventory and presence parti
   const auto advertises_zero    = [](std::string_view) { return std::optional<std::uint32_t>{0U}; };
   CHECK_FALSE(authorize_rpc_capability(centurion::service::rpc_operation::register_workspace, refuses_everything).has_value());
   CHECK(authorize_rpc_capability(centurion::service::rpc_operation::register_workspace, advertises_zero).has_value());
+}
+
+// Task 5849. `tls_listener.cpp` composes its gate's probe as a `console_service`
+// given only `artifact_capability_probe` — no workspace probe — so every workspace
+// key resolves to `nullopt` on the service plane. That is not an oversight to be
+// wired up later: it is the intended state, and this pins it.
+//
+// The row that raised it is titled "composes no workspace probe", which reads as a
+// defect. It is not. ADR-0040's authorization axis treats `mutual_tls` as a
+// non-owner transport precisely because a remote certificate principal is
+// structurally never the daemon owner, and the workspace registry is an
+// operator-facing surface. Composing the probe here would make workspace keys
+// advertisable on a remote transport — a widening — to serve methods this listener
+// does not route. Withholding them costs nothing today and refuses closed if a
+// method ever arrives before the wiring does.
+//
+// What makes that safe rather than merely untested is the compile-time coverage
+// assertion beside the composition in tls_listener.cpp: routing a workspace method
+// through that gate fails the build. This case is the runtime companion — it
+// states, on a live composition, what that assertion protects.
+TEST_CASE("the service-plane capability composition advertises no workspace key by design",
+          "[daemon][console][workspace][capability][tls][guard]") {
+  workspace target("service-plane-no-workspace-probe");
+  prepare(target);
+  const auto artifacts = target.database_path().parent_path() / "artifacts";
+  const auto staging   = artifacts / "staging";
+  const auto published = artifacts / "published";
+  std::filesystem::create_directories(staging);
+  std::filesystem::create_directories(published);
+  std::filesystem::permissions(staging, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+  std::filesystem::permissions(published, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+
+  centurion::service::console_engine operations(target.database_path(), now);
+  // Exactly the composition at tls_listener.cpp: the console answers its own keys,
+  // the artifact probe is its only extension.
+  centurion::service::console_service service_plane(operations,
+                                                    centurion::service::artifact_capability_probe(staging, published));
+
+  // Not one of the four workspace keys resolves — including the two console-plane
+  // keys, which every other transport advertises unconditionally.
+  for (const auto key : centurion::service::workspace_capability_keys)
+    CHECK(service_plane.advertised_capability(key) == std::nullopt);
+
+  // And this is a *withheld* family, not a dead probe: the keys the service plane
+  // does own resolve on the same object. Without these two the case above would
+  // pass against a composition that advertised nothing at all.
+  CHECK(service_plane.advertised_capability("centurion.console") == std::optional<std::uint32_t>{1U});
+  CHECK(service_plane.advertised_capability(centurion::service::artifact_metadata_capability).has_value());
+
+  // The consequence at the gate, stated once: a workspace operation dispatched
+  // through this composition is refused, and refused for the capability reason.
+  // This is what "the first workspace method added here fails closed" means.
+  const auto probe = [&service_plane](std::string_view key) { return service_plane.advertised_capability(key); };
+  for (const auto operation : {centurion::service::rpc_operation::register_workspace,
+                               centurion::service::rpc_operation::list_workspaces,
+                               centurion::service::rpc_operation::select_workspace}) {
+    const auto authorized = centurion::service::authorize_rpc_capability(operation, probe);
+    REQUIRE_FALSE(authorized.has_value());
+    CHECK(authorized.error().code() == centurion::service::error_code::unavailable);
+  }
+  // While an artifact operation, which this listener does route, is admitted by the
+  // same probe — the refusals above are the workspace family's, not the gate's.
+  CHECK(centurion::service::authorize_rpc_capability(centurion::service::rpc_operation::get_artifact, probe).has_value());
+}
+
+// Task 5891. The probe and the health map are two different projections of the
+// capability surface, and they are allowed to differ in one direction only.
+//
+// The gate consults the *probe*, so any key an operation declares must resolve
+// there — that is asserted per gate composition at compile time. Health is the
+// negotiation surface: a client reads it to decide what to attempt. So a key an
+// operation declares but health never emits would be reachable and yet
+// un-negotiable, which is the genuine (today latent) defect on this row.
+//
+// This freezes the direction that matters: every declared key is emitted. The
+// converse is deliberately not asserted — `centurion.console.session_close_command`
+// resolves from `advertised_capability` (console_service.cpp) and is emitted by no
+// health projection, which is correct because no `rpc_operation` binds it. It is
+// still discoverable: `console_command.cpp` sets it as a command descriptor's
+// `required_capability_`, which reaches clients through
+// `ConsoleCommand.required_capability` and renders as "[unavailable: requires X]".
+// Discovery for that key runs through the command catalog, not `Health.Check`.
+//
+// Emitting it in health would make a capability key appear where it never has,
+// which is a published-contract widening, so it is deliberately not done here. The
+// moment an `rpc_operation` does bind the key, this case fails and forces the
+// emission to land with the binding.
+TEST_CASE("every capability key an operation declares is emitted by the health surface",
+          "[daemon][console][capability][health][guard]") {
+  workspace target("declared-keys-are-negotiable");
+  prepare(target);
+  const auto artifacts = target.database_path().parent_path() / "artifacts";
+  const auto staging   = artifacts / "staging";
+  const auto published = artifacts / "published";
+  std::filesystem::create_directories(staging);
+  std::filesystem::create_directories(published);
+  std::filesystem::permissions(staging, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+  std::filesystem::permissions(published, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
+  auto probe_database =
+      centurion::store::database::open(centurion::store::options{.path_ = target.database_path(), .create_ = false});
+  REQUIRE(probe_database.has_value());
+  centurion::store::workspace_repository     probe_workspaces(*probe_database);
+  centurion::store::tool_registry_repository probe_tools(*probe_database);
+  centurion::service::console_engine         operations(target.database_path(), now);
+
+  // The fully composed chain the loopback listener builds: workspace probe
+  // fronting artifact probe, behind the console's own resolution. Any narrower
+  // composition would be asserting less than the health contract covers.
+  centurion::service::console_service adapter(
+      operations, centurion::service::workspace_capability_probe(
+                      {.tools_enabled_ = true}, loopback_caller(),
+                      [&probe_workspaces, &probe_tools] {
+                        return centurion::service::evaluate_workspace_runtime_readiness(probe_workspaces, probe_tools);
+                      },
+                      centurion::service::artifact_capability_probe(staging, published)));
+  const auto health = adapter.health();
+
+  for (auto value = 0U; value <= static_cast<unsigned>(centurion::service::rpc_operation::abort_artifact_upload); ++value) {
+    const auto key = centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).capability_;
+    if (key.empty())
+      continue; // the baseline run/health surface declares no key and is never gated
+    INFO(centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).name_);
+    CHECK(health.capabilities().contains(std::string(key)));
+  }
+
+  // The asymmetry itself, asserted rather than described: the key resolves at the
+  // probe the gate consults, is absent from health, and is bound to no operation.
+  // All three must hold together — this is one coherent state, not a gap.
+  CHECK(adapter.advertised_capability("centurion.console.session_close_command").has_value());
+  CHECK_FALSE(health.capabilities().contains("centurion.console.session_close_command"));
+  for (auto value = 0U; value <= static_cast<unsigned>(centurion::service::rpc_operation::abort_artifact_upload); ++value)
+    CHECK(centurion::service::rpc_semantics(static_cast<centurion::service::rpc_operation>(value)).capability_ !=
+          "centurion.console.session_close_command");
 }

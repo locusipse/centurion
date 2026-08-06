@@ -752,6 +752,15 @@ auto console_service::advertised_capability(std::string_view capability) const -
   if (capability == "centurion.console.command_catalog" || capability == "centurion.console.models_refresh" ||
       capability == "centurion.console.workflow_list" || capability == "centurion.console.run_query" ||
       capability == "centurion.console.run_control" || capability == "centurion.interactions" ||
+      // `centurion.console.session_close_command` is the one key resolved here that
+      // `health()` never emits, and that asymmetry is deliberate: no `rpc_operation`
+      // binds it, so there is nothing for a client to negotiate over Health.Check.
+      // It is still discoverable — `console_command.cpp` publishes it as a command
+      // descriptor's `required_capability_`, which is how a client learns about it.
+      // Resolving it here anyway keeps the gate correct in advance of any binding.
+      // See the guard in console_service_tests.cpp (task 5891): the moment an
+      // operation does declare this key, that case fails and forces health to emit
+      // it in the same change, so the key can never be reachable-but-unnegotiable.
       capability == "centurion.console.session_close_command") {
     const auto  readiness = _engine->advertised_capability_readiness();
     const auto& catalog   = readiness->command_catalog_;
