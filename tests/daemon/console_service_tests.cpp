@@ -2597,13 +2597,24 @@ TEST_CASE("health capability keys keep their frozen inventory and presence parti
 // wired up later: it is the intended state, and this pins it.
 //
 // The row that raised it is titled "composes no workspace probe", which reads as a
-// defect. It is not. ADR-0040's authorization axis treats `mutual_tls` as a
-// non-owner transport precisely because a remote certificate principal is
-// structurally never the daemon owner, and the workspace registry is an
-// operator-facing surface. Composing the probe here would make workspace keys
-// advertisable on a remote transport — a widening — to serve methods this listener
-// does not route. Withholding them costs nothing today and refuses closed if a
-// method ever arrives before the wiring does.
+// defect. It is not — but the justification is narrower than ADR-0040, and getting
+// that boundary right matters to anyone who trips the assertion and reads this for
+// guidance. ADR-0040's authorization axis treats `mutual_tls` as a non-owner
+// transport because a remote certificate principal is structurally never the daemon
+// owner, and on that basis it withholds the two *model-facing tool* keys —
+// `workspace.read_file.v1` and `filesystem.workspace.read`. It says nothing of the
+// kind about the operator-facing pair: `authorize_workspace_capability`
+// (workspace_readiness.cpp) returns `true` for `centurion.workspace.registry` and
+// `centurion.workspace.selection` on *any* transport, and service/README.md records
+// why — withholding them would deny an operator RPCs every deployment has always
+// had. So the ADR forbids composing a probe for two of these four keys and, for the
+// other two, argues roughly the opposite.
+//
+// What withholds all four here is simpler and local: this listener routes no
+// workspace method, so no key it could advertise would be reachable. Advertising a
+// key for an unroutable method tells a client an affordance exists that this plane
+// cannot serve. Withholding costs nothing today and refuses closed if a method ever
+// arrives before the wiring does.
 //
 // What makes that safe rather than merely untested is the compile-time coverage
 // assertion beside the composition in tls_listener.cpp: routing a workspace method

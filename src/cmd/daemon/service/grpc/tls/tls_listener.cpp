@@ -585,11 +585,16 @@ struct tls_listener::impl {
   // Every operation dispatched through `dispatch_artifact`'s gate below, and the
   // probe sources that gate composes (task 5881). The `console_service` built
   // there answers its own keys and is given `artifact_capability_probe` as its
-  // extension; it is given no workspace probe, which is deliberate — see the
-  // service-plane guard in console_service_tests.cpp (task 5849) and ADR-0040's
-  // treatment of `mutual_tls` as a non-owner transport. Adding a workspace method
-  // to this gate without also composing that probe fails the build here instead of
-  // shipping a method that refuses every call for a reason no client can see.
+  // extension; it is given no workspace probe, which is deliberate — this listener
+  // routes no workspace method, so any workspace key it advertised would name an
+  // affordance this plane cannot serve. That, not ADR-0040, is what withholds all
+  // four keys: the ADR's non-owner treatment of `mutual_tls` covers only the two
+  // model-facing tool keys, and `authorize_workspace_capability` admits
+  // `centurion.workspace.registry` and `.selection` on every transport. See the
+  // service-plane guard in console_service_tests.cpp (task 5849) for the full
+  // boundary. Adding a workspace method to this gate without also composing that
+  // probe fails the build here instead of shipping a method that refuses every call
+  // for a reason no client can see.
   //
   // The three RunService operations and the two console streams this listener also
   // serves are not in this set: they are dispatched through the gates
