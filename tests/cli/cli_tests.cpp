@@ -4578,6 +4578,49 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
   CHECK(reduced.intent_.kind_ == centurion::cli::tui_intent_kind::none);
 }
 
+TEST_CASE("TUI workspace controls survive snapshots published by a controller that never negotiated",
+          "[cli][tui][state][workspace][completion][unit]") {
+  // `run_tui` negotiates the workspace projection once on the command controller, but the follower thread publishes
+  // snapshots from its own watcher, which never negotiates and whose `connect` zeroes the cache. Those snapshots
+  // arrive on the first follow and again on every console entry, so a wholesale overwrite of `workspace_controls_`
+  // leaves the completions dead in steady state rather than merely after a reconnect (task 5911).
+  centurion::cli::tui_state state;
+  state.daemon_.console_.workspace_controls_ = {.negotiated_ = true, .list_available_ = true, .select_available_ = true};
+
+  centurion::cli::console_view_state follower_projection;
+  follower_projection.connection_ = centurion::cli::console_connection_state::connected;
+  follower_projection.session_id_ = "session-a";
+  REQUIRE_FALSE(follower_projection.workspace_controls_.negotiated_);
+
+  auto reduced =
+      centurion::cli::reduce_tui_state(state, centurion::cli::tui_console_snapshot_event{.state_ = follower_projection});
+  // The rest of the projection is still a wholesale overwrite.
+  CHECK(reduced.daemon_.console_.session_id_ == "session-a");
+  CHECK(reduced.daemon_.console_.workspace_controls_.negotiated_);
+  CHECK(reduced.daemon_.console_.workspace_controls_.list_available_);
+  CHECK(reduced.daemon_.console_.workspace_controls_.select_available_);
+
+  // Repeated republication — one per incoming console entry — must not erode the advertisement either.
+  reduced = centurion::cli::reduce_tui_state(reduced, centurion::cli::tui_console_snapshot_event{.state_ = follower_projection});
+
+  reduced.presentation_.input_        = "/workspace";
+  reduced.presentation_.input_cursor_ = 10;
+  centurion::cli::tui_focus focus     = centurion::cli::tui_focus::input;
+  const auto                completed =
+      centurion::cli::reduce_tui_input(reduced, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
+  REQUIRE(completed.state_.presentation_.completions_.size() == 2U);
+  CHECK(completed.state_.presentation_.completions_[0] == "/workspace list");
+  CHECK(completed.state_.presentation_.completions_[1] == "/workspace select <id> <revision>");
+
+  // A controller that did negotiate remains authoritative in both directions, so a daemon that stops advertising an
+  // axis still revokes the affordance.
+  auto revoking              = follower_projection;
+  revoking.workspace_controls_ = {.negotiated_ = true, .list_available_ = false, .select_available_ = false};
+  const auto revoked = centurion::cli::reduce_tui_state(reduced, centurion::cli::tui_console_snapshot_event{.state_ = revoking});
+  CHECK_FALSE(revoked.daemon_.console_.workspace_controls_.list_available_);
+  CHECK_FALSE(revoked.daemon_.console_.workspace_controls_.select_available_);
+}
+
 TEST_CASE("TUI catalog shortcuts fail closed when daemon capabilities are absent or degraded",
           "[cli][tui][controls][catalog][degraded]") {
   centurion::cli::tui_state state;

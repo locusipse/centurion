@@ -25,7 +25,18 @@ auto pending_interaction(const console_view_state& console, std::string_view int
 }
 
 auto apply_snapshot(tui_state& result, const tui_console_snapshot_event& event) -> void {
-  result.daemon_.console_ = event.state_;
+  // Every other field is a wholesale overwrite, but the workspace controls are negotiated per controller rather than
+  // carried by the console projection the daemon streams. `run_tui` publishes snapshots from two controllers: the
+  // command controller, which negotiates once at startup, and the follower's own watcher, which never does and whose
+  // `connect` zeroes the cache. Overwriting from an unnegotiated snapshot would therefore clear the advertisement on
+  // the follower's first publish and again on every console entry, leaving the completions dead in steady state.
+  // Retaining the prior value stays fail-closed: `negotiated_` is only ever set by a controller that actually read the
+  // daemon's health projection, so a grant can never originate here (task 5911).
+  const auto retained_workspace_controls = result.daemon_.console_.workspace_controls_;
+  result.daemon_.console_                = event.state_;
+  if (!event.state_.workspace_controls_.negotiated_) {
+    result.daemon_.console_.workspace_controls_ = retained_workspace_controls;
+  }
   if (result.daemon_.console_.sessions_.empty()) {
     result.presentation_.selected_session_index_ = 0;
   } else {
