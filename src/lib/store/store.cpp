@@ -5635,15 +5635,46 @@ auto probe_schema(sqlite3* connection, std::string_view sql, std::string_view de
   return {};
 }
 
+// Qualify every column of `workspace_columns` with one table alias. The registry
+// probe joins two tables, so its projection cannot use the bare list: `id` is
+// present in both `workspaces` and `workspace_grants` and would be ambiguous.
+auto qualified_workspace_columns(std::string_view alias) -> std::string {
+  std::string qualified;
+  for (std::size_t start = 0; start <= workspace_columns.size();) {
+    const auto separator = workspace_columns.find(", ", start);
+    const auto column    = workspace_columns.substr(start, separator == std::string_view::npos ? separator : separator - start);
+    if (!qualified.empty())
+      qualified += ", ";
+    qualified += alias;
+    qualified += '.';
+    qualified += column;
+    if (separator == std::string_view::npos)
+      break;
+    start = separator + 2;
+  }
+  return qualified;
+}
+
 } // namespace
 
 auto workspace_repository::probe_registry() const -> std::expected<void, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot probe the workspace registry in a closed database"));
-  return probe_schema(_database->_impl->connection,
-                      "SELECT w.id, w.revision, w.status, g.principal, g.scopes_json "
-                      "FROM workspaces AS w LEFT JOIN workspace_grants AS g ON g.workspace_id = w.id LIMIT 0",
-                      "probe workspace registry schema");
+  // The workspaces side of this projection is derived from `workspace_columns` —
+  // the very list `register_root` and the show path format into their first
+  // statement — rather than restated. A probe that named a narrower set would go
+  // on reporting the registry queryable after a column those paths read was
+  // renamed or dropped, and the failure would then surface at prepare time inside
+  // an admitted operation instead of at the capability gate. Deriving it means the
+  // probe cannot advertise a projection the read path could not compile.
+  //
+  // The grants side stays explicit: `workspace_grants` has its own column set, the
+  // probe reads exactly the two columns the registry projection joins for, and
+  // there is no shared list to derive them from.
+  const auto sql = std::format("SELECT {}, g.principal, g.scopes_json "
+                               "FROM workspaces AS w LEFT JOIN workspace_grants AS g ON g.workspace_id = w.id LIMIT 0",
+                               qualified_workspace_columns("w"));
+  return probe_schema(_database->_impl->connection, sql, "probe workspace registry schema");
 }
 
 auto workspace_repository::probe_selection() const -> std::expected<void, error> {

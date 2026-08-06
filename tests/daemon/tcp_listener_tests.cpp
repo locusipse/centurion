@@ -1084,6 +1084,85 @@ TEST_CASE("loopback listener refuses every registry-bound workspace operation wh
   ::close(fd);
 }
 
+// The other half of the registry probe's contract, and the half that used to be
+// missing. The case above drops a whole table the projection joins; this one
+// takes away a single `workspaces` column that the probe does *not* name but the
+// registry read path does.
+//
+// `register_root` and the show path format `workspace_columns` into their first
+// statement, so once `canonical_daemon_path` is gone under that name they fail at
+// prepare time. A probe that listed only `w.id, w.revision, w.status` would still
+// compile here and keep advertising `centurion.workspace.registry`, admitting
+// every registry operation into a store that cannot serve it — the gate would
+// have declared healthy exactly the drift it exists to detect. Because the probe
+// derives its workspaces-side projection from that same list, it fails first and
+// the operations are refused at the gate instead.
+//
+// The column is *renamed* rather than dropped because SQLite refuses to drop a
+// column named by a CHECK constraint or a trigger, and this one is named by both.
+// The effect on every statement that projects it is identical: no such column.
+TEST_CASE("loopback listener refuses registry operations when a workspaces column the read path projects is renamed away",
+          "[service][tcp][listener][workspace][capability][authorization]") {
+  fixture harness("workspace-registry-column-drift");
+  std::filesystem::create_directories(harness.workspace.project_path());
+
+  const auto send_on = [](int fd, std::uint8_t method, const auto& message) {
+    std::string payload;
+    REQUIRE(message.SerializeToString(&payload));
+    REQUIRE(send_request(fd, method, payload));
+  };
+
+  execute_sql(harness.workspace.database_path(), "alter table workspaces rename column canonical_daemon_path to daemon_path;");
+
+  const int fd = connect_loopback(harness.port());
+
+  // Advertisement narrows first: the registry key stays present (it is a
+  // published always-present key) but now carries `0`, while selection — whose
+  // projection reads `console_session_workspaces` and is untouched — stays at 1.
+  // Two independently probed layers, one broken.
+  ::centurion::v1::CheckRequest health_request;
+  health_request.set_service("centurion.v1.WorkspaceService");
+  send_on(fd, method_check_health, health_request);
+  auto health_frame = read_frame(fd);
+  REQUIRE(health_frame.has_value());
+  REQUIRE(health_frame->kind_ == frame_message);
+  ::centurion::v1::CheckResponse health;
+  REQUIRE(health.ParseFromString(health_frame->payload_));
+  REQUIRE(health.capabilities().contains("centurion.workspace.registry"));
+  CHECK(health.capabilities().at("centurion.workspace.registry") == 0U);
+  CHECK(health.capabilities().at("centurion.workspace.selection") == 1U);
+  REQUIRE(read_frame(fd)->kind_ == frame_end);
+
+  // And the refusal is the capability gate's, not the store's. `RegisterWorkspace`
+  // is the operation whose very first statement projects the renamed column, so
+  // without the probe covering it this is precisely the call that would have been
+  // admitted and then failed as an opaque SQLite error.
+  ::centurion::v1::RegisterWorkspaceRequest registration;
+  registration.set_request_id("01990000-0000-7000-8000-000000005270");
+  registration.set_display_name("column-drift project");
+  registration.mutable_registration()->set_mode(::centurion::v1::WORKSPACE_REGISTRATION_MODE_HOST_NATIVE);
+  registration.mutable_registration()->set_canonical_host_path(harness.workspace.project_path().string());
+  registration.mutable_registration()->set_daemon_path(harness.workspace.project_path().string());
+  registration.mutable_registration()->set_mount_mode(::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
+
+  const auto refused_as_unavailable = [&](std::uint8_t method, const auto& message) {
+    send_on(fd, method, message);
+    auto frame = read_frame(fd);
+    REQUIRE(frame.has_value());
+    REQUIRE(frame->kind_ == frame_error);
+    ::centurion::v1::ErrorDetail detail;
+    REQUIRE(detail.ParseFromString(frame->payload_));
+    CHECK(detail.code() == ::centurion::v1::ERROR_CODE_UNAVAILABLE);
+    CHECK(detail.message() == "required capability centurion.workspace.registry is not advertised");
+  };
+
+  refused_as_unavailable(method_register_workspace, registration);
+  ::centurion::v1::ListWorkspacesRequest list;
+  refused_as_unavailable(method_list_workspaces, list);
+
+  ::close(fd);
+}
+
 TEST_CASE("loopback listener dispatches typed interaction list and answer operations", "[service][tcp][listener][interaction]") {
   fixture                    harness("interaction-service");
   constexpr std::string_view run_id         = "01990000-0000-7000-8000-000000005210";
