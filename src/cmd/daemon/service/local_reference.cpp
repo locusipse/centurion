@@ -47,10 +47,36 @@ namespace {
 
 namespace cs = centurion::service;
 
-/** @brief Build the shared gate context presenting an explicit authenticated principal. */
-auto local_gate(cs::rpc_operation operation, std::string_view principal, cs::rpc_audit_recorder& audit,
-                std::span<const std::string> authorization_scopes, cs::audit_transport transport,
-                cs::rpc_capability_probe capability_probe = {}) -> cs::rpc_gate_context {
+/**
+ * @brief Build the shared gate context presenting an explicit authenticated principal.
+ *
+ * `local_gate`'s probe parameter defaults to empty, and an empty probe disables
+ * the capability gate outright, so a routed operation that acquired a capability
+ * key would stop being gated here without any visible change at the call site
+ * (task 5881).
+ *
+ * Both the operation and the probe sources the caller composed are template
+ * parameters, so the coverage assertion sits on the gate *construction* rather
+ * than on a list beside it (task 5909). The predecessor form asserted two
+ * hand-kept arrays — `local_ungated_operations` and
+ * `local_console_stream_operations` — that nothing tied to the entry points
+ * below; `local_follow_run` was already outside both by name and only
+ * accidentally covered, because it happens to reuse `watch_run`. The routed set
+ * is now exactly the set of instantiations of this template, so a new entry
+ * point cannot acquire a gate without stating what its probe resolves, and
+ * understating it fails the build.
+ *
+ * What remains hand-maintained is the `composed` claim itself: this template
+ * checks that the mask covers the operation's declared key, but it cannot verify
+ * that the probe actually passed resolves those sources. Overstating `composed`
+ * is still possible; understating it, and routing a keyed operation through a
+ * probeless gate, are not.
+ */
+template <cs::rpc_operation operation, cs::capability_probe_source composed>
+auto local_gate(std::string_view principal, cs::rpc_audit_recorder& audit, std::span<const std::string> authorization_scopes,
+                cs::audit_transport transport, cs::rpc_capability_probe capability_probe = {}) -> cs::rpc_gate_context {
+  static_assert(cs::capability_probe_covers(std::array{operation}, composed),
+                "this local gate must compose a probe that resolves every key the operation it gates declares");
   return cs::rpc_gate_context{
       .call_                 = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
                                                     .requested_deadline_ = cs::rpc_transport_deadline(operation),
@@ -62,26 +88,6 @@ auto local_gate(cs::rpc_operation operation, std::string_view principal, cs::rpc
       .audit_transport_      = transport,
   };
 }
-
-// The two probe compositions this file builds, and what each one resolves (task
-// 5881). `local_gate`'s probe parameter defaults to empty, and an empty probe
-// disables the capability gate outright, so a routed operation that acquired a
-// capability key would stop being gated here without any visible change at the
-// call site — the assertion turns that into a build failure.
-//
-//   - The RunService entry points below pass no probe at all. That is correct for
-//     exactly the baseline surface, whose rows declare no key.
-//   - The two console streams pass a `console_service` built with no capability
-//     extension, so it resolves the console-owned keys and nothing else. Both
-//     `WatchConsole` and `WatchModels` declare console-owned keys.
-constexpr std::array local_ungated_operations{cs::rpc_operation::start_run, cs::rpc_operation::get_run,
-                                              cs::rpc_operation::watch_run};
-static_assert(cs::capability_probe_covers(local_ungated_operations, cs::capability_probe_source::none),
-              "the probeless local gate may serve only operations that declare no capability key");
-
-constexpr std::array local_console_stream_operations{cs::rpc_operation::watch_console, cs::rpc_operation::watch_models};
-static_assert(cs::capability_probe_covers(local_console_stream_operations, cs::capability_probe_source::console),
-              "the local console-stream gate must compose a probe that resolves every key its routed operations declare");
 
 } // namespace
 
@@ -98,7 +104,7 @@ auto local_start_run(const std::filesystem::path& database_path, const cs::start
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   return cs::dispatch_start_run(service, request,
-                                local_gate(cs::rpc_operation::start_run, principal, audit, authorization_scopes, transport));
+                                local_gate<cs::rpc_operation::start_run, cs::capability_probe_source::none>(principal, audit, authorization_scopes, transport));
 }
 
 auto local_get_run(const std::filesystem::path& database_path, const cs::get_run_request& request, std::string_view principal,
@@ -114,7 +120,7 @@ auto local_get_run(const std::filesystem::path& database_path, const cs::get_run
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
   return cs::dispatch_get_run(service, request,
-                              local_gate(cs::rpc_operation::get_run, principal, audit, authorization_scopes, transport));
+                              local_gate<cs::rpc_operation::get_run, cs::capability_probe_source::none>(principal, audit, authorization_scopes, transport));
 }
 
 auto local_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, std::string_view principal,
@@ -129,7 +135,7 @@ auto local_watch_run(const std::filesystem::path& database_path, const cs::watch
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
-  const auto                  gate = local_gate(cs::rpc_operation::watch_run, principal, audit, authorization_scopes, transport);
+  const auto                  gate = local_gate<cs::rpc_operation::watch_run, cs::capability_probe_source::none>(principal, audit, authorization_scopes, transport);
   auto                        result = cs::dispatch_watch_run(service, request, gate);
   if (!result)
     return result;
@@ -154,7 +160,7 @@ auto local_follow_run(const std::filesystem::path& database_path, const cs::watc
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder      audit(audit_repository);
   cs::run_service             service(repository, {}, nullptr, std::chrono::milliseconds{250}, &consoles);
-  const auto                  gate = local_gate(cs::rpc_operation::watch_run, principal, audit, authorization_scopes, transport);
+  const auto                  gate = local_gate<cs::rpc_operation::watch_run, cs::capability_probe_source::none>(principal, audit, authorization_scopes, transport);
   auto                        dispatched = cs::dispatch_follow_run(service, request, sink, stop, gate);
   if (!dispatched.admitted_)
     return dispatched.outcome_;
@@ -185,7 +191,7 @@ auto local_watch_console(const std::filesystem::path& database_path, const ::cen
     shared_engine = owned_engine.get();
   }
   cs::console_service service(*shared_engine);
-  const auto          gate = local_gate(cs::rpc_operation::watch_console, principal, audit, authorization_scopes, transport,
+  const auto          gate = local_gate<cs::rpc_operation::watch_console, cs::capability_probe_source::console>(principal, audit, authorization_scopes, transport,
                                         [&service](std::string_view key) { return service.advertised_capability(key); });
   return cs::dispatch_rpc_operation(cs::rpc_operation::watch_console, request, gate,
                                     [&] { return service.watch(request, principal, sink, stop); });
@@ -207,7 +213,7 @@ auto local_watch_models(const std::filesystem::path& database_path, const ::cent
     shared_engine = owned_engine.get();
   }
   cs::console_service service(*shared_engine);
-  const auto          gate = local_gate(cs::rpc_operation::watch_models, principal, audit, authorization_scopes, transport,
+  const auto          gate = local_gate<cs::rpc_operation::watch_models, cs::capability_probe_source::console>(principal, audit, authorization_scopes, transport,
                                         [&service](std::string_view key) { return service.advertised_capability(key); });
   return cs::dispatch_rpc_operation(cs::rpc_operation::watch_models, request, gate, [&] {
     if (follow_without_shared_notifier)

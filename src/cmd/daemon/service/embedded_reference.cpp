@@ -40,8 +40,27 @@ namespace {
 
 namespace cs = centurion::service;
 
-/** @brief Build the shared gate context the trusted embedded transport presents. */
-auto embedded_gate(cs::rpc_operation operation, cs::rpc_audit_recorder& audit, cs::audit_transport transport) -> cs::rpc_gate_context {
+/**
+ * @brief Build the shared gate context the trusted embedded transport presents.
+ *
+ * The trusted embedded transport composes no probe, which disables the capability
+ * gate for anything dispatched through this context. That is correct for exactly
+ * the baseline RunService operations it routes, all of which declare no
+ * capability key — and it stays correct only while that remains true (task 5881).
+ *
+ * The operation is a template parameter rather than a runtime argument so the
+ * coverage assertion sits on the gate *construction* itself (task 5909). The
+ * predecessor form asserted a hand-kept `embedded_operations` array that nothing
+ * tied to what this file actually routes: an entry point could route a keyed
+ * operation through this probeless gate without touching the array, and the
+ * build stayed green. Now the routed set is not restated anywhere — it is
+ * exactly the set of instantiations of this template, so routing a keyed
+ * operation through the probeless gate cannot compile.
+ */
+template <cs::rpc_operation operation>
+auto embedded_gate(cs::rpc_audit_recorder& audit, cs::audit_transport transport) -> cs::rpc_gate_context {
+  static_assert(cs::capability_probe_covers(std::array{operation}, cs::capability_probe_source::none),
+                "the probeless embedded gate may serve only operations that declare no capability key");
   return cs::rpc_gate_context{
       .call_             = cs::rpc_call_context{.started_at_         = std::chrono::steady_clock::now(),
                                                 .requested_deadline_ = cs::rpc_transport_deadline(operation),
@@ -52,16 +71,6 @@ auto embedded_gate(cs::rpc_operation operation, cs::rpc_audit_recorder& audit, c
       .audit_transport_  = transport,
   };
 }
-
-// The trusted embedded transport composes no probe, which disables the capability
-// gate for anything dispatched through this context. That is correct for exactly
-// the three baseline RunService operations it routes, all of which declare no
-// capability key — and it stays correct only while that remains true (task 5881).
-// Routing a keyed operation through this gate would silently ungate it; asserting
-// the coverage here makes that a build failure rather than an invisible hole.
-constexpr std::array embedded_operations{cs::rpc_operation::start_run, cs::rpc_operation::get_run, cs::rpc_operation::watch_run};
-static_assert(cs::capability_probe_covers(embedded_operations, cs::capability_probe_source::none),
-              "the probeless embedded gate may serve only operations that declare no capability key");
 
 } // namespace
 
@@ -75,7 +84,7 @@ auto embedded_start_run(const std::filesystem::path& database_path, const cs::st
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  return cs::dispatch_start_run(service, request, embedded_gate(cs::rpc_operation::start_run, audit, transport));
+  return cs::dispatch_start_run(service, request, embedded_gate<cs::rpc_operation::start_run>(audit, transport));
 }
 
 auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_run_request& request, cs::audit_transport transport)
@@ -88,7 +97,7 @@ auto embedded_get_run(const std::filesystem::path& database_path, const cs::get_
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  return cs::dispatch_get_run(service, request, embedded_gate(cs::rpc_operation::get_run, audit, transport));
+  return cs::dispatch_get_run(service, request, embedded_gate<cs::rpc_operation::get_run>(audit, transport));
 }
 
 auto embedded_watch_run(const std::filesystem::path& database_path, const cs::watch_run_request& request, cs::audit_transport transport,
@@ -102,7 +111,7 @@ auto embedded_watch_run(const std::filesystem::path& database_path, const cs::wa
   store::rpc_audit_repository audit_repository(*database);
   cs::rpc_audit_recorder audit(audit_repository);
   cs::run_service           service(repository);
-  const auto gate   = embedded_gate(cs::rpc_operation::watch_run, audit, transport);
+  const auto gate   = embedded_gate<cs::rpc_operation::watch_run>(audit, transport);
   auto       result = cs::dispatch_watch_run(service, request, gate);
   if (!result)
     return result;

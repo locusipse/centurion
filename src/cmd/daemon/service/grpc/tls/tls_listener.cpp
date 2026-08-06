@@ -582,37 +582,41 @@ struct tls_listener::impl {
     return authenticate_leaf(*cfg_.snapshot_, leaf);
   }
 
-  // Every operation dispatched through `dispatch_artifact`'s gate below, and the
-  // probe sources that gate composes (task 5881). The `console_service` built
-  // there answers its own keys and is given `artifact_capability_probe` as its
-  // extension; it is given no workspace probe, which is deliberate — this listener
-  // routes no workspace method, so any workspace key it advertised would name an
-  // affordance this plane cannot serve. That, not ADR-0040, is what withholds all
-  // four keys: the ADR's non-owner treatment of `mutual_tls` covers only the two
-  // model-facing tool keys, and `authorize_workspace_capability` admits
-  // `centurion.workspace.registry` and `.selection` on every transport. See the
-  // service-plane guard in console_service_tests.cpp (task 5849) for the full
-  // boundary. Adding a workspace method to this gate without also composing that
-  // probe fails the build here instead of shipping a method that refuses every call
-  // for a reason no client can see.
-  //
-  // The three RunService operations and the two console streams this listener also
-  // serves are not in this set: they are dispatched through the gates
-  // `local_reference.cpp` composes, which carry their own assertions.
-  static constexpr std::array tls_artifact_operations{
-      cs::rpc_operation::get_artifact,           cs::rpc_operation::list_artifacts,        cs::rpc_operation::download_artifact,
-      cs::rpc_operation::begin_artifact_upload,  cs::rpc_operation::upload_artifact,       cs::rpc_operation::get_artifact_upload,
-      cs::rpc_operation::commit_artifact_upload, cs::rpc_operation::abort_artifact_upload,
-  };
-  static_assert(cs::capability_probe_covers(tls_artifact_operations,
-                                            cs::capability_probe_source::console | cs::capability_probe_source::artifact),
-                "the TLS artifact gate must compose a probe that resolves every key its routed operations declare");
-
-  /** @brief Construct the authenticated service-plane artifact authority for one dispatch. */
-  template <typename Request, typename Fn>
-  auto dispatch_artifact(cs::rpc_operation operation, const Request& request, std::string_view principal,
-                         std::span<const std::string> authorization_scopes, Fn&& fn, bool record_audit = true) const
-      -> decltype(fn(std::declval<cs::artifact_service&>())) {
+  /**
+   * @brief Construct the authenticated service-plane artifact authority for one dispatch.
+   *
+   * The `console_service` built below answers its own keys and is given
+   * `artifact_capability_probe` as its extension; it is given no workspace probe,
+   * which is deliberate — this listener routes no workspace method, so any
+   * workspace key it advertised would name an affordance this plane cannot serve.
+   * That, not ADR-0040, is what withholds all four keys: the ADR's non-owner
+   * treatment of `mutual_tls` covers only the two model-facing tool keys, and
+   * `authorize_workspace_capability` admits `centurion.workspace.registry` and
+   * `.selection` on every transport. See the service-plane guard in
+   * console_service_tests.cpp (task 5849) for the full boundary.
+   *
+   * The operation is a template parameter rather than a runtime argument so the
+   * coverage assertion sits on the dispatch itself (task 5909). The predecessor
+   * form asserted a hand-kept `tls_artifact_operations` array beside this
+   * function, which nothing tied to what the listener actually spawns: adding
+   * `serve_show_workspace()` to the spawn list without touching the array
+   * compiled clean and shipped a method that refuses every call for a reason no
+   * client can see — the exact failure class task 5881's guard exists to prevent,
+   * displaced one level out. The routed set is now exactly the set of
+   * instantiations of this template, so a workspace method dispatched here fails
+   * the build instead.
+   *
+   * The three RunService operations and the two console streams this listener
+   * also serves are not dispatched here: they delegate to the gates
+   * `local_reference.cpp` composes, which carry the same assertion on their own
+   * construction.
+   */
+  template <cs::rpc_operation operation, typename Request, typename Fn>
+  auto dispatch_artifact(const Request& request, std::string_view principal, std::span<const std::string> authorization_scopes,
+                         Fn&& fn, bool record_audit = true) const -> decltype(fn(std::declval<cs::artifact_service&>())) {
+    static_assert(cs::capability_probe_covers(std::array{operation}, cs::capability_probe_source::console |
+                                                                         cs::capability_probe_source::artifact),
+                  "the TLS artifact gate must compose a probe that resolves every key its routed operations declare");
     using result_type = decltype(fn(std::declval<cs::artifact_service&>()));
     // A remote caller's method scope is transport policy, so reject it before
     // opening the per-call store or constructing artifact_service (whose
@@ -888,8 +892,8 @@ struct tls_listener::impl {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
       outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal, scopes] {
-        auto result = dispatch_artifact(
-            cs::rpc_operation::get_artifact, request, principal, scopes,
+        auto result = dispatch_artifact<cs::rpc_operation::get_artifact>(
+            request, principal, scopes,
             [&request, principal](cs::artifact_service& service) { return service.get_artifact(request, principal); });
         if (!result)
           return failure_outcome(result.error());
@@ -924,8 +928,8 @@ struct tls_listener::impl {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
       outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal, scopes] {
-        auto result = dispatch_artifact(
-            cs::rpc_operation::list_artifacts, request, principal, scopes,
+        auto result = dispatch_artifact<cs::rpc_operation::list_artifacts>(
+            request, principal, scopes,
             [&request, principal](cs::artifact_service& service) { return service.list_artifacts(request, principal); });
         if (!result)
           return failure_outcome(result.error());
@@ -964,7 +968,7 @@ struct tls_listener::impl {
       outcome                     = co_await blocking_invoke(
           cfg_.writer_executor_,
           [this, &request, &response, principal, scopes] {
-            auto result = dispatch_artifact(cs::rpc_operation::begin_artifact_upload, request, principal, scopes,
+            auto result = dispatch_artifact<cs::rpc_operation::begin_artifact_upload>(request, principal, scopes,
                                             [&request, principal](cs::artifact_service& service) {
                                               return service.begin_artifact_upload(request, principal);
                                             });
@@ -1058,8 +1062,8 @@ struct tls_listener::impl {
           auto result         = co_await blocking_invoke(
               cfg_.writer_executor_,
               [this, &request, principal, scopes] {
-                return dispatch_artifact(
-                    cs::rpc_operation::upload_artifact, request, principal, scopes,
+                return dispatch_artifact<cs::rpc_operation::upload_artifact>(
+                    request, principal, scopes,
                     [&request, principal](cs::artifact_service& service) { return service.upload_artifact(request, principal); },
                     false);
               },
@@ -1135,8 +1139,8 @@ struct tls_listener::impl {
       const std::string principal = identity->principal_;
       const auto        scopes    = identity->scopes_;
       outcome = co_await blocking_invoke(cfg_.blocking_executor_, [this, &request, &response, principal, scopes] {
-        auto result = dispatch_artifact(
-            cs::rpc_operation::get_artifact_upload, request, principal, scopes,
+        auto result = dispatch_artifact<cs::rpc_operation::get_artifact_upload>(
+            request, principal, scopes,
             [&request, principal](cs::artifact_service& service) { return service.get_artifact_upload(request, principal); });
         if (!result)
           return failure_outcome(result.error());
@@ -1174,7 +1178,7 @@ struct tls_listener::impl {
       outcome                     = co_await blocking_invoke(
           cfg_.writer_executor_,
           [this, &request, &response, principal, scopes] {
-            auto result = dispatch_artifact(cs::rpc_operation::commit_artifact_upload, request, principal, scopes,
+            auto result = dispatch_artifact<cs::rpc_operation::commit_artifact_upload>(request, principal, scopes,
                                             [&request, principal](cs::artifact_service& service) {
                                               return service.commit_artifact_upload(request, principal);
                                             });
@@ -1214,7 +1218,7 @@ struct tls_listener::impl {
       outcome                     = co_await blocking_invoke(
           cfg_.writer_executor_,
           [this, &request, &response, principal, scopes] {
-            auto result = dispatch_artifact(cs::rpc_operation::abort_artifact_upload, request, principal, scopes,
+            auto result = dispatch_artifact<cs::rpc_operation::abort_artifact_upload>(request, principal, scopes,
                                             [&request, principal](cs::artifact_service& service) {
                                               return service.abort_artifact_upload(request, principal);
                                             });
@@ -1252,7 +1256,7 @@ struct tls_listener::impl {
       const auto        scopes    = identity->scopes_;
       outcome                     = co_await relay_stream(
           writer, [this, request, principal, scopes](bounded_stream_bridge<::centurion::v1::DownloadArtifactResponse>& bridge) {
-            auto result = dispatch_artifact(cs::rpc_operation::download_artifact, request, principal, scopes,
+            auto result = dispatch_artifact<cs::rpc_operation::download_artifact>(request, principal, scopes,
                                             [&request, &bridge, principal](cs::artifact_service& service) {
                                               auto last_safe_offset = request.offset();
                                               return service.download_artifact(
