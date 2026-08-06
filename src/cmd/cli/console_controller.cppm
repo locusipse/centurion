@@ -130,6 +130,19 @@ export struct console_entry_view {
   std::vector<std::string> terminal_interaction_ids_; /**< Interactions removed by terminal durable projections. */
 };
 
+/**
+ * @brief Exactly what the connected daemon advertises for the REPL's workspace service controls.
+ *
+ * The `/workspace` entries are client-owned rather than catalog commands, so they carry no daemon-computed
+ * `console_command_view::available_` flag and must be gated from the daemon's health projection instead. Both axes
+ * default to unadvertised: a daemon that publishes nothing is never rendered as offering the affordance.
+ */
+export struct console_workspace_controls_view {
+  bool negotiated_{};       /**< A daemon health projection was read for the current connection. */
+  bool list_available_{};   /**< Serving daemon advertising `centurion.workspace.registry` at version one or later. */
+  bool select_available_{}; /**< Serving daemon advertising `centurion.workspace.selection` at version one or later. */
+};
+
 /** @brief Deterministic durable state shared by interactive renderers. */
 export struct console_view_state {
   console_connection_state        connection_{console_connection_state::disconnected}; /**< Local connection state. */
@@ -151,6 +164,7 @@ export struct console_view_state {
   std::vector<std::string>
       selectable_model_identities_; /**< Exact daemon-projected identities eligible for selection completion. */
   std::optional<console_workspace_view> selected_workspace_; /**< Last successful selection for this selected console. */
+  console_workspace_controls_view       workspace_controls_; /**< Advertised availability of the `/workspace` controls. */
 };
 
 /** @brief Bounded reconnect timing used after a lost console watch. */
@@ -198,6 +212,7 @@ export class console_controller {
   auto require_endpoint() -> std::expected<std::reference_wrapper<const tcp_endpoint>, ingress_error>;
   auto apply_session(const console_session_record& session, bool selecting) -> std::expected<void, ingress_error>;
   auto refresh_model_completions() -> void;
+  auto refresh_workspace_controls() -> void;
   auto apply_record(const console_entry_record& entry) -> std::expected<void, ingress_error>;
   auto commit_entry(console_entry_view entry) -> std::expected<void, ingress_error>;
 
@@ -240,6 +255,15 @@ public:
    * @return Session projections or daemon/transport failure.
    */
   auto list_sessions(bool include_closed = false) -> std::expected<std::vector<console_session_view>, ingress_error>;
+
+  /**
+   * @brief Report what the connected daemon advertises for the client-owned `/workspace` controls.
+   *
+   * The health projection is read at most once per connection and cached, so renderers consume controller state
+   * rather than performing transport work. An unreachable or unreadable projection leaves both axes unadvertised.
+   * @return Advertised availability of the workspace list and select controls.
+   */
+  auto workspace_controls() -> console_workspace_controls_view;
 
   /** @brief List safe authorized workspaces through the daemon. @return Safe projections or a classified failure. */
   auto list_workspaces() -> std::expected<std::vector<console_workspace_view>, ingress_error>;

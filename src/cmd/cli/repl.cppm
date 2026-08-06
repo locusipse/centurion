@@ -97,9 +97,11 @@ public:
    * @param out Terminal output.
    * @param entries Newly committed renderer-neutral entries.
    * @param commands Authoritative daemon command catalog.
+   * @param workspace_controls Advertised availability of the client-owned `/workspace` controls.
    */
   auto render_entries(std::ostream& out, std::span<const console_entry_view> entries,
-                      std::span<const console_command_view> commands = {}) -> void;
+                      std::span<const console_command_view> commands           = {},
+                      const console_workspace_controls_view& workspace_controls = {}) -> void;
 
   /**
    * @brief Write terminal text while preserving an active prompt as one serialized operation.
@@ -145,9 +147,12 @@ export auto render_repl_text(std::ostream& out, std::string_view label, std::str
  * @param out Destination stream.
  * @param entry Renderer-neutral committed entry.
  * @param commands Authoritative daemon catalog used when the result requests help rendering.
+ * @param workspace_controls Advertised availability of the client-owned `/workspace` controls. Defaults to
+ *        unadvertised so a caller that negotiated nothing never renders the affordance as offered.
  */
 export auto render_repl_entry(std::ostream& out, const console_entry_view& entry,
-                              std::span<const console_command_view> commands = {}) -> void;
+                              std::span<const console_command_view>  commands           = {},
+                              const console_workspace_controls_view& workspace_controls = {}) -> void;
 
 /**
  * @brief Render one daemon-supplied linked-run status without terminal control sequences.

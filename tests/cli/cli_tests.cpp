@@ -437,9 +437,22 @@ class submit_disposition_server {
       send_frame(fd, 1, &response);
       break;
     }
+    case 8: {
+      // A fully capable daemon: the REPL negotiates the `/workspace` controls once per connection and this fake
+      // stands in for an ordinary daemon rather than a degraded one.
+      ::centurion::v1::CheckResponse response;
+      response.set_status(::centurion::v1::HEALTH_STATUS_SERVING);
+      (*response.mutable_capabilities())["centurion.workspace.registry"]  = 1;
+      (*response.mutable_capabilities())["centurion.workspace.selection"] = 1;
+      send_frame(fd, 1, &response);
+      break;
+    }
     case 9: {
       ::centurion::v1::SubmitConsoleInputRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
       {
         const std::scoped_lock lock(_mutex);
         _submit_request_ids.push_back(parsed.request_id());
@@ -2826,6 +2839,97 @@ TEST_CASE("a reconnect that fails before the daemon is contacted retains no prev
   REQUIRE_FALSE(listed.has_value());
   CHECK(listed.error().code_ == centurion::cli::ingress_error_code::failed_precondition);
   CHECK(server.workspace_calls() == 1);
+}
+
+// Task 5773's title is "render only advertised capabilities". The `/workspace`
+// entries are client-owned rather than catalog commands, so no daemon-computed
+// `available_` flag reaches them and they were printed unconditionally: a user on
+// a daemon that omits `centurion.workspace.registry` was told the affordance
+// existed and learned otherwise only on refusal. Execution was already gated, so
+// this narrows what is *shown* and never widens what is admitted — the rendered
+// availability is computed from the same predicate `list_workspaces` and
+// `select_workspace` refuse on.
+TEST_CASE("the REPL renders the workspace controls only as far as the connected daemon advertises them",
+          "[cli][repl][console][workspace][capability][fail-closed]") {
+  const std::string registry  = "centurion.workspace.registry";
+  const std::string selection = "centurion.workspace.selection";
+
+  constexpr std::string_view list_offered   = "  /workspace list — list safe daemon workspace projections\n";
+  constexpr std::string_view list_withheld  = "  /workspace list — list safe daemon workspace projections [unavailable: "
+                                              "requires centurion.workspace.registry]\n";
+  constexpr std::string_view select_offered = "  /workspace select <id> <revision> — explicitly select a daemon workspace "
+                                              "for this session\n";
+  constexpr std::string_view select_withheld =
+      "  /workspace select <id> <revision> — explicitly select a daemon workspace for this session [unavailable: requires "
+      "centurion.workspace.selection]\n";
+
+  const auto rendered_help = [](capability_projection_server& server) {
+    centurion::cli::console_controller controller(server.config_directory());
+    REQUIRE(controller.connect().has_value());
+    centurion::cli::console_entry_view help;
+    help.kind_                  = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+    help.status_                = "ok";
+    help.shows_command_catalog_ = true;
+    std::ostringstream out;
+    centurion::cli::render_repl_entry(out, help, controller.state().commands_, controller.workspace_controls());
+    return out.str();
+  };
+
+  SECTION("an unadvertised axis is rendered unavailable rather than hidden") {
+    capability_projection_server server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+    const auto                   help = rendered_help(server);
+    // Listed, in the same `[unavailable: requires X]` idiom the catalog uses, so
+    // the help text stays a complete inventory of the client's controls.
+    CHECK(help.contains(list_withheld));
+    CHECK(help.contains(select_withheld));
+    CHECK_FALSE(help.contains(list_offered));
+    CHECK_FALSE(help.contains(select_offered));
+  }
+
+  SECTION("a key present at zero is withheld exactly as an omitted key is") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 0U}, {selection, 0U}}});
+    const auto help = rendered_help(server);
+    CHECK(help.contains(list_withheld));
+    CHECK(help.contains(select_withheld));
+  }
+
+  SECTION("each axis is rendered independently of the other") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 0U}}});
+    const auto help = rendered_help(server);
+    CHECK(help.contains(list_offered));
+    CHECK(help.contains(select_withheld));
+  }
+
+  SECTION("a not-serving daemon withholds both axes even at version one") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_NOT_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    const auto help = rendered_help(server);
+    CHECK(help.contains(list_withheld));
+    CHECK(help.contains(select_withheld));
+  }
+
+  SECTION("advertised capabilities are offered without qualification") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    const auto help = rendered_help(server);
+    CHECK(help.contains(list_offered));
+    CHECK(help.contains(select_offered));
+  }
+
+  SECTION("a renderer given no negotiated projection offers nothing") {
+    // The default argument is the fail-closed one: a caller that negotiated
+    // nothing must not render the affordance as offered.
+    centurion::cli::console_entry_view help;
+    help.kind_                  = "CONSOLE_ENTRY_KIND_COMMAND_RESULT";
+    help.status_                = "ok";
+    help.shows_command_catalog_ = true;
+    std::ostringstream out;
+    centurion::cli::render_repl_entry(out, help);
+    CHECK(out.str().contains(list_withheld));
+    CHECK(out.str().contains(select_withheld));
+  }
 }
 
 TEST_CASE("CLI exit-code mapping is exhaustive", "[cli][exit-code][unit]") {

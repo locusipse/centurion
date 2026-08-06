@@ -337,14 +337,28 @@ auto render_model_command_result(std::ostream& out, const console_entry_view& en
   return false;
 }
 
-auto render_catalog(std::ostream& out, std::span<const console_command_view> commands) -> void {
+auto render_catalog(std::ostream& out, std::span<const console_command_view> commands,
+                    const console_workspace_controls_view& workspace_controls) -> void {
   out << "local controls:\n"
          "  :close — close the selected daemon session and exit\n"
          "  /quit, /exit, :quit — detach this client without closing the daemon session\n"
-         "workspace service controls:\n"
-         "  /workspace list — list safe daemon workspace projections\n"
-         "  /workspace select <id> <revision> — explicitly select a daemon workspace for this session\n"
-         "daemon commands:\n";
+         "workspace service controls:\n";
+  // The `/workspace` controls are client-owned rather than catalog commands, so no daemon-computed `available_` flag
+  // covers them. They are rendered unavailable — in the same idiom the catalog uses — rather than hidden, so the help
+  // text stays a complete inventory while advertising only what the connected daemon actually publishes.
+  const auto render_workspace_control = [&out](std::string_view usage, std::string_view summary, bool available,
+                                               std::string_view capability) {
+    out << "  " << usage << " — " << summary;
+    if (!available) {
+      out << " [unavailable: requires " << capability << ']';
+    }
+    out << '\n';
+  };
+  render_workspace_control("/workspace list", "list safe daemon workspace projections", workspace_controls.list_available_,
+                           "centurion.workspace.registry");
+  render_workspace_control("/workspace select <id> <revision>", "explicitly select a daemon workspace for this session",
+                           workspace_controls.select_available_, "centurion.workspace.selection");
+  out << "daemon commands:\n";
   for (const auto& command : commands) {
     out << "  " << safe_text(command.usage_) << " — " << safe_text(command.summary_);
     if (!command.available_) {
@@ -457,7 +471,7 @@ auto submit_line(console_controller& controller, std::string_view line) -> std::
       }
       diagnostic += '\n';
       std::ostringstream catalog;
-      render_catalog(catalog, controller.state().commands_);
+      render_catalog(catalog, controller.state().commands_, controller.workspace_controls());
       diagnostic += catalog.str();
     } else if (submitted.error().code_ == ingress_error_code::unavailable &&
                (submitted.error().message_.contains("qualified model") ||
@@ -520,8 +534,8 @@ auto render_repl_text(std::ostream& out, std::string_view label, std::string_vie
   } while (begin <= text.size());
 }
 
-auto render_repl_entry(std::ostream& out, const console_entry_view& entry, std::span<const console_command_view> commands)
-    -> void {
+auto render_repl_entry(std::ostream& out, const console_entry_view& entry, std::span<const console_command_view> commands,
+                       const console_workspace_controls_view& workspace_controls) -> void {
   if (entry.kind_ == "CONSOLE_ENTRY_KIND_COMMAND_REQUEST") {
     render_repl_text(out, std::format("[{}] command: ", entry.sequence_), entry.text_.value_or(""));
   } else if (entry.kind_ == "CONSOLE_ENTRY_KIND_USER_INPUT") {
@@ -534,7 +548,7 @@ auto render_repl_entry(std::ostream& out, const console_entry_view& entry, std::
   } else if (entry.kind_ == "CONSOLE_ENTRY_KIND_COMMAND_RESULT") {
     const auto status = entry.status_.value_or("result");
     if (entry.shows_command_catalog_) {
-      render_catalog(out, commands);
+      render_catalog(out, commands, workspace_controls);
     } else if (render_model_command_result(out, entry)) {
     } else if (entry.run_id_) {
       out << '[' << entry.sequence_ << "] " << safe_text(status) << ": run " << safe_text(*entry.run_id_) << '\n';
@@ -767,11 +781,12 @@ auto repl_terminal_renderer::redraw(std::ostream& out, const repl_line_editor& e
 }
 
 auto repl_terminal_renderer::render_entries(std::ostream& out, std::span<const console_entry_view> entries,
-                                            std::span<const console_command_view> commands) -> void {
+                                            std::span<const console_command_view> commands,
+                                            const console_workspace_controls_view& workspace_controls) -> void {
   const std::scoped_lock lock(_mutex);
   const auto             restore_prompt = erase_locked(out);
   for (const auto& entry : entries) {
-    render_repl_entry(out, entry, commands);
+    render_repl_entry(out, entry, commands, workspace_controls);
   }
   if (restore_prompt) {
     redraw_locked(out);
@@ -828,7 +843,8 @@ auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, 
   std::uint64_t                                        last_rendered{};
   std::optional<ingress_error>                         follow_error;
   std::optional<std::string>                           close_outcome;
-  const auto                                           commands = follower.state().commands_;
+  const auto                                           commands           = follower.state().commands_;
+  const auto                                           workspace_controls = follower.workspace_controls();
   std::unique_ptr<linked_run_observers>                run_observers;
   const std::function<void(const console_entry_view&)> render_entry = [&](const console_entry_view& entry) {
     {
@@ -839,7 +855,7 @@ auto run_repl(const repl_options& options, std::istream& in, std::ostream& out, 
       if (prompt_visible) {
         out << '\n';
       }
-      render_repl_entry(out, entry, commands);
+      render_repl_entry(out, entry, commands, workspace_controls);
       last_rendered = entry.sequence_;
       if (prompt_visible) {
         out << prompt;
@@ -964,7 +980,8 @@ auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostrea
     controller.stop();
     return exit_code_for(selected.error().code_);
   }
-  const auto                                           commands = follower.state().commands_;
+  const auto                                           commands           = follower.state().commands_;
+  const auto                                           workspace_controls = follower.workspace_controls();
   std::mutex                                           sequence_mutex;
   std::uint64_t                                        last_rendered{};
   std::unique_ptr<linked_run_observers>                run_observers;
@@ -974,7 +991,7 @@ auto run_terminal_repl_io(const repl_options& options, int input_fd, std::ostrea
       if (entry.sequence_ <= last_rendered) {
         return;
       }
-      renderer.render_entries(out, std::span(&entry, 1), commands);
+      renderer.render_entries(out, std::span(&entry, 1), commands, workspace_controls);
       last_rendered = entry.sequence_;
     }
     if (run_observers) {

@@ -98,6 +98,7 @@ auto console_controller::connect() -> std::expected<void, ingress_error> {
   _endpoint.reset();
   _state.commands_.clear();
   _state.command_catalog_version_ = 0U;
+  _state.workspace_controls_      = {};
   auto layout                     = config::resolve_paths(_config_directory);
   if (!layout) {
     _state.connection_ = console_connection_state::disconnected;
@@ -152,6 +153,28 @@ auto console_controller::connect() -> std::expected<void, ingress_error> {
   _state.connection_ = console_connection_state::connected;
   _state.last_error_ = std::nullopt;
   return {};
+}
+
+auto console_controller::refresh_workspace_controls() -> void {
+  // Read once per connection: `connect` clears the cache, and a projection that could not be read is not cached so a
+  // transient failure is retried rather than frozen into a permanent "unadvertised".
+  if (_state.workspace_controls_.negotiated_ || !_endpoint) {
+    return;
+  }
+  auto capabilities = workspace_capabilities_over_tcp(*_endpoint);
+  if (!capabilities) {
+    return;
+  }
+  // Exactly the predicate `list_workspaces` and `select_workspace` refuse on, so the rendered affordance and the
+  // executed one cannot disagree about what the daemon advertises.
+  _state.workspace_controls_ = {.negotiated_       = true,
+                                .list_available_   = capabilities->serving_ && capabilities->registry_version_ >= 1U,
+                                .select_available_ = capabilities->serving_ && capabilities->selection_version_ >= 1U};
+}
+
+auto console_controller::workspace_controls() -> console_workspace_controls_view {
+  refresh_workspace_controls();
+  return _state.workspace_controls_;
 }
 
 auto console_controller::refresh_model_completions() -> void {
