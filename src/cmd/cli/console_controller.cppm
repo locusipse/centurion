@@ -198,8 +198,22 @@ export auto console_reconnect_delay(const console_reconnect_policy& policy, std:
 export auto console_completions(std::span<const console_command_view> commands, std::string_view input)
     -> std::vector<std::string>;
 
-/** @brief Complete CLI workspace-service controls. @param input Partial input. @return Matching canonical usages. */
-export auto workspace_control_completions(std::string_view input) -> std::vector<std::string>;
+/**
+ * @brief Complete CLI workspace-service controls the connected daemon advertises.
+ *
+ * Each axis of @p controls gates its own usage independently, and an
+ * unadvertised axis is omitted rather than offered-and-marked: a completion has
+ * no "unavailable" idiom the way the REPL catalog does, so the only honest
+ * narrowing is to withhold the candidate. The parameter defaults to a
+ * value-initialised projection, whose axes are all `false`, so a caller that has
+ * negotiated nothing completes nothing.
+ *
+ * @param input Partial input.
+ * @param controls Negotiated workspace-control projection for the connection.
+ * @return Matching canonical usages for the advertised axes only.
+ */
+export auto workspace_control_completions(std::string_view input, const console_workspace_controls_view& controls = {})
+    -> std::vector<std::string>;
 
 /** @brief CLI-private protocol controller shared by the REPL and TUI renderers. */
 export class console_controller {

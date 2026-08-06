@@ -2932,6 +2932,74 @@ TEST_CASE("the REPL renders the workspace controls only as far as the connected 
   }
 }
 
+// The completion half of the same narrowing (task 5911). e704ddb3 gated the REPL
+// catalog, which lists an unadvertised control and marks it `[unavailable: ...]`
+// so the help text stays a complete inventory. A completion candidate has no such
+// idiom — offering a string the operator can only tab into and be refused for is
+// not an inventory, it is a false affordance — so here the narrowing is to
+// withhold the candidate outright. Both axes are gated independently, from the
+// projection the controller already holds, with no extra round trip.
+TEST_CASE("the workspace tab-completions are offered only as far as the connected daemon advertises them",
+          "[cli][console-controller][console][workspace][capability][completion][fail-closed]") {
+  const std::string registry  = "centurion.workspace.registry";
+  const std::string selection = "centurion.workspace.selection";
+
+  const std::string list_usage   = "/workspace list";
+  const std::string select_usage = "/workspace select <id> <revision>";
+
+  const auto completions = [](capability_projection_server& server, std::string_view input) {
+    centurion::cli::console_controller controller(server.config_directory());
+    REQUIRE(controller.connect().has_value());
+    return controller.completions(input);
+  };
+
+  SECTION("an unadvertised axis is withheld rather than offered") {
+    capability_projection_server server({.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {}});
+    const auto                   offered = completions(server, "/workspace");
+    CHECK(std::ranges::find(offered, list_usage) == offered.end());
+    CHECK(std::ranges::find(offered, select_usage) == offered.end());
+  }
+
+  SECTION("a key present at zero is withheld exactly as an omitted key is") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 0U}, {selection, 0U}}});
+    const auto offered = completions(server, "/workspace");
+    CHECK(std::ranges::find(offered, list_usage) == offered.end());
+    CHECK(std::ranges::find(offered, select_usage) == offered.end());
+  }
+
+  SECTION("each axis is completed independently of the other") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 0U}}});
+    const auto offered = completions(server, "/workspace");
+    CHECK(std::ranges::find(offered, list_usage) != offered.end());
+    CHECK(std::ranges::find(offered, select_usage) == offered.end());
+  }
+
+  SECTION("a not-serving daemon withholds both axes even at version one") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_NOT_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    const auto offered = completions(server, "/workspace");
+    CHECK(std::ranges::find(offered, list_usage) == offered.end());
+    CHECK(std::ranges::find(offered, select_usage) == offered.end());
+  }
+
+  SECTION("advertised capabilities are completed") {
+    capability_projection_server server(
+        {.status_ = ::centurion::v1::HEALTH_STATUS_SERVING, .capabilities_ = {{registry, 1U}, {selection, 1U}}});
+    const auto offered = completions(server, "/workspace");
+    CHECK(std::ranges::find(offered, list_usage) != offered.end());
+    CHECK(std::ranges::find(offered, select_usage) != offered.end());
+  }
+
+  SECTION("the free function given no negotiated projection completes nothing") {
+    // The default argument is the fail-closed one, matching the value-initialised
+    // `console_workspace_controls_view` the controller starts every connection at.
+    CHECK(centurion::cli::workspace_control_completions("/workspace").empty());
+    CHECK(centurion::cli::workspace_control_completions("").empty());
+  }
+}
+
 TEST_CASE("CLI exit-code mapping is exhaustive", "[cli][exit-code][unit]") {
   using centurion::cli::exit_code_for;
   using centurion::cli::ingress_error_code;
@@ -3734,6 +3802,10 @@ TEST_CASE("TUI Tab and Shift-Tab traverse the same completion ring in opposite d
   state.presentation_.input_        = "/";
   state.presentation_.input_cursor_ = 1;
   centurion::cli::tui_focus focus   = centurion::cli::tui_focus::input;
+  // The workspace completions are gated on the negotiated projection (task 5911);
+  // advertise both axes so this case keeps exercising the completion ring itself
+  // rather than the capability narrowing, which has its own test.
+  state.daemon_.console_.workspace_controls_ = {.negotiated_ = true, .list_available_ = true, .select_available_ = true};
 
   auto reduced =
       centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete_previous));
@@ -4442,8 +4514,12 @@ TEST_CASE("TUI completion session selection and workflow controls emit only cont
                                          {.run_id_ = "run-b", .relationship_ = "workflow"}};
   centurion::cli::tui_focus focus     = centurion::cli::tui_focus::input;
 
-  state.presentation_.input_        = "/wo";
-  state.presentation_.input_cursor_ = 3;
+  // "/wo" spans one workflow command and both workspace controls; the latter two
+  // are gated on the negotiated projection (task 5911), so advertise both axes to
+  // keep this case about intent emission rather than the capability narrowing.
+  state.daemon_.console_.workspace_controls_ = {.negotiated_ = true, .list_available_ = true, .select_available_ = true};
+  state.presentation_.input_                 = "/wo";
+  state.presentation_.input_cursor_          = 3;
   auto reduced =
       centurion::cli::reduce_tui_input(state, focus, centurion::cli::tui_input_event(centurion::cli::tui_key::complete));
   REQUIRE(reduced.state_.presentation_.completions_.size() == 3);
@@ -4849,6 +4925,10 @@ TEST_CASE("REPL and TUI expose identical completion and help for every advertise
   REQUIRE(controller.create_session("catalog parity").has_value());
   REQUIRE(controller.state().commands_.size() == 20U);
 
+  // Negotiate before snapshotting: the TUI reducer gates its workspace
+  // completions on the projection carried in the state it is handed, so parity
+  // with the controller is only meaningful once that projection is populated.
+  static_cast<void>(controller.workspace_controls());
   centurion::cli::tui_state state;
   state.daemon_.console_            = controller.state();
   state.presentation_.input_        = "/";

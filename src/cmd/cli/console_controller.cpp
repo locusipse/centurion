@@ -267,7 +267,7 @@ auto console_controller::completions(std::string_view input) -> std::vector<std:
   }
   auto local = local_control_completions(input);
   result.insert(result.end(), std::make_move_iterator(local.begin()), std::make_move_iterator(local.end()));
-  auto workspace = workspace_control_completions(input);
+  auto workspace = workspace_control_completions(input, workspace_controls());
   result.insert(result.end(), std::make_move_iterator(workspace.begin()), std::make_move_iterator(workspace.end()));
   std::ranges::sort(result);
   const auto duplicates = std::ranges::unique(result);
@@ -275,10 +275,19 @@ auto console_controller::completions(std::string_view input) -> std::vector<std:
   return result;
 }
 
-auto workspace_control_completions(std::string_view input) -> std::vector<std::string> {
-  std::vector<std::string> result;
-  for (const auto usage : {std::string_view("/workspace list"), std::string_view("/workspace select <id> <revision>")}) {
-    if (usage.starts_with(input)) {
+auto workspace_control_completions(std::string_view input, const console_workspace_controls_view& controls)
+    -> std::vector<std::string> {
+  // Offer each usage only while the connected daemon advertises the axis that
+  // serves it, matching the predicates `list_workspaces` and `select_workspace`
+  // refuse on below. Completing a control the daemon will refuse invites the
+  // operator to type a command whose only possible outcome is a refusal.
+  const std::array<std::pair<std::string_view, bool>, 2U> usages{{
+      {std::string_view("/workspace list"), controls.list_available_},
+      {std::string_view("/workspace select <id> <revision>"), controls.select_available_},
+  }};
+  std::vector<std::string>                                result;
+  for (const auto& [usage, advertised] : usages) {
+    if (advertised && usage.starts_with(input)) {
       result.emplace_back(usage);
     }
   }
