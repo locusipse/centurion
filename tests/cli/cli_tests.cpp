@@ -299,6 +299,53 @@ public:
   }
 };
 
+/**
+ * @brief Thread-safe failure sink for the four fake projection servers' `serve` threads.
+ *
+ * Catch2's assertion macros mutate the shared `RunContext`, which is not thread-safe: an assertion evaluated on a
+ * fixture's server thread races the test thread's own assertions. These fakes therefore never assert where they
+ * detect a problem. They record it here and the fixture destructor replays it on the test thread once the server
+ * thread has been joined, which is the only point at which the recording is both complete and safely readable.
+ *
+ * `record` returns the condition so a caller can both register the failure and use it to abandon the request:
+ * `if (!failures.record(cond, "...")) { return; }` replaces what a throwing `REQUIRE` used to do for control flow.
+ */
+class server_thread_failures {
+  mutable std::mutex       _mutex;
+  std::vector<std::string> _messages;
+
+public:
+  auto record(bool condition, std::string message) -> bool {
+    if (!condition) {
+      const std::scoped_lock lock(_mutex);
+      _messages.push_back(std::move(message));
+    }
+    return condition;
+  }
+
+  auto record(std::string message) -> void {
+    const std::scoped_lock lock(_mutex);
+    _messages.push_back(std::move(message));
+  }
+
+  [[nodiscard]] auto messages() const -> std::vector<std::string> {
+    const std::scoped_lock lock(_mutex);
+    return _messages;
+  }
+};
+
+/**
+ * @brief Replay a joined server thread's recorded failures as test-thread assertions.
+ *
+ * `FAIL_CHECK` rather than `FAIL`: this runs from a fixture destructor, which may itself be running during stack
+ * unwinding from an earlier failed assertion, and a throwing assertion there would terminate the process.
+ */
+auto replay_server_thread_failures(const server_thread_failures& failures) -> void {
+  for (const auto& message : failures.messages()) {
+    FAIL_CHECK(message);
+  }
+}
+
 class submit_disposition_server {
   std::filesystem::path    _path;
   int                      _listener{-1};
@@ -306,6 +353,7 @@ class submit_disposition_server {
   std::atomic<int>         _disposition;
   std::mutex               _mutex;
   std::vector<std::string> _submit_request_ids;
+  server_thread_failures   _failures;
   std::jthread             _thread;
 
   static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
@@ -334,9 +382,13 @@ class submit_disposition_server {
     return true;
   }
 
-  static auto send_frame(int fd, std::uint8_t kind, const ::google::protobuf::MessageLite* message = nullptr) -> void {
+  // Records rather than asserts: this runs on the server thread. See `server_thread_failures`.
+  auto send_frame(int fd, std::uint8_t kind, const ::google::protobuf::MessageLite* message = nullptr) -> void {
     std::string payload;
-    REQUIRE((message == nullptr || message->SerializeToString(&payload)));
+    if (!_failures.record(message == nullptr || message->SerializeToString(&payload),
+                          "fake projection server could not serialize a response")) {
+      return;
+    }
     std::array<unsigned char, 5> header{};
     header[0]         = kind;
     const auto length = static_cast<std::uint32_t>(payload.size());
@@ -344,8 +396,12 @@ class submit_disposition_server {
     header[2]         = static_cast<unsigned char>((length >> 16U) & 0xffU);
     header[3]         = static_cast<unsigned char>((length >> 8U) & 0xffU);
     header[4]         = static_cast<unsigned char>(length & 0xffU);
-    REQUIRE(send_all(fd, header.data(), header.size()));
-    REQUIRE((payload.empty() || send_all(fd, payload.data(), payload.size())));
+    if (!_failures.record(send_all(fd, header.data(), header.size()),
+                          "fake projection server could not send a frame header")) {
+      return;
+    }
+    _failures.record(payload.empty() || send_all(fd, payload.data(), payload.size()),
+                     "fake projection server could not send a frame payload");
   }
 
   static auto populate_session(::centurion::v1::ConsoleSession* session) -> void {
@@ -364,7 +420,9 @@ class submit_disposition_server {
     if (!payload.empty() && !receive_all(fd, payload.data(), payload.size())) {
       return;
     }
-    REQUIRE(payload.starts_with(valid_token));
+    if (!_failures.record(payload.starts_with(valid_token), "fake projection server received an unauthenticated request")) {
+      return;
+    }
     const auto request = std::string_view(payload).substr(valid_token.size());
     switch (header[0]) {
     case 4: {
@@ -402,8 +460,11 @@ class submit_disposition_server {
     }
     case 12: {
       ::centurion::v1::RefreshModelsRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
-      REQUIRE_FALSE(parsed.request_id().empty());
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
+      _failures.record(!parsed.request_id().empty(), "RefreshModels arrived without an idempotency key");
       ::centurion::v1::RefreshModelsResponse response;
       response.mutable_result()->set_catalog_revision(42U);
       send_frame(fd, 1, &response);
@@ -411,7 +472,10 @@ class submit_disposition_server {
     }
     case 24: {
       ::centurion::v1::ListModelsRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
       ::centurion::v1::ListModelsResponse response;
       const auto                          append_model = [&response](std::string provider, std::string model) {
         auto* entry = response.add_models();
@@ -427,7 +491,7 @@ class submit_disposition_server {
       break;
     }
     default:
-      FAIL(std::format("unexpected fake console method {}", header[0]));
+      _failures.record(std::format("unexpected fake console method {}", header[0]));
     }
   }
 
@@ -519,6 +583,9 @@ public:
     ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
+    // The server thread is joined, so its recording is complete and this is the
+    // test thread: the only point at which its failures can be asserted safely.
+    replay_server_thread_failures(_failures);
   }
 
   submit_disposition_server(const submit_disposition_server&)                    = delete;
@@ -545,6 +612,7 @@ class workspace_pagination_server {
   bool                     _repeat_second_token{};
   std::mutex               _mutex;
   std::vector<std::string> _page_tokens;
+  server_thread_failures   _failures;
   std::jthread             _thread;
 
   static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
@@ -573,9 +641,12 @@ class workspace_pagination_server {
     return true;
   }
 
-  static auto send_frame(int fd, const ::google::protobuf::MessageLite& message) -> void {
+  // Records rather than asserts: this runs on the server thread. See `server_thread_failures`.
+  auto send_frame(int fd, const ::google::protobuf::MessageLite& message) -> void {
     std::string payload;
-    REQUIRE(message.SerializeToString(&payload));
+    if (!_failures.record(message.SerializeToString(&payload), "fake projection server could not serialize a response")) {
+      return;
+    }
     std::array<unsigned char, 5> header{};
     header[0]         = 1;
     const auto length = static_cast<std::uint32_t>(payload.size());
@@ -583,8 +654,11 @@ class workspace_pagination_server {
     header[2]         = static_cast<unsigned char>((length >> 16U) & 0xffU);
     header[3]         = static_cast<unsigned char>((length >> 8U) & 0xffU);
     header[4]         = static_cast<unsigned char>(length & 0xffU);
-    REQUIRE(send_all(fd, header.data(), header.size()));
-    REQUIRE(send_all(fd, payload.data(), payload.size()));
+    if (!_failures.record(send_all(fd, header.data(), header.size()),
+                          "fake projection server could not send a frame header")) {
+      return;
+    }
+    _failures.record(send_all(fd, payload.data(), payload.size()), "fake projection server could not send a frame payload");
   }
 
   static auto append_workspace(::centurion::v1::ListWorkspacesResponse& response, std::size_t index) -> void {
@@ -608,7 +682,9 @@ class workspace_pagination_server {
     if (!payload.empty() && !receive_all(fd, payload.data(), payload.size())) {
       return;
     }
-    REQUIRE(payload.starts_with(valid_token));
+    if (!_failures.record(payload.starts_with(valid_token), "fake projection server received an unauthenticated request")) {
+      return;
+    }
     const auto request = std::string_view(payload).substr(valid_token.size());
     switch (header[0]) {
     case 8: {
@@ -627,8 +703,12 @@ class workspace_pagination_server {
     }
     case 21: {
       ::centurion::v1::ListWorkspacesRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
-      REQUIRE(parsed.page().page_size() == 100);
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
+      _failures.record(parsed.page().page_size() == 100,
+                       std::format("ListWorkspaces requested page size {} rather than 100", parsed.page().page_size()));
       {
         const std::scoped_lock lock(_mutex);
         _page_tokens.push_back(parsed.page().page_token());
@@ -640,7 +720,9 @@ class workspace_pagination_server {
         }
         response.mutable_page()->set_next_page_token("page-2");
       } else {
-        REQUIRE(parsed.page().page_token() == "page-2");
+        _failures.record(parsed.page().page_token() == "page-2",
+                         std::format("ListWorkspaces continued with page token '{}' rather than 'page-2'",
+                                     parsed.page().page_token()));
         for (std::size_t index = 100; index < 105; ++index) {
           append_workspace(response, index);
         }
@@ -652,7 +734,7 @@ class workspace_pagination_server {
       break;
     }
     default:
-      FAIL(std::format("unexpected workspace pagination method {}", header[0]));
+      _failures.record(std::format("unexpected workspace pagination method {}", header[0]));
     }
   }
 
@@ -726,6 +808,9 @@ public:
     ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
+    // The server thread is joined, so its recording is complete and this is the
+    // test thread: the only point at which its failures can be asserted safely.
+    replay_server_thread_failures(_failures);
   }
 
   workspace_pagination_server(const workspace_pagination_server&)                    = delete;
@@ -768,6 +853,7 @@ class capability_projection_server {
   std::atomic<bool>        _catalog_served{true};
   std::atomic<std::size_t> _health_checks{};
   std::atomic<std::size_t> _workspace_calls{};
+  server_thread_failures   _failures;
   std::jthread             _thread;
 
   static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
@@ -796,9 +882,12 @@ class capability_projection_server {
     return true;
   }
 
-  static auto send_frame(int fd, const ::google::protobuf::MessageLite& message) -> void {
+  // Records rather than asserts: this runs on the server thread. See `server_thread_failures`.
+  auto send_frame(int fd, const ::google::protobuf::MessageLite& message) -> void {
     std::string payload;
-    REQUIRE(message.SerializeToString(&payload));
+    if (!_failures.record(message.SerializeToString(&payload), "fake projection server could not serialize a response")) {
+      return;
+    }
     std::array<unsigned char, 5> header{};
     header[0]         = 1;
     const auto length = static_cast<std::uint32_t>(payload.size());
@@ -806,8 +895,11 @@ class capability_projection_server {
     header[2]         = static_cast<unsigned char>((length >> 16U) & 0xffU);
     header[3]         = static_cast<unsigned char>((length >> 8U) & 0xffU);
     header[4]         = static_cast<unsigned char>(length & 0xffU);
-    REQUIRE(send_all(fd, header.data(), header.size()));
-    REQUIRE(send_all(fd, payload.data(), payload.size()));
+    if (!_failures.record(send_all(fd, header.data(), header.size()),
+                          "fake projection server could not send a frame header")) {
+      return;
+    }
+    _failures.record(send_all(fd, payload.data(), payload.size()), "fake projection server could not send a frame payload");
   }
 
   auto handle(int fd) -> void {
@@ -821,7 +913,9 @@ class capability_projection_server {
     if (!payload.empty() && !receive_all(fd, payload.data(), payload.size())) {
       return;
     }
-    REQUIRE(payload.starts_with(valid_token));
+    if (!_failures.record(payload.starts_with(valid_token), "fake projection server received an unauthenticated request")) {
+      return;
+    }
     const auto request = std::string_view(payload).substr(valid_token.size());
     switch (header[0]) {
     case 8: {
@@ -861,7 +955,10 @@ class capability_projection_server {
     case 23: {
       _workspace_calls.fetch_add(1);
       ::centurion::v1::SelectWorkspaceRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
       ::centurion::v1::SelectWorkspaceResponse response;
       auto*                                    selection = response.mutable_result()->mutable_selection();
       selection->set_console_session_id(parsed.console_session_id());
@@ -875,7 +972,7 @@ class capability_projection_server {
       break;
     }
     default:
-      FAIL(std::format("unexpected capability projection method {}", header[0]));
+      _failures.record(std::format("unexpected capability projection method {}", header[0]));
     }
   }
 
@@ -952,6 +1049,9 @@ public:
     ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
+    // The server thread is joined, so its recording is complete and this is the
+    // test thread: the only point at which its failures can be asserted safely.
+    replay_server_thread_failures(_failures);
   }
 
   capability_projection_server(const capability_projection_server&)                    = delete;
@@ -987,6 +1087,7 @@ class linked_run_projection_server {
   std::optional<::centurion::v1::InteractionStatus> _interaction_terminal_status;
   bool                                              _explicit_reconnect{};
   std::vector<std::string>                          _watch_console_sessions;
+  server_thread_failures                            _failures;
   std::jthread                                      _thread;
 
   static auto receive_all(int fd, void* buffer, std::size_t size) -> bool {
@@ -1015,9 +1116,13 @@ class linked_run_projection_server {
     return true;
   }
 
-  static auto send_frame(int fd, std::uint8_t kind, const ::google::protobuf::MessageLite* message = nullptr) -> void {
+  // Records rather than asserts: this runs on the server thread. See `server_thread_failures`.
+  auto send_frame(int fd, std::uint8_t kind, const ::google::protobuf::MessageLite* message = nullptr) -> void {
     std::string payload;
-    REQUIRE((message == nullptr || message->SerializeToString(&payload)));
+    if (!_failures.record(message == nullptr || message->SerializeToString(&payload),
+                          "fake projection server could not serialize a response")) {
+      return;
+    }
     std::array<unsigned char, 5> header{};
     header[0]         = kind;
     const auto length = static_cast<std::uint32_t>(payload.size());
@@ -1025,8 +1130,12 @@ class linked_run_projection_server {
     header[2]         = static_cast<unsigned char>((length >> 16U) & 0xffU);
     header[3]         = static_cast<unsigned char>((length >> 8U) & 0xffU);
     header[4]         = static_cast<unsigned char>(length & 0xffU);
-    REQUIRE(send_all(fd, header.data(), header.size()));
-    REQUIRE((payload.empty() || send_all(fd, payload.data(), payload.size())));
+    if (!_failures.record(send_all(fd, header.data(), header.size()),
+                          "fake projection server could not send a frame header")) {
+      return;
+    }
+    _failures.record(payload.empty() || send_all(fd, payload.data(), payload.size()),
+                     "fake projection server could not send a frame payload");
   }
 
   auto handle(int fd) -> void {
@@ -1040,7 +1149,9 @@ class linked_run_projection_server {
     if (!payload.empty() && !receive_all(fd, payload.data(), payload.size())) {
       return;
     }
-    REQUIRE(payload.starts_with(valid_token));
+    if (!_failures.record(payload.starts_with(valid_token), "fake projection server received an unauthenticated request")) {
+      return;
+    }
     const auto request = std::string_view(payload).substr(valid_token.size());
     switch (header[0]) {
     case 2: {
@@ -1054,7 +1165,10 @@ class linked_run_projection_server {
     }
     case 3: {
       ::centurion::v1::WatchRunRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
       std::size_t watch_index{};
       {
         const std::scoped_lock lock(_mutex);
@@ -1069,7 +1183,10 @@ class linked_run_projection_server {
         constexpr std::array statuses{::centurion::v1::RUN_STATUS_PENDING,       ::centurion::v1::RUN_STATUS_RUNNABLE,
                                       ::centurion::v1::RUN_STATUS_RUNNING,       ::centurion::v1::RUN_STATUS_WAITING_ACTIVITY,
                                       ::centurion::v1::RUN_STATUS_WAITING_RETRY, ::centurion::v1::RUN_STATUS_WAITING_USER};
-        REQUIRE(watch_index < statuses.size());
+        if (!_failures.record(watch_index < statuses.size(),
+                              std::format("watch {} exceeded the {} scripted statuses", watch_index, statuses.size()))) {
+          return;
+        }
         response.mutable_event()->mutable_status_changed()->set_current_status(statuses[watch_index]);
       } else if (_interaction_terminal_status) {
         auto* terminal = response.mutable_event()->mutable_interaction_terminal();
@@ -1119,7 +1236,10 @@ class linked_run_projection_server {
     }
     case 13: {
       ::centurion::v1::PrepareRunFollowRequest parsed;
-      REQUIRE(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())));
+      if (!_failures.record(parsed.ParseFromArray(request.data(), static_cast<int>(request.size())),
+                            "fake projection server could not parse a request")) {
+        return;
+      }
       ::centurion::v1::PrepareRunFollowResponse response;
       response.mutable_result()->set_console_session_id(parsed.console_session_id());
       response.mutable_result()->set_run_id(parsed.run_id());
@@ -1129,7 +1249,7 @@ class linked_run_projection_server {
       break;
     }
     default:
-      FAIL(std::format("unexpected linked-run fake method {}", header[0]));
+      _failures.record(std::format("unexpected linked-run fake method {}", header[0]));
     }
   }
 
@@ -1205,6 +1325,9 @@ public:
     ::close(_listener);
     std::error_code ignored;
     std::filesystem::remove_all(_path, ignored);
+    // The server thread is joined, so its recording is complete and this is the
+    // test thread: the only point at which its failures can be asserted safely.
+    replay_server_thread_failures(_failures);
   }
 
   [[nodiscard]] auto config_directory() const -> std::filesystem::path {
