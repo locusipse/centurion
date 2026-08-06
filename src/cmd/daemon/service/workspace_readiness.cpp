@@ -9,6 +9,7 @@
  */
 #include "workspace_readiness.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -17,8 +18,7 @@ import centurion.store;
 namespace centurion::service {
 
 auto is_workspace_capability(std::string_view capability) noexcept -> bool {
-  return capability == workspace_registry_capability || capability == workspace_selection_capability ||
-         is_workspace_tool_capability(capability);
+  return std::ranges::contains(workspace_capability_keys, capability);
 }
 
 auto is_workspace_tool_capability(std::string_view capability) noexcept -> bool {

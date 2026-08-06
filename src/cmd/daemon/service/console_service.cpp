@@ -700,22 +700,31 @@ auto console_service::health() const -> ::centurion::v1::CheckResponse {
   // gate consults through advertised_capability, which fails an unmet key closed).
   for (const auto key : {artifact_metadata_capability, artifact_download_capability, artifact_upload_capability})
     (*response.mutable_capabilities())[std::string(key)] = advertised_capability(key).value_or(0U);
-  // The two console-plane workspace keys have been part of the published health
-  // contract since the registry landed, and clients index them directly, so they
-  // keep their guaranteed presence and carry their readiness in the value —
-  // exactly the artifact treatment above. What changed is that the value is now
-  // derived from the same fail-closed probe the dispatch gate consults instead of
-  // being the constant `1`.
-  for (const auto key : {workspace_registry_capability, workspace_selection_capability})
-    (*response.mutable_capabilities())[std::string(key)] = advertised_capability(key).value_or(0U);
-  // The two model-facing workspace tool keys are new, and the contract for a new
-  // key is absence until its complete runtime slice lands (protos/README.md
-  // health negotiation). They are therefore emitted only when advertised: an
-  // unconfigured or non-operational daemon carries no entry at all rather than a
-  // zero a client might mistake for a key it can negotiate down to.
-  for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
-    if (const auto advertised = advertised_capability(key))
+  // Every workspace key is emitted from the one canonical list, and its presence
+  // class is decided by `is_workspace_tool_capability` — the same predicate the
+  // advertisement policy in workspace_readiness.cpp classifies by. Two hardcoded
+  // key lists used to make that decision here independently, so a fifth key added
+  // to the predicate inherited whichever loop its author reached for rather than
+  // the class the predicate had just assigned it.
+  //
+  //   - A console-plane key (registry, selection) has been part of the published
+  //     health contract since the registry landed and clients index it directly,
+  //     so it keeps guaranteed presence and carries its readiness in the value —
+  //     exactly the artifact treatment above.
+  //   - A model-facing tool key is absent until its complete runtime slice lands
+  //     (protos/README.md health negotiation). An unconfigured or non-operational
+  //     daemon carries no entry at all rather than a zero a client might mistake
+  //     for a key it can negotiate down to.
+  //
+  // Both values still come from the same fail-closed probe the dispatch gate
+  // consults, so this classification changes rendering only, never admission.
+  for (const auto key : workspace_capability_keys) {
+    const auto advertised = advertised_capability(key);
+    if (!is_workspace_tool_capability(key))
+      (*response.mutable_capabilities())[std::string(key)] = advertised.value_or(0U);
+    else if (advertised)
       (*response.mutable_capabilities())[std::string(key)] = *advertised;
+  }
   return response;
 }
 

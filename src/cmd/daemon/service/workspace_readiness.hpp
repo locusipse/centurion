@@ -10,6 +10,7 @@
  */
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -55,6 +56,21 @@ inline constexpr std::string_view workspace_read_file_tool_capability = "workspa
  * *authority* asks for the capability that appears in `workspace_grants`.
  */
 inline constexpr std::string_view workspace_read_file_model_capability = "filesystem.workspace.read";
+
+/**
+ * @brief Every workspace capability key, in one enumerable list.
+ *
+ * The health producer iterates this rather than restating the keys, and classifies
+ * each one it emits with `is_workspace_tool_capability` below. That is what makes a
+ * fifth key inherit its class from the predicate instead of from whichever emission
+ * loop its author happened to copy.
+ */
+inline constexpr std::array<std::string_view, 4> workspace_capability_keys{
+    workspace_registry_capability,
+    workspace_selection_capability,
+    workspace_read_file_tool_capability,
+    workspace_read_file_model_capability,
+};
 
 /** @brief Whether @p capability is one of the four workspace capability keys. */
 [[nodiscard]] auto is_workspace_capability(std::string_view capability) noexcept -> bool;
