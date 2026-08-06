@@ -13,6 +13,7 @@
 #include "rpc_audit.hpp"
 #include "run_service.hpp"
 
+#include <array>
 #include <string>
 #include <utility>
 
@@ -51,6 +52,16 @@ auto embedded_gate(cs::rpc_operation operation, cs::rpc_audit_recorder& audit, c
       .audit_transport_  = transport,
   };
 }
+
+// The trusted embedded transport composes no probe, which disables the capability
+// gate for anything dispatched through this context. That is correct for exactly
+// the three baseline RunService operations it routes, all of which declare no
+// capability key — and it stays correct only while that remains true (task 5881).
+// Routing a keyed operation through this gate would silently ungate it; asserting
+// the coverage here makes that a build failure rather than an invisible hole.
+constexpr std::array embedded_operations{cs::rpc_operation::start_run, cs::rpc_operation::get_run, cs::rpc_operation::watch_run};
+static_assert(cs::capability_probe_covers(embedded_operations, cs::capability_probe_source::none),
+              "the probeless embedded gate may serve only operations that declare no capability key");
 
 } // namespace
 

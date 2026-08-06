@@ -103,8 +103,8 @@ constexpr std::array policies{
     // whose reuse across chunks is absorbed by the offset resume instead of deduped.
     rpc_operation_semantics{"centurion.v1.ArtifactService.UploadArtifact", "centurion.artifacts.upload", mib, 64 * kib, 60s, 24h,
                             rpc_idempotency::offset_resume, true, false},
-    rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifactUpload", "centurion.artifacts.upload", 4 * kib, 64 * kib, 10s,
-                            60s, rpc_idempotency::read_only, false, false},
+    rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifactUpload", "centurion.artifacts.upload", 4 * kib, 64 * kib,
+                            10s, 60s, rpc_idempotency::read_only, false, false},
     rpc_operation_semantics{"centurion.v1.ArtifactService.CommitArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
                             30s, 120s, rpc_idempotency::achieved_state, true, false},
     rpc_operation_semantics{"centurion.v1.ArtifactService.AbortArtifactUpload", "centurion.artifacts.upload", 8 * kib, 64 * kib,
@@ -162,6 +162,34 @@ consteval auto only_the_declared_rows_omit_a_capability() -> bool {
 
 static_assert(only_the_declared_rows_omit_a_capability(),
               "every rpc_operation outside the baseline run/health surface must declare a capability key");
+
+// `declared_capability_source` is stated as an exhaustive switch over the
+// operation enum so a transport TU can consult it at compile time — the policies
+// table lives here and is not reachable from a header. That makes it a second
+// statement of the same fact, so it is proved against the first one here.
+//
+// The rule it is proved against is the composition contract itself: a
+// `centurion.artifacts.*` key is answered only behind `artifact_capability_probe`,
+// a `centurion.workspace.*` key only behind `workspace_capability_probe`, and
+// every other declared key by `console_service::advertised_capability`'s own
+// resolution. Re-keying an operation onto a different family without restating its
+// source — or classifying a new operation into the wrong one — fails the build
+// here rather than silently making a transport's coverage assertion vacuous.
+consteval auto every_classification_matches_its_declared_key() -> bool {
+  for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {
+    const auto key      = policies[value].capability_;
+    const auto expected = key.empty()                               ? capability_probe_source::none
+                          : key.starts_with("centurion.artifacts.") ? capability_probe_source::artifact
+                          : key.starts_with("centurion.workspace.") ? capability_probe_source::workspace
+                                                                    : capability_probe_source::console;
+    if (declared_capability_source(static_cast<rpc_operation>(value)) != expected)
+      return false;
+  }
+  return true;
+}
+
+static_assert(every_classification_matches_its_declared_key(),
+              "declared_capability_source must agree with the capability key each operation declares");
 
 // The workspace service's fully qualified method prefix. Workspace-ness is read
 // off the row's own `name_` rather than from a second hand-maintained list of

@@ -22,6 +22,7 @@
 #include "run_service.hpp"
 #include "tls_identity.hpp"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <concepts>
@@ -580,6 +581,27 @@ struct tls_listener::impl {
     const std::string_view leaf(values.front().data(), values.front().size());
     return authenticate_leaf(*cfg_.snapshot_, leaf);
   }
+
+  // Every operation dispatched through `dispatch_artifact`'s gate below, and the
+  // probe sources that gate composes (task 5881). The `console_service` built
+  // there answers its own keys and is given `artifact_capability_probe` as its
+  // extension; it is given no workspace probe, which is deliberate — see the
+  // service-plane guard in console_service_tests.cpp (task 5849) and ADR-0040's
+  // treatment of `mutual_tls` as a non-owner transport. Adding a workspace method
+  // to this gate without also composing that probe fails the build here instead of
+  // shipping a method that refuses every call for a reason no client can see.
+  //
+  // The three RunService operations and the two console streams this listener also
+  // serves are not in this set: they are dispatched through the gates
+  // `local_reference.cpp` composes, which carry their own assertions.
+  static constexpr std::array tls_artifact_operations{
+      cs::rpc_operation::get_artifact,           cs::rpc_operation::list_artifacts,        cs::rpc_operation::download_artifact,
+      cs::rpc_operation::begin_artifact_upload,  cs::rpc_operation::upload_artifact,       cs::rpc_operation::get_artifact_upload,
+      cs::rpc_operation::commit_artifact_upload, cs::rpc_operation::abort_artifact_upload,
+  };
+  static_assert(cs::capability_probe_covers(tls_artifact_operations,
+                                            cs::capability_probe_source::console | cs::capability_probe_source::artifact),
+                "the TLS artifact gate must compose a probe that resolves every key its routed operations declare");
 
   /** @brief Construct the authenticated service-plane artifact authority for one dispatch. */
   template <typename Request, typename Fn>

@@ -14,6 +14,7 @@
 #include "rpc_dispatch.hpp"
 #include "run_service.hpp"
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -61,6 +62,26 @@ auto local_gate(cs::rpc_operation operation, std::string_view principal, cs::rpc
       .audit_transport_      = transport,
   };
 }
+
+// The two probe compositions this file builds, and what each one resolves (task
+// 5881). `local_gate`'s probe parameter defaults to empty, and an empty probe
+// disables the capability gate outright, so a routed operation that acquired a
+// capability key would stop being gated here without any visible change at the
+// call site — the assertion turns that into a build failure.
+//
+//   - The RunService entry points below pass no probe at all. That is correct for
+//     exactly the baseline surface, whose rows declare no key.
+//   - The two console streams pass a `console_service` built with no capability
+//     extension, so it resolves the console-owned keys and nothing else. Both
+//     `WatchConsole` and `WatchModels` declare console-owned keys.
+constexpr std::array local_ungated_operations{cs::rpc_operation::start_run, cs::rpc_operation::get_run,
+                                              cs::rpc_operation::watch_run};
+static_assert(cs::capability_probe_covers(local_ungated_operations, cs::capability_probe_source::none),
+              "the probeless local gate may serve only operations that declare no capability key");
+
+constexpr std::array local_console_stream_operations{cs::rpc_operation::watch_console, cs::rpc_operation::watch_models};
+static_assert(cs::capability_probe_covers(local_console_stream_operations, cs::capability_probe_source::console),
+              "the local console-stream gate must compose a probe that resolves every key its routed operations declare");
 
 } // namespace
 

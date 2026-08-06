@@ -221,6 +221,28 @@ consteval auto every_operation_routes_to_one_method() -> bool {
 static_assert(every_operation_routes_to_one_method(),
               "every rpc_operation must map to exactly one loopback transport method byte");
 
+// The probe-coverage half of the same invariant (task 5881). Routing an operation
+// is not enough: the gate this listener composes per dispatch must also be able to
+// *resolve* that operation's declared capability key, or the operation is refused
+// for a structural reason no runtime test can tell apart from a correct
+// fail-closed refusal.
+//
+// This listener composes all three sources — `console_service` answers its own
+// keys, and it is constructed with `workspace_capability_probe` fronting
+// `artifact_capability_probe` in one chain (see the composition in `dispatch`) —
+// and the assertion above proves it routes every operation, so the routed set here
+// is the whole enum rather than a hand-kept list that could go stale.
+consteval auto loopback_probe_resolves_every_routed_key() -> bool {
+  std::array<rpc_operation, static_cast<std::size_t>(rpc_operation::abort_artifact_upload) + 1U> routed{};
+  for (auto value = 0U; value < routed.size(); ++value)
+    routed[value] = static_cast<rpc_operation>(value);
+  return capability_probe_covers(routed, capability_probe_source::console | capability_probe_source::workspace |
+                                             capability_probe_source::artifact);
+}
+
+static_assert(loopback_probe_resolves_every_routed_key(),
+              "the loopback listener must compose a probe that resolves every key its routed operations declare");
+
 auto decode_length(const unsigned char* header) -> std::uint32_t {
   return (static_cast<std::uint32_t>(header[1]) << 24U) | (static_cast<std::uint32_t>(header[2]) << 16U) |
          (static_cast<std::uint32_t>(header[3]) << 8U) | static_cast<std::uint32_t>(header[4]);

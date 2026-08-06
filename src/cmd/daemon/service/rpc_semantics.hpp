@@ -11,6 +11,7 @@
 
 #include "run_service.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -109,6 +110,110 @@ struct rpc_call_context {
  *         degraded, which is the owning service's decision, not a dispatch gate.
  */
 using rpc_capability_probe = std::function<std::optional<std::uint32_t>(std::string_view capability)>;
+
+/**
+ * @brief The probe that must be composed for one declared capability key to resolve.
+ *
+ * A key is resolved by exactly one of three composable sources: `console_service`
+ * answers its own `centurion.console.*`, `centurion.interactions`, and
+ * `centurion.agent.*` keys directly; `workspace_capability_probe` answers the
+ * `centurion.workspace.*` keys; `artifact_capability_probe` answers the
+ * `centurion.artifacts.*` keys. A transport that does not compose the source a
+ * routed operation needs gets `nullopt` for structural reasons rather than because
+ * the daemon is unready — an invisible always-refuse that is indistinguishable, at
+ * runtime, from a correct fail-closed refusal.
+ */
+enum class capability_probe_source : unsigned {
+  none      = 0U, /**< The baseline run/health surface, which declares no key and is never gated. */
+  console   = 1U, /**< Resolved by `console_service::advertised_capability` itself. */
+  workspace = 2U, /**< Resolved only behind `workspace_capability_probe`. */
+  artifact  = 4U, /**< Resolved only behind `artifact_capability_probe`. */
+};
+
+/** @brief Combine probe sources into the mask a gate composition supplies. */
+[[nodiscard]] constexpr auto operator|(capability_probe_source left, capability_probe_source right) -> capability_probe_source {
+  return static_cast<capability_probe_source>(static_cast<unsigned>(left) | static_cast<unsigned>(right));
+}
+
+/**
+ * @brief The probe source that resolves @p operation's declared capability key.
+ *
+ * The switch is deliberately exhaustive with no `default`, so an added operation
+ * fails to compile until its key's source is stated. `rpc_semantics.cpp` proves
+ * this classification agrees with the capability column of the policies table, so
+ * the two cannot drift.
+ */
+[[nodiscard]] consteval auto declared_capability_source(rpc_operation operation) -> capability_probe_source {
+  switch (operation) {
+  case rpc_operation::start_run:
+  case rpc_operation::get_run:
+  case rpc_operation::watch_run:
+  case rpc_operation::check_health:
+    return capability_probe_source::none;
+  case rpc_operation::prepare_run_follow:
+  case rpc_operation::pause_run:
+  case rpc_operation::resume_run:
+  case rpc_operation::cancel_run:
+  case rpc_operation::create_console:
+  case rpc_operation::get_console:
+  case rpc_operation::list_consoles:
+  case rpc_operation::close_console:
+  case rpc_operation::submit_console:
+  case rpc_operation::watch_console:
+  case rpc_operation::command_catalog:
+  case rpc_operation::refresh_models:
+  case rpc_operation::list_models:
+  case rpc_operation::explain_model:
+  case rpc_operation::get_console_model_selection:
+  case rpc_operation::select_console_model:
+  case rpc_operation::watch_models:
+  case rpc_operation::list_interactions:
+  case rpc_operation::answer_interaction:
+  case rpc_operation::get_agent_turn:
+    return capability_probe_source::console;
+  case rpc_operation::register_workspace:
+  case rpc_operation::unregister_workspace:
+  case rpc_operation::list_workspaces:
+  case rpc_operation::show_workspace:
+  case rpc_operation::select_workspace:
+    return capability_probe_source::workspace;
+  case rpc_operation::get_artifact:
+  case rpc_operation::list_artifacts:
+  case rpc_operation::download_artifact:
+  case rpc_operation::begin_artifact_upload:
+  case rpc_operation::upload_artifact:
+  case rpc_operation::get_artifact_upload:
+  case rpc_operation::commit_artifact_upload:
+  case rpc_operation::abort_artifact_upload:
+    return capability_probe_source::artifact;
+  }
+  return capability_probe_source::none;
+}
+
+/**
+ * @brief Whether a gate composed of @p composed resolves every key @p routed declares.
+ *
+ * Each gate composition site states the operations dispatched through it and the
+ * probe sources it composed, and asserts this at compile time. Commit `0967c654`
+ * made "an operation with no declared key" a build error; this is the same
+ * invisible-hole class one layer down — "an operation whose declared key this
+ * transport's probe can never answer". Both fail the build rather than shipping a
+ * surface that looks gated and refuses everything.
+ *
+ * An operation classified `none` needs no source: `authorize_rpc_capability`
+ * returns early on an empty key, so a gate composed with no probe at all is
+ * correct for exactly the baseline run/health surface.
+ */
+template <std::size_t routed_count>
+[[nodiscard]] consteval auto capability_probe_covers(const std::array<rpc_operation, routed_count>& routed,
+                                                     capability_probe_source                        composed) -> bool {
+  for (const auto operation : routed) {
+    const auto required = static_cast<unsigned>(declared_capability_source(operation));
+    if ((required & ~static_cast<unsigned>(composed)) != 0U)
+      return false;
+  }
+  return true;
+}
 
 /** @brief Return the canonical contract for one shipped operation. */
 [[nodiscard]] auto rpc_semantics(rpc_operation operation) noexcept -> const rpc_operation_semantics&;
