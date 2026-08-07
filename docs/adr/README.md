@@ -88,6 +88,7 @@ What becomes easier, what becomes harder, what is now a commitment.
 - [0038 — Completed console history as checkpoint authority](0038-checkpoint-history-authority.md) (accepted)
 - [0039 — Terminal tool-authority violations](0039-terminal-tool-authority-violations.md) (accepted)
 - [0040 — Capability-gated workspace mutation and contained execution](0040-capability-gated-workspace-mutation-and-contained-execution.md) (accepted; extends ADR-0020 with separately grantable mutation, process, and Git-inspection capabilities without weakening its read-only boundary)
+- [0041 — CLI client concurrency topology](0041-cli-client-concurrency-topology.md) (accepted; brings the CLI's client-side concurrency onto `centurion.async` without altering ADR-0010's command-owned layering)
 
 The interactive-console architecture is the combined contract of ADR-0010
 (command ownership), ADR-0011 (durability), ADR-0012 (wire service), ADR-0013

@@ -16,6 +16,7 @@ authoritative for its column.
 | Runtime architecture, component boundaries, invariants      | [docs/tech-spec.md](docs/tech-spec.md)       |
 | Workflow replay engine (definitions, runs, evaluators, control) | [docs/workflow-engine.md](docs/workflow-engine.md) |
 | Daemon internal layout — where components live, layering, invariants | [src/cmd/daemon/README.md](src/cmd/daemon/README.md) |
+| Terminal client architecture — engine/presentation layering, client concurrency | [docs/cli-architecture.md](docs/cli-architecture.md) |
 | Daemon transport — wire protocol, framing, auth, threading, streaming | [docs/transport.md](docs/transport.md)       |
 | SQLite entities, columns, state machines, transaction rules | [docs/data-model.md](docs/data-model.md)     |
 | Delivery sequence, current implementation status, exit gates| [docs/roadmap.md](docs/roadmap.md)           |

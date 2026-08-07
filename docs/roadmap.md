@@ -931,6 +931,62 @@ interaction payloads retain their durable identifiers through transport
 adaptation, rendering, keyboard selection, answer preparation, and daemon input
 submission rather than exposing only an aggregate count.
 
+### Terminal client architecture sequence
+
+None of the following slices have started. They deliver the target architecture
+in [cli-architecture.md](cli-architecture.md) and the executor topology accepted
+in [ADR-0041](adr/0041-cli-client-concurrency-topology.md). Slices 1–5 change no
+wire contract and are invisible to the daemon; slice 6 extends
+[ADR-0032](adr/0032-canonical-rpc-semantics-artifact-streams-and-authenticated-grpc-transports.md).
+The shipped REPL/TUI parity fixture — the one that drives identical logical
+input and committed-event streams through both adapters and compares their
+reduced durable console projections — is the standing regression gate for every
+slice below.
+
+1. **Layering slice.** Split `src/cmd/cli` into `engine/`, `repl/`, `tui/`, and
+   `command/` as separate targets, with `engine/transport/` holding the TCP and
+   gRPC adapters and Protobuf/gRPC as `PRIVATE` dependencies of the engine. The
+   generated-stub custom commands and their authoritative-output prune move into
+   `engine/`. No behavior change. *Exit:* no presentation target links a
+   Protobuf or gRPC target; a fresh configure leaves no orphaned generated stub;
+   the parity fixture and PTY gates pass unchanged.
+2. **Test-seam slice.** Split `tests/cli` into an engine test target that links
+   no daemon-private target and drives no pseudo-terminal, and a presentation
+   target that retains the PTY and shipped-command coverage. *Exit:* engine
+   tests build without `console_engine.hpp` or `tcp_listener.hpp`.
+3. **Executor slice.** Apply ADR-0041: inject a `centurion::async::executor&`,
+   establish single-executor affinity, convert operations to
+   `task<std::expected<T, ingress_error>>`, post stream sinks to the engine
+   executor, and offload synchronous transport to a `blocking_executor`.
+   Per-run observers become `task_scope` children, replacing the bespoke worker
+   pool; the TUI's controller event queue, follower threads, and selection mutex
+   are removed. *Exit:* the engine creates no thread and holds no mutex;
+   reconnect backoff is proven on a `manual_executor` via `advance_by` with no
+   real sleeping; parity and PTY gates pass.
+4. **Projection slice.** Split the single console view state into per-facet
+   projections carrying independent generation counters, and move the
+   daemon-derived half of the TUI reducer into the engine. *Exit:* a front end
+   re-reads only the facets whose generation advanced, and no presentation state
+   retains a second copy of a durable projection.
+5. **Capability slice.** Extend `HealthService` negotiation from the workspace
+   controls to every facet, so an unadvertised capability is withheld rather
+   than offered. *Exit:* no affordance is rendered for a capability the
+   connected daemon does not advertise.
+6. **Remote console slice.** Route the unary `ConsoleService`,
+   `WorkspaceService`, and `InteractionService` operations on the gRPC adapters,
+   and extend engine transport selection to the console surface. *Exit:* engine
+   console, workspace, and model operations succeed over Unix and TLS, and
+   connection no longer fails closed on a non-loopback profile.
+7. **External-client prerequisites.** Establish a release tag convention,
+   publish a protos-only artifact with a released hash, and document the
+   client-behavior contract in [../protos/README.md](../protos/README.md) —
+   cursor and gap handling, transcript dedup, catalog paging atomicity,
+   stale-completion fencing, and request-id retention. *Exit:* a non-CLI client
+   can pin a version and implement the contract without reading C++ sources.
+
+Slices 1–3 are independent of slice 6 and may land first. Slice 6 gates any
+non-loopback client, including one outside this repository.
+
 ## Delivery principles
 
 - Build vertical slices with executable recovery tests.
