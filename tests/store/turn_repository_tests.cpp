@@ -1488,6 +1488,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
   REQUIRE(migrations.has_value());
+  REQUIRE(**migrations->revert(database) == 23);
   const auto reverted = migrations->revert(database);
   REQUIRE(reverted.has_value());
   REQUIRE(reverted->has_value());
@@ -1497,7 +1498,7 @@ VALUES ('019f1000-0000-7000-8000-000000000006',2,'019f1000-0000-7000-8000-000000
 
   const auto reapplied = migrations->run(database);
   REQUIRE(reapplied.has_value());
-  CHECK(*reapplied == 1U);
+  CHECK(*reapplied == 2U);
   auto admitted = turns.admit(request);
   INFO((admitted ? std::string_view{} : admitted.error().message()));
   REQUIRE(admitted.has_value());

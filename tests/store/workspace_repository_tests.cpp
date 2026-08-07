@@ -244,7 +244,7 @@ TEST_CASE("workspace registration selection and removal are owner and revision f
   workspace_fixture fixture("repository");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
 
   centurion::store::console_repository consoles(database);
   auto                                 console = consoles.create_session(centurion::store::new_console_session{
@@ -342,7 +342,7 @@ TEST_CASE("compiled read tool reconciliation and agent snapshots freeze exact bo
   workspace_fixture fixture("tool-registry");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
 
   centurion::store::tool_registry_repository tools(database);
   const auto                                 compiled = centurion::store::compiled_workspace_read_file_definition(at(200));
@@ -389,7 +389,7 @@ TEST_CASE("tool call admission rejects workspace and grant revision drift before
   workspace_fixture fixture("tool-call-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
   REQUIRE(snapshot.authority_.has_value());
 
@@ -442,7 +442,7 @@ TEST_CASE("tool dispatch revalidates the exact frozen workspace and owner grant 
   workspace_fixture fixture("tool-dispatch-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
   static_cast<void>(seed_tool_lineage(database, fixture.database_path()));
 
   centurion::store::tool_call_repository calls(database);
@@ -523,7 +523,7 @@ TEST_CASE("logical tool calls preserve normalized lineage and commit one termina
   workspace_fixture fixture("tool-call-terminal");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -636,7 +636,7 @@ TEST_CASE("generation fences stale completion and retention preserves live repla
   workspace_fixture fixture("tool-call-fence");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
   std::ignore = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -727,7 +727,7 @@ TEST_CASE("workspace tool migration downgrades to 0010 and reapplies without pri
   workspace_fixture fixture("migration");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 22U);
+  REQUIRE(migrator.run(database).value() == 23U);
 
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
@@ -759,6 +759,8 @@ insert into tool_definitions (
   'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '{}', 201
 );
 )sql") == SQLITE_CONSTRAINT);
+
+  REQUIRE(**migrator.revert(database) == 23);
 
   REQUIRE(**migrator.revert(database) == 22);
   REQUIRE(**migrator.revert(database) == 21);
@@ -796,10 +798,12 @@ insert into tool_definitions (
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 0);
 
-  REQUIRE(migrator.run(database).value() == 10U);
+  REQUIRE(migrator.run(database).value() == 11U);
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
+
+  REQUIRE(**migrator.revert(database) == 23);
 
   REQUIRE(**migrator.revert(database) == 22);
   REQUIRE(**migrator.revert(database) == 21);
@@ -852,7 +856,7 @@ insert into tool_definitions (
   CHECK(scalar(fixture.database_path(), "select count(*) from console_sessions where id = "
                                         "'019b0000-0000-7000-8000-000000000020'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 12U);
+  REQUIRE(migrator.run(database).value() == 13U);
   CHECK(scalar(fixture.database_path(),
                "select count(*) from sqlite_schema where type = 'table' and name in "
                "('workspaces', 'workspace_grants', 'console_session_workspaces', 'tool_definitions', "
@@ -863,4 +867,146 @@ insert into tool_definitions (
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
+}
+
+namespace {
+
+// Inserts a grant carrying an arbitrary scopes_json, bypassing register_root, which hard-codes the read-only literal.
+auto insert_grant(const std::filesystem::path& path, std::string_view suffix, std::string_view principal,
+                  std::string_view scopes) -> int {
+  const auto sql = std::format(R"sql(
+insert into workspace_grants (id, workspace_id, principal, scopes_json, revision, status, created_at)
+values ('019b0000-0000-7000-8000-0000000009{}', '019b0000-0000-7000-8000-000000000001', '{}', '{}', 1, 'active', 300);
+)sql",
+                               suffix, principal, scopes);
+  UNSCOPED_INFO(sql);
+  return execute(path, sql);
+}
+
+auto migrated_workspace(const workspace_fixture& fixture, centurion::store::database& database,
+                        const centurion::store::migrator& migrator) -> void {
+  REQUIRE(migrator.run(database).value() == 23U);
+  centurion::store::console_repository consoles(database);
+  REQUIRE(consoles
+              .create_session(centurion::store::new_console_session{
+                  .id_              = "019b0000-0000-7000-8000-000000000010",
+                  .owner_principal_ = "centurion:test:owner",
+                  .title_           = std::nullopt,
+                  .created_at_      = at(101),
+              })
+              .has_value());
+  centurion::store::workspace_repository repository(database);
+  REQUIRE(repository.register_root(registration()).has_value());
+  // register_root still writes exactly the migration-0011 read-only literal.
+  CHECK(scalar(fixture.database_path(), R"sql(
+select count(*) from workspace_grants where scopes_json = '["filesystem.workspace.read"]'
+)sql") == 1);
+}
+
+} // namespace
+
+TEST_CASE("migration 0023 admits validated capability sets and rejects malformed ones",
+          "[store][workspace][migration][capability-set]") {
+  workspace_fixture fixture("capability-set");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  migrated_workspace(fixture, database, migrator);
+
+  struct capability_case {
+    std::string_view description_;
+    std::string_view scopes_;
+    int              expected_;
+  };
+
+  // The vocabulary is the closed set registered in docs/gap-analysis.md; git.local.write is deliberately excluded.
+  static constexpr auto cases = std::array{
+      capability_case{"read-only literal", R"(["filesystem.workspace.read"])", SQLITE_OK},
+      capability_case{"read and write", R"(["filesystem.workspace.read","filesystem.workspace.write"])", SQLITE_OK},
+      capability_case{"complete vocabulary",
+                      R"(["filesystem.workspace.read","filesystem.workspace.write","git.local.read","process.build",)"
+                      R"("process.project_script","process.test"])",
+                      SQLITE_OK},
+      capability_case{"git inspection needs no read elevation", R"(["git.local.read"])", SQLITE_OK},
+      capability_case{"not json", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      capability_case{"object rather than array", R"({"a":1})", SQLITE_CONSTRAINT},
+      capability_case{"empty set", "[]", SQLITE_CONSTRAINT},
+      capability_case{"misspelled capability", R"(["filesystem.workspace.raed"])", SQLITE_CONSTRAINT},
+      capability_case{"capability outside the vocabulary", R"(["git.remote.push"])", SQLITE_CONSTRAINT},
+      capability_case{"git.local.write is out of scope",
+                      R"(["filesystem.workspace.read","git.local.write"])", SQLITE_CONSTRAINT},
+      capability_case{"numeric element", "[1]", SQLITE_CONSTRAINT},
+      capability_case{"json null element", R"(["filesystem.workspace.read",null])", SQLITE_CONSTRAINT},
+      capability_case{"nested array element", R"(["filesystem.workspace.read",["x"]])", SQLITE_CONSTRAINT},
+      capability_case{"duplicate element",
+                      R"(["filesystem.workspace.read","filesystem.workspace.read"])", SQLITE_CONSTRAINT},
+      capability_case{"unsorted", R"(["filesystem.workspace.write","filesystem.workspace.read"])", SQLITE_CONSTRAINT},
+      capability_case{"non-minified rendering", R"([ "filesystem.workspace.read" ])", SQLITE_CONSTRAINT},
+      capability_case{"write without read", R"(["filesystem.workspace.write"])", SQLITE_CONSTRAINT},
+      capability_case{"process without read", R"(["process.build"])", SQLITE_CONSTRAINT},
+      capability_case{"git and process without read", R"(["git.local.read","process.build"])", SQLITE_CONSTRAINT},
+  };
+
+  auto ordinal = 0;
+  for (const auto& scenario : cases) {
+    ordinal += 1;
+    INFO(scenario.description_);
+    CHECK(insert_grant(fixture.database_path(), std::format("{:02}", ordinal),
+                       std::format("centurion:test:principal-{}", ordinal), scenario.scopes_) == scenario.expected_);
+  }
+}
+
+TEST_CASE("migration 0023 downgrade refuses while a widened grant exists and preserves it",
+          "[store][workspace][migration][capability-set]") {
+  workspace_fixture fixture("capability-set-refusal");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  migrated_workspace(fixture, database, migrator);
+
+  REQUIRE(insert_grant(fixture.database_path(), "01", "centurion:test:writer",
+                       R"(["filesystem.workspace.read","filesystem.workspace.write"])") == SQLITE_OK);
+
+  const auto refused = migrator.revert(database);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::store::error_code::sqlite);
+
+  // The refusal changes nothing: the widened row, the widened schema, and the applied version all survive.
+  CHECK(scalar(fixture.database_path(), R"sql(
+select count(*) from workspace_grants where scopes_json = '["filesystem.workspace.read","filesystem.workspace.write"]'
+)sql") == 1);
+  CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants") == 2);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name = "
+                                        "'workspace_grants_validate_capability_set'") == 1);
+  CHECK(scalar(fixture.database_path(), "select count(*) from _sqlx_migrations where version = 23") == 1);
+}
+
+TEST_CASE("migration 0023 downgrades and reapplies without losing read-only grants",
+          "[store][workspace][migration][capability-set]") {
+  workspace_fixture fixture("capability-set-round-trip");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  migrated_workspace(fixture, database, migrator);
+
+  REQUIRE(**migrator.revert(database) == 23);
+
+  // The migration-0011 single-literal CHECK is back, so no widened row can be written.
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name = "
+                                        "'workspace_grants_validate_capability_set'") == 0);
+  CHECK(insert_grant(fixture.database_path(), "02", "centurion:test:writer",
+                     R"(["filesystem.workspace.read","filesystem.workspace.write"])") == SQLITE_CONSTRAINT);
+  CHECK(scalar(fixture.database_path(), R"sql(
+select count(*) from workspace_grants where scopes_json = '["filesystem.workspace.read"]'
+)sql") == 1);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
+                                        "('workspace_grants_keep_identity', 'workspace_grants_validate_transition')") == 2);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'index' and name = "
+                                        "'workspace_grants_one_active_principal_idx'") == 1);
+
+  REQUIRE(migrator.run(database).value() == 1U);
+
+  // Reapplying restores the widened authority and preserves the surviving grant untouched.
+  CHECK(scalar(fixture.database_path(), R"sql(
+select count(*) from workspace_grants where scopes_json = '["filesystem.workspace.read"]' and revision = 1
+)sql") == 1);
+  CHECK(insert_grant(fixture.database_path(), "03", "centurion:test:writer",
+                     R"(["filesystem.workspace.read","filesystem.workspace.write"])") == SQLITE_OK);
 }

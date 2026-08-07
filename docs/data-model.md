@@ -1463,15 +1463,47 @@ lifecycle transitions.
 | `id` | Grant identity used by selections and snapshots |
 | `workspace_id` | Registered workspace |
 | `principal` | Authenticated principal or group |
-| `scopes_json` | Allowed operations; the initial model scope is exactly `filesystem.workspace.read` |
+| `scopes_json` | Validated capability set: a minified JSON array, sorted, duplicate-free, drawn from the closed vocabulary |
 | `revision`, `status` | Frozen authorization generation and active/revoked lifecycle |
 | `created_at`, `expires_at` | Grant lifetime |
 
-Unique `(workspace_id, principal)` for active grants. Version 1 stores exactly
-the canonical `filesystem.workspace.read` scope. Revocation advances the grant
-revision. The stack's bounded removal compensation may reactivate the same
+Unique `(workspace_id, principal)` for active grants. Revocation advances the
+grant revision. The stack's bounded removal compensation may reactivate the same
 matching workspace/grant identity and advances both revisions again; ordinary
 registration and client operations cannot rewrite its authority or scope.
+
+Migration 0023 widened `scopes_json` from the single literal
+`["filesystem.workspace.read"]` to a capability set carried on the one active
+grant row per principal, so widening authority stays a new grant revision rather
+than an extra row. The closed vocabulary is `filesystem.workspace.read`,
+`filesystem.workspace.write`, `git.local.read`, `process.build`,
+`process.project_script`, and `process.test` — the names registered in
+[gap-analysis.md](gap-analysis.md) minus `git.local.write`, which is out of
+scope for this feature. Adding a capability therefore requires a migration,
+which is deliberate: an unrecognized scope must not become a durable row.
+
+A column CHECK enforces the shape a scalar expression can decide — well-formed
+JSON, an array, one to six elements, and minified canonical rendering. The
+`workspace_grants_validate_capability_set` insert trigger enforces the set
+semantics that need `json_each`, which is a table-valued function and so
+unavailable to a CHECK: membership, ordering, uniqueness, and the rule that a
+set carrying any filesystem or process capability also carries
+`filesystem.workspace.read`. No update trigger is needed because
+`workspace_grants_keep_identity` already refuses any update touching
+`scopes_json`. What neither can enforce is whether a granted capability is
+advertised, implemented, or matched by a compiled tool; that stays with the
+service and registry reconciliation.
+
+The 0023 downgrade fails closed. It refuses while **any** grant row — active or
+revoked — carries a set other than `["filesystem.workspace.read"]`, rather than
+narrowing it, because narrowing would remove authority with no audit record and
+would not round-trip. Because `scopes_json` is immutable in place, revoking a
+widened grant does not clear the obstruction: the revoked row keeps its set.
+
+Schema presence alone grants nothing. The daemon still writes only the read-only
+literal, and the read-side authorization predicates still compare `scopes_json`
+for exact equality against it, so a widened row is not yet reachable or
+honored.
 
 #### `console_session_workspaces`
 

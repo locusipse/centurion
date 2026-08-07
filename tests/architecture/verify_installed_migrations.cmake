@@ -57,7 +57,9 @@ set(expected_migrations
     0021_artifact_upload_commit_object_key.down.sql
     0021_artifact_upload_commit_object_key.up.sql
     0022_checkpoint_history_authority.down.sql
-    0022_checkpoint_history_authority.up.sql)
+    0022_checkpoint_history_authority.up.sql
+    0023_grant_capability_sets.down.sql
+    0023_grant_capability_sets.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"

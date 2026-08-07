@@ -281,6 +281,25 @@ It retains the exact console-session, completed-turn, user-input citation,
 terminal-tool, and artifact/session constraints. Its downgrade restores the
 preceding migration-0018 predicate.
 
+`0023_grant_capability_sets` widens `workspace_grants.scopes_json` from the
+single migration-0011 literal `["filesystem.workspace.read"]` to a validated
+capability set on the one active grant row per `(workspace_id, principal)`. A
+column CHECK decides shape — well-formed JSON, an array of one to six elements,
+minified canonical rendering — and the `workspace_grants_validate_capability_set`
+insert trigger decides set semantics that require `json_each`: membership in the
+closed vocabulary, sorting, uniqueness, and the rule that any filesystem or
+process capability implies `filesystem.workspace.read`. Widening a CHECK needs a
+table rebuild, so this uses the checked deferred-foreign-key pattern of
+migrations 0015 and 0020, with one difference: `workspace_grants` is named by
+triggers on other tables, so the rename runs under `legacy_alter_table` to avoid
+a schema reparse against the table it is in the middle of replacing. Its
+downgrade fails closed, refusing while any grant row — active or revoked —
+carries a widened set rather than narrowing it and losing authority without an
+audit record; because `scopes_json` is immutable in place, revoking such a grant
+does not clear the obstruction. Schema presence advertises nothing: the daemon
+still writes only the read-only literal and still compares it for exact
+equality.
+
 The closing generalized-turn and service-plane release does not add another
 schema revision. Generalized turn/checkpoint authority remains migrations
 0016–0020 and 0022; resumable artifact publication remains migrations 0016 and
