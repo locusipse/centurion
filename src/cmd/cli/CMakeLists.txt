@@ -74,27 +74,49 @@ target_include_directories(centurion_cli_grpc_generated SYSTEM
 target_link_libraries(centurion_cli_grpc_generated
                       PUBLIC grpc++ centurion_protocol_generated)
 
+# Sources are grouped by the layer they belong to (docs/cli-architecture.md):
+# `engine/` owns daemon-derived state and, beneath it, `engine/transport/` owns
+# the wire adapters; `repl/`, `tui/`, and `command/` are presentation layers.
+# They are one target for now — the target split that makes the boundary
+# enforceable is a separate slice.
 target_sources(
   centurion_cli_app
-  PRIVATE app.cpp console_controller.cpp console_ingress.cpp grpc_ingress.cpp ingress.cpp
-          linked_run_observers.cpp repl.cpp tcp_ingress.cpp tui_controls.cpp
-          tui_runtime.cpp tui_state.cpp tui_theme.cpp tui_view.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES app.cppm console_controller.cppm
-         linked_run_observers.cppm local_controls.cppm repl.cppm
-         tui_controls.cppm tui_runtime.cppm tui_state.cppm tui_theme.cppm tui_view.cppm
+  PRIVATE engine/console_controller.cpp engine/ingress.cpp engine/linked_run_observers.cpp
+          engine/transport/console_ingress.cpp engine/transport/grpc_ingress.cpp
+          engine/transport/tcp_ingress.cpp
+          repl/repl.cpp
+          tui/tui_controls.cpp tui/tui_runtime.cpp tui/tui_state.cpp tui/tui_theme.cpp
+          tui/tui_view.cpp
+          command/app.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES engine/console_controller.cppm
+         engine/linked_run_observers.cppm local_controls.cppm repl/repl.cppm
+         tui/tui_controls.cppm tui/tui_runtime.cppm tui/tui_state.cppm tui/tui_theme.cppm
+         tui/tui_view.cppm command/app.cppm
   PUBLIC FILE_SET HEADERS BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" FILES
-         console_ingress.hpp grpc_ingress.hpp ingress.hpp tcp_ingress.hpp)
+         engine/ingress.hpp
+         engine/transport/console_ingress.hpp
+         engine/transport/grpc_ingress.hpp
+         engine/transport/tcp_ingress.hpp)
+
+# A file set's base directories may not nest, so the header set roots at the CLI
+# directory and the two layer directories are added as include roots separately.
+# This keeps the exceptional private headers resolving by bare name from every
+# translation unit that may see them, exactly as they did before the move.
+target_include_directories(
+  centurion_cli_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/engine"
+                           "${CMAKE_CURRENT_SOURCE_DIR}/engine/transport")
 
 # Opt this target into `import std;` (experimental gate set in the top-level
 # CMakeLists.txt). Scoped here rather than globally so third-party libs aren't
 # forced to consume the std module.
 set_target_properties(centurion_cli_app PROPERTIES CXX_MODULE_STD ON)
 
-# ingress.cpp / tcp_ingress.cpp are plain (non-module) translation units that
-# define the CLI error surface and loopback TCP transport respectively; neither
-# may consume the std module.
-set_source_files_properties(console_ingress.cpp grpc_ingress.cpp ingress.cpp tcp_ingress.cpp
-                            PROPERTIES CXX_MODULE_STD OFF)
+# engine/ingress.cpp and the engine/transport/ units are plain (non-module)
+# translation units that define the CLI error surface and the wire adapters
+# respectively; none of them may consume the std module.
+set_source_files_properties(
+  engine/ingress.cpp engine/transport/console_ingress.cpp engine/transport/grpc_ingress.cpp
+  engine/transport/tcp_ingress.cpp PROPERTIES CXX_MODULE_STD OFF)
 
 target_link_libraries(
   centurion_cli_app
