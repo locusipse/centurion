@@ -6149,6 +6149,174 @@ RETURNING console_session_id, workspace_id, workspace_revision, workspace_grant_
   return std::optional<console_workspace_selection>{std::move(*result)};
 }
 
+auto workspace_repository::probe_mutation_consent() const -> std::expected<void, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot probe workspace mutation consent in a closed database"));
+  return probe_schema(_database->_impl->connection,
+                      "SELECT console_session_id, workspace_id, workspace_grant_id, grant_revision, approved_at "
+                      "FROM console_workspace_mutation_approvals LIMIT 0",
+                      "probe workspace mutation consent schema");
+}
+
+namespace {
+
+// The authorization half of the mutation gate, shared verbatim by the read that reports
+// the gate state and the write that records consent, so the two cannot drift into
+// disagreeing about what "authorized" means.
+//
+// This is a *sibling* of the three tool-authorization predicates, not an edit to any of
+// them: those ask whether a frozen snapshot's grant still confers the capability a
+// compiled tool declares, and are keyed by the agent session. This one asks whether the
+// console session's live selection confers mutation, and is keyed by the console. Both
+// are re-proved at dispatch.
+//
+// `?1` is the console session, `?2` the decision time. Every join is a fact consent must
+// not outlive: an open console, a live selection at the exact workspace and grant
+// revisions it was proved against, an active unexpired grant held by the console's own
+// owner, and that grant actually carrying write. The workspace is read *from* the
+// selection rather than supplied, which is what makes consent for one workspace
+// unable to answer for another.
+constexpr std::string_view mutation_authority_source = R"sql(
+FROM console_session_workspaces AS selections
+JOIN console_sessions AS consoles ON consoles.id = selections.console_session_id
+JOIN workspaces ON workspaces.id = selections.workspace_id
+JOIN workspace_grants AS grants
+  ON grants.id = selections.workspace_grant_id AND grants.workspace_id = selections.workspace_id
+WHERE selections.console_session_id = ?1 AND selections.released_at IS NULL
+  AND consoles.status = 'open'
+  AND workspaces.status = 'active' AND workspaces.revision = selections.workspace_revision
+  AND grants.status = 'active' AND grants.revoked_at IS NULL AND grants.revision = selections.grant_revision
+  AND grants.principal = consoles.owner_principal
+  AND (grants.expires_at IS NULL OR grants.expires_at > ?2)
+  AND EXISTS (
+    SELECT 1 FROM json_each(grants.scopes_json)
+    WHERE json_each.value = 'filesystem.workspace.write'
+  )
+)sql";
+
+} // namespace
+
+auto workspace_repository::mutation_gate(std::string_view console_session_id, timestamp now) const
+    -> std::expected<workspace_mutation_gate, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read the workspace mutation gate in a closed database"));
+  auto*     connection = _database->_impl->connection;
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT EXISTS (
+  SELECT 1 FROM console_workspace_mutation_approvals AS approvals
+  WHERE approvals.console_session_id = selections.console_session_id
+    AND approvals.workspace_id = selections.workspace_id
+    AND approvals.workspace_grant_id = selections.workspace_grant_id
+    AND approvals.grant_revision = selections.grant_revision
+)
+{}
+)sql",
+                                                            mutation_authority_source));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, console_session_id, "bind mutation gate console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(query.get(), 2, to_milliseconds(now)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind mutation gate time"));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return workspace_mutation_gate::unauthorized;
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read the workspace mutation gate"));
+  return sqlite3_column_int64(query.get(), 0) != 0 ? workspace_mutation_gate::approved
+                                                   : workspace_mutation_gate::approval_required;
+}
+
+auto workspace_repository::approve_mutation(std::string_view console_session_id, timestamp approved_at)
+    -> std::expected<console_mutation_approval, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot approve workspace mutation in a closed database"));
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin console mutation approval"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  // INSERT ... SELECT rather than a read followed by an insert of read-back values: the
+  // authority test and the row it authorizes are then one statement, so no value can be
+  // decided against a state the insert no longer sees. The durable trigger re-proves the
+  // same facts regardless, which is what makes this safe to also express in SQL here
+  // rather than only in C++.
+  //
+  // The conflict target is the whole key, so a second call inside one sitting is a
+  // no-op rather than an error and the read-back below returns the consent the first
+  // call recorded — including its original timestamp, because consent is dated when it
+  // was given, not when it was last relied on.
+  statement insert;
+  if (auto prepared = insert.prepare(connection, std::format(R"sql(
+INSERT INTO console_workspace_mutation_approvals (
+  console_session_id, workspace_id, workspace_grant_id, grant_revision, approved_at
+)
+SELECT selections.console_session_id, selections.workspace_id, selections.workspace_grant_id,
+       selections.grant_revision, ?2
+{}
+ON CONFLICT (console_session_id, workspace_id, workspace_grant_id, grant_revision) DO NOTHING
+)sql",
+                                                             mutation_authority_source));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, insert.get(), 1, console_session_id, "bind approving console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(insert.get(), 2, to_milliseconds(approved_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind mutation approval time"));
+  if (sqlite3_step(insert.get()) != SQLITE_DONE)
+    return std::unexpected(constraint_error(connection, "record console mutation approval"));
+
+  // The read-back re-proves authority rather than merely finding a row with the right
+  // key, and that is load-bearing rather than defensive. The insert above is a no-op
+  // when consent already exists, so a read-back keyed only on identity would answer
+  // "approved" from a row recorded before the grant was revoked -- turning the
+  // idempotence that makes requirement 2 work into a way to launder withdrawn
+  // authority. Consent is only ever reported alongside the authority it is consent to.
+  statement query;
+  if (auto prepared = query.prepare(connection, std::format(R"sql(
+SELECT approvals.console_session_id, approvals.workspace_id, approvals.workspace_grant_id,
+       approvals.grant_revision, approvals.approved_at
+FROM console_workspace_mutation_approvals AS approvals
+WHERE approvals.console_session_id = ?1
+  AND EXISTS (
+    SELECT 1
+    {}
+      AND selections.workspace_id = approvals.workspace_id
+      AND selections.workspace_grant_id = approvals.workspace_grant_id
+      AND selections.grant_revision = approvals.grant_revision
+  )
+)sql",
+                                                            mutation_authority_source));
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, console_session_id, "bind approved console"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_bind_int64(query.get(), 2, to_milliseconds(approved_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, "bind approved console authority time"));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::unexpected(
+        error(error_code::invalid_state, "console session is not authorized to mutate files in its selected workspace"));
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read the recorded console mutation approval"));
+  auto console      = required_text(query.get(), 0, "approval console");
+  auto workspace_id = required_text(query.get(), 1, "approval workspace");
+  auto grant_id     = required_text(query.get(), 2, "approval grant");
+  if (!console || !workspace_id || !grant_id)
+    return std::unexpected(error(error_code::invalid_data, "recorded console mutation approval is incomplete"));
+  console_mutation_approval approval{
+      .console_session_id_ = std::move(*console),
+      .workspace_id_       = std::move(*workspace_id),
+      .workspace_grant_id_ = std::move(*grant_id),
+      .grant_revision_     = static_cast<std::uint64_t>(sqlite3_column_int64(query.get(), 3)),
+      .approved_at_        = from_milliseconds(sqlite3_column_int64(query.get(), 4)),
+  };
+  if (auto committed = transaction.commit("commit console mutation approval"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return approval;
+}
+
 auto workspace_repository::transition(std::string_view principal, std::string_view id, std::uint64_t expected_revision,
                                       workspace_status target, timestamp changed_at) -> std::expected<workspace, error> {
   if (!_database->is_open())
@@ -7769,6 +7937,52 @@ WHERE calls.id = ?1 AND calls.status = 'tool_pending' AND calls.generation = ?2
     return std::unexpected(error(error_code::invalid_state, "tool dispatch authority no longer matches its frozen snapshot"));
   if (authority_step != SQLITE_ROW)
     return std::unexpected(sqlite_error(connection, "revalidate frozen tool dispatch authority"));
+
+  // Consent is revalidated separately from authority, and deliberately as its own
+  // statement rather than as more clauses on the one above. The two answer different
+  // questions -- may this principal mutate, and did a human agree to it -- and only the
+  // first applies to a read, so folding them together would make every read dispatch
+  // pay for a condition that cannot apply to it and would leave one refusal covering
+  // two unrelated causes.
+  //
+  // The selector is `conditional_mutation`, ADR-0040's effect class for file mutation,
+  // not the capability. Effect class is what the record already carries frozen from
+  // admission, and it is the exact scope of the session-level default: `opaque_effect`
+  // commands gate per policy class, which is a separate decision this must not
+  // pre-empt. Today no compiled definition declares mutation, so this selects nothing;
+  // it becomes live the moment one does, which is the point of landing it here rather
+  // than after the capability it gates.
+  //
+  // A recorded approval is permission, never authority. It is proved again here, at the
+  // instant of execution, against the grant identity and revision frozen onto the call,
+  // so consent given while a grant was live does not survive that grant's revocation --
+  // the revocation advances the revision, and no approval row matches the old one.
+  statement consent;
+  if (auto prepared = consent.prepare(connection, R"sql(
+SELECT 1
+FROM tool_calls AS calls
+JOIN agent_sessions AS sessions ON sessions.id = calls.session_id
+JOIN agent_context_snapshots AS contexts ON contexts.id = sessions.context_snapshot_id
+WHERE calls.id = ?1 AND calls.effect_class = 'conditional_mutation'
+  AND NOT EXISTS (
+    SELECT 1 FROM console_workspace_mutation_approvals AS approvals
+    WHERE approvals.console_session_id = contexts.console_session_id
+      AND approvals.workspace_id = calls.workspace_id
+      AND approvals.workspace_grant_id = calls.workspace_grant_id
+      AND approvals.grant_revision = calls.grant_revision
+  )
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, consent.get(), 1, request.tool_call_id_, "bind dispatch consent call"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto consent_step = sqlite3_step(consent.get());
+  if (consent_step == SQLITE_ROW)
+    return std::unexpected(
+        error(error_code::invalid_state, "file mutation is not approved for the console session that requested it"));
+  if (consent_step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "revalidate console mutation consent"));
+
   statement ordinal;
   if (auto prepared =
           ordinal.prepare(connection, "SELECT coalesce(max(ordinal), 0) + 1 FROM tool_call_attempts WHERE tool_call_id = ?1");

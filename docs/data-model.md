@@ -1301,7 +1301,9 @@ Migrations `0011_workspace_registry_tools`,
 `0012_tool_call_retention_invariants`, and
 `0013_agent_tool_snapshot_authority` create these canonical tables and their
 SQLite invariants; `0024_multi_tool_effect_classes` widens the effect-class
-vocabulary and lifts the single-definition assumption described below. Runtime
+vocabulary and lifts the single-definition assumption described below, and
+`0025_console_mutation_approvals` adds the console-scoped mutation consent
+dispatch requires alongside a grant. Runtime
 reconciliation of the one compiled definition, immutable snapshot persistence,
 exact snapshot admission, and typed logical call/attempt operations are
 implemented.
@@ -1610,6 +1612,71 @@ mount mutation while an active selection depends on the workspace; releasing
 that selection is itself fenced by an active turn. Closing an idle console
 releases its current selection atomically with the session close so a completed
 interactive lifecycle cannot permanently fence workspace removal.
+
+#### `console_workspace_mutation_approvals`
+
+| Column | Meaning |
+|---|---|
+| `console_session_id` | Console session the consent binds to |
+| `workspace_id` | Workspace the consent covers |
+| `workspace_grant_id`, `grant_revision` | Exact authority generation consent was given against |
+| `approved_at` | Time consent was recorded |
+
+Migration `0025_console_mutation_approvals` records human consent to file
+mutation, the session-level default [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
+selects. A grant decides whether mutation is *authorized*; a row here decides
+whether a human *approved* it. The two are independent and dispatch requires
+both, so a grant carrying `filesystem.workspace.write` never dispatches a
+mutation on its own.
+
+The subject is the console session, not the agent session, because a console
+session is the identity a human occupies and is already what selects the
+workspace — consent and selection share a subject instead of being correlated
+across two tables. The accepted consequence is that a long-lived console session
+keeps one approval alive across many agent runs; that is bounded by
+dispatch-time revalidation and by the frozen per-turn budgets, neither of which
+this weakens.
+
+This is deliberately not an `interactions` row. That table is a workflow run's
+deterministic command journal: `run_id` is not null, `requested_event_sequence`
+must name a workflow event in the same run, and
+`interactions_one_pending_per_run_idx` admits one pending row per run. Console
+consent has no run, no event sequence, and outlives every run in its sitting, so
+hosting it there would mean making `run_id` nullable and loosening
+`workflow_events_validate_interaction` — weakening replay determinism to store a
+non-replay fact.
+
+The primary key is the whole of `(console_session_id, workspace_id,
+workspace_grant_id, grant_revision)`, which makes the table append-only and
+decides four of the five properties structurally. A new console session and a
+second workspace each miss every existing row, so neither inherits another's
+consent — including two sessions for the same principal on the same workspace
+concurrently. Revoking and re-granting advances the grant revision, so consent
+given against withdrawn authority stops matching and the next mutation raises
+again. Recording is therefore idempotent within one sitting: the first mutation
+raises one approval and later mutations proceed inside it.
+
+`console_workspace_mutation_approvals_validate_authority` re-proves, at insert,
+the authority the consent is consent to: an open console, a live selection at the
+exact workspace and grant revisions it was proved against, an active unexpired
+grant held by the console's own owner, and that grant actually carrying
+`filesystem.workspace.write` by `json_each` membership. An approval arriving
+after revocation is therefore refused rather than stored. Consent is immutable
+and undeletable; a downgrade drops the table rather than preserving it.
+
+Recording consent and reporting the gate both re-prove that authority, so an
+existing row is never reported as approval on its own — the idempotence that
+makes repeat mutations silent cannot launder authority withdrawn since. Dispatch
+proves it a third time, against the grant identity and revision frozen onto the
+call, selected by the call's frozen `conditional_mutation` effect class. A
+recorded approval is permission, never authority. `opaque_effect` command
+classes gate separately and are not covered here.
+
+Unlike the 0023 and 0024 downgrades this one carries no fail-closed guard, and
+the asymmetry is deliberate: those narrow a column carrying authority, where
+discarding a row would remove authority with no audit record. A consent row
+carries none — dropping the table removes only permission to proceed, so the
+downgrade fails closed by construction.
 
 #### `artifacts`
 

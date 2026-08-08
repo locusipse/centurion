@@ -61,7 +61,9 @@ set(expected_migrations
     0023_grant_capability_sets.down.sql
     0023_grant_capability_sets.up.sql
     0024_multi_tool_effect_classes.down.sql
-    0024_multi_tool_effect_classes.up.sql)
+    0024_multi_tool_effect_classes.up.sql
+    0025_console_mutation_approvals.down.sql
+    0025_console_mutation_approvals.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"

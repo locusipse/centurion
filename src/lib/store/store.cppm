@@ -1086,6 +1086,29 @@ export struct console_workspace_selection {
   std::optional<timestamp> released_at_;        /**< Release time, when not active. */
 };
 
+/**
+ * @brief Whether one console session may mutate files in the workspace it has selected.
+ *
+ * The three outcomes are behaviourally distinct and none of them is an error. A grant
+ * decides whether mutation is *authorized*; a consent record decides whether a human
+ * *approved* it. Dispatch requires both, so the middle outcome — authorized but not
+ * yet consented — is the one the session-level approval default exists to express.
+ */
+export enum class workspace_mutation_gate {
+  unauthorized,      /**< The console, its live selection, or its grant does not confer mutation at all. */
+  approval_required, /**< Mutation is authorized and this console session has not consented to it yet. */
+  approved,          /**< A consent record covers this console session's exact current authority. */
+};
+
+/** @brief One durable record of human consent to file mutation in one console sitting. */
+export struct console_mutation_approval {
+  std::string   console_session_id_; /**< Console session the consent binds to. */
+  std::string   workspace_id_;       /**< Workspace the consent covers. */
+  std::string   workspace_grant_id_; /**< Grant that authorized mutation when consent was given. */
+  std::uint64_t grant_revision_;     /**< Exact authorization generation the consent was given against. */
+  timestamp     approved_at_;        /**< Time consent was recorded. */
+};
+
 /** @brief Typed transactional access to registered roots and console selection. */
 export class workspace_repository {
   database* _database;
@@ -1194,6 +1217,58 @@ public:
   /** @brief Release an owned console selection while no turn is active. @param principal Authenticated owner. @param console_session_id Console identity. @param released_at Mutation time. @return Released selection, empty when absent or unauthorized. */
   auto release_selection(std::string_view principal, std::string_view console_session_id, timestamp released_at)
       -> std::expected<std::optional<console_workspace_selection>, error>;
+
+  /**
+   * @brief Probe that the console mutation-consent schema is present and current.
+   *
+   * Consent is a distinct executable layer from both the registry and the selection —
+   * its own table, its own authority trigger — so it carries its own probe, on the
+   * same reasoning as @ref probe_selection. A database migrated below `0025` fails at
+   * prepare time here rather than at a mutation's first statement.
+   * @return Success when the consent schema is queryable, otherwise a classified store error.
+   */
+  [[nodiscard]] auto probe_mutation_consent() const -> std::expected<void, error>;
+
+  /**
+   * @brief Decide whether one console session may mutate the workspace it has selected.
+   *
+   * The workspace is not a parameter: a console session's live selection already names
+   * exactly one workspace, so asking about a *different* workspace is not expressible.
+   * That is what makes an approval unable to travel from one workspace to another
+   * within one sitting — the caller cannot name the workspace it wants answered.
+   *
+   * The consent this looks for is keyed by the selection's exact grant identity and
+   * revision, so revoking and re-granting mutation authority moves the gate back to
+   * @ref workspace_mutation_gate::approval_required rather than silently reusing the
+   * consent given against the withdrawn authority.
+   * @param console_session_id Console session whose sitting is being asked about.
+   * @param now Decision time, used for grant expiry.
+   * @return The gate state, or a classified store error. An absent console, an absent
+   *         or released selection, and a grant without `filesystem.workspace.write` all
+   *         report @ref workspace_mutation_gate::unauthorized rather than failing.
+   */
+  [[nodiscard]] auto mutation_gate(std::string_view console_session_id, timestamp now) const
+      -> std::expected<workspace_mutation_gate, error>;
+
+  /**
+   * @brief Record human consent to file mutation for one console session's sitting.
+   *
+   * Idempotent by construction: consent is keyed by console session, workspace, and
+   * the exact grant generation, so a second call within one sitting returns the row
+   * the first call wrote and inserts nothing. That is the whole of "the first mutation
+   * raises one approval and subsequent mutations proceed" — the caller does not have
+   * to know whether it is first.
+   *
+   * This re-proves the authority it is consent to, inside the writer transaction, so
+   * consent arriving after the grant was revoked is refused rather than stored. It is
+   * the record-side half of a fail-closed pair; dispatch re-proves the same facts
+   * again, because a stored approval is permission, never authority.
+   * @param console_session_id Console session giving consent.
+   * @param approved_at Consent time.
+   * @return The consent now in force, or `invalid_state` when mutation is not authorized.
+   */
+  auto approve_mutation(std::string_view console_session_id, timestamp approved_at)
+      -> std::expected<console_mutation_approval, error>;
 
   /** @brief Advance an owned workspace through one legal lifecycle transition. @param principal Authenticated owner. @param id Workspace identity. @param expected_revision Required current revision. @param target Target lifecycle. @param changed_at Mutation time. @return Updated root; removal fencing rejects active selections. */
   auto transition(std::string_view principal, std::string_view id, std::uint64_t expected_revision, workspace_status target,

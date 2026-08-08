@@ -322,6 +322,15 @@ diagnostics, counting all rows rather than only live ones, and checks the two
 `tool_calls` pins first because a historical tool call is audit evidence that no
 operator action can clear.
 
+`0025_console_mutation_approvals` adds `console_workspace_mutation_approvals`,
+the durable record of human consent to file mutation that ADR-0040's
+session-level default requires. It adds one table and three triggers and rebuilds
+nothing, so it needs neither the deferred foreign-key pattern nor a fail-closed
+downgrade: consent is permission rather than authority, and dropping the table
+leaves every grant intact while admitting no mutation. See
+[data-model.md](../docs/data-model.md) for the key that makes consent
+per-session and per-workspace, and for why this is not an `interactions` row.
+
 The closing generalized-turn and service-plane release does not add another
 schema revision. Generalized turn/checkpoint authority remains migrations
 0016–0020 and 0022; resumable artifact publication remains migrations 0016 and

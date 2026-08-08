@@ -272,7 +272,7 @@ TEST_CASE("workspace registration selection and removal are owner and revision f
   workspace_fixture fixture("repository");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   centurion::store::console_repository consoles(database);
   auto                                 console = consoles.create_session(centurion::store::new_console_session{
@@ -370,7 +370,7 @@ TEST_CASE("compiled read tool reconciliation and agent snapshots freeze exact bo
   workspace_fixture fixture("tool-registry");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   centurion::store::tool_registry_repository tools(database);
   const auto                                 compiled = centurion::store::compiled_workspace_read_file_definition(at(200));
@@ -417,7 +417,7 @@ TEST_CASE("tool call admission rejects workspace and grant revision drift before
   workspace_fixture fixture("tool-call-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
   REQUIRE(snapshot.authority_.has_value());
 
@@ -470,7 +470,7 @@ TEST_CASE("tool dispatch revalidates the exact frozen workspace and owner grant 
   workspace_fixture fixture("tool-dispatch-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   static_cast<void>(seed_tool_lineage(database, fixture.database_path()));
 
   centurion::store::tool_call_repository calls(database);
@@ -587,7 +587,7 @@ TEST_CASE("frozen grant capability sets authorize the read tool by membership, n
   workspace_fixture fixture("tool-call-capability-membership");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   static_cast<void>(seed_tool_lineage(database, fixture.database_path(), probe.capabilities));
 
   centurion::store::tool_call_repository calls(database);
@@ -632,7 +632,7 @@ TEST_CASE("a granted write capability is durable and remains unusable", "[store]
   workspace_fixture fixture("granted-write-is-inert");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   static_cast<void>(seed_tool_lineage(
       database, fixture.database_path(),
       {workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write}));
@@ -666,7 +666,7 @@ TEST_CASE("grant replacement fences on the grant revision and relifecycles a pre
   workspace_fixture fixture("grant-replacement");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   centurion::store::workspace_repository workspaces(database);
   auto                                   registered = workspaces.register_root(registration());
   REQUIRE(registered.has_value());
@@ -773,7 +773,7 @@ TEST_CASE("grant revocation is wholesale, fenced, and idempotent on an already-e
   workspace_fixture fixture("grant-revocation");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   centurion::store::workspace_repository workspaces(database);
   auto                                   registered = workspaces.register_root(registration());
   REQUIRE(registered.has_value());
@@ -823,7 +823,7 @@ TEST_CASE("logical tool calls preserve normalized lineage and commit one termina
   workspace_fixture fixture("tool-call-terminal");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -936,7 +936,7 @@ TEST_CASE("generation fences stale completion and retention preserves live repla
   workspace_fixture fixture("tool-call-fence");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   std::ignore = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -1027,7 +1027,7 @@ TEST_CASE("workspace tool migration downgrades to 0010 and reapplies without pri
   workspace_fixture fixture("migration");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
@@ -1060,6 +1060,7 @@ insert into tool_definitions (
 );
 )sql") == SQLITE_CONSTRAINT);
 
+  REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
 
@@ -1099,11 +1100,12 @@ insert into tool_definitions (
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 0);
 
-  REQUIRE(migrator.run(database).value() == 12U);
+  REQUIRE(migrator.run(database).value() == 13U);
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
 
+  REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
 
@@ -1158,7 +1160,7 @@ insert into tool_definitions (
   CHECK(scalar(fixture.database_path(), "select count(*) from console_sessions where id = "
                                         "'019b0000-0000-7000-8000-000000000020'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 14U);
+  REQUIRE(migrator.run(database).value() == 15U);
   CHECK(scalar(fixture.database_path(),
                "select count(*) from sqlite_schema where type = 'table' and name in "
                "('workspaces', 'workspace_grants', 'console_session_workspaces', 'tool_definitions', "
@@ -1187,7 +1189,7 @@ values ('019b0000-0000-7000-8000-0000000009{}', '019b0000-0000-7000-8000-0000000
 
 auto migrated_workspace(const workspace_fixture& fixture, centurion::store::database& database,
                         const centurion::store::migrator& migrator) -> void {
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
               .create_session(centurion::store::new_console_session{
@@ -1267,6 +1269,7 @@ TEST_CASE("migration 0023 downgrade refuses while a widened grant exists and pre
   REQUIRE(insert_grant(fixture.database_path(), "01", "centurion:test:writer",
                        R"(["filesystem.workspace.read","filesystem.workspace.write"])") == SQLITE_OK);
 
+  REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
 
   const auto refused = migrator.revert(database);
@@ -1290,6 +1293,7 @@ TEST_CASE("migration 0023 downgrades and reapplies without losing read-only gran
   auto              migrator = migrations();
   migrated_workspace(fixture, database, migrator);
 
+  REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
 
@@ -1306,7 +1310,7 @@ select count(*) from workspace_grants where scopes_json = '["filesystem.workspac
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'index' and name = "
                                         "'workspace_grants_one_active_principal_idx'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 2U);
+  REQUIRE(migrator.run(database).value() == 3U);
 
   // Reapplying restores the widened authority and preserves the surviving grant untouched.
   CHECK(scalar(fixture.database_path(), R"sql(
@@ -1468,6 +1472,9 @@ insert into tool_calls (
 }
 
 auto refusal_message(const centurion::store::migrator& migrator, centurion::store::database& database) -> std::string {
+  // 0025 sits above the refusing migration and never refuses, so it is stepped past
+  // to put 0024's own downgrade at the head where the next revert reaches it.
+  REQUIRE(**migrator.revert(database) == 25);
   const auto refused = migrator.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -1481,7 +1488,7 @@ TEST_CASE("migration 0024 admits the three effect classes and still refuses a wr
   workspace_fixture fixture("effect-class");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   struct definition_case {
     std::string_view description_;
@@ -1525,7 +1532,7 @@ TEST_CASE("migration 0024 admits a multi-tool snapshot and a second tool name on
   workspace_fixture fixture("multi-tool");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
   REQUIRE(snapshot.authority_.has_value());
 
@@ -1547,7 +1554,7 @@ TEST_CASE("migration 0024 keeps the call bound to its definition after widening"
   workspace_fixture fixture("multi-tool-lineage");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   REQUIRE(seed_tool_lineage(database, fixture.database_path()).authority_.has_value());
   REQUIRE(present_second_tool(fixture.database_path(), "conditional_mutation") == SQLITE_OK);
 
@@ -1569,7 +1576,7 @@ TEST_CASE("migration 0024 downgrade refuses each widened pin and changes nothing
   workspace_fixture fixture("effect-class-refusal");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
 
   // Each section produces exactly one widened shape and reads back the diagnostic that names it. The sections are
   // reachable one at a time because the down migration checks the two unclearable tool_calls pins before the two
@@ -1630,12 +1637,15 @@ TEST_CASE("migration 0024 downgrades and reapplies without losing single-tool da
   workspace_fixture fixture("effect-class-round-trip");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(migrator.run(database).value() == 25U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
   REQUIRE(snapshot.authority_.has_value());
   centurion::store::tool_call_repository calls(database);
   REQUIRE(calls.admit(logical_call()).has_value());
 
+  // 0025 sits above the migration under test and carries no rows here, so it is
+  // reverted only to reach 0024's own downgrade.
+  REQUIRE(**migrator.revert(database) == 25);
   REQUIRE(**migrator.revert(database) == 24);
 
   // Every row the read tool wrote survives the downgrade untouched.
@@ -1663,7 +1673,7 @@ TEST_CASE("migration 0024 downgrades and reapplies without losing single-tool da
                                         "('tool_calls_recovery_idx', 'tool_calls_retention_idx', "
                                         "'tool_calls_turn_batch_position_idx')") == 3);
 
-  REQUIRE(migrator.run(database).value() == 1U);
+  REQUIRE(migrator.run(database).value() == 2U);
 
   // Reapplying restores the widened vocabulary and preserves the surviving rows untouched.
   CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls where tool_name = 'workspace.read_file.v1' "
@@ -1671,4 +1681,474 @@ TEST_CASE("migration 0024 downgrades and reapplies without losing single-tool da
   CHECK(insert_definition(fixture.database_path(), "019e0000-0000-7000-8000-000000000003", "workspace.reapplied.v1",
                           "conditional_mutation", "filesystem.workspace.read",
                           "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee") == SQLITE_OK);
+}
+
+// ============================================================================
+// Session-level mutation approval (ADR-0040 default, decision 919 binding)
+// ============================================================================
+//
+// Why these live against a hand-seeded mutation call rather than a compiled one:
+// no tool definition declares file mutation yet, and advertising one is a later
+// task. The gate keys on `conditional_mutation`, the effect class ADR-0040 assigns
+// to file mutation and the one migration 0024 already admits, so a raw-SQL call
+// carrying that class is precisely the record the gate will meet once a mutation
+// tool is compiled. Seeding one here is what lets the consent gate ship *with* the
+// authority it gates instead of three milestones behind it.
+
+namespace {
+
+constexpr std::string_view mutation_definition_id     = "019e0000-0000-7000-8000-000000000010";
+constexpr std::string_view mutation_definition_sha256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+constexpr std::string_view mutation_call_id           = "019b0000-0000-7000-8000-000000000193";
+constexpr std::string_view console_session_id         = "019b0000-0000-7000-8000-000000000130";
+constexpr std::string_view owner_principal            = "centurion:test:owner";
+
+auto second_registration() -> centurion::store::workspace_registration {
+  auto request                   = registration();
+  request.id_                    = "019b0000-0000-7000-8000-00000000000b";
+  request.grant_id_              = "019b0000-0000-7000-8000-00000000000c";
+  request.workspace_key_         = "registered:test-workspace-b";
+  request.display_name_          = "Test workspace B";
+  request.canonical_host_path_   = "/tmp/centurion-host-workspace-b";
+  request.canonical_daemon_path_ = "/workspaces/019b0000-0000-7000-8000-00000000000b";
+  return request;
+}
+
+auto write_capabilities() -> std::vector<centurion::store::workspace_capability> {
+  return {centurion::store::workspace_capability::filesystem_workspace_read,
+          centurion::store::workspace_capability::filesystem_workspace_write};
+}
+
+// Presents a conditional_mutation tool on the already-admitted snapshot and records one
+// call against it, frozen to the same grant identity and revision the snapshot carries.
+auto seed_mutation_call(const std::filesystem::path& path, const centurion::store::tool_snapshot_authority& authority)
+    -> void {
+  REQUIRE(insert_definition(path, mutation_definition_id, "workspace.write_file.v1", "conditional_mutation",
+                            "filesystem.workspace.read", mutation_definition_sha256) == SQLITE_OK);
+  REQUIRE(execute(path, std::format(R"sql(
+insert into agent_tool_snapshot_entries (snapshot_id, ordinal, tool_definition_id, definition_sha256)
+values ('019b0000-0000-7000-8000-000000000180', 2, '{}', '{}');
+)sql",
+                                    mutation_definition_id, mutation_definition_sha256)) == SQLITE_OK);
+  REQUIRE(execute(path, std::format(R"sql(
+insert into tool_calls (
+  id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name,
+  workspace_id, workspace_revision, workspace_grant_id, grant_revision, effect_class, capability,
+  status, arguments_json, arguments_sha256, authorization_json, reconciliation_policy_json, started_at
+) values (
+  '{}', '019b0000-0000-7000-8000-000000000170', '019b0000-0000-7000-8000-000000000171',
+  'provider-call-mutation', '{}', '019b0000-0000-7000-8000-000000000180', 'workspace.write_file.v1',
+  '019b0000-0000-7000-8000-000000000001', 1, '{}', {}, 'conditional_mutation',
+  'filesystem.workspace.read', 'tool_pending', '{{}}',
+  'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', '{{}}', '{{}}', 310
+);
+)sql",
+                                    mutation_call_id, mutation_definition_id, authority.workspace_grant_id_,
+                                    authority.grant_revision_)) == SQLITE_OK);
+}
+
+// The call is seeded already pending rather than advanced through mark_pending, because
+// that path reads the row back and its projection still pins tool_calls.effect_class to
+// the read tool's -- no compiled definition declares anything else, so nothing has
+// needed to parse a mutation row yet. record_dispatch does not read the call row back,
+// so the gate under test is exercised exactly as written.
+auto dispatch(centurion::store::tool_call_repository& calls, std::string_view id, std::string_view attempt_id,
+              std::uint64_t generation = 1U)
+    -> std::expected<centurion::store::tool_call_attempt, centurion::store::error> {
+  return calls.record_dispatch({
+      .id_                     = std::string{attempt_id},
+      .tool_call_id_           = std::string{id},
+      .expected_generation_    = generation,
+      .worker_id_              = "blocking-worker-1",
+      .evidence_json_          = "{}",
+      .dispatch_evidence_json_ = "{}",
+      .started_at_             = at(320),
+  });
+}
+
+} // namespace
+
+// Requirements 1 and 2: one approval per sitting, then silence.
+//
+// The idempotence assertion is the whole of "not one per turn, not one per tool call".
+// A caller does not have to know whether it is the first to ask; asking twice writes
+// one row and keeps the original timestamp, because consent is dated when it was
+// given rather than when it was last relied on.
+TEST_CASE("the first mutation of a console session raises one approval and later mutations proceed inside it",
+          "[store][workspace][mutation][approval]") {
+  using centurion::store::workspace_mutation_gate;
+
+  workspace_fixture fixture("mutation-approval-once-per-session");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path(), write_capabilities());
+  REQUIRE(snapshot.authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  REQUIRE(workspaces.probe_mutation_consent().has_value());
+
+  auto first = workspaces.mutation_gate(console_session_id, at(300));
+  REQUIRE(first.has_value());
+  CHECK(*first == workspace_mutation_gate::approval_required);
+
+  auto approved = workspaces.approve_mutation(console_session_id, at(301));
+  INFO((approved ? std::string_view{} : approved.error().message()));
+  REQUIRE(approved.has_value());
+  CHECK(approved->console_session_id_ == console_session_id);
+  CHECK(approved->workspace_id_ == registration().id_);
+  CHECK(approved->workspace_grant_id_ == snapshot.authority_->workspace_grant_id_);
+  CHECK(approved->grant_revision_ == snapshot.authority_->grant_revision_);
+
+  auto second = workspaces.mutation_gate(console_session_id, at(302));
+  REQUIRE(second.has_value());
+  CHECK(*second == workspace_mutation_gate::approved);
+
+  // A later mutation in the same sitting neither re-raises nor writes a second row.
+  auto again = workspaces.approve_mutation(console_session_id, at(303));
+  REQUIRE(again.has_value());
+  CHECK(again->approved_at_ == approved->approved_at_);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 1);
+
+  auto third = workspaces.mutation_gate(console_session_id, at(304));
+  REQUIRE(third.has_value());
+  CHECK(*third == workspace_mutation_gate::approved);
+
+  // Consent is durable history: neither editable nor removable.
+  CHECK(execute(fixture.database_path(),
+                "update console_workspace_mutation_approvals set approved_at = 999") == SQLITE_CONSTRAINT);
+  CHECK(execute(fixture.database_path(), "delete from console_workspace_mutation_approvals") == SQLITE_CONSTRAINT);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 1);
+}
+
+// Requirement 1's other half: authority alone never reaches the gate's approved state.
+TEST_CASE("a console_session_id session without write authority is refused rather than asked to approve",
+          "[store][workspace][mutation][approval][boundary]") {
+  using centurion::store::error_code;
+  using centurion::store::workspace_mutation_gate;
+
+  workspace_fixture fixture("mutation-approval-unauthorized");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  // The read-only grant a fresh registration mints: mutation is not authorized at all,
+  // so there is nothing for an operator to consent to and nothing to prompt about.
+  REQUIRE(seed_tool_lineage(database, fixture.database_path()).authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  auto                                   gate = workspaces.mutation_gate(console_session_id, at(300));
+  REQUIRE(gate.has_value());
+  CHECK(*gate == workspace_mutation_gate::unauthorized);
+
+  auto refused = workspaces.approve_mutation(console_session_id, at(301));
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == error_code::invalid_state);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 0);
+
+  // A console session that has selected nothing at all is equally unauthorized, and for
+  // the same reason: consent is per selection, and there is no selection to bind to.
+  centurion::store::console_repository consoles(database);
+  REQUIRE(consoles
+              .create_session({.id_              = "019b0000-0000-7000-8000-000000000131",
+                               .owner_principal_ = std::string{owner_principal},
+                               .title_           = "unselected console",
+                               .created_at_      = at(302)})
+              .has_value());
+  auto unselected = workspaces.mutation_gate("019b0000-0000-7000-8000-000000000131", at(303));
+  REQUIRE(unselected.has_value());
+  CHECK(*unselected == workspace_mutation_gate::unauthorized);
+}
+
+// Requirement 3, stated as the two ways one sitting's consent could leak into another.
+//
+// The interleaving is explicit: both console sessions belong to the same principal and
+// both select the same workspace at the same grant revision *concurrently*, so nothing
+// but the console identity distinguishes them. The second session is created and
+// selected before the first approves, so its later refusal cannot be explained by it
+// having arrived afterwards.
+TEST_CASE("a mutation approval never leaves the console session it was given in",
+          "[store][workspace][mutation][approval][session]") {
+  using centurion::store::workspace_mutation_gate;
+
+  workspace_fixture fixture("mutation-approval-session-bound");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path(), write_capabilities());
+  REQUIRE(snapshot.authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  centurion::store::console_repository   consoles(database);
+
+  constexpr std::string_view sibling = "019b0000-0000-7000-8000-000000000132";
+  REQUIRE(consoles
+              .create_session({.id_              = "019b0000-0000-7000-8000-000000000132",
+                               .owner_principal_ = std::string{owner_principal},
+                               .title_           = "concurrent console",
+                               .created_at_      = at(300)})
+              .has_value());
+  auto sibling_selection = workspaces.select(owner_principal, sibling, registration().id_, 1U, at(301));
+  INFO((sibling_selection ? std::string_view{} : sibling_selection.error().message()));
+  REQUIRE(sibling_selection.has_value());
+  // Same principal, same workspace, same grant generation as the first console_session_id session.
+  CHECK(sibling_selection->workspace_grant_id_ == snapshot.authority_->workspace_grant_id_);
+  CHECK(sibling_selection->grant_revision_ == snapshot.authority_->grant_revision_);
+
+  REQUIRE(workspaces.approve_mutation(console_session_id, at(302)).has_value());
+  CHECK(*workspaces.mutation_gate(console_session_id, at(303)) == workspace_mutation_gate::approved);
+
+  // Not inferred from a concurrent sitting that shares principal, workspace, and grant.
+  CHECK(*workspaces.mutation_gate(sibling, at(304)) == workspace_mutation_gate::approval_required);
+
+  // Nor does it survive into a session created afterwards.
+  REQUIRE(consoles.close_session(owner_principal, console_session_id, at(305)).has_value());
+  CHECK(*workspaces.mutation_gate(console_session_id, at(306)) == workspace_mutation_gate::unauthorized);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 1);
+
+  constexpr std::string_view successor = "019b0000-0000-7000-8000-000000000133";
+  REQUIRE(consoles
+              .create_session({.id_              = "019b0000-0000-7000-8000-000000000133",
+                               .owner_principal_ = std::string{owner_principal},
+                               .title_           = "successor console",
+                               .created_at_      = at(307)})
+              .has_value());
+  REQUIRE(workspaces.select(owner_principal, successor, registration().id_, 1U, at(308)).has_value());
+  CHECK(*workspaces.mutation_gate(successor, at(309)) == workspace_mutation_gate::approval_required);
+}
+
+// Requirement 5. The console session is held fixed and only the workspace moves, so a
+// refusal cannot be attributed to anything else.
+TEST_CASE("a mutation approval covers one workspace and does not travel to another",
+          "[store][workspace][mutation][approval][workspace]") {
+  using centurion::store::workspace_mutation_gate;
+
+  workspace_fixture fixture("mutation-approval-per-workspace");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  REQUIRE(seed_tool_lineage(database, fixture.database_path(), write_capabilities()).authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  centurion::store::console_repository   consoles(database);
+
+  // A second registered root the same principal also holds write on. The console
+  // session under test is idle -- it has no turn -- so its selection can move.
+  auto second = workspaces.register_root(second_registration());
+  REQUIRE(second.has_value());
+  REQUIRE(workspaces
+              .grant({.workspace_id_      = second_registration().id_,
+                      .principal_         = std::string{owner_principal},
+                      .grant_id_          = "019b0000-0000-7000-8000-00000000000d",
+                      .capabilities_      = write_capabilities(),
+                      .expected_revision_ = second->grant_.revision_,
+                      .changed_at_        = at(300)})
+              .has_value());
+
+  constexpr std::string_view console = "019b0000-0000-7000-8000-000000000134";
+  REQUIRE(consoles
+              .create_session({.id_              = "019b0000-0000-7000-8000-000000000134",
+                               .owner_principal_ = std::string{owner_principal},
+                               .title_           = "switching console",
+                               .created_at_      = at(301)})
+              .has_value());
+  REQUIRE(workspaces.select(owner_principal, console, registration().id_, 1U, at(302)).has_value());
+  REQUIRE(workspaces.approve_mutation(console, at(303)).has_value());
+  CHECK(*workspaces.mutation_gate(console, at(304)) == workspace_mutation_gate::approved);
+
+  // While workspace A is selected, consent for workspace B cannot even be recorded --
+  // the durable authority trigger requires the approval to name the live selection.
+  CHECK(execute(fixture.database_path(),
+                std::format(R"sql(
+insert into console_workspace_mutation_approvals (
+  console_session_id, workspace_id, workspace_grant_id, grant_revision, approved_at
+) values ('{}', '{}', '019b0000-0000-7000-8000-00000000000d', 1, 305);
+)sql",
+                            console, second_registration().id_)) == SQLITE_CONSTRAINT);
+
+  // The same sitting, moved to the other workspace, is back at the gate.
+  REQUIRE(workspaces.release_selection(owner_principal, console, at(306)).has_value());
+  REQUIRE(workspaces.select(owner_principal, console, second_registration().id_, 1U, at(307)).has_value());
+  CHECK(*workspaces.mutation_gate(console, at(308)) == workspace_mutation_gate::approval_required);
+  CHECK(scalar(fixture.database_path(),
+               std::format("select count(*) from console_workspace_mutation_approvals where workspace_id = '{}'",
+                           second_registration().id_)) == 0);
+}
+
+// Requirement 4, both orderings, as one case. A live approval is not authority.
+//
+// Ordering A -- consent, then revocation, then the next mutation. The approval is
+// recorded while the grant is live, so it exists and is valid at the instant it is
+// written; the revocation that follows makes it stop answering, without deleting it.
+//
+// Ordering B -- revocation, then the approval arrives. This is the operator who was
+// prompted before the grant was withdrawn and clicks afterwards. It is refused at the
+// moment of recording rather than accepted and filtered later, so no row exists to be
+// mistaken for standing consent.
+//
+// The re-grant at the end is the assertion that makes this about consent rather than
+// about the grant predicates that already existed: authority is fully restored and the
+// selection re-proved, yet the gate is at approval_required, because the consent given
+// against the withdrawn generation does not carry into the new one.
+TEST_CASE("a mutation approval does not survive revocation of the authority it was given against",
+          "[store][workspace][mutation][approval][revocation]") {
+  using centurion::store::error_code;
+  using centurion::store::workspace_mutation_gate;
+
+  workspace_fixture fixture("mutation-approval-revocation");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path(), write_capabilities());
+  REQUIRE(snapshot.authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  centurion::store::console_repository   consoles(database);
+
+  // An idle console session, so the tail of this case can re-prove its selection
+  // against restored authority; the seeded console carries an active turn, which
+  // deliberately fences selection changes and is not what is under test here.
+  constexpr std::string_view console = "019b0000-0000-7000-8000-000000000135";
+  REQUIRE(consoles
+              .create_session({.id_              = "019b0000-0000-7000-8000-000000000135",
+                               .owner_principal_ = std::string{owner_principal},
+                               .title_           = "revocation console",
+                               .created_at_      = at(298)})
+              .has_value());
+  REQUIRE(workspaces.select(owner_principal, console, registration().id_, 1U, at(299)).has_value());
+
+  // Ordering A.
+  REQUIRE(workspaces.approve_mutation(console, at(300)).has_value());
+  CHECK(*workspaces.mutation_gate(console, at(301)) == workspace_mutation_gate::approved);
+
+  auto revoked = workspaces.revoke_grant(registration().id_, owner_principal, snapshot.authority_->grant_revision_, at(302));
+  INFO((revoked ? std::string_view{} : revoked.error().message()));
+  REQUIRE(revoked.has_value());
+  CHECK(*workspaces.mutation_gate(console, at(303)) == workspace_mutation_gate::unauthorized);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 1);
+
+  // Ordering B: the approval arrives after the revocation and is refused outright.
+  auto late = workspaces.approve_mutation(console, at(304));
+  REQUIRE_FALSE(late.has_value());
+  CHECK(late.error().code() == error_code::invalid_state);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 1);
+
+  // Authority restored, selection re-proved -- and consent still has to be asked again.
+  auto regranted = workspaces.grant({.workspace_id_      = registration().id_,
+                                     .principal_         = std::string{owner_principal},
+                                     .grant_id_          = "019b0000-0000-7000-8000-0000000001b0",
+                                     .capabilities_      = write_capabilities(),
+                                     .expected_revision_ = 0U,
+                                     .changed_at_        = at(305)});
+  INFO((regranted ? std::string_view{} : regranted.error().message()));
+  REQUIRE(regranted.has_value());
+  CHECK(regranted->grant_.revision_ != snapshot.authority_->grant_revision_);
+  REQUIRE(workspaces.release_selection(owner_principal, console, at(306)).has_value());
+  REQUIRE(workspaces.select(owner_principal, console, registration().id_, 1U, at(307)).has_value());
+  CHECK(*workspaces.mutation_gate(console, at(308)) == workspace_mutation_gate::approval_required);
+}
+
+// Requirement 4 at the point that matters: dispatch, not admission.
+//
+// The three sections share one seeded mutation call and differ only in what consent
+// exists when it is dispatched, so the refusal in the first can only be the consent
+// gate -- the workspace, the grant, its revision, its capability set, and the console
+// owner are identical in all three and already proved by the authority statement that
+// runs before it.
+TEST_CASE("mutation dispatch revalidates console consent and read dispatch is untouched by it",
+          "[store][tool-call][mutation][approval][dispatch]") {
+  using centurion::store::error_code;
+
+  workspace_fixture fixture("mutation-dispatch-consent");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path(), write_capabilities());
+  REQUIRE(snapshot.authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  centurion::store::tool_call_repository calls(database);
+
+  // The read call is admitted first, while the snapshot still carries exactly the one
+  // compiled tool its admission predicate requires; the mutation tool is presented at
+  // ordinal 2 afterwards. Both calls then sit pending against the same console session,
+  // the same workspace, and the same grant, differing only in effect class.
+  auto read_call = calls.admit(logical_call());
+  INFO((read_call ? std::string_view{} : read_call.error().message()));
+  REQUIRE(read_call.has_value());
+  auto read_pending = calls.mark_pending(read_call->id_, read_call->generation_);
+  REQUIRE(read_pending.has_value());
+  seed_mutation_call(fixture.database_path(), *snapshot.authority_);
+
+  SECTION("authority alone does not dispatch a mutation") {
+    CHECK(*workspaces.mutation_gate(console_session_id, at(310)) ==
+          centurion::store::workspace_mutation_gate::approval_required);
+    auto refused = dispatch(calls, mutation_call_id, "019b0000-0000-7000-8000-000000000194");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == error_code::invalid_state);
+    CHECK(scalar(fixture.database_path(), "select count(*) from tool_call_attempts") == 0);
+    CHECK(scalar(fixture.database_path(),
+                 std::format("select count(*) from tool_calls where status = 'tool_pending' and id = '{}'",
+                             mutation_call_id)) == 1);
+  }
+
+  SECTION("consent recorded in the owning console session dispatches it") {
+    REQUIRE(workspaces.approve_mutation(console_session_id, at(311)).has_value());
+    auto dispatched = dispatch(calls, mutation_call_id, "019b0000-0000-7000-8000-000000000195");
+    INFO((dispatched ? std::string_view{} : dispatched.error().message()));
+    REQUIRE(dispatched.has_value());
+    CHECK(scalar(fixture.database_path(), "select count(*) from tool_call_attempts") == 1);
+  }
+
+  SECTION("consent given and then revoked does not dispatch") {
+    REQUIRE(workspaces.approve_mutation(console_session_id, at(311)).has_value());
+    REQUIRE(
+        workspaces.revoke_grant(registration().id_, owner_principal, snapshot.authority_->grant_revision_, at(312))
+            .has_value());
+    auto refused = dispatch(calls, mutation_call_id, "019b0000-0000-7000-8000-000000000196");
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().code() == error_code::invalid_state);
+    CHECK(scalar(fixture.database_path(), "select count(*) from tool_call_attempts") == 0);
+  }
+
+  SECTION("a read dispatch is not gated on mutation consent") {
+    // The regression guard for the gate's selector. The read call shares this console
+    // session, which holds no approval at all; if the gate keyed on anything broader
+    // than conditional_mutation it would refuse here.
+    auto dispatched = dispatch(calls, read_pending->id_, "019b0000-0000-7000-8000-000000000197", read_pending->generation_);
+    INFO((dispatched ? std::string_view{} : dispatched.error().message()));
+    REQUIRE(dispatched.has_value());
+    CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 0);
+  }
+}
+
+TEST_CASE("migration 0025 downgrades and reapplies, and the gate fails closed without it",
+          "[store][workspace][migration][mutation][approval]") {
+  workspace_fixture fixture("mutation-approval-round-trip");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 25U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path(), write_capabilities());
+  REQUIRE(snapshot.authority_.has_value());
+
+  centurion::store::workspace_repository workspaces(database);
+  REQUIRE(workspaces.approve_mutation(console_session_id, at(300)).has_value());
+
+  REQUIRE(**migrator.revert(database) == 25);
+  CHECK(scalar(fixture.database_path(),
+               "select count(*) from sqlite_schema where name like 'console_workspace_mutation_approvals%'") == 0);
+  // The grant survives the downgrade untouched -- consent is what the downgrade drops,
+  // and dropping permission while authority remains is the safe direction.
+  CHECK(scalar(fixture.database_path(),
+               "select count(*) from workspace_grants where status = 'active' "
+               "and scopes_json = '[\"filesystem.workspace.read\",\"filesystem.workspace.write\"]'") == 1);
+  // Without the table the gate cannot report approval, so no mutation is admitted.
+  CHECK_FALSE(workspaces.probe_mutation_consent().has_value());
+  CHECK_FALSE(workspaces.mutation_gate(console_session_id, at(301)).has_value());
+
+  REQUIRE(migrator.run(database).value() == 1U);
+  REQUIRE(workspaces.probe_mutation_consent().has_value());
+  // Reapplying restores the gate with no approvals, so the sitting is asked once more.
+  CHECK(*workspaces.mutation_gate(console_session_id, at(302)) ==
+        centurion::store::workspace_mutation_gate::approval_required);
+  CHECK(scalar(fixture.database_path(), "select count(*) from console_workspace_mutation_approvals") == 0);
 }
