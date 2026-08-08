@@ -6,6 +6,7 @@
  * single-assignment, recovery queries, authority revisions, and retention constraints.
  */
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>
 
 import centurion.store;
@@ -1749,4 +1750,130 @@ WHERE id='019f1000-0000-7000-8000-000000000004' AND status='running';
   });
   REQUIRE(completed.has_value());
   CHECK(completed->status_ == centurion::store::agent_turn_status::response_complete);
+}
+
+// The third converted authorization predicate, and the one no other case reaches.
+//
+// `tool_call_repository::admit_batch` carries the same pair as `admit` — the
+// definition test that pins *which* tool may run, and the membership test that asks
+// whether the frozen grant confers that tool's capability — but it is only reachable
+// through the generalized-turn contract, so it needs the full version-2 lineage this
+// file builds. Without this case the batch admission path would keep an unexercised
+// copy of a predicate this change rewrote, which is exactly how the read-only
+// equality would survive in one place after being replaced in the others.
+//
+// The read-only row is the regression guard and the `git.local.read` row is the
+// strictness guard, for the same reasons stated on the single-call case in
+// workspace_repository_tests.cpp.
+TEST_CASE("generalized tool batch admission authorizes by grant capability membership",
+          "[store][turn][tool-call][authority][capability-set]") {
+  struct capability_case {
+    std::string_view description;
+    std::string_view scopes_json;
+    bool             authorizes;
+  };
+  const auto probe = GENERATE(
+      capability_case{"the read-only literal behaves exactly as it did before the conversion",
+                      R"(["filesystem.workspace.read"])", true},
+      capability_case{"a widened read+write set still confers read",
+                      R"(["filesystem.workspace.read","filesystem.workspace.write"])", true},
+      capability_case{"a legal set without read confers nothing to the read tool", R"(["git.local.read"])", false});
+  INFO(probe.description);
+
+  test_workspace workspace("generalized-batch-capability-membership");
+  auto           database = open_database(workspace.database_path());
+  migrate(database);
+  seed_lineage(workspace.database_path());
+  seed_route(workspace.database_path());
+  centurion::store::agent_turn_repository turns(database);
+  REQUIRE(turns.admit(admission()).has_value());
+  REQUIRE(freeze_test_attempt(turns).has_value());
+
+  // Walk the turn to the only state batch admission accepts. The generation advances
+  // once per transition, and the batch query re-proves the run's control and
+  // cancellation fences against the turn's, so both stay at zero throughout.
+  const auto advance = [&](centurion::store::agent_turn_status from, centurion::store::agent_turn_status to,
+                           std::uint64_t generation) {
+    auto moved = turns.transition({.turn_id_                          = std::string(turn_id),
+                                   .expected_status_                  = from,
+                                   .target_status_                    = to,
+                                   .expected_generation_              = generation,
+                                   .expected_run_control_generation_  = 0,
+                                   .expected_cancellation_generation_ = 0,
+                                   .transitioned_at_                  = centurion::store::timestamp(12ms)});
+    INFO((moved ? std::string_view{} : moved.error().message()));
+    REQUIRE(moved.has_value());
+  };
+  advance(centurion::store::agent_turn_status::prepared, centurion::store::agent_turn_status::model_pending, 1);
+  advance(centurion::store::agent_turn_status::model_pending, centurion::store::agent_turn_status::model_streaming, 2);
+  advance(centurion::store::agent_turn_status::model_streaming, centurion::store::agent_turn_status::tool_calls_pending, 3);
+
+  // The grant is seeded directly at the set under test rather than replaced through
+  // the repository, so the snapshot freezes that exact grant identity and revision and
+  // the case isolates the predicate from grant relifecycling. The 0023 insert trigger
+  // still validates every set written here, so an illegal one would fail the seed.
+  // The frozen snapshot ceilings, written in the exact canonical rendering
+  // `parse_tool_limits` accepts. An empty object is not a "defaults" shorthand: it
+  // parses to a zero sequential-call ceiling, which refuses the batch before the
+  // authorization predicate under test is ever reached.
+  constexpr std::string_view frozen_tool_limits =
+      R"json({"blocking_queue_admission_ms":1000,"maximum_continuations_per_turn":8,"maximum_path_bytes":4096,)json"
+      R"json("maximum_read_bytes":262144,"maximum_result_bytes":393216,"maximum_sequential_calls_per_turn":8,)json"
+      R"json("read_deadline_ms":10000})json";
+  execute_raw(workspace.database_path(), std::format(R"sql(
+INSERT INTO workspaces (
+ id,kind,workspace_key,canonical_host_path,canonical_daemon_path,mount_mode,registration_mode,status,created_at,updated_at)
+VALUES ('019f1000-0000-7000-8000-000000000050','registered_root','batch-workspace','/tmp/batch','/tmp/batch',
+ 'read_only','host_native','active',8,8);
+INSERT INTO workspace_grants (id,workspace_id,principal,scopes_json,status,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000051','019f1000-0000-7000-8000-000000000050',
+ '{}','{}','active',8);
+INSERT INTO tool_definitions (
+ id,name,version,effect_class,capability,arguments_schema_json,result_schema_json,
+ implementation_version,definition_sha256,limits_json,created_at)
+VALUES ('019e0000-0000-7000-8000-000000000001','workspace.read_file.v1',1,'idempotent_read',
+ 'filesystem.workspace.read','{{}}','{{}}','1',
+ '0f8c2b74f6bf751b40a81c8e1251b30004fe17d0c06f0fadcb671cbc28099874','{{}}',8);
+INSERT INTO agent_tool_snapshots (
+ id,session_id,workspace_id,workspace_revision,workspace_grant_id,grant_revision,limits_json,snapshot_sha256,created_at)
+VALUES ('019f1000-0000-7000-8000-000000000052','019f1000-0000-7000-8000-000000000007',
+ '019f1000-0000-7000-8000-000000000050',1,'019f1000-0000-7000-8000-000000000051',1,'{}',
+ 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',9);
+INSERT INTO agent_tool_snapshot_entries (snapshot_id,ordinal,tool_definition_id,definition_sha256)
+VALUES ('019f1000-0000-7000-8000-000000000052',1,'019e0000-0000-7000-8000-000000000001',
+ '0f8c2b74f6bf751b40a81c8e1251b30004fe17d0c06f0fadcb671cbc28099874');
+)sql",
+                                                     owner, probe.scopes_json, frozen_tool_limits));
+
+  const std::array batch{centurion::store::new_tool_call{
+      .id_                         = "019f1000-0000-7000-8000-000000000060",
+      .session_id_                 = std::string(session_id),
+      .model_attempt_id_           = "019f1000-0000-7000-8000-000000000031",
+      .call_key_                   = "batch-call-1",
+      .tool_snapshot_id_           = "019f1000-0000-7000-8000-000000000052",
+      .arguments_                  = {.normalized_path_ = "README.md", .offset_ = 0U, .length_ = std::nullopt},
+      .provider_call_id_           = std::nullopt,
+      .authorization_json_         = "{}",
+      .reconciliation_policy_json_ = "{}",
+      .started_at_                 = centurion::store::timestamp(13ms),
+      .turn_id_                    = std::string(turn_id),
+      .input_checkpoint_id_        = std::string(input_checkpoint_id),
+      .batch_ordinal_              = 1U,
+      .batch_position_             = 1U,
+  }};
+
+  centurion::store::tool_call_repository calls(database);
+  auto                                   admitted = calls.admit_batch(batch);
+  if (!probe.authorizes) {
+    REQUIRE_FALSE(admitted.has_value());
+    CHECK(admitted.error().code() == centurion::store::error_code::invalid_state);
+    return;
+  }
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  REQUIRE(admitted->size() == 1U);
+  // The widened grant admits the read tool and widens nothing: the capability frozen
+  // onto the call is the definition's, not the grant's set.
+  CHECK(admitted->front().capability_ == centurion::store::workspace_read_file_capability);
+  CHECK(admitted->front().tool_name_ == centurion::store::workspace_read_file_tool_name);
 }

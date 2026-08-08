@@ -1557,10 +1557,42 @@ narrowing it, because narrowing would remove authority with no audit record and
 would not round-trip. Because `scopes_json` is immutable in place, revoking a
 widened grant does not clear the obstruction: the revoked row keeps its set.
 
-Schema presence alone grants nothing. The daemon still writes only the read-only
-literal, and the read-side authorization predicates still compare `scopes_json`
-for exact equality against it, so a widened row is not yet reachable or
-honored.
+A widened set is now reachable. Registration still mints exactly the read-only
+grant — what a fresh workspace confers is a policy decision, not a caller
+decision — and a separate replacement path writes the validated set as a bound
+parameter. Because the row's set is immutable in place, reaching a different set
+means reaching a different row, and there are three distinct outcomes:
+
+- **Achieved.** The principal already holds exactly the requested set; nothing is
+  written and no revision advances.
+- **Relifecycled.** A previously revoked row for the same `(workspace_id,
+  principal)` already carries the requested set, so it returns to `active` at
+  `revision + 1` and keeps its grant identity. This is what the `revoked ->
+  active` arm of `workspace_grants_validate_transition` exists for, and it is why
+  re-granting a set a principal held before does not accumulate rows.
+- **Minted.** No row carries the set yet, so a fresh row is inserted at revision
+  one.
+
+Any active grant carrying a different set is revoked first in the same
+transaction, because the active-principal partial index admits only one. The
+replacement fences on the active grant's revision, where zero asserts that the
+principal holds none — unambiguous because the column CHECK requires
+`revision > 0`. Revocation is wholesale rather than per capability: a smaller set
+is a different set and goes through the replacement path.
+
+The read-side authorization predicates are membership tests over the validated
+set rather than equality against the read-only literal. Equality and membership
+agree for exactly one input — the read-only grant — and diverge for every other
+legal set, so leaving them as equality would have made a widened grant match
+nothing and silently strip the read tool a session already had. Each predicate
+still pairs the membership test with a test that pins *which* tool may run, so a
+widened grant admits the read tool on exactly the terms it always did and widens
+nothing. `["git.local.read"]`, the one legal set the elevation rule exempts from
+carrying `filesystem.workspace.read`, correctly authorizes nothing there.
+
+A granted `filesystem.workspace.write` is durable authority that nothing
+consumes: no compiled tool definition declares that capability, so no snapshot
+can present one and no tool call can freeze one.
 
 #### `console_session_workspaces`
 

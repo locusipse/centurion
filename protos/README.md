@@ -100,10 +100,19 @@ is not a new refusal: missing and unauthorized workspaces use the same
 not-found policy stated above.
 `WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE` is not that refusal — it
 belongs to the dispatch capability gate, which reports a deployment fact rather
-than an authorization one, so once these operations are bound to
-`centurion.workspace.registry` a daemon not advertising that key refuses them
-ahead of the handler. Keeping the two apart is deliberate: a refusal reason must
-not disclose per-principal authorization to the caller it just refused.
+than an authorization one. Both operations are bound to
+`centurion.workspace.registry`, so a daemon not advertising that key refuses
+them ahead of the handler. Keeping the two apart is deliberate: a refusal reason
+must not disclose per-principal authorization to the caller it just refused.
+
+`current_revision` is reused across four operations and its subject differs by
+method, which is how a client tells the two apart. `UnregisterWorkspace` and
+`SelectWorkspace` fence a workspace revision and report a workspace revision;
+`GrantWorkspaceCapabilities` and `RevokeWorkspaceCapabilities` fence a grant
+revision and report a grant revision. The two are never mixed in one response,
+and `workspace_id` names the workspace in both cases without ever being the
+subject of the number. On the grant methods zero is a real reported value — the
+subject holds no active grant — rather than an absent one.
 Duplicate and
 unsorted input is canonicalized rather than refused: the repeated field is a
 set, and `WorkspaceGrant.capabilities` is reported sorted and unique.
@@ -118,11 +127,28 @@ projection does not carry. Recovery order for two mutations to one path is the
 containing call's `batch_ordinal` and `batch_position`, which are already on the
 wire, so the ledger's ordinal is not mirrored here.
 
-**The wire declaration and the server implementation are separate deliveries.**
-The operations, messages, and fixtures are declared; no handler serves them, no
-RPC policy-table binding exists, and no store write puts any capability beyond
-`filesystem.workspace.read` into a grant. A daemon behaves exactly as it did
-before this contract landed.
+Both operations are served. They are bound to `centurion.workspace.registry` in
+the RPC policy table, the store writes the validated set as a bound parameter,
+and a grant carrying `filesystem.workspace.write` is now producible and durable.
+`GrantWorkspaceCapabilities` is `request_ledger` — repeating a set replacement is
+not naturally idempotent, so exactly-once comes from the durable ledger — and
+`RevokeWorkspaceCapabilities` is `achieved_state`, converging on the one end
+state a subject with no grant is in.
+
+A widened grant still confers nothing executable. The write capability is
+authority no code path consumes: no compiled tool definition declares it, so no
+agent tool snapshot can present one and no tool call can freeze one. The
+provider-visible tool, its advertisement, and its executor are later deliveries.
+
+`WorkspaceGrant.capabilities` is the only place the wire reports a principal's
+set. `Workspace` and `ConsoleWorkspaceSelection` deliberately do not carry one,
+even though the grant path could now populate it: a proto3 repeated field has no
+presence, so an unpopulated `capabilities` would read as "this principal holds
+nothing", which is false for every registered workspace. Adding it would oblige
+every projection site — register, unregister, list, show, and the selection
+embed — to populate it correctly, including a per-row grant read on
+`ListWorkspaces`, and no operation needs it there today. A dedicated grant read
+is the additive change to make when one does.
 
 Health negotiation keeps executable layers independent. Version 1 of
 `centurion.workspace.registry` covers register/unregister/list/show, version 1

@@ -111,6 +111,13 @@ constexpr std::uint8_t     method_upload_artifact        = 34;
 constexpr std::uint8_t     method_get_artifact_upload    = 35;
 constexpr std::uint8_t     method_commit_artifact_upload = 36;
 constexpr std::uint8_t     method_abort_artifact_upload  = 37;
+// The workspace capability grant/revoke pair is appended here rather than inserted
+// beside the other workspace methods at 19-23. Method bytes are a wire assignment,
+// not a presentation order: renumbering to keep the block contiguous would silently
+// re-point every byte above 23 on an already-shipped loopback transport, while
+// `rpc_operation` order stays canonical in the enum and in the policies table.
+constexpr std::uint8_t     method_grant_workspace_capabilities  = 38;
+constexpr std::uint8_t     method_revoke_workspace_capabilities = 39;
 constexpr std::uint8_t     frame_message                 = 1;
 constexpr std::uint8_t     frame_end                     = 2;
 constexpr std::uint8_t     frame_error                   = 3;
@@ -164,6 +171,10 @@ constexpr auto operation_for_method(std::uint8_t method) -> std::optional<rpc_op
     return rpc_operation::show_workspace;
   case method_select_workspace:
     return rpc_operation::select_workspace;
+  case method_grant_workspace_capabilities:
+    return rpc_operation::grant_workspace_capabilities;
+  case method_revoke_workspace_capabilities:
+    return rpc_operation::revoke_workspace_capabilities;
   case method_list_models:
     return rpc_operation::list_models;
   case method_explain_model:
@@ -959,6 +970,26 @@ struct tcp_listener::impl {
         if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
           output.push_back(encode_error(parsed.error()));
         } else if (auto result = workspaces.select_workspace(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_grant_workspace_capabilities) {
+        ::centurion::v1::GrantWorkspaceCapabilitiesRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = workspaces.grant_workspace_capabilities(request, principal); !result) {
+          output.push_back(encode_error(result.error()));
+        } else {
+          output.push_back(encode_message(*result));
+          output.push_back(encode_frame(frame_end, {}));
+        }
+      } else if (method == method_revoke_workspace_capabilities) {
+        ::centurion::v1::RevokeWorkspaceCapabilitiesRequest request;
+        if (auto parsed = parse_request(request, request_bytes, call_context); !parsed) {
+          output.push_back(encode_error(parsed.error()));
+        } else if (auto result = workspaces.revoke_workspace_capabilities(request, principal); !result) {
           output.push_back(encode_error(result.error()));
         } else {
           output.push_back(encode_message(*result));

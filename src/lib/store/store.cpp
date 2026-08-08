@@ -5555,17 +5555,73 @@ auto read_workspace_row(sqlite3_stmt* row) -> std::expected<workspace, error> {
   };
 }
 
+// Every column `read_workspace_grant_row` projects, in the order it reads them.
+// Stated once so the several statements that produce a grant row cannot drift
+// from the reader into a silent column-index shift.
+constexpr std::string_view workspace_grant_columns =
+    "id, workspace_id, principal, revision, status, created_at, expires_at, revoked_at, scopes_json";
+
+// Parse the durable canonical `scopes_json` rendering.
+//
+// The accepted grammar is deliberately narrower than JSON: migration 0023's CHECK
+// and `workspace_grants_validate_capability_set` between them admit only a sorted,
+// unique, minified array of bare vocabulary names, so anything else in this column
+// is corruption rather than an alternative encoding, and reading it leniently would
+// launder that corruption into an authorization decision. A name outside the closed
+// vocabulary fails here for the same reason.
+auto parse_capability_set(std::string_view value) -> std::expected<std::vector<workspace_capability>, error> {
+  const auto malformed = [] {
+    return std::unexpected(error(error_code::sqlite, "workspace grant capability set is malformed"));
+  };
+  if (value.size() < 2U || value.front() != '[' || value.back() != ']')
+    return malformed();
+  value.remove_prefix(1);
+  value.remove_suffix(1);
+  std::vector<workspace_capability> result;
+  while (!value.empty()) {
+    if (!result.empty()) {
+      if (value.front() != ',')
+        return malformed();
+      value.remove_prefix(1);
+    }
+    if (value.empty() || value.front() != '"')
+      return malformed();
+    value.remove_prefix(1);
+    const auto end = value.find('"');
+    if (end == std::string_view::npos)
+      return malformed();
+    const auto parsed = parse_workspace_capability(value.substr(0, end));
+    if (!parsed)
+      return malformed();
+    // The durable validator already guarantees sorted and unique, so a violation
+    // here is corruption. Rejecting it keeps this reader from being the place a
+    // set silently loses its canonical ordering.
+    if (!result.empty() && !(result.back() < *parsed))
+      return malformed();
+    result.push_back(*parsed);
+    value.remove_prefix(end + 1U);
+  }
+  if (result.empty() || result.size() > 6U)
+    return malformed();
+  return result;
+}
+
 auto read_workspace_grant_row(sqlite3_stmt* row) -> std::expected<workspace_grant, error> {
   auto id        = required_text(row, 0, "workspace_grants.id");
   auto workspace = required_text(row, 1, "workspace_grants.workspace_id");
   auto principal = required_text(row, 2, "workspace_grants.principal");
   auto status    = required_text(row, 4, "workspace_grants.status");
-  if (!id || !workspace || !principal || !status)
+  auto scopes    = required_text(row, 8, "workspace_grants.scopes_json");
+  if (!id || !workspace || !principal || !status || !scopes)
     return std::unexpected(error(error_code::sqlite, "workspace grant row is malformed"));
+  auto capabilities = parse_capability_set(*scopes);
+  if (!capabilities)
+    return std::unexpected(std::move(capabilities.error()));
   return workspace_grant{
       .id_           = std::move(*id),
       .workspace_id_ = std::move(*workspace),
       .principal_    = std::move(*principal),
+      .capabilities_ = std::move(*capabilities),
       .revision_     = static_cast<std::uint64_t>(sqlite3_column_int64(row, 3)),
       .active_       = *status == "active",
       .created_at_   = from_milliseconds(sqlite3_column_int64(row, 5)),
@@ -5616,6 +5672,55 @@ auto find_authorized_workspace(sqlite3* connection, std::string_view principal, 
 }
 
 } // namespace
+
+auto workspace_capability_name(workspace_capability value) noexcept -> std::string_view {
+  switch (value) {
+  case workspace_capability::filesystem_workspace_read:
+    return workspace_read_file_capability;
+  case workspace_capability::filesystem_workspace_write:
+    return "filesystem.workspace.write";
+  case workspace_capability::git_local_read:
+    return "git.local.read";
+  case workspace_capability::process_build:
+    return "process.build";
+  case workspace_capability::process_project_script:
+    return "process.project_script";
+  case workspace_capability::process_test:
+    return "process.test";
+  }
+  std::unreachable();
+}
+
+auto parse_workspace_capability(std::string_view value) noexcept -> std::optional<workspace_capability> {
+  constexpr std::array vocabulary{
+      workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write,
+      workspace_capability::git_local_read,            workspace_capability::process_build,
+      workspace_capability::process_project_script,    workspace_capability::process_test,
+  };
+  for (const auto candidate : vocabulary)
+    if (workspace_capability_name(candidate) == value)
+      return candidate;
+  return std::nullopt;
+}
+
+auto canonical_capability_set(std::span<const workspace_capability> capabilities) -> std::string {
+  if (capabilities.empty())
+    return {};
+  std::vector<workspace_capability> sorted(capabilities.begin(), capabilities.end());
+  std::ranges::sort(sorted);
+  const auto duplicates = std::ranges::unique(sorted);
+  sorted.erase(duplicates.begin(), duplicates.end());
+  std::string result{"["};
+  for (const auto value : sorted) {
+    if (result.size() > 1U)
+      result += ',';
+    result += '"';
+    result += workspace_capability_name(value);
+    result += '"';
+  }
+  result += ']';
+  return result;
+}
 
 workspace_repository::workspace_repository(database& target) noexcept : _database(&target) {
 }
@@ -5715,11 +5820,10 @@ auto workspace_repository::register_root(const workspace_registration& request) 
         found->canonical_daemon_path_ != request.canonical_daemon_path_ || found->mount_mode_ != request.mount_mode_ ||
         found->registration_mode_ != request.registration_mode_)
       return std::unexpected(error(error_code::conflict, "workspace registration identity is already used differently"));
-    statement grant_query;
-    if (auto prepared =
-            grant_query.prepare(connection, "SELECT id, workspace_id, principal, revision, status, created_at, expires_at, "
-                                            "revoked_at FROM workspace_grants WHERE workspace_id = ?1 AND principal = ?2");
-        !prepared)
+    statement  grant_query;
+    const auto grant_sql =
+        std::format("SELECT {} FROM workspace_grants WHERE workspace_id = ?1 AND principal = ?2", workspace_grant_columns);
+    if (auto prepared = grant_query.prepare(connection, grant_sql); !prepared)
       return std::unexpected(std::move(prepared.error()));
     if (auto bound = bind_text(connection, grant_query.get(), 1, request.id_, "bind replay grant workspace"); !bound)
       return std::unexpected(std::move(bound.error()));
@@ -5803,6 +5907,12 @@ VALUES (?1, 'registered_root', ?2, ?3, ?4, ?5, ?6, ?7, 1, 'active', ?8, ?8)
       sqlite3_step(insert_workspace.get()) != SQLITE_DONE)
     return std::unexpected(constraint_error(connection, "insert workspace"));
 
+  // Registration mints a read-only grant, and deliberately still writes the literal
+  // rather than a bound set. Widening a principal's authority is `grant`'s job and
+  // carries its own revision fence and audit trail; letting registration choose the
+  // set would make the shape of a new workspace's authority a property of whatever
+  // the registering client asked for. What a fresh workspace grants is a policy
+  // decision, not a caller decision, so it stays stated here in one place.
   statement insert_grant;
   if (auto prepared = insert_grant.prepare(connection, R"sql(
 INSERT INTO workspace_grants
@@ -5832,6 +5942,7 @@ VALUES (?1, ?2, ?3, '["filesystem.workspace.read"]', 1, 'active', ?4)
       .grant_     = workspace_grant{.id_           = request.grant_id_,
                                     .workspace_id_ = request.id_,
                                     .principal_    = request.owner_principal_,
+                                    .capabilities_ = {workspace_capability::filesystem_workspace_read},
                                     .revision_     = 1,
                                     .active_       = true,
                                     .created_at_   = request.created_at_,
@@ -6096,6 +6207,266 @@ WHERE workspace_id = ?2 AND status = 'active'
   if (auto committed = transaction.commit("commit workspace transition"); !committed)
     return std::unexpected(std::move(committed.error()));
   return result;
+}
+
+namespace {
+
+// Read one grant row selected by a caller-supplied predicate over
+// `(workspace_id, principal)`. Every grant read in this file funnels through here
+// so the projection stays `workspace_grant_columns` and cannot drift per call site.
+auto read_grant_where(sqlite3* connection, std::string_view predicate, std::string_view workspace_id,
+                      std::string_view principal, std::string_view context)
+    -> std::expected<std::optional<workspace_grant>, error> {
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM workspace_grants WHERE workspace_id = ?1 AND principal = ?2 AND {}",
+                               workspace_grant_columns, predicate);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, workspace_id, "bind grant workspace"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (auto bound = bind_text(connection, query.get(), 2, principal, "bind grant principal"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<workspace_grant>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, context));
+  auto row = read_workspace_grant_row(query.get());
+  if (!row)
+    return std::unexpected(std::move(row.error()));
+  return std::optional<workspace_grant>{std::move(*row)};
+}
+
+// Read one grant row by its own identity, for the post-mutation re-read where the
+// row's lifecycle has just changed and a status predicate would be ambiguous.
+auto read_grant_by_id(sqlite3* connection, std::string_view id, std::string_view context)
+    -> std::expected<std::optional<workspace_grant>, error> {
+  statement  query;
+  const auto sql = std::format("SELECT {} FROM workspace_grants WHERE id = ?1", workspace_grant_columns);
+  if (auto prepared = query.prepare(connection, sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, query.get(), 1, id, "bind grant identity"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto step = sqlite3_step(query.get());
+  if (step == SQLITE_DONE)
+    return std::optional<workspace_grant>{};
+  if (step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, context));
+  auto row = read_workspace_grant_row(query.get());
+  if (!row)
+    return std::unexpected(std::move(row.error()));
+  return std::optional<workspace_grant>{std::move(*row)};
+}
+
+// Move one grant row across the lifecycle. `workspace_grants_validate_transition`
+// admits `active -> revoked` and `revoked -> active`, each at exactly
+// `revision + 1`, so both directions are this one statement with a different
+// target. `revoked_at` is set on the way out and cleared on the way back because
+// the table CHECK pairs it with `status`.
+auto move_grant_status(sqlite3* connection, std::string_view id, bool activate, timestamp changed_at, std::string_view context)
+    -> std::expected<void, error> {
+  statement update;
+  if (auto prepared = update.prepare(connection, R"sql(
+UPDATE workspace_grants
+SET status = CASE WHEN ?1 = 1 THEN 'active' ELSE 'revoked' END,
+    revision = revision + 1,
+    revoked_at = CASE WHEN ?1 = 1 THEN NULL ELSE ?2 END
+WHERE id = ?3 AND status = CASE WHEN ?1 = 1 THEN 'revoked' ELSE 'active' END
+)sql");
+      !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (sqlite3_bind_int64(update.get(), 1, activate ? 1 : 0) != SQLITE_OK ||
+      sqlite3_bind_int64(update.get(), 2, to_milliseconds(changed_at)) != SQLITE_OK)
+    return std::unexpected(sqlite_error(connection, context));
+  if (auto bound = bind_text(connection, update.get(), 3, id, "bind transitioning grant"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  if (sqlite3_step(update.get()) != SQLITE_DONE || sqlite3_changes(connection) != 1)
+    return std::unexpected(constraint_error(connection, context));
+  return {};
+}
+
+} // namespace
+
+auto workspace_repository::find_active_grant(std::string_view workspace_id, std::string_view principal) const
+    -> std::expected<std::optional<workspace_grant>, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot read a workspace grant from a closed database"));
+  return read_grant_where(_database->_impl->connection, "status = 'active'", workspace_id, principal, "read active grant");
+}
+
+auto workspace_repository::grant(const workspace_grant_request& request) -> std::expected<workspace_grant_outcome, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot grant workspace capabilities in a closed database"));
+  if (request.workspace_id_.empty() || request.principal_.empty() || request.grant_id_.empty() || request.capabilities_.empty() ||
+      request.expected_revision_ >= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+    return std::unexpected(error(error_code::invalid_data, "workspace grant request is incomplete"));
+  const auto scopes = canonical_capability_set(request.capabilities_);
+
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workspace grant"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  // Granting requires a live root. Authority over a root that is being disabled or
+  // is already disabled would be authority nothing can honour — `transition` revokes
+  // every active grant on the way to `disabled`, so a grant written here would either
+  // be immediately stripped or would resurrect authority on a released root.
+  statement workspace_query;
+  if (auto prepared = workspace_query.prepare(connection, "SELECT status FROM workspaces WHERE id = ?1"); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  if (auto bound = bind_text(connection, workspace_query.get(), 1, request.workspace_id_, "bind granted workspace"); !bound)
+    return std::unexpected(std::move(bound.error()));
+  const auto workspace_step = sqlite3_step(workspace_query.get());
+  if (workspace_step == SQLITE_DONE)
+    return std::unexpected(error(error_code::not_found, "workspace does not exist"));
+  if (workspace_step != SQLITE_ROW)
+    return std::unexpected(sqlite_error(connection, "read granted workspace status"));
+  auto workspace_state = required_text(workspace_query.get(), 0, "workspaces.status");
+  if (!workspace_state)
+    return std::unexpected(error(error_code::sqlite, "granted workspace row is malformed"));
+  if (*workspace_state != "active")
+    return std::unexpected(error(error_code::invalid_state, "workspace is not active"));
+
+  auto active = read_grant_where(connection, "status = 'active'", request.workspace_id_, request.principal_, "read granted state");
+  if (!active)
+    return std::unexpected(std::move(active.error()));
+  // The fence is re-proved here rather than only at the service boundary, so a
+  // concurrent replacement between the caller's read and this transaction is a
+  // conflict rather than a lost update. Zero means "no active grant", which the
+  // `revision > 0` column CHECK makes unambiguous.
+  const auto observed = *active ? (**active).revision_ : 0U;
+  if (observed != request.expected_revision_)
+    return std::unexpected(error(error_code::conflict, "workspace grant revision does not match"));
+
+  if (*active && canonical_capability_set((**active).capabilities_) == scopes) {
+    auto achieved = std::move(**active);
+    if (auto committed = transaction.commit("commit achieved workspace grant"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return workspace_grant_outcome{.grant_ = std::move(achieved), .achieved_ = true};
+  }
+
+  // One active grant per `(workspace_id, principal)` is a unique partial index, so
+  // the row carrying the outgoing set has to leave `active` before any other row can
+  // enter it. It keeps its own set: `workspace_grants_keep_identity` refuses to edit
+  // `scopes_json`, which is exactly what makes the revoked row reusable below.
+  if (*active)
+    if (auto moved = move_grant_status(connection, (**active).id_, false, request.changed_at_, "revoke replaced workspace grant");
+        !moved)
+      return std::unexpected(std::move(moved.error()));
+
+  statement  reusable;
+  const auto reusable_sql =
+      std::format("SELECT {} FROM workspace_grants "
+                  "WHERE workspace_id = ?1 AND principal = ?2 AND status = 'revoked' AND scopes_json = ?3 "
+                  "ORDER BY revision DESC, id ASC LIMIT 1",
+                  workspace_grant_columns);
+  if (auto prepared = reusable.prepare(connection, reusable_sql); !prepared)
+    return std::unexpected(std::move(prepared.error()));
+  for (const auto& [index, value, context] : std::array{
+           std::tuple{1, std::string_view(request.workspace_id_), std::string_view{"bind reusable grant workspace"}},
+           std::tuple{2, std::string_view(request.principal_), std::string_view{"bind reusable grant principal"}},
+           std::tuple{3, std::string_view(scopes), std::string_view{"bind reusable grant capability set"}},
+       })
+    if (auto bound = bind_text(connection, reusable.get(), index, value, context); !bound)
+      return std::unexpected(std::move(bound.error()));
+  const auto reusable_step = sqlite3_step(reusable.get());
+  if (reusable_step != SQLITE_ROW && reusable_step != SQLITE_DONE)
+    return std::unexpected(sqlite_error(connection, "read reusable workspace grant"));
+
+  if (reusable_step == SQLITE_ROW) {
+    // Relifecycle. The principal held this exact set before, so the row that
+    // carried it returns to `active` at `revision + 1` and keeps its identity.
+    // Re-granting a previously held set therefore does not accumulate rows, and a
+    // client can tell a relifecycled grant from a replaced one by `id`.
+    auto reused = read_workspace_grant_row(reusable.get());
+    if (!reused)
+      return std::unexpected(std::move(reused.error()));
+    if (auto moved = move_grant_status(connection, reused->id_, true, request.changed_at_, "reactivate workspace grant"); !moved)
+      return std::unexpected(std::move(moved.error()));
+  } else {
+    // Mint. No row carries this set yet, so the caller's fresh identity is consumed.
+    // The set is a bound parameter, not a literal: this statement is the only place
+    // a capability beyond the read-only literal can enter a durable row, and the
+    // `0023` insert trigger validates it — membership, ordering, uniqueness, and the
+    // read-elevation rule are refused here as a constraint failure.
+    statement insert;
+    if (auto prepared = insert.prepare(connection, R"sql(
+INSERT INTO workspace_grants
+  (id, workspace_id, principal, scopes_json, revision, status, created_at)
+VALUES (?1, ?2, ?3, ?4, 1, 'active', ?5)
+)sql");
+        !prepared)
+      return std::unexpected(std::move(prepared.error()));
+    for (const auto& [index, value, context] : std::array{
+             std::tuple{1, std::string_view(request.grant_id_), std::string_view{"bind granted identity"}},
+             std::tuple{2, std::string_view(request.workspace_id_), std::string_view{"bind granted workspace"}},
+             std::tuple{3, std::string_view(request.principal_), std::string_view{"bind granted principal"}},
+             std::tuple{4, std::string_view(scopes), std::string_view{"bind granted capability set"}},
+         })
+      if (auto bound = bind_text(connection, insert.get(), index, value, context); !bound)
+        return std::unexpected(std::move(bound.error()));
+    if (sqlite3_bind_int64(insert.get(), 5, to_milliseconds(request.changed_at_)) != SQLITE_OK ||
+        sqlite3_step(insert.get()) != SQLITE_DONE)
+      return std::unexpected(constraint_error(connection, "insert workspace grant"));
+  }
+
+  auto granted =
+      read_grant_where(connection, "status = 'active'", request.workspace_id_, request.principal_, "read granted workspace grant");
+  if (!granted)
+    return std::unexpected(std::move(granted.error()));
+  if (!*granted)
+    return std::unexpected(error(error_code::sqlite, "granted workspace grant cannot be read"));
+  auto result = std::move(**granted);
+  if (auto committed = transaction.commit("commit workspace grant"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return workspace_grant_outcome{.grant_ = std::move(result), .achieved_ = false};
+}
+
+auto workspace_repository::revoke_grant(std::string_view workspace_id, std::string_view principal,
+                                        std::uint64_t expected_revision, timestamp revoked_at)
+    -> std::expected<workspace_revocation, error> {
+  if (!_database->is_open())
+    return std::unexpected(error(error_code::closed, "cannot revoke workspace capabilities in a closed database"));
+  if (workspace_id.empty() || principal.empty() ||
+      expected_revision >= static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+    return std::unexpected(error(error_code::invalid_data, "workspace revocation request is incomplete"));
+
+  auto*              connection = _database->_impl->connection;
+  writer_transaction transaction(connection);
+  if (auto begun = transaction.begin("begin workspace grant revocation"); !begun)
+    return std::unexpected(std::move(begun.error()));
+
+  auto active = read_grant_where(connection, "status = 'active'", workspace_id, principal, "read revoked state");
+  if (!active)
+    return std::unexpected(std::move(active.error()));
+  const auto observed = *active ? (**active).revision_ : 0U;
+  if (observed != expected_revision)
+    return std::unexpected(error(error_code::conflict, "workspace grant revision does not match"));
+
+  if (!*active) {
+    // Already in the requested end state. The most recently revoked row is reported
+    // when one exists, so the caller learns which grant identity was withdrawn
+    // rather than only that nothing is held now.
+    auto previous = read_grant_where(connection, "status = 'revoked' ORDER BY revoked_at DESC, revision DESC, id ASC LIMIT 1",
+                                     workspace_id, principal, "read previously revoked grant");
+    if (!previous)
+      return std::unexpected(std::move(previous.error()));
+    if (auto committed = transaction.commit("commit achieved workspace grant revocation"); !committed)
+      return std::unexpected(std::move(committed.error()));
+    return workspace_revocation{.grant_ = std::move(*previous), .achieved_ = true};
+  }
+
+  const auto revoked_id = (**active).id_;
+  if (auto moved = move_grant_status(connection, revoked_id, false, revoked_at, "revoke workspace grant"); !moved)
+    return std::unexpected(std::move(moved.error()));
+  auto revoked = read_grant_by_id(connection, revoked_id, "read revoked workspace grant");
+  if (!revoked)
+    return std::unexpected(std::move(revoked.error()));
+  if (!*revoked)
+    return std::unexpected(error(error_code::sqlite, "revoked workspace grant cannot be read"));
+  if (auto committed = transaction.commit("commit workspace grant revocation"); !committed)
+    return std::unexpected(std::move(committed.error()));
+  return workspace_revocation{.grant_ = std::move(*revoked), .achieved_ = false};
 }
 
 namespace {
@@ -6984,8 +7355,25 @@ WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
   AND workspace_grants.workspace_id = snapshots.workspace_id
   AND workspace_grants.revision = snapshots.grant_revision
   AND workspace_grants.status = 'active'
-  AND workspace_grants.scopes_json = '["filesystem.workspace.read"]'
+  -- Two independent conditions, and conflating them is the trap. The second pins
+  -- *which tool* may be admitted: only the compiled read tool, which is what keeps
+  -- a granted write capability unusable — no definition declares it, so no snapshot
+  -- can carry one. The first asks whether the frozen grant still *confers* the
+  -- capability that tool declares.
+  --
+  -- The first was an equality test against the read-only literal until grants could
+  -- carry a set. Left that way, a principal granted read *and* write would match no
+  -- grant at all and would silently lose the read tool the session already had, so
+  -- widening authority would narrow it. It is a membership test over the validated
+  -- set instead: a set containing the declared capability authorizes, and every legal
+  -- set except '["git.local.read"]' contains it, because the 0023 elevation rule makes
+  -- filesystem.workspace.read mandatory in all the others. The read-only literal is
+  -- still admitted on exactly the terms it always was.
   AND definitions.capability = 'filesystem.workspace.read'
+  AND EXISTS (
+    SELECT 1 FROM json_each(workspace_grants.scopes_json)
+    WHERE json_each.value = definitions.capability
+  )
   AND (workspace_grants.expires_at IS NULL OR workspace_grants.expires_at > ?4)
   AND NOT EXISTS (
     SELECT 1 FROM agent_tool_snapshot_entries AS extra
@@ -7161,8 +7549,15 @@ WHERE snapshots.id = ?1 AND snapshots.session_id = ?2
   AND workspace_grants.workspace_id = snapshots.workspace_id
   AND workspace_grants.revision = snapshots.grant_revision
   AND workspace_grants.status = 'active'
-  AND workspace_grants.scopes_json = '["filesystem.workspace.read"]'
+  -- Same pairing as `admit`: the definition test pins the tool, the membership test
+  -- asks whether the frozen grant confers that tool's capability. See the note there
+  -- for why an equality test against the read-only literal would strip read from a
+  -- widened grant.
   AND definitions.capability = 'filesystem.workspace.read'
+  AND EXISTS (
+    SELECT 1 FROM json_each(workspace_grants.scopes_json)
+    WHERE json_each.value = definitions.capability
+  )
   AND (workspace_grants.expires_at IS NULL OR workspace_grants.expires_at > ?4)
   AND NOT EXISTS (
     SELECT 1 FROM agent_tool_snapshot_entries AS extra
@@ -7343,8 +7738,16 @@ WHERE calls.id = ?1 AND calls.status = 'tool_pending' AND calls.generation = ?2
   AND workspaces.revision = calls.workspace_revision AND workspaces.status = 'active'
   AND grants.revision = calls.grant_revision AND grants.status = 'active' AND grants.revoked_at IS NULL
   AND grants.principal = consoles.owner_principal
-  AND grants.scopes_json = '["filesystem.workspace.read"]'
+  -- Dispatch re-proves at execution time what admission proved at admission time,
+  -- so it carries the same pair. Here the tool is pinned by the durable capability
+  -- frozen onto the call rather than by the definition, and the membership test asks
+  -- whether the grant still confers it — which is what makes a revocation or a
+  -- narrowing between admission and dispatch refuse the dispatch.
   AND calls.capability = 'filesystem.workspace.read'
+  AND EXISTS (
+    SELECT 1 FROM json_each(grants.scopes_json)
+    WHERE json_each.value = calls.capability
+  )
   AND (grants.expires_at IS NULL OR grants.expires_at > ?3)
   AND (calls.record_version = 1 OR EXISTS (
     SELECT 1 FROM agent_turns

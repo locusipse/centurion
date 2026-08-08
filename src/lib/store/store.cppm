@@ -976,16 +976,54 @@ export struct workspace {
   std::optional<timestamp>    released_at_;           /**< Final disable time. */
 };
 
+/**
+ * @brief The closed model-authority vocabulary one grant's capability set may draw from.
+ *
+ * The enumerator order is the vocabulary's lexicographic order by durable name,
+ * which is load-bearing: migration `0023` validates `scopes_json` against a
+ * sorted rebuild of the set, so canonicalizing a requested set is a sort on this
+ * enum rather than a sort on strings. `filesystem_workspace_read` is deliberately
+ * first — it is the lexicographic minimum, which is what lets the durable
+ * read-elevation rule reduce to an index-zero test.
+ */
+export enum class workspace_capability {
+  filesystem_workspace_read,
+  filesystem_workspace_write,
+  git_local_read,
+  process_build,
+  process_project_script,
+  process_test,
+};
+
+/** @brief Durable name for one capability. @param value Capability. @return Canonical vocabulary name. */
+export [[nodiscard]] auto workspace_capability_name(workspace_capability value) noexcept -> std::string_view;
+
+/** @brief Resolve one durable capability name. @param value Candidate name. @return Capability, or empty when outside the closed vocabulary. */
+export [[nodiscard]] auto parse_workspace_capability(std::string_view value) noexcept -> std::optional<workspace_capability>;
+
+/**
+ * @brief Render one capability set as the durable canonical `scopes_json` text.
+ *
+ * Sorts, de-duplicates, and minifies, producing exactly the rendering migration
+ * `0023`'s validator rebuilds and compares against. It does **not** enforce the
+ * read-elevation rule; that is the durable trigger's decision and is reported as
+ * a constraint failure so one authority owns it.
+ * @param capabilities Requested capabilities in any order, with any duplicates.
+ * @return Minified sorted unique JSON array, or empty when @p capabilities is empty.
+ */
+export [[nodiscard]] auto canonical_capability_set(std::span<const workspace_capability> capabilities) -> std::string;
+
 /** @brief Owner authorization for one registered workspace. */
 export struct workspace_grant {
-  std::string              id_;           /**< Stable grant identity. */
-  std::string              workspace_id_; /**< Authorized workspace. */
-  std::string              principal_;    /**< Authenticated owner principal. */
-  std::uint64_t            revision_;     /**< Monotonic authorization fence. */
-  bool                     active_;       /**< Whether selection may use the grant. */
-  timestamp                created_at_;   /**< Creation time. */
-  std::optional<timestamp> expires_at_;   /**< Optional expiry. */
-  std::optional<timestamp> revoked_at_;   /**< Revocation time. */
+  std::string                       id_;           /**< Stable grant identity. */
+  std::string                       workspace_id_; /**< Authorized workspace. */
+  std::string                       principal_;    /**< Authenticated owner principal. */
+  std::vector<workspace_capability> capabilities_; /**< Validated set, sorted and unique. */
+  std::uint64_t                     revision_;     /**< Monotonic authorization fence. */
+  bool                              active_;       /**< Whether selection may use the grant. */
+  timestamp                         created_at_;   /**< Creation time. */
+  std::optional<timestamp>          expires_at_;   /**< Optional expiry. */
+  std::optional<timestamp>          revoked_at_;   /**< Revocation time. */
 };
 
 /** @brief Input for atomically creating one registered root and owner grant. */
@@ -1006,6 +1044,34 @@ export struct workspace_registration {
 export struct registered_workspace {
   workspace       workspace_; /**< Registered root. */
   workspace_grant grant_;     /**< Owner read grant. */
+};
+
+/**
+ * @brief Input for replacing one principal's complete capability set on one workspace.
+ *
+ * The set stated here is the set the principal ends with; it replaces rather than
+ * accumulates, because a durable grant row carries a whole validated set that is
+ * immutable in place.
+ */
+export struct workspace_grant_request {
+  std::string                       workspace_id_;      /**< Registered workspace. */
+  std::string                       principal_;         /**< Subject of the grant, not the caller. */
+  std::string                       grant_id_;          /**< Fresh identity, consumed only when a new row must be minted. */
+  std::vector<workspace_capability> capabilities_;      /**< Complete requested set, in any order. */
+  std::uint64_t                     expected_revision_; /**< Active grant's revision; zero asserts no active grant. */
+  timestamp                         changed_at_;        /**< Mutation time. */
+};
+
+/** @brief Result of one grant replacement. */
+export struct workspace_grant_outcome {
+  workspace_grant grant_;    /**< The grant the principal now holds. */
+  bool            achieved_; /**< The principal already held exactly this set; nothing was written. */
+};
+
+/** @brief Result of one wholesale revocation. */
+export struct workspace_revocation {
+  std::optional<workspace_grant> grant_;    /**< Row this call revoked, or the already-revoked row when one exists. */
+  bool                           achieved_; /**< No active grant existed; nothing was written. */
 };
 
 /** @brief One current or released explicit console workspace selection. */
@@ -1056,6 +1122,66 @@ public:
 
   /** @brief Read one workspace only when the principal owns its grant. @param principal Authenticated principal. @param id Workspace identity. @return Authorized workspace, empty when absent or unauthorized. */
   [[nodiscard]] auto get(std::string_view principal, std::string_view id) const -> std::expected<std::optional<workspace>, error>;
+
+  /**
+   * @brief Read the one active grant a principal holds on a workspace.
+   *
+   * The unique partial index on `(workspace_id, principal) where status = 'active'`
+   * makes "the active grant" singular, so this reads at most one row. It exists so
+   * a caller can observe the revision it must fence against before attempting a
+   * replacement; the replacement re-proves that fence inside its own transaction,
+   * so this read is advisory rather than load-bearing.
+   * @param workspace_id Registered workspace.
+   * @param principal Grant subject.
+   * @return The active grant, or empty when the principal holds none.
+   */
+  [[nodiscard]] auto find_active_grant(std::string_view workspace_id, std::string_view principal) const
+      -> std::expected<std::optional<workspace_grant>, error>;
+
+  /**
+   * @brief Replace one principal's complete capability set on one active workspace.
+   *
+   * The durable row's set is immutable in place, so reaching a different set means
+   * reaching a different row. Three outcomes are possible and they are
+   * behaviourally distinct, not implementation detail:
+   *
+   *   - **Achieved.** The principal already holds exactly the requested set. No row
+   *     is written and no revision advances.
+   *   - **Relifecycled.** A previously revoked row for this `(workspace, principal)`
+   *     already carries exactly the requested set, so it returns to `active` at
+   *     `revision + 1`, keeping its grant identity. This is what
+   *     `workspace_grants_validate_transition` permits `revoked -> active` for, and
+   *     it is why re-granting a set a principal held before does not accumulate rows.
+   *   - **Minted.** No such row exists, so `grant_id_` is consumed for a fresh row
+   *     at revision one.
+   *
+   * Any currently active grant carrying a different set is revoked first, in the
+   * same transaction, because the active-principal index admits only one.
+   * @param request Complete requested set and the revision it fences against.
+   * @return The grant the principal now holds, or a classified failure.
+   * @note The set is validated durably: an unknown capability, or a filesystem or
+   *       process capability without `filesystem.workspace.read`, is refused by the
+   *       `0023` trigger as `invalid_data` rather than being screened here, so one
+   *       authority decides what a legal set is.
+   */
+  auto grant(const workspace_grant_request& request) -> std::expected<workspace_grant_outcome, error>;
+
+  /**
+   * @brief Withdraw a principal's grant on one workspace wholesale.
+   *
+   * Revocation is not per capability: a smaller set is a different set and goes
+   * through @ref grant. This expresses the one end state a replacement cannot —
+   * the principal holding no grant at all.
+   * @param workspace_id Registered workspace.
+   * @param principal Grant subject.
+   * @param expected_revision Active grant's revision; zero asserts none is active.
+   * @param revoked_at Mutation time.
+   * @return The revoked grant and whether the state was already achieved.
+   * @note Unlike @ref grant this does not require the workspace to be active. Removing
+   *       authority must stay available on a root that is unavailable or being disabled.
+   */
+  auto revoke_grant(std::string_view workspace_id, std::string_view principal, std::uint64_t expected_revision,
+                    timestamp revoked_at) -> std::expected<workspace_revocation, error>;
 
   /** @brief List a bounded authorized workspace page. @param principal Authenticated principal. @param offset Stable row offset. @param limit Row limit from one through 101. @return Workspaces ordered by update time and identity. */
   [[nodiscard]] auto list(std::string_view principal, std::size_t offset, std::size_t limit) const

@@ -87,6 +87,23 @@ constexpr std::array policies{
                             60s, rpc_idempotency::read_only, false, false},
     rpc_operation_semantics{"centurion.v1.WorkspaceService.SelectWorkspace", "centurion.workspace.selection", 8 * kib, 64 * kib,
                             30s, 120s, rpc_idempotency::request_ledger, true, false},
+    // Grant/revoke administer a principal's model authority over a *registered root*,
+    // so they bind `centurion.workspace.registry` — the same key the four operations
+    // that manage roots declare — and not `centurion.workspace.selection`, which
+    // covers the independent console-binding layer and can be degraded on its own.
+    //
+    // Grant is `request_ledger` for the same reason RegisterWorkspace is: repeating it
+    // is not naturally idempotent. Granting {read}, then {read,write}, then {read}
+    // again lands on a different grant identity each time, so exactly-once has to come
+    // from the durable ledger rather than from the end state.
+    //
+    // Revoke is `achieved_state`, matching UnregisterWorkspace: it converges on the one
+    // end state a principal can be in with no grant, so a repeat that finds nothing to
+    // withdraw is success, not a replay artifact.
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.GrantWorkspaceCapabilities", "centurion.workspace.registry", 8 * kib,
+                            64 * kib, 30s, 120s, rpc_idempotency::request_ledger, true, false},
+    rpc_operation_semantics{"centurion.v1.WorkspaceService.RevokeWorkspaceCapabilities", "centurion.workspace.registry", 8 * kib,
+                            64 * kib, 30s, 120s, rpc_idempotency::achieved_state, true, false},
     rpc_operation_semantics{"centurion.v1.AgentService.GetAgentTurn", "centurion.agent.generalized_turns", 8 * kib, mib, 10s, 60s,
                             rpc_idempotency::read_only, false, true},
     rpc_operation_semantics{"centurion.v1.ArtifactService.GetArtifact", "centurion.artifacts.metadata", 4 * kib, 64 * kib, 10s,

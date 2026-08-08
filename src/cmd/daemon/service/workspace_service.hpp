@@ -48,6 +48,35 @@ public:
   /** @brief Select or replay one exact workspace revision for an owned idle console. */
   auto select_workspace(const ::centurion::v1::SelectWorkspaceRequest& request, std::string_view principal)
       -> std::expected<::centurion::v1::SelectWorkspaceResponse, error>;
+
+  /**
+   * @brief Replace one principal's complete capability set on one owned workspace.
+   *
+   * The request states the set the subject ends with rather than capabilities to
+   * add, because the durable grant carries a whole validated set and is immutable
+   * in place; narrowing is the same call with fewer capabilities.
+   * @param request Complete requested set fenced by the active grant's revision.
+   * @param principal Authenticated caller, which must itself hold a grant on the workspace.
+   * @return The grant the subject now holds, or a typed refusal.
+   * @note Granting `WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE` succeeds and
+   *       confers nothing executable: no compiled tool definition declares that
+   *       capability, so no agent tool snapshot can carry one and no tool call can
+   *       be admitted against it. The authority is durable before anything consumes it.
+   */
+  auto grant_workspace_capabilities(const ::centurion::v1::GrantWorkspaceCapabilitiesRequest& request,
+                                    std::string_view                                          principal)
+      -> std::expected<::centurion::v1::GrantWorkspaceCapabilitiesResponse, error>;
+
+  /**
+   * @brief Withdraw one principal's grant on one owned workspace wholesale.
+   * @param request Subject and the grant revision the caller fences against.
+   * @param principal Authenticated caller, which must itself hold a grant on the workspace.
+   * @return The revoked grant, or a typed refusal. A subject holding no active
+   *         grant is already in the requested state and is reported as achieved.
+   */
+  auto revoke_workspace_capabilities(const ::centurion::v1::RevokeWorkspaceCapabilitiesRequest& request,
+                                     std::string_view                                           principal)
+      -> std::expected<::centurion::v1::RevokeWorkspaceCapabilitiesResponse, error>;
 };
 
 } // namespace centurion::service

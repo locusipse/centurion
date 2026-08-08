@@ -196,3 +196,320 @@ END;
   CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspaces") == 1);
   CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM rpc_requests WHERE status = 'completed'") == 1);
 }
+
+namespace {
+
+auto workspace_detail(const centurion::service::error& failure) -> centurion::v1::WorkspaceErrorDetail {
+  REQUIRE(failure.detail().details_size() == 1);
+  centurion::v1::WorkspaceErrorDetail typed;
+  REQUIRE(failure.detail().details(0).UnpackTo(&typed));
+  return typed;
+}
+
+auto grant_request(std::string request_id, std::string workspace_id, std::string subject,
+                   std::vector<centurion::v1::WorkspaceCapability> capabilities, std::uint64_t expected)
+    -> centurion::v1::GrantWorkspaceCapabilitiesRequest {
+  centurion::v1::GrantWorkspaceCapabilitiesRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_workspace_id(std::move(workspace_id));
+  request.set_principal(std::move(subject));
+  for (const auto capability : capabilities)
+    request.add_capabilities(capability);
+  request.set_expected_grant_revision(expected);
+  return request;
+}
+
+auto revoke_request(std::string request_id, std::string workspace_id, std::string subject, std::uint64_t expected)
+    -> centurion::v1::RevokeWorkspaceCapabilitiesRequest {
+  centurion::v1::RevokeWorkspaceCapabilitiesRequest request;
+  request.set_request_id(std::move(request_id));
+  request.set_workspace_id(std::move(workspace_id));
+  request.set_principal(std::move(subject));
+  request.set_expected_grant_revision(expected);
+  return request;
+}
+
+// Register one workspace and return its identity. Registration always mints the
+// read-only owner grant at revision one, which is the state every case below fences
+// against.
+auto registered_workspace(service_fixture& fixture, std::string_view principal, std::string request_id) -> std::string {
+  auto created = fixture.service_.register_workspace(register_request(fixture, std::move(request_id)), principal);
+  REQUIRE(created.has_value());
+  return created->result().workspace().id();
+}
+
+} // namespace
+
+TEST_CASE("granting replaces the whole capability set and reports the grant the principal now holds",
+          "[daemon][workspace][service][grant][capability-set]") {
+  service_fixture fixture;
+  const auto      principal    = std::string{"centurion:test:owner"};
+  const auto      workspace_id = registered_workspace(fixture, principal, "019b0000-0000-7000-8000-000000000201");
+
+  // Deliberately unsorted and duplicated on the wire. The repeated field is a set, so
+  // this is canonicalized rather than refused, and the projection reports it sorted
+  // and unique.
+  auto widened = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000202", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE,
+                     centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                     centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                    1U),
+      principal);
+  INFO((widened ? std::string_view{} : widened.error().message()));
+  REQUIRE(widened.has_value());
+  CHECK_FALSE(widened->result().replayed());
+  CHECK_FALSE(widened->result().achieved_state());
+  const auto& grant = widened->result().grant();
+  CHECK(grant.workspace_id() == workspace_id);
+  CHECK(grant.principal() == principal);
+  CHECK(grant.status() == centurion::v1::WORKSPACE_GRANT_STATUS_ACTIVE);
+  REQUIRE(grant.capabilities_size() == 2);
+  CHECK(grant.capabilities(0) == centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ);
+  CHECK(grant.capabilities(1) == centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE);
+
+  // The durable row carries the widened set. This is the line M2 exists to cross:
+  // before this change no code path could put anything but the read literal here.
+  CHECK(scalar(fixture.database_path(), R"sql(
+SELECT count(*) FROM workspace_grants
+WHERE status = 'active' AND scopes_json = '["filesystem.workspace.read","filesystem.workspace.write"]'
+)sql") == 1);
+
+  // The same request identity replays the exact recorded response rather than
+  // re-running the replacement, which for a non-idempotent set replacement is the
+  // whole point of the ledger classification.
+  auto replayed = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000202", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE,
+                     centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                     centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                    1U),
+      principal);
+  REQUIRE(replayed.has_value());
+  CHECK(replayed->result().replayed());
+  CHECK(replayed->result().grant().SerializeAsString() == grant.SerializeAsString());
+
+  // Restating the set the principal already holds is achieved state, not a second
+  // replacement: the grant identity and revision are unchanged.
+  auto achieved = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000203", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                     centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                    grant.revision()),
+      principal);
+  REQUIRE(achieved.has_value());
+  CHECK(achieved->result().achieved_state());
+  CHECK(achieved->result().grant().id() == grant.id());
+  CHECK(achieved->result().grant().revision() == grant.revision());
+}
+
+TEST_CASE("the grant fence is the grant's revision, and zero asserts no active grant",
+          "[daemon][workspace][service][grant][revision]") {
+  service_fixture fixture;
+  const auto      principal    = std::string{"centurion:test:owner"};
+  const auto      subject      = std::string{"centurion:test:agent"};
+  const auto      workspace_id = registered_workspace(fixture, principal, "019b0000-0000-7000-8000-000000000211");
+
+  SECTION("a stale expectation is refused and reports the observed grant revision") {
+    auto stale = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000212", workspace_id, principal,
+                      {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                       centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                      7U),
+        principal);
+    REQUIRE_FALSE(stale.has_value());
+    CHECK(stale.error().code() == centurion::service::error_code::conflict);
+    const auto typed = workspace_detail(stale.error());
+    CHECK(typed.reason() == centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH);
+    CHECK(typed.workspace_id() == workspace_id);
+    // The number is the *grant's* revision, and the owner's grant is at one while the
+    // workspace is also at one — so the case below, where they differ, is the one that
+    // proves which subject is reported.
+    CHECK(typed.current_revision() == 1U);
+  }
+
+  SECTION("zero against a held grant is refused, and against no grant it admits") {
+    // The owner holds a grant; asserting none is a mismatch reporting the real one.
+    auto contradicted = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000213", workspace_id, principal,
+                      {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ}, 0U),
+        principal);
+    REQUIRE_FALSE(contradicted.has_value());
+    CHECK(contradicted.error().code() == centurion::service::error_code::conflict);
+    CHECK(workspace_detail(contradicted.error()).current_revision() == 1U);
+
+    // A second principal holds none, so zero is the correct and only accepted
+    // assertion, and an omitting client sends zero — which is fail-closed here
+    // because it is refused the moment any grant exists.
+    auto minted = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000214", workspace_id, subject,
+                      {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ}, 0U),
+        principal);
+    INFO((minted ? std::string_view{} : minted.error().message()));
+    REQUIRE(minted.has_value());
+    CHECK(minted->result().grant().principal() == subject);
+    CHECK(minted->result().grant().revision() == 1U);
+
+    // And repeating zero for that subject now contradicts the grant just minted.
+    auto again = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000215", workspace_id, subject,
+                      {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                       centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                      0U),
+        principal);
+    REQUIRE_FALSE(again.has_value());
+    CHECK(workspace_detail(again.error()).current_revision() == 1U);
+  }
+
+  SECTION("the reported revision is the grant's, not the workspace's, when the two differ") {
+    // Drive the grant's revision away from the workspace's: replacing the set twice
+    // leaves the owner on a relifecycled row at revision three while the workspace
+    // stays at revision one.
+    REQUIRE(fixture.service_
+                .grant_workspace_capabilities(
+                    grant_request("019b0000-0000-7000-8000-000000000216", workspace_id, principal,
+                                  {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                                   centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                                  1U),
+                    principal)
+                .has_value());
+    REQUIRE(fixture.service_
+                .grant_workspace_capabilities(
+                    grant_request("019b0000-0000-7000-8000-000000000217", workspace_id, principal,
+                                  {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ}, 1U),
+                    principal)
+                .has_value());
+    CHECK(scalar(fixture.database_path(), "SELECT revision FROM workspaces") == 1);
+
+    auto stale = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000218", workspace_id, principal,
+                      {centurion::v1::WORKSPACE_CAPABILITY_GIT_LOCAL_READ}, 1U),
+        principal);
+    REQUIRE_FALSE(stale.has_value());
+    const auto typed = workspace_detail(stale.error());
+    CHECK(typed.reason() == centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH);
+    CHECK(typed.current_revision() == 3U);
+  }
+}
+
+TEST_CASE("the grant boundary refuses an unknown capability, an unelevated set, and an empty one",
+          "[daemon][workspace][service][grant][validation]") {
+  service_fixture fixture;
+  const auto      principal    = std::string{"centurion:test:owner"};
+  const auto      workspace_id = registered_workspace(fixture, principal, "019b0000-0000-7000-8000-000000000221");
+
+  // UNSPECIFIED is a *declared* enum value, so the generic unknown-enum check at the
+  // transport boundary admits it. Refusing it here is the reachable half of
+  // UNKNOWN_CAPABILITY, and it is what keeps an unrecognized capability away from the
+  // durable set validator.
+  auto unknown = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000222", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                     centurion::v1::WORKSPACE_CAPABILITY_UNSPECIFIED},
+                    1U),
+      principal);
+  REQUIRE_FALSE(unknown.has_value());
+  CHECK(unknown.error().code() == centurion::service::error_code::invalid_argument);
+  CHECK(workspace_detail(unknown.error()).reason() == centurion::v1::WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY);
+
+  // A filesystem or process capability without read is refused with the reason that
+  // names the fix, rather than as an opaque durable constraint failure.
+  auto unelevated = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000223", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE}, 1U),
+      principal);
+  REQUIRE_FALSE(unelevated.has_value());
+  CHECK(workspace_detail(unelevated.error()).reason() ==
+        centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED);
+
+  // Git inspection alone is the one legal set without read.
+  auto inspection = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000224", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_GIT_LOCAL_READ}, 1U),
+      principal);
+  INFO((inspection ? std::string_view{} : inspection.error().message()));
+  REQUIRE(inspection.has_value());
+
+  // An empty set is an ordinary field violation, not a capability refusal: "holds
+  // nothing" is not expressible as a set and is RevokeWorkspaceCapabilities' job.
+  auto empty = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000225", workspace_id, principal, {}, 1U), principal);
+  REQUIRE_FALSE(empty.has_value());
+  CHECK(empty.error().code() == centurion::service::error_code::invalid_argument);
+  CHECK(empty.error().detail().details_size() == 0);
+
+  // Nothing was written by any refusal above beyond the one accepted grant.
+  CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspace_grants WHERE status = 'active'") == 1);
+}
+
+TEST_CASE("grant administration is authorized against the caller and hidden from everyone else",
+          "[daemon][workspace][service][grant][authorization]") {
+  service_fixture fixture;
+  const auto      principal    = std::string{"centurion:test:owner"};
+  const auto      workspace_id = registered_workspace(fixture, principal, "019b0000-0000-7000-8000-000000000231");
+
+  // A caller with no grant on this workspace is answered exactly as it would be for a
+  // workspace that does not exist, so refusal discloses no workspace identities.
+  auto outsider = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000232", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                     centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                    1U),
+      "centurion:test:outsider");
+  REQUIRE_FALSE(outsider.has_value());
+  CHECK(outsider.error().code() == centurion::service::error_code::not_found);
+  CHECK(workspace_detail(outsider.error()).reason() == centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE);
+  CHECK(scalar(fixture.database_path(), R"sql(
+SELECT count(*) FROM workspace_grants WHERE scopes_json <> '["filesystem.workspace.read"]'
+)sql") == 0);
+
+  auto anonymous = fixture.service_.grant_workspace_capabilities(
+      grant_request("019b0000-0000-7000-8000-000000000233", workspace_id, principal,
+                    {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ}, 1U),
+      "");
+  REQUIRE_FALSE(anonymous.has_value());
+  CHECK(anonymous.error().code() == centurion::service::error_code::unauthenticated);
+}
+
+TEST_CASE("revocation withdraws the grant wholesale and is achieved on a subject holding none",
+          "[daemon][workspace][service][revoke]") {
+  service_fixture fixture;
+  const auto      principal    = std::string{"centurion:test:owner"};
+  const auto      workspace_id = registered_workspace(fixture, principal, "019b0000-0000-7000-8000-000000000241");
+
+  auto stale = fixture.service_.revoke_workspace_capabilities(
+      revoke_request("019b0000-0000-7000-8000-000000000242", workspace_id, principal, 9U), principal);
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code() == centurion::service::error_code::conflict);
+  CHECK(workspace_detail(stale.error()).current_revision() == 1U);
+
+  auto revoked = fixture.service_.revoke_workspace_capabilities(
+      revoke_request("019b0000-0000-7000-8000-000000000243", workspace_id, principal, 1U), principal);
+  INFO((revoked ? std::string_view{} : revoked.error().message()));
+  REQUIRE(revoked.has_value());
+  CHECK_FALSE(revoked->result().achieved_state());
+  CHECK(revoked->result().grant().status() == centurion::v1::WORKSPACE_GRANT_STATUS_REVOKED);
+  CHECK(revoked->result().grant().revision() == 2U);
+  CHECK(revoked->result().grant().has_revoked_at());
+  CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspace_grants WHERE status = 'active'") == 0);
+
+  // Revocation names no capabilities, and it is not per capability: the row keeps the
+  // set it carried, which is what lets a later grant relifecycle it.
+  REQUIRE(revoked->result().grant().capabilities_size() == 1);
+  CHECK(revoked->result().grant().capabilities(0) == centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ);
+
+  // The subject now holds nothing, so zero is the correct expectation and repeating
+  // the operation is achieved rather than failed.
+  auto again = fixture.service_.revoke_workspace_capabilities(
+      revoke_request("019b0000-0000-7000-8000-000000000244", workspace_id, principal, 0U), principal);
+  REQUIRE(again.has_value());
+  CHECK(again->result().achieved_state());
+  CHECK(again->result().grant().id() == revoked->result().grant().id());
+
+  // A subject that never held one is in the same end state, with no grant to report.
+  auto stranger = fixture.service_.revoke_workspace_capabilities(
+      revoke_request("019b0000-0000-7000-8000-000000000245", workspace_id, "centurion:test:stranger", 0U), principal);
+  REQUIRE(stranger.has_value());
+  CHECK(stranger->result().achieved_state());
+  CHECK_FALSE(stranger->result().has_grant());
+}

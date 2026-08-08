@@ -90,7 +90,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
   // at different positions — silently giving every later operation the wrong limits,
   // deadline, and mutating flag. Every row is therefore bound to its enumerator by
   // name here, so a misordered insertion fails loudly instead of drifting.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> bindings{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 39> bindings{{
       {rpc_operation::start_run, "centurion.v1.RunService.StartRun"},
       {rpc_operation::get_run, "centurion.v1.RunService.GetRun"},
       {rpc_operation::watch_run, "centurion.v1.RunService.WatchRun"},
@@ -119,6 +119,8 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
       {rpc_operation::list_workspaces, "centurion.v1.WorkspaceService.ListWorkspaces"},
       {rpc_operation::show_workspace, "centurion.v1.WorkspaceService.ShowWorkspace"},
       {rpc_operation::select_workspace, "centurion.v1.WorkspaceService.SelectWorkspace"},
+      {rpc_operation::grant_workspace_capabilities, "centurion.v1.WorkspaceService.GrantWorkspaceCapabilities"},
+      {rpc_operation::revoke_workspace_capabilities, "centurion.v1.WorkspaceService.RevokeWorkspaceCapabilities"},
       {rpc_operation::get_agent_turn, "centurion.v1.AgentService.GetAgentTurn"},
       {rpc_operation::get_artifact, "centurion.v1.ArtifactService.GetArtifact"},
       {rpc_operation::list_artifacts, "centurion.v1.ArtifactService.ListArtifacts"},
@@ -133,7 +135,7 @@ TEST_CASE("canonical RPC policy rows are positionally bound to their enumerator"
                 "every enumerator must be bound to its canonical method name");
 
   // A size check alone is satisfied by a duplicated entry paired with an
-  // omission: the count stays 37 while one enumerator is bound twice and another
+  // omission: the count stays 39 while one enumerator is bound twice and another
   // never appears, silently leaving that row's canonical name unchecked below.
   // This asserts, at compile time, that every enumerator in [start_run,
   // abort_artifact_upload] appears in the binding list exactly once, so a
@@ -311,7 +313,7 @@ TEST_CASE("canonical RPC idempotency and capability contracts are enforced, not 
 // The dispatch half of the fail-closed workspace design. The advertisement half
 // (`workspace_readiness`, the console adapter, the listener health pair) decides
 // whether a key resolves; this pins what the gate does with that answer for the
-// five workspace operations, which is the effect the whole design exists to
+// seven workspace operations, which is the effect the whole design exists to
 // produce. Written from `rpc_semantics.cpp`'s declared table and the refusal the
 // transport contract specifies, not from a captured message.
 TEST_CASE("the dispatch gate fails every workspace operation closed on an unresolved capability",
@@ -321,16 +323,25 @@ TEST_CASE("the dispatch gate fails every workspace operation closed on an unreso
   using centurion::service::rpc_operation;
 
   // The binding under test, restated from the contract rather than read back
-  // from the table: the four operator-facing registry operations share one key,
+  // from the table: the six operator-facing registry operations share one key,
   // and explicit console selection is a separate key with its own evidence.
   constexpr std::string_view registry  = "centurion.workspace.registry";
   constexpr std::string_view selection = "centurion.workspace.selection";
-  const std::array<std::pair<rpc_operation, std::string_view>, 5> bound{{
+  const std::array<std::pair<rpc_operation, std::string_view>, 7> bound{{
       {rpc_operation::register_workspace, registry},
       {rpc_operation::unregister_workspace, registry},
       {rpc_operation::list_workspaces, registry},
       {rpc_operation::show_workspace, registry},
       {rpc_operation::select_workspace, selection},
+      // Grant and revoke administer authority over a registered root, so they share
+      // the registry key rather than the selection key: a daemon whose console
+      // selection layer is degraded can still be administered, and a daemon whose
+      // registry is unavailable refuses to change anyone's authority. Without these
+      // two rows the pair would be gated only by the exhaustive table below, which
+      // proves the binding exists but not that an unadvertised registry actually
+      // refuses the operations this task made reachable.
+      {rpc_operation::grant_workspace_capabilities, registry},
+      {rpc_operation::revoke_workspace_capabilities, registry},
   }};
 
   // A probe that resolves exactly one key and fails every other closed — the
@@ -400,7 +411,7 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
   // `available(...) ? 1U : 0U`, so the key is always present, and a gate that
   // refuses only on an absent value could never refuse — gated in appearance,
   // ungated in effect.
-  constexpr std::array<std::pair<rpc_operation, std::string_view>, 37> gates{{
+  constexpr std::array<std::pair<rpc_operation, std::string_view>, 39> gates{{
       {rpc_operation::start_run, ""},
       {rpc_operation::get_run, ""},
       {rpc_operation::watch_run, ""},
@@ -429,6 +440,8 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
       {rpc_operation::list_workspaces, "centurion.workspace.registry"},
       {rpc_operation::show_workspace, "centurion.workspace.registry"},
       {rpc_operation::select_workspace, "centurion.workspace.selection"},
+      {rpc_operation::grant_workspace_capabilities, "centurion.workspace.registry"},
+      {rpc_operation::revoke_workspace_capabilities, "centurion.workspace.registry"},
       {rpc_operation::get_agent_turn, "centurion.agent.generalized_turns"},
       {rpc_operation::get_artifact, "centurion.artifacts.metadata"},
       {rpc_operation::list_artifacts, "centurion.artifacts.metadata"},
@@ -444,7 +457,7 @@ TEST_CASE("every canonical RPC operation is bound to its declared capability, or
 
   // Same duplicate-plus-omission guard the name binding uses: a size check alone is
   // satisfied by one enumerator listed twice and another never listed, which would
-  // leave the omitted operation's gate unchecked while the count still reads 37.
+  // leave the omitted operation's gate unchecked while the count still reads 39.
   static_assert(
       [](const auto& table) constexpr {
         for (auto value = 0U; value <= static_cast<unsigned>(rpc_operation::abort_artifact_upload); ++value) {

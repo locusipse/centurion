@@ -302,9 +302,10 @@ a schema reparse against the table it is in the middle of replacing. Its
 downgrade fails closed, refusing while any grant row — active or revoked —
 carries a widened set rather than narrowing it and losing authority without an
 audit record; because `scopes_json` is immutable in place, revoking such a grant
-does not clear the obstruction. Schema presence advertises nothing: the daemon
-still writes only the read-only literal and still compares it for exact
-equality.
+does not clear the obstruction. The grant/revoke handlers now write validated sets
+through this schema and the read-side predicates test membership rather than
+equality; see [data-model.md](../docs/data-model.md) for the replacement,
+relifecycle, and authorization semantics that ride on these constraints.
 
 `0024_multi_tool_effect_classes` widens `tool_definitions.effect_class` and
 `tool_calls.effect_class` from the single migration-0011 literal

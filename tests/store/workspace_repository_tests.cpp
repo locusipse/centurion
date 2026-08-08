@@ -6,6 +6,7 @@
  * reconciliation, immutable agent authority, tool-call attempts, results, and retention.
  */
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <sqlite3.h>
 
 import centurion.store;
@@ -172,21 +173,48 @@ insert into model_attempts (
 )sql") == SQLITE_OK);
 }
 
-auto seed_tool_lineage(centurion::store::database& database, const std::filesystem::path& path)
+// Seed the full read-tool lineage: registered root, owner grant, console selection,
+// compiled definition, agent session, and the frozen tool snapshot.
+//
+// `capabilities` chooses the set the owner grant carries at the moment the snapshot
+// freezes it. Registration always mints the read-only grant, so a widened lineage is
+// produced the way a deployment would produce one — the operator grant path replaces
+// the set first, and the session then freezes whatever is active. That matters: the
+// snapshot's frozen `workspace_grant_id`/`grant_revision` must name the *replacement*
+// row, so the selection is written from the grant the repository actually returned
+// rather than from registration's identity.
+auto seed_tool_lineage(centurion::store::database& database, const std::filesystem::path& path,
+                       std::vector<centurion::store::workspace_capability> capabilities = {
+                           centurion::store::workspace_capability::filesystem_workspace_read})
     -> centurion::store::agent_tool_snapshot {
   seed_agent_session(path, false);
   centurion::store::workspace_repository workspaces(database);
   auto                                   registered = workspaces.register_root(registration());
   REQUIRE(registered.has_value());
-  REQUIRE(execute(path, R"sql(
+  auto grant_id       = registered->grant_.id_;
+  auto grant_revision = registered->grant_.revision_;
+  if (capabilities != std::vector{centurion::store::workspace_capability::filesystem_workspace_read}) {
+    auto replaced = workspaces.grant({.workspace_id_      = registration().id_,
+                                      .principal_         = registration().owner_principal_,
+                                      .grant_id_          = "019b0000-0000-7000-8000-0000000001a0",
+                                      .capabilities_      = std::move(capabilities),
+                                      .expected_revision_ = grant_revision,
+                                      .changed_at_        = at(101)});
+    INFO((replaced ? std::string_view{} : replaced.error().message()));
+    REQUIRE(replaced.has_value());
+    grant_id       = replaced->grant_.id_;
+    grant_revision = replaced->grant_.revision_;
+  }
+  REQUIRE(execute(path, std::format(R"sql(
 insert into console_session_workspaces (
   console_session_id, workspace_id, workspace_revision, workspace_grant_id,
   grant_revision, selected_at, updated_at
 ) values (
   '019b0000-0000-7000-8000-000000000130', '019b0000-0000-7000-8000-000000000001', 1,
-  '019b0000-0000-7000-8000-000000000002', 1, 107, 107
+  '{}', {}, 107, 107
 );
-)sql") == SQLITE_OK);
+)sql",
+                                    grant_id, grant_revision)) == SQLITE_OK);
   centurion::store::tool_registry_repository registry(database);
   REQUIRE(registry.reconcile(centurion::store::compiled_workspace_read_file_definition(at(200))).has_value());
   centurion::store::console_repository sessions(database);
@@ -511,6 +539,278 @@ INSERT INTO workspace_grants (
   CHECK(dispatched.error().code() == error_code::invalid_state);
   CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM tool_call_attempts") == 0);
   CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM tool_calls WHERE status = 'tool_pending'") == 1);
+}
+
+// The regression this whole task turns on, stated as one case.
+//
+// Before grants could carry a set, `admit` and `record_dispatch` asked whether the
+// frozen grant's `scopes_json` was byte-equal to '["filesystem.workspace.read"]'.
+// That equality is indistinguishable from a membership test for exactly one input —
+// the read-only grant — and diverges for every other legal set. Left as equality, a
+// principal granted read *and* write would match neither predicate and would lose the
+// read tool it already had, so widening authority would silently narrow it.
+//
+// All three columns of the table below are load-bearing together. The read-only row is
+// the regression guard: without it, a membership test that accidentally authorized
+// everything would still pass the widened rows. The `git.local.read` row is the
+// strictness guard: it is a *legal* durable set (the one the 0023 elevation rule
+// exempts) that does not confer the read capability, so it must refuse — without it, a
+// predicate that dropped the membership test entirely would pass every other row.
+TEST_CASE("frozen grant capability sets authorize the read tool by membership, not by equality",
+          "[store][tool-call][authority][capability-set][grant]") {
+  using centurion::store::error_code;
+  using centurion::store::workspace_capability;
+
+  struct capability_case {
+    std::string_view                  description;
+    std::vector<workspace_capability> capabilities;
+    bool                              authorizes;
+  };
+
+  auto probe = GENERATE(
+      capability_case{"the read-only set behaves exactly as it did before the conversion",
+                      {workspace_capability::filesystem_workspace_read},
+                      true},
+      capability_case{"a widened read+write set still confers read",
+                      {workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write},
+                      true},
+      capability_case{"the full vocabulary still confers read",
+                      {workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write,
+                       workspace_capability::git_local_read, workspace_capability::process_build,
+                       workspace_capability::process_project_script, workspace_capability::process_test},
+                      true},
+      capability_case{"a legal set without read confers nothing to the read tool",
+                      {workspace_capability::git_local_read},
+                      false});
+
+  INFO(probe.description);
+  workspace_fixture fixture("tool-call-capability-membership");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  static_cast<void>(seed_tool_lineage(database, fixture.database_path(), probe.capabilities));
+
+  centurion::store::tool_call_repository calls(database);
+  auto                                   admitted = calls.admit(logical_call());
+  if (!probe.authorizes) {
+    REQUIRE_FALSE(admitted.has_value());
+    CHECK(admitted.error().code() == error_code::invalid_data);
+    CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM tool_calls") == 0);
+    return;
+  }
+
+  INFO((admitted ? std::string_view{} : admitted.error().message()));
+  REQUIRE(admitted.has_value());
+  // The capability frozen onto the call is the *tool's*, never the grant's set. A
+  // widened grant does not widen what the call is authorized to do.
+  CHECK(admitted->capability_ == centurion::store::workspace_read_file_capability);
+  CHECK(admitted->tool_name_ == centurion::store::workspace_read_file_tool_name);
+
+  auto pending = calls.mark_pending(admitted->id_, admitted->generation_);
+  REQUIRE(pending.has_value());
+  auto dispatched = calls.record_dispatch({
+      .id_                     = "019b0000-0000-7000-8000-000000000192",
+      .tool_call_id_           = pending->id_,
+      .expected_generation_    = pending->generation_,
+      .worker_id_              = "blocking-worker-1",
+      .evidence_json_          = "{}",
+      .dispatch_evidence_json_ = "{}",
+      .started_at_             = at(203),
+  });
+  INFO((dispatched ? std::string_view{} : dispatched.error().message()));
+  REQUIRE(dispatched.has_value());
+}
+
+// A granted write capability is durable authority over nothing, and that is the
+// M2 boundary. Nothing consumes it: the compiled registry declares one tool and its
+// capability is read, so no snapshot can present a write tool and no call can freeze a
+// write capability. This asserts the absence directly rather than trusting that no
+// executor was written.
+TEST_CASE("a granted write capability is durable and remains unusable", "[store][workspace][capability-set][grant][boundary]") {
+  using centurion::store::workspace_capability;
+
+  workspace_fixture fixture("granted-write-is-inert");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  static_cast<void>(seed_tool_lineage(
+      database, fixture.database_path(),
+      {workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write}));
+
+  // The authority is real and durable.
+  CHECK(scalar(fixture.database_path(), R"sql(
+select count(*) from workspace_grants
+where status = 'active' and scopes_json = '["filesystem.workspace.read","filesystem.workspace.write"]'
+)sql") == 1);
+
+  // And nothing acts on it. No compiled definition declares the write capability, so
+  // no snapshot entry can present one and no admitted call can carry one.
+  CHECK(scalar(fixture.database_path(),
+               "select count(*) from tool_definitions where capability = 'filesystem.workspace.write'") == 0);
+  CHECK(scalar(fixture.database_path(), R"sql(
+select count(*) from agent_tool_snapshot_entries
+join tool_definitions on tool_definitions.id = agent_tool_snapshot_entries.tool_definition_id
+where tool_definitions.capability <> 'filesystem.workspace.read'
+)sql") == 0);
+
+  centurion::store::tool_call_repository calls(database);
+  REQUIRE(calls.admit(logical_call()).has_value());
+  CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls where capability <> 'filesystem.workspace.read'") == 0);
+}
+
+TEST_CASE("grant replacement fences on the grant revision and relifecycles a previously held set",
+          "[store][workspace][grant][capability-set][revision]") {
+  using centurion::store::error_code;
+  using centurion::store::workspace_capability;
+
+  workspace_fixture fixture("grant-replacement");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  centurion::store::workspace_repository workspaces(database);
+  auto                                   registered = workspaces.register_root(registration());
+  REQUIRE(registered.has_value());
+  const auto workspace_id  = registration().id_;
+  const auto owner         = registration().owner_principal_;
+  const auto original_id   = registered->grant_.id_;
+
+  // Registration still mints exactly the read-only grant. This is what the task must
+  // not change while making a wider one producible.
+  CHECK(registered->grant_.capabilities_ ==
+        std::vector{workspace_capability::filesystem_workspace_read});
+  CHECK(registered->grant_.revision_ == 1U);
+
+  const auto replace = [&](std::vector<workspace_capability> capabilities, std::uint64_t expected, std::string grant_id) {
+    return workspaces.grant({.workspace_id_      = workspace_id,
+                             .principal_         = owner,
+                             .grant_id_          = std::move(grant_id),
+                             .capabilities_      = std::move(capabilities),
+                             .expected_revision_ = expected,
+                             .changed_at_        = at(300)});
+  };
+
+  SECTION("a stale expectation is refused and nothing is written") {
+    auto stale = replace({workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write}, 7U,
+                         "019b0000-0000-7000-8000-000000000301");
+    REQUIRE_FALSE(stale.has_value());
+    CHECK(stale.error().code() == error_code::conflict);
+    CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants") == 1);
+    CHECK(scalar(fixture.database_path(), "select revision from workspace_grants where status = 'active'") == 1);
+  }
+
+  SECTION("zero asserts no active grant, which is false while one is held") {
+    auto stale = replace({workspace_capability::filesystem_workspace_read}, 0U, "019b0000-0000-7000-8000-000000000302");
+    REQUIRE_FALSE(stale.has_value());
+    CHECK(stale.error().code() == error_code::conflict);
+  }
+
+  SECTION("restating the held set is achieved and advances nothing") {
+    auto achieved = replace({workspace_capability::filesystem_workspace_read}, 1U, "019b0000-0000-7000-8000-000000000303");
+    REQUIRE(achieved.has_value());
+    CHECK(achieved->achieved_);
+    CHECK(achieved->grant_.id_ == original_id);
+    CHECK(achieved->grant_.revision_ == 1U);
+    CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants") == 1);
+  }
+
+  SECTION("widening mints a new row, and returning to the old set relifecycles rather than accumulating") {
+    auto widened = replace({workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write}, 1U,
+                           "019b0000-0000-7000-8000-000000000304");
+    INFO((widened ? std::string_view{} : widened.error().message()));
+    REQUIRE(widened.has_value());
+    CHECK_FALSE(widened->achieved_);
+    CHECK(widened->grant_.id_ == "019b0000-0000-7000-8000-000000000304");
+    CHECK(widened->grant_.revision_ == 1U);
+    CHECK(widened->grant_.capabilities_ ==
+          std::vector{workspace_capability::filesystem_workspace_read, workspace_capability::filesystem_workspace_write});
+    // The replaced row is revoked, not edited: `workspace_grants_keep_identity`
+    // refuses to touch `scopes_json`, which is what leaves it reusable below.
+    CHECK(scalar(fixture.database_path(), std::format(R"sql(
+select count(*) from workspace_grants
+where id = '{}' and status = 'revoked' and revision = 2 and scopes_json = '["filesystem.workspace.read"]'
+)sql",
+                                                     original_id)) == 1);
+
+    // Narrowing is the same call with fewer capabilities. The read-only row already
+    // exists carrying exactly this set, so it returns to active at revision + 1 and
+    // keeps its identity — the grant id is how a client tells a relifecycled grant
+    // from a replaced one.
+    auto narrowed = replace({workspace_capability::filesystem_workspace_read}, 1U, "019b0000-0000-7000-8000-000000000305");
+    INFO((narrowed ? std::string_view{} : narrowed.error().message()));
+    REQUIRE(narrowed.has_value());
+    CHECK_FALSE(narrowed->achieved_);
+    CHECK(narrowed->grant_.id_ == original_id);
+    CHECK(narrowed->grant_.revision_ == 3U);
+    CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants") == 2);
+    CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants where status = 'active'") == 1);
+    // The identity offered for the mint is untouched when a row was relifecycled.
+    CHECK(scalar(fixture.database_path(),
+                 "select count(*) from workspace_grants where id = '019b0000-0000-7000-8000-000000000305'") == 0);
+  }
+
+  SECTION("the durable validator, not the repository, decides what a legal set is") {
+    // Write without read is shape-legal but violates the 0023 elevation rule, so the
+    // insert trigger refuses it. The repository deliberately does not pre-screen this:
+    // one authority owns the definition of a legal set.
+    auto unelevated = replace({workspace_capability::filesystem_workspace_write}, 1U, "019b0000-0000-7000-8000-000000000306");
+    REQUIRE_FALSE(unelevated.has_value());
+    CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants where status = 'active'") == 1);
+  }
+
+  SECTION("git inspection alone is the one legal set without read") {
+    auto inspection = replace({workspace_capability::git_local_read}, 1U, "019b0000-0000-7000-8000-000000000307");
+    INFO((inspection ? std::string_view{} : inspection.error().message()));
+    REQUIRE(inspection.has_value());
+    CHECK(inspection->grant_.capabilities_ == std::vector{workspace_capability::git_local_read});
+  }
+}
+
+TEST_CASE("grant revocation is wholesale, fenced, and idempotent on an already-empty subject",
+          "[store][workspace][grant][revocation]") {
+  using centurion::store::error_code;
+  using centurion::store::workspace_capability;
+
+  workspace_fixture fixture("grant-revocation");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  centurion::store::workspace_repository workspaces(database);
+  auto                                   registered = workspaces.register_root(registration());
+  REQUIRE(registered.has_value());
+  const auto workspace_id = registration().id_;
+  const auto owner        = registration().owner_principal_;
+
+  auto stale = workspaces.revoke_grant(workspace_id, owner, 9U, at(400));
+  REQUIRE_FALSE(stale.has_value());
+  CHECK(stale.error().code() == error_code::conflict);
+
+  auto revoked = workspaces.revoke_grant(workspace_id, owner, 1U, at(401));
+  INFO((revoked ? std::string_view{} : revoked.error().message()));
+  REQUIRE(revoked.has_value());
+  CHECK_FALSE(revoked->achieved_);
+  REQUIRE(revoked->grant_.has_value());
+  CHECK_FALSE(revoked->grant_->active_);
+  CHECK(revoked->grant_->revision_ == 2U);
+  CHECK(revoked->grant_->revoked_at_ == at(401));
+  // The revoked row keeps its set. That is why the 0023 downgrade refuses while any
+  // widened row exists, active or not, and why re-granting can reuse this row.
+  CHECK(revoked->grant_->capabilities_ == std::vector{workspace_capability::filesystem_workspace_read});
+
+  // Repeating it is achieved, not a failure, and the expectation is now zero because
+  // the subject holds no active grant.
+  auto again = workspaces.revoke_grant(workspace_id, owner, 0U, at(402));
+  REQUIRE(again.has_value());
+  CHECK(again->achieved_);
+  REQUIRE(again->grant_.has_value());
+  CHECK(again->grant_->id_ == revoked->grant_->id_);
+  CHECK(again->grant_->revision_ == 2U);
+  CHECK(scalar(fixture.database_path(), "select count(*) from workspace_grants") == 1);
+
+  // A subject that never held a grant is in the same end state, with nothing to report.
+  auto stranger = workspaces.revoke_grant(workspace_id, "centurion:test:stranger", 0U, at(403));
+  REQUIRE(stranger.has_value());
+  CHECK(stranger->achieved_);
+  CHECK_FALSE(stranger->grant_.has_value());
 }
 
 TEST_CASE("logical tool calls preserve normalized lineage and commit one terminal result",

@@ -140,6 +140,15 @@ auto replay_error(const store::rpc_failure_outcome& failure) -> error {
   if (failure.error_message_ == "workspace revision does not match")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH, std::nullopt,
                        std::nullopt);
+  // The grant fence is a distinct message from the workspace fence above precisely
+  // so this replay mapping can tell them apart; both carry REVISION_MISMATCH, and
+  // which revision the reason is about is decided by the method, not by the reason.
+  if (failure.error_message_ == "workspace grant revision does not match")
+    return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH, std::nullopt,
+                       std::nullopt);
+  if (failure.error_message_ == "workspace is not active")
+    return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE, std::nullopt,
+                       std::nullopt);
   if (failure.error_message_ == "workspace does not exist" || failure.error_message_ == "workspace or console does not exist")
     return typed_error(code, failure.error_message_, ::centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE, std::nullopt,
                        std::nullopt);
@@ -231,6 +240,105 @@ auto protobuf_workspace(const store::workspace& value) -> ::centurion::v1::Works
                             : ::centurion::v1::WORKSPACE_MOUNT_MODE_READ_WRITE);
   *result.mutable_created_at() = protobuf_timestamp(value.created_at_);
   *result.mutable_updated_at() = protobuf_timestamp(value.updated_at_);
+  return result;
+}
+
+auto protobuf_capability(store::workspace_capability value) -> ::centurion::v1::WorkspaceCapability {
+  switch (value) {
+  case store::workspace_capability::filesystem_workspace_read:
+    return ::centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ;
+  case store::workspace_capability::filesystem_workspace_write:
+    return ::centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE;
+  case store::workspace_capability::git_local_read:
+    return ::centurion::v1::WORKSPACE_CAPABILITY_GIT_LOCAL_READ;
+  case store::workspace_capability::process_build:
+    return ::centurion::v1::WORKSPACE_CAPABILITY_PROCESS_BUILD;
+  case store::workspace_capability::process_project_script:
+    return ::centurion::v1::WORKSPACE_CAPABILITY_PROCESS_PROJECT_SCRIPT;
+  case store::workspace_capability::process_test:
+    return ::centurion::v1::WORKSPACE_CAPABILITY_PROCESS_TEST;
+  }
+  std::unreachable();
+}
+
+// The wire enum is closed precisely so an unrecognized capability is refused here,
+// at the contract boundary, rather than reaching the durable set validator. Note
+// that `WORKSPACE_CAPABILITY_UNSPECIFIED` is a *declared* value, so the generic
+// unknown-enum check in `validate_rpc_request` admits it; refusing zero is this
+// function's job and is the reachable half of `UNKNOWN_CAPABILITY`.
+auto store_capability(::centurion::v1::WorkspaceCapability value) -> std::optional<store::workspace_capability> {
+  switch (value) {
+  case ::centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ:
+    return store::workspace_capability::filesystem_workspace_read;
+  case ::centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE:
+    return store::workspace_capability::filesystem_workspace_write;
+  case ::centurion::v1::WORKSPACE_CAPABILITY_GIT_LOCAL_READ:
+    return store::workspace_capability::git_local_read;
+  case ::centurion::v1::WORKSPACE_CAPABILITY_PROCESS_BUILD:
+    return store::workspace_capability::process_build;
+  case ::centurion::v1::WORKSPACE_CAPABILITY_PROCESS_PROJECT_SCRIPT:
+    return store::workspace_capability::process_project_script;
+  case ::centurion::v1::WORKSPACE_CAPABILITY_PROCESS_TEST:
+    return store::workspace_capability::process_test;
+  default:
+    return std::nullopt;
+  }
+}
+
+auto protobuf_workspace_grant(const store::workspace_grant& value) -> ::centurion::v1::WorkspaceGrant {
+  ::centurion::v1::WorkspaceGrant result;
+  result.set_id(value.id_);
+  result.set_workspace_id(value.workspace_id_);
+  result.set_principal(value.principal_);
+  // The store hands back the durable set, which migration 0023 guarantees sorted
+  // and unique, so the wire's "reported sorted and unique" promise is carried
+  // rather than re-established here.
+  for (const auto capability : value.capabilities_)
+    result.add_capabilities(protobuf_capability(capability));
+  result.set_revision(value.revision_);
+  result.set_status(value.active_ ? ::centurion::v1::WORKSPACE_GRANT_STATUS_ACTIVE
+                                  : ::centurion::v1::WORKSPACE_GRANT_STATUS_REVOKED);
+  *result.mutable_created_at() = protobuf_timestamp(value.created_at_);
+  if (value.expires_at_)
+    *result.mutable_expires_at() = protobuf_timestamp(*value.expires_at_);
+  if (value.revoked_at_)
+    *result.mutable_revoked_at() = protobuf_timestamp(*value.revoked_at_);
+  return result;
+}
+
+// Screen one requested capability set against the closed wire vocabulary and the
+// durable read-elevation rule, before any of it reaches the store.
+//
+// Both refusals exist because the alternatives are worse. An unknown capability
+// reaching the durable validator would surface as an opaque constraint failure with
+// no reason a client could act on. An unelevated set — a filesystem or process
+// capability without `filesystem.workspace.read` — would likewise be refused by the
+// 0023 trigger, but the *reason* is a policy a caller can fix by adding read, so it
+// is named. `["git.local.read"]` is the one legal set without read, because Git
+// inspection is neither a filesystem nor a process capability.
+//
+// Duplicates and ordering are canonicalized rather than refused: the repeated field
+// is a set.
+auto requested_capabilities(const ::google::protobuf::RepeatedField<int>& capabilities)
+    -> std::expected<std::vector<store::workspace_capability>, error> {
+  std::vector<store::workspace_capability> result;
+  for (const auto value : capabilities) {
+    const auto mapped = store_capability(static_cast<::centurion::v1::WorkspaceCapability>(value));
+    if (!mapped)
+      return std::unexpected(typed_error(error_code::invalid_argument, "workspace capability is outside the closed vocabulary",
+                                         ::centurion::v1::WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY));
+    result.push_back(*mapped);
+  }
+  std::ranges::sort(result);
+  const auto duplicates = std::ranges::unique(result);
+  result.erase(duplicates.begin(), duplicates.end());
+  const auto elevated = std::ranges::contains(result, store::workspace_capability::filesystem_workspace_read);
+  const auto inspection_only =
+      result.size() == 1U && result.front() == store::workspace_capability::git_local_read;
+  if (!elevated && !inspection_only)
+    return std::unexpected(typed_error(error_code::invalid_argument,
+                                       "capability set requires filesystem.workspace.read",
+                                       ::centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED));
   return result;
 }
 
@@ -591,6 +699,200 @@ auto workspace_service::select_workspace(const ::centurion::v1::SelectWorkspaceR
   if (!executed->replay_payload_)
     return std::unexpected(error(error_code::internal, "durable workspace response is missing"));
   auto response = replay_response<::centurion::v1::SelectWorkspaceResponse>(*executed->replay_payload_);
+  if (response && !executed->executed_)
+    response->mutable_result()->set_replayed(true);
+  return response;
+}
+
+namespace {
+
+// Prove the caller may administer grants on this workspace at all.
+//
+// This is the same authorization the rest of the service uses: `get` returns a
+// workspace only when the *caller* holds a grant on it, so a caller with no
+// relationship to a workspace and a caller naming a workspace that does not exist
+// are answered identically. That collapse is deliberate and is stated in
+// protos/README.md — distinguishing them would let an unauthorized caller
+// enumerate workspace identities.
+//
+// The subject of the grant is a different principal entirely and is not
+// authorized here; it does not need to exist as a caller, and granting to it
+// confers nothing until it authenticates.
+auto authorize_grant_administration(store::workspace_repository& workspaces, std::string_view caller,
+                                    std::string_view workspace_id) -> std::expected<store::workspace, error> {
+  auto found = workspaces.get(caller, workspace_id);
+  if (!found)
+    return std::unexpected(store_error(std::move(found.error())));
+  if (!*found)
+    return std::unexpected(
+        typed_error(error_code::not_found, "workspace does not exist", ::centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE));
+  return std::move(**found);
+}
+
+// Refuse a stale expectation against the *grant's* revision.
+//
+// `WorkspaceErrorDetail.current_revision` is reused rather than duplicated, and on
+// these two methods its subject is the grant, not the workspace — the only place in
+// the contract where that is true. A client distinguishes the two by the method it
+// called: `UnregisterWorkspace` and `SelectWorkspace` fence a workspace revision and
+// report a workspace revision here, while `GrantWorkspaceCapabilities` and
+// `RevokeWorkspaceCapabilities` fence a grant revision and report a grant revision.
+// The two are never mixed within one response, and `workspace_id` in the detail
+// names the workspace in both cases without ever being the subject of the number.
+//
+// Zero is a real value on these methods, not an absent one: it is reported when the
+// subject holds no active grant, which the durable `revision > 0` CHECK makes
+// unambiguous, and it is exactly the value the client should have sent.
+auto fence_grant_revision(const std::optional<store::workspace_grant>& active, std::uint64_t expected,
+                          std::string_view workspace_id) -> std::expected<std::uint64_t, error> {
+  const auto observed = active ? active->revision_ : 0U;
+  if (observed != expected)
+    return std::unexpected(typed_error(error_code::conflict, "workspace grant revision does not match",
+                                       ::centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH, workspace_id, observed));
+  return observed;
+}
+
+} // namespace
+
+auto workspace_service::grant_workspace_capabilities(const ::centurion::v1::GrantWorkspaceCapabilitiesRequest& request,
+                                                     std::string_view                                          principal)
+    -> std::expected<::centurion::v1::GrantWorkspaceCapabilitiesResponse, error> {
+  const auto now = _clock();
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.workspace_id()) || request.principal().empty() ||
+      request.principal().size() > 1024U || !valid_utf8(request.principal()))
+    return std::unexpected(error(error_code::invalid_argument, "workspace grant identifiers are invalid"));
+  // An empty set is an ordinary field violation, not a capability refusal: the wire
+  // cannot express "holds nothing" as a set, because the durable CHECK requires one
+  // to six elements. Withdrawing authority entirely is RevokeWorkspaceCapabilities.
+  if (request.capabilities().empty())
+    return std::unexpected(error(error_code::invalid_argument, "workspace grant requires at least one capability"));
+  auto capabilities = requested_capabilities(request.capabilities());
+  if (!capabilities)
+    return std::unexpected(std::move(capabilities.error()));
+
+  // Authorization and the revision fence are decided *before* the ledger, unlike
+  // register/unregister, and for one concrete reason: a durable failure record
+  // carries only a code and a message, so `replay_error` rebuilds the typed detail
+  // from the message alone and cannot restore `current_revision`. Deciding the fence
+  // here is what lets the refusal report the revision the caller should have sent,
+  // which is the entire purpose of that field. Nothing is lost by not recording it —
+  // a refused fence has no effect, so there is no exactly-once obligation, and the
+  // store re-proves the same fence inside its own transaction so a caller that races
+  // between this read and that transaction is still refused rather than overwriting.
+  auto authorized = authorize_grant_administration(*_workspaces, principal, request.workspace_id());
+  if (!authorized)
+    return std::unexpected(std::move(authorized.error()));
+  if (authorized->status_ != store::workspace_status::active)
+    return std::unexpected(typed_error(error_code::failed_precondition, "workspace is not active",
+                                       ::centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE, request.workspace_id(),
+                                       std::nullopt));
+  auto active = _workspaces->find_active_grant(request.workspace_id(), request.principal());
+  if (!active)
+    return std::unexpected(store_error(std::move(active.error())));
+  if (auto fenced = fence_grant_revision(*active, request.expected_grant_revision(), request.workspace_id()); !fenced)
+    return std::unexpected(std::move(fenced.error()));
+
+  static crypto::uuid_v7_source identifiers;
+  auto executed = _requests->execute(semantic_identity(request, principal, "GrantWorkspaceCapabilities"), now, [&]() {
+    using outcome = std::expected<store::rpc_success_outcome, store::rpc_failure_outcome>;
+    auto granted = _workspaces->grant({.workspace_id_      = request.workspace_id(),
+                                       .principal_         = request.principal(),
+                                       .grant_id_          = identifiers(),
+                                       .capabilities_      = *capabilities,
+                                       .expected_revision_ = request.expected_grant_revision(),
+                                       .changed_at_        = now});
+    // The store's own re-proof of the same conditions, reached only when another
+    // writer changed the state between the checks above and this transaction. The
+    // reason is preserved across the ledger by the message, which `replay_error`
+    // maps back; the observed revision is not, because it belonged to a state that
+    // no longer holds by the time a replay reads it.
+    //
+    // An `invalid_data` refusal means the durable validator disagreed with the
+    // boundary screening above, which the closed wire enum and the elevation check
+    // are meant to make unreachable. It is mapped rather than asserted: one authority
+    // decides what a legal set is, and that authority is the schema.
+    if (!granted) {
+      const auto failure =
+          granted.error().code() == store::error_code::conflict
+              ? typed_error(error_code::conflict, "workspace grant revision does not match",
+                            ::centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH)
+          : granted.error().code() == store::error_code::invalid_state
+              ? typed_error(error_code::failed_precondition, "workspace is not active",
+                            ::centurion::v1::WORKSPACE_FAILURE_REASON_UNAVAILABLE)
+              : store_error(std::move(granted.error()));
+      return outcome{std::unexpected(durable_failure(failure))};
+    }
+    ::centurion::v1::GrantWorkspaceCapabilitiesResponse response;
+    *response.mutable_result()->mutable_grant() = protobuf_workspace_grant(granted->grant_);
+    response.mutable_result()->set_achieved_state(granted->achieved_);
+    return durable_outcome("centurion.v1.GrantWorkspaceCapabilitiesResponse", response);
+  });
+  if (!executed)
+    return std::unexpected(store_error(std::move(executed.error())));
+  if (executed->replay_failure_)
+    return std::unexpected(replay_error(*executed->replay_failure_));
+  if (!executed->replay_payload_)
+    return std::unexpected(error(error_code::internal, "durable workspace response is missing"));
+  auto response = replay_response<::centurion::v1::GrantWorkspaceCapabilitiesResponse>(*executed->replay_payload_);
+  if (response && !executed->executed_)
+    response->mutable_result()->set_replayed(true);
+  return response;
+}
+
+auto workspace_service::revoke_workspace_capabilities(const ::centurion::v1::RevokeWorkspaceCapabilitiesRequest& request,
+                                                      std::string_view                                           principal)
+    -> std::expected<::centurion::v1::RevokeWorkspaceCapabilitiesResponse, error> {
+  const auto now = _clock();
+  if (principal.empty())
+    return std::unexpected(error(error_code::unauthenticated, "authenticated principal is required"));
+  if (!is_uuid_v7(request.request_id()) || !is_uuid_v7(request.workspace_id()) || request.principal().empty() ||
+      request.principal().size() > 1024U || !valid_utf8(request.principal()))
+    return std::unexpected(error(error_code::invalid_argument, "workspace revocation identifiers are invalid"));
+
+  // Authorized and fenced before the ledger, for the reason stated on the grant path:
+  // only a pre-ledger refusal can carry the observed grant revision back to the caller.
+  auto authorized = authorize_grant_administration(*_workspaces, principal, request.workspace_id());
+  if (!authorized)
+    return std::unexpected(std::move(authorized.error()));
+  // Deliberately no active-workspace precondition, unlike granting. Withdrawing
+  // authority must stay available on a root that is unavailable or being disabled;
+  // refusing here would leave a grant standing precisely when an operator most wants
+  // it gone.
+  auto active = _workspaces->find_active_grant(request.workspace_id(), request.principal());
+  if (!active)
+    return std::unexpected(store_error(std::move(active.error())));
+  if (auto fenced = fence_grant_revision(*active, request.expected_grant_revision(), request.workspace_id()); !fenced)
+    return std::unexpected(std::move(fenced.error()));
+
+  auto executed = _requests->execute(semantic_identity(request, principal, "RevokeWorkspaceCapabilities"), now, [&]() {
+    using outcome = std::expected<store::rpc_success_outcome, store::rpc_failure_outcome>;
+    auto revoked =
+        _workspaces->revoke_grant(request.workspace_id(), request.principal(), request.expected_grant_revision(), now);
+    if (!revoked) {
+      const auto failure = revoked.error().code() == store::error_code::conflict
+                               ? typed_error(error_code::conflict, "workspace grant revision does not match",
+                                             ::centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH)
+                               : store_error(std::move(revoked.error()));
+      return outcome{std::unexpected(durable_failure(failure))};
+    }
+    ::centurion::v1::RevokeWorkspaceCapabilitiesResponse response;
+    // `grant` is left unset when the subject has never held one: proto3 message
+    // presence makes that distinguishable from a revoked grant with default fields,
+    // which a repeated field could not express.
+    if (revoked->grant_)
+      *response.mutable_result()->mutable_grant() = protobuf_workspace_grant(*revoked->grant_);
+    response.mutable_result()->set_achieved_state(revoked->achieved_);
+    return durable_outcome("centurion.v1.RevokeWorkspaceCapabilitiesResponse", response);
+  });
+  if (!executed)
+    return std::unexpected(store_error(std::move(executed.error())));
+  if (executed->replay_failure_)
+    return std::unexpected(replay_error(*executed->replay_failure_));
+  if (!executed->replay_payload_)
+    return std::unexpected(error(error_code::internal, "durable workspace response is missing"));
+  auto response = replay_response<::centurion::v1::RevokeWorkspaceCapabilitiesResponse>(*executed->replay_payload_);
   if (response && !executed->executed_)
     response->mutable_result()->set_replayed(true);
   return response;

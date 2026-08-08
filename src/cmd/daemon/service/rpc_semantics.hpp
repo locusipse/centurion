@@ -56,6 +56,8 @@ enum class rpc_operation {
   list_workspaces,
   show_workspace,
   select_workspace,
+  grant_workspace_capabilities,
+  revoke_workspace_capabilities,
   get_agent_turn,
   get_artifact,
   list_artifacts,
@@ -176,6 +178,8 @@ enum class capability_probe_source : unsigned {
   case rpc_operation::list_workspaces:
   case rpc_operation::show_workspace:
   case rpc_operation::select_workspace:
+  case rpc_operation::grant_workspace_capabilities:
+  case rpc_operation::revoke_workspace_capabilities:
     return capability_probe_source::workspace;
   case rpc_operation::get_artifact:
   case rpc_operation::list_artifacts:
