@@ -244,7 +244,7 @@ TEST_CASE("workspace registration selection and removal are owner and revision f
   workspace_fixture fixture("repository");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
 
   centurion::store::console_repository consoles(database);
   auto                                 console = consoles.create_session(centurion::store::new_console_session{
@@ -342,7 +342,7 @@ TEST_CASE("compiled read tool reconciliation and agent snapshots freeze exact bo
   workspace_fixture fixture("tool-registry");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
 
   centurion::store::tool_registry_repository tools(database);
   const auto                                 compiled = centurion::store::compiled_workspace_read_file_definition(at(200));
@@ -389,7 +389,7 @@ TEST_CASE("tool call admission rejects workspace and grant revision drift before
   workspace_fixture fixture("tool-call-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
   REQUIRE(snapshot.authority_.has_value());
 
@@ -442,7 +442,7 @@ TEST_CASE("tool dispatch revalidates the exact frozen workspace and owner grant 
   workspace_fixture fixture("tool-dispatch-authority-drift");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   static_cast<void>(seed_tool_lineage(database, fixture.database_path()));
 
   centurion::store::tool_call_repository calls(database);
@@ -523,7 +523,7 @@ TEST_CASE("logical tool calls preserve normalized lineage and commit one termina
   workspace_fixture fixture("tool-call-terminal");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   const auto snapshot = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -636,7 +636,7 @@ TEST_CASE("generation fences stale completion and retention preserves live repla
   workspace_fixture fixture("tool-call-fence");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   std::ignore = seed_tool_lineage(database, fixture.database_path());
 
   centurion::store::tool_call_repository calls(database);
@@ -727,7 +727,7 @@ TEST_CASE("workspace tool migration downgrades to 0010 and reapplies without pri
   workspace_fixture fixture("migration");
   auto              database = open_database(fixture.database_path());
   auto              migrator = migrations();
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
 
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
@@ -760,6 +760,7 @@ insert into tool_definitions (
 );
 )sql") == SQLITE_CONSTRAINT);
 
+  REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
 
   REQUIRE(**migrator.revert(database) == 22);
@@ -798,11 +799,12 @@ insert into tool_definitions (
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 0);
 
-  REQUIRE(migrator.run(database).value() == 11U);
+  REQUIRE(migrator.run(database).value() == 12U);
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name in "
                                         "('agent_tool_snapshots_validate_context_principal', "
                                         "'agent_tool_snapshot_entries_validate_exact_authority')") == 2);
 
+  REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
 
   REQUIRE(**migrator.revert(database) == 22);
@@ -856,7 +858,7 @@ insert into tool_definitions (
   CHECK(scalar(fixture.database_path(), "select count(*) from console_sessions where id = "
                                         "'019b0000-0000-7000-8000-000000000020'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 13U);
+  REQUIRE(migrator.run(database).value() == 14U);
   CHECK(scalar(fixture.database_path(),
                "select count(*) from sqlite_schema where type = 'table' and name in "
                "('workspaces', 'workspace_grants', 'console_session_workspaces', 'tool_definitions', "
@@ -885,7 +887,7 @@ values ('019b0000-0000-7000-8000-0000000009{}', '019b0000-0000-7000-8000-0000000
 
 auto migrated_workspace(const workspace_fixture& fixture, centurion::store::database& database,
                         const centurion::store::migrator& migrator) -> void {
-  REQUIRE(migrator.run(database).value() == 23U);
+  REQUIRE(migrator.run(database).value() == 24U);
   centurion::store::console_repository consoles(database);
   REQUIRE(consoles
               .create_session(centurion::store::new_console_session{
@@ -965,6 +967,8 @@ TEST_CASE("migration 0023 downgrade refuses while a widened grant exists and pre
   REQUIRE(insert_grant(fixture.database_path(), "01", "centurion:test:writer",
                        R"(["filesystem.workspace.read","filesystem.workspace.write"])") == SQLITE_OK);
 
+  REQUIRE(**migrator.revert(database) == 24);
+
   const auto refused = migrator.revert(database);
   REQUIRE_FALSE(refused.has_value());
   CHECK(refused.error().code() == centurion::store::error_code::sqlite);
@@ -986,6 +990,7 @@ TEST_CASE("migration 0023 downgrades and reapplies without losing read-only gran
   auto              migrator = migrations();
   migrated_workspace(fixture, database, migrator);
 
+  REQUIRE(**migrator.revert(database) == 24);
   REQUIRE(**migrator.revert(database) == 23);
 
   // The migration-0011 single-literal CHECK is back, so no widened row can be written.
@@ -1001,7 +1006,7 @@ select count(*) from workspace_grants where scopes_json = '["filesystem.workspac
   CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'index' and name = "
                                         "'workspace_grants_one_active_principal_idx'") == 1);
 
-  REQUIRE(migrator.run(database).value() == 1U);
+  REQUIRE(migrator.run(database).value() == 2U);
 
   // Reapplying restores the widened authority and preserves the surviving grant untouched.
   CHECK(scalar(fixture.database_path(), R"sql(
@@ -1106,4 +1111,264 @@ end;
 )sql") == SQLITE_OK);
   CHECK(insert_grant(fixture.database_path(), "32", "centurion:test:short-circuit-trigger", "not json at all") ==
         SQLITE_CONSTRAINT);
+}
+
+namespace {
+
+constexpr std::string_view second_definition_id     = "019e0000-0000-7000-8000-000000000002";
+constexpr std::string_view second_definition_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+// Inserts a tool definition directly, bypassing tool_registry_repository::reconcile, which compiles exactly one
+// definition and would never offer an effect class or capability other than the read tool's.
+auto insert_definition(const std::filesystem::path& path, std::string_view id, std::string_view name,
+                       std::string_view effect, std::string_view capability, std::string_view digest) -> int {
+  const auto sql = std::format(R"sql(
+insert into tool_definitions (
+  id, name, version, effect_class, capability, arguments_schema_json,
+  result_schema_json, implementation_version, definition_sha256, limits_json, created_at
+) values ('{}', '{}', 1, '{}', '{}', '{{}}', '{{}}', 'test', '{}', '{{}}', 300);
+)sql",
+                               id, name, effect, capability, digest);
+  UNSCOPED_INFO(sql);
+  return execute(path, sql);
+}
+
+// Presents a second tool on the already-admitted snapshot at ordinal 2. Under migration 0013/0014 this was refused
+// outright by three literal disjuncts; under 0024 only the parent snapshot's authority is required.
+auto present_second_tool(const std::filesystem::path& path, std::string_view effect) -> int {
+  REQUIRE(insert_definition(path, second_definition_id, "workspace.probe.v1", effect, "filesystem.workspace.read",
+                            second_definition_sha256) == SQLITE_OK);
+  return execute(path, std::format(R"sql(
+insert into agent_tool_snapshot_entries (snapshot_id, ordinal, tool_definition_id, definition_sha256)
+values ('019b0000-0000-7000-8000-000000000180', 2, '{}', '{}');
+)sql",
+                                   second_definition_id, second_definition_sha256));
+}
+
+// Records a call against the second tool. Written as raw SQL because tool_call_repository::admit compiles the read
+// tool's arguments and would never name another definition.
+auto insert_second_tool_call(const std::filesystem::path& path, std::string_view name, std::string_view effect) -> int {
+  const auto sql = std::format(R"sql(
+insert into tool_calls (
+  id, session_id, model_attempt_id, call_key, tool_definition_id, tool_snapshot_id, tool_name,
+  workspace_id, workspace_revision, workspace_grant_id, grant_revision, effect_class, capability,
+  status, arguments_json, arguments_sha256, authorization_json, reconciliation_policy_json, started_at
+) values (
+  '019b0000-0000-7000-8000-000000000191', '019b0000-0000-7000-8000-000000000170',
+  '019b0000-0000-7000-8000-000000000171', 'provider-call-2', '{}',
+  '019b0000-0000-7000-8000-000000000180', '{}', '019b0000-0000-7000-8000-000000000001', 1,
+  '019b0000-0000-7000-8000-000000000002', 1, '{}', 'filesystem.workspace.read',
+  'tool_call_accepted', '{{}}', 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+  '{{}}', '{{}}', 310
+);
+)sql",
+                               second_definition_id, name, effect);
+  UNSCOPED_INFO(sql);
+  return execute(path, sql);
+}
+
+auto refusal_message(const centurion::store::migrator& migrator, centurion::store::database& database) -> std::string {
+  const auto refused = migrator.revert(database);
+  REQUIRE_FALSE(refused.has_value());
+  CHECK(refused.error().code() == centurion::store::error_code::sqlite);
+  return std::string{refused.error().message()};
+}
+
+} // namespace
+
+TEST_CASE("migration 0024 admits the three effect classes and still refuses a write capability",
+          "[store][workspace][migration][effect-class]") {
+  workspace_fixture fixture("effect-class");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+
+  struct definition_case {
+    std::string_view description_;
+    std::string_view effect_;
+    std::string_view capability_;
+    int              expected_;
+  };
+
+  // The vocabulary is the closed set ADR-0040 records. The capability column is deliberately NOT widened by this
+  // migration, and the last three rows are the load-bearing half: they are why widening the effect vocabulary cannot
+  // make write authority reachable. No effect class buys a definition a capability outside the read-only literal.
+  static constexpr auto cases = std::array{
+      definition_case{"the pre-existing class", "idempotent_read", "filesystem.workspace.read", SQLITE_OK},
+      definition_case{"conditional mutation", "conditional_mutation", "filesystem.workspace.read", SQLITE_OK},
+      definition_case{"opaque effect", "opaque_effect", "filesystem.workspace.read", SQLITE_OK},
+      definition_case{"outside the vocabulary", "destructive_write", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      definition_case{"misspelled class", "conditional_mutaton", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      definition_case{"wrong case", "Conditional_Mutation", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      definition_case{"empty class", "", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      definition_case{"padded class", " opaque_effect", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      definition_case{"write capability under the old class", "idempotent_read", "filesystem.workspace.write",
+                      SQLITE_CONSTRAINT},
+      definition_case{"write capability under a mutation class", "conditional_mutation", "filesystem.workspace.write",
+                      SQLITE_CONSTRAINT},
+      definition_case{"write capability under an opaque class", "opaque_effect", "filesystem.workspace.write",
+                      SQLITE_CONSTRAINT},
+  };
+
+  auto ordinal = 0;
+  for (const auto& scenario : cases) {
+    ordinal += 1;
+    INFO(scenario.description_);
+    CHECK(insert_definition(fixture.database_path(), std::format("019e0000-0000-7000-8000-0000000001{:02}", ordinal),
+                            std::format("workspace.case_{}.v1", ordinal), scenario.effect_, scenario.capability_,
+                            std::format("{:0>64}", ordinal)) == scenario.expected_);
+  }
+}
+
+TEST_CASE("migration 0024 admits a multi-tool snapshot and a second tool name on a call",
+          "[store][workspace][migration][effect-class]") {
+  workspace_fixture fixture("multi-tool");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path());
+  REQUIRE(snapshot.authority_.has_value());
+
+  // Ordinal 2 with a definition that is neither the pinned id nor the pinned digest. The 0013/0014 guard refused all
+  // three; the 0024 guard keeps only the authority half, which this snapshot satisfies. Note the parent's
+  // snapshot_sha256 is now stale -- that is a read-path digest, not a schema constraint, and no schema rule pins it.
+  CHECK(present_second_tool(fixture.database_path(), "conditional_mutation") == SQLITE_OK);
+  CHECK(scalar(fixture.database_path(), "select count(*) from agent_tool_snapshot_entries where snapshot_id = "
+                                        "'019b0000-0000-7000-8000-000000000180'") == 2);
+
+  // Both widened tool_calls columns at once, on real lineage rather than with a trigger dropped.
+  CHECK(insert_second_tool_call(fixture.database_path(), "workspace.probe.v1", "conditional_mutation") == SQLITE_OK);
+  CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls where tool_name = 'workspace.probe.v1' "
+                                        "and effect_class = 'conditional_mutation'") == 1);
+}
+
+TEST_CASE("migration 0024 keeps the call bound to its definition after widening",
+          "[store][workspace][migration][effect-class]") {
+  workspace_fixture fixture("multi-tool-lineage");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  REQUIRE(seed_tool_lineage(database, fixture.database_path()).authority_.has_value());
+  REQUIRE(present_second_tool(fixture.database_path(), "conditional_mutation") == SQLITE_OK);
+
+  // Widening the CHECKs did not make either column free-floating. tool_calls_validate_lineage still requires both to
+  // equal the referenced definition's, so a call may not claim a class or a name the registry does not record for it.
+  CHECK(insert_second_tool_call(fixture.database_path(), "workspace.probe.v1", "opaque_effect") == SQLITE_CONSTRAINT);
+  CHECK(insert_second_tool_call(fixture.database_path(), "workspace.probe.v1", "idempotent_read") == SQLITE_CONSTRAINT);
+  CHECK(insert_second_tool_call(fixture.database_path(), "workspace.read_file.v1", "conditional_mutation") ==
+        SQLITE_CONSTRAINT);
+  CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls") == 0);
+
+  // The bound the CHECK does own is length. 129 bytes is refused whatever the registry says.
+  CHECK(insert_second_tool_call(fixture.database_path(), std::string(129, 'a'), "conditional_mutation") ==
+        SQLITE_CONSTRAINT);
+}
+
+TEST_CASE("migration 0024 downgrade refuses each widened pin and changes nothing",
+          "[store][workspace][migration][effect-class]") {
+  workspace_fixture fixture("effect-class-refusal");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+
+  // Each section produces exactly one widened shape and reads back the diagnostic that names it. The sections are
+  // reachable one at a time because the down migration checks the two unclearable tool_calls pins before the two
+  // clearable ones, so a widened call is not masked by the definition it necessarily implies.
+
+  SECTION("tool_calls.effect_class names durable audit evidence") {
+    REQUIRE(seed_tool_lineage(database, fixture.database_path()).authority_.has_value());
+    REQUIRE(present_second_tool(fixture.database_path(), "conditional_mutation") == SQLITE_OK);
+    REQUIRE(insert_second_tool_call(fixture.database_path(), "workspace.probe.v1", "conditional_mutation") == SQLITE_OK);
+    const auto message = refusal_message(migrator, database);
+    INFO(message);
+    CHECK(message.find("tool_calls.effect_class") != std::string::npos);
+    CHECK(message.find("cannot be cleared") != std::string::npos);
+    CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls") == 1);
+  }
+
+  SECTION("tool_calls.tool_name names durable audit evidence") {
+    // The same second tool at the unwidened class, so only the name pin is violated.
+    REQUIRE(seed_tool_lineage(database, fixture.database_path()).authority_.has_value());
+    REQUIRE(present_second_tool(fixture.database_path(), "idempotent_read") == SQLITE_OK);
+    REQUIRE(insert_second_tool_call(fixture.database_path(), "workspace.probe.v1", "idempotent_read") == SQLITE_OK);
+    const auto message = refusal_message(migrator, database);
+    INFO(message);
+    CHECK(message.find("tool_calls.tool_name") != std::string::npos);
+    CHECK(message.find("cannot be cleared") != std::string::npos);
+    CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls") == 1);
+  }
+
+  SECTION("tool_definitions.effect_class") {
+    REQUIRE(insert_definition(fixture.database_path(), second_definition_id, "workspace.probe.v1", "opaque_effect",
+                              "filesystem.workspace.read", second_definition_sha256) == SQLITE_OK);
+    const auto message = refusal_message(migrator, database);
+    INFO(message);
+    CHECK(message.find("tool_definitions.effect_class") != std::string::npos);
+    CHECK(scalar(fixture.database_path(), "select count(*) from tool_definitions where effect_class = 'opaque_effect'") == 1);
+  }
+
+  SECTION("agent_tool_snapshot_entries beyond the pinned tool") {
+    // An unwidened second definition presented at ordinal 2 and never called, so the snapshot pin is the only one left.
+    REQUIRE(seed_tool_lineage(database, fixture.database_path()).authority_.has_value());
+    REQUIRE(present_second_tool(fixture.database_path(), "idempotent_read") == SQLITE_OK);
+    const auto message = refusal_message(migrator, database);
+    INFO(message);
+    CHECK(message.find("agent_tool_snapshot_entries") != std::string::npos);
+    CHECK(scalar(fixture.database_path(), "select count(*) from agent_tool_snapshot_entries where ordinal = 2") == 1);
+  }
+
+  // Whichever pin refused, the refusal changed nothing: the widened schema and the applied version both survive, so
+  // an operator can inspect and retry rather than finding a half-narrowed database.
+  CHECK(scalar(fixture.database_path(), "select count(*) from _sqlx_migrations where version = 24") == 1);
+  CHECK(insert_definition(fixture.database_path(), "019e0000-0000-7000-8000-000000000009", "workspace.after.v1",
+                          "opaque_effect", "filesystem.workspace.read",
+                          "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd") == SQLITE_OK);
+}
+
+TEST_CASE("migration 0024 downgrades and reapplies without losing single-tool data",
+          "[store][workspace][migration][effect-class]") {
+  workspace_fixture fixture("effect-class-round-trip");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  REQUIRE(migrator.run(database).value() == 24U);
+  const auto snapshot = seed_tool_lineage(database, fixture.database_path());
+  REQUIRE(snapshot.authority_.has_value());
+  centurion::store::tool_call_repository calls(database);
+  REQUIRE(calls.admit(logical_call()).has_value());
+
+  REQUIRE(**migrator.revert(database) == 24);
+
+  // Every row the read tool wrote survives the downgrade untouched.
+  CHECK(scalar(fixture.database_path(), "select count(*) from tool_definitions where name = 'workspace.read_file.v1' "
+                                        "and effect_class = 'idempotent_read'") == 1);
+  CHECK(scalar(fixture.database_path(), "select count(*) from agent_tool_snapshot_entries where ordinal = 1") == 1);
+  CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls where tool_name = 'workspace.read_file.v1' "
+                                        "and id = '019b0000-0000-7000-8000-000000000190'") == 1);
+
+  // The migration-0011 single-literal CHECKs and the 0013/0014 single-definition guard are back.
+  CHECK(insert_definition(fixture.database_path(), second_definition_id, "workspace.probe.v1", "conditional_mutation",
+                          "filesystem.workspace.read", second_definition_sha256) == SQLITE_CONSTRAINT);
+  // present_second_tool registers its definition first, which the restored registry still admits at the read tool's
+  // class and capability; it is the ordinal-2 snapshot entry behind it that the restored 0013/0014 guard refuses.
+  CHECK(present_second_tool(fixture.database_path(), "idempotent_read") == SQLITE_CONSTRAINT);
+  CHECK(scalar(fixture.database_path(), "select count(*) from agent_tool_snapshot_entries where ordinal = 2") == 0);
+  CHECK(scalar(fixture.database_path(),
+               "select count(*) from sqlite_schema where type = 'trigger' and name in "
+               "('tool_calls_validate_lineage', 'tool_calls_validate_generalized_lineage', "
+               "'tool_calls_frozen_fields_are_immutable', 'tool_calls_generalized_fields_are_immutable', "
+               "'tool_calls_validate_transition', 'tool_calls_validate_retention_update', "
+               "'terminal_tool_calls_keep_result', 'tool_calls_require_explicit_retention_delete', "
+               "'tool_definitions_are_immutable', 'tool_definitions_are_not_deleted')") == 10);
+  CHECK(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'index' and name in "
+                                        "('tool_calls_recovery_idx', 'tool_calls_retention_idx', "
+                                        "'tool_calls_turn_batch_position_idx')") == 3);
+
+  REQUIRE(migrator.run(database).value() == 1U);
+
+  // Reapplying restores the widened vocabulary and preserves the surviving rows untouched.
+  CHECK(scalar(fixture.database_path(), "select count(*) from tool_calls where tool_name = 'workspace.read_file.v1' "
+                                        "and id = '019b0000-0000-7000-8000-000000000190'") == 1);
+  CHECK(insert_definition(fixture.database_path(), "019e0000-0000-7000-8000-000000000003", "workspace.reapplied.v1",
+                          "conditional_mutation", "filesystem.workspace.read",
+                          "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee") == SQLITE_OK);
 }

@@ -59,7 +59,9 @@ set(expected_migrations
     0022_checkpoint_history_authority.down.sql
     0022_checkpoint_history_authority.up.sql
     0023_grant_capability_sets.down.sql
-    0023_grant_capability_sets.up.sql)
+    0023_grant_capability_sets.up.sql
+    0024_multi_tool_effect_classes.down.sql
+    0024_multi_tool_effect_classes.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -93,4 +95,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 22 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 24 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

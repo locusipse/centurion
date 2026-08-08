@@ -1300,16 +1300,19 @@ Unique `(capsule_id, source_record_id)`. Source records are retained for audit.
 Migrations `0011_workspace_registry_tools`,
 `0012_tool_call_retention_invariants`, and
 `0013_agent_tool_snapshot_authority` create these canonical tables and their
-SQLite invariants. Runtime reconciliation of the one compiled definition,
-immutable snapshot persistence, exact snapshot admission, and typed logical
-call/attempt operations are implemented.
+SQLite invariants; `0024_multi_tool_effect_classes` widens the effect-class
+vocabulary and lifts the single-definition assumption described below. Runtime
+reconciliation of the one compiled definition, immutable snapshot persistence,
+exact snapshot admission, and typed logical call/attempt operations are
+implemented.
 
 #### `tool_definitions`
 
 | Column | Meaning |
 |---|---|
 | `id`, `name`, `version` | Immutable compiled definition identity; version 1 names `workspace.read_file.v1` |
-| `effect_class`, `capability` | `idempotent_read` and `filesystem.workspace.read` |
+| `effect_class` | `idempotent_read`, `conditional_mutation`, or `opaque_effect` |
+| `capability` | `filesystem.workspace.read` |
 | `arguments_schema_json`, `result_schema_json` | Canonical bounded JSON schemas |
 | `implementation_version`, `definition_sha256` | Executable/schema provenance verified at startup |
 | `limits_json` | Startup-configured path, byte, result, call, continuation, deadline, and queue-admission ceilings |
@@ -1317,6 +1320,19 @@ call/attempt operations are implemented.
 
 Definition identity and hash are immutable. The initial registry contains no
 second tool and no write-capable definition.
+
+Migration 0024 widened `effect_class` from the single literal `idempotent_read`
+to the closed vocabulary [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
+records: `idempotent_read`, `conditional_mutation`, and `opaque_effect`. The
+vocabulary is pinned in the column CHECK for the same reason the grant
+capability set is, and more strongly — recovery behavior is derived mechanically
+from the class, so an unrecognized value would reach a recovery path with no
+branch for it. Adding a fourth class requires a migration.
+
+`capability` was **not** widened. It still admits only
+`filesystem.workspace.read`, which is what keeps the wider effect vocabulary from
+making write authority reachable: a `conditional_mutation` or `opaque_effect`
+tool needs a capability outside that literal and so cannot be registered at all.
 
 #### `agent_tool_snapshots`
 
@@ -1346,9 +1362,11 @@ snapshots read-only; no public repository API can attach caller-supplied grant
 identity to an existing session. The insertion trigger independently requires
 the session's immutable context-console owner to match the frozen grant
 principal. Migration 0013 also prevents an empty snapshot from later gaining a
-child and restricts a tool-bearing snapshot to the exact ordinal-one compiled
+child and restricted a tool-bearing snapshot to the exact ordinal-one compiled
 read definition beneath complete active authority, without changing the applied
-0011 migration. Typed reads recompute the canonical aggregate digest and reject
+0011 migration; migration 0024 drops that single-definition restriction and
+keeps the authority requirement, as described under
+`agent_tool_snapshot_entries`. Typed reads recompute the canonical aggregate digest and reject
 any empty/exact shape, definition, principal lineage, or digest mismatch.
 Retained `interactive.chat.turn` version 1 always takes the empty-snapshot path,
 even when its console currently has valid selected workspace authority.
@@ -1363,8 +1381,20 @@ even when its console currently has valid selected workspace authority.
 
 Unique `(snapshot_id, ordinal)` and `(snapshot_id, tool_definition_id)` prevent
 ordering drift and duplicate presentation. The 0013 insertion guard additionally
-requires the only permitted child to belong to an authorized non-empty parent;
-the immutable update/delete triggers remain the mutation fence afterward.
+requires each child to belong to an authorized non-empty parent; the immutable
+update/delete triggers remain the mutation fence afterward.
+
+Migration 0024 removed that guard's three literal pins — ordinal 1, one
+definition ID, and one definition digest — and kept its authority half verbatim,
+so a snapshot may present an ordered set of tools rather than exactly one. Each
+dropped pin keeps a structural enforcer:
+`agent_tool_snapshot_entries_require_next_ordinal` still requires the next
+ordinal, so entries stay dense from 1, and the composite foreign key on
+`(tool_definition_id, definition_sha256)` still requires the pair to name a
+registered definition at its exact recorded digest. This presents no second tool
+today, because the registry admits no definition outside the read-only
+capability; what changes is that the schema no longer hard-codes which one
+definition that is.
 
 #### `tool_calls`
 
@@ -1375,10 +1405,10 @@ the immutable update/delete triggers remain the mutation fence afterward.
 | `model_attempt_id` | Attempt that requested the call |
 | `call_key` | Stable idempotency key within the session |
 | `tool_definition_id`, `tool_snapshot_id` | Exact compiled definition and frozen presentation lineage |
-| `tool_name` | Normalized registered name |
+| `tool_name` | Frozen copy of the referenced definition's registered name, 1–128 bytes |
 | `workspace_id`, `workspace_revision`, `workspace_grant_id`, `grant_revision` | Selected root and exact authorization lineage |
-| `effect_class` | Tool effect/idempotency classification |
-| `capability` | Authorized granular capability |
+| `effect_class` | Frozen classification from the same closed vocabulary as `tool_definitions.effect_class` |
+| `capability` | Authorized granular capability; `filesystem.workspace.read` |
 | `status` | Call lifecycle state |
 | `arguments_json` | Validated canonical arguments |
 | `arguments_sha256` | Replay/idempotency hash |
@@ -1416,6 +1446,33 @@ Migration 0012 permits same-state updates only so terminal calls can advance
 `retained` → `archive_eligible` → `archived` or change an audit hold. Retention
 cannot advance for a live agent session or owning/root workflow run or while
 held, cannot move backward, and the hold cannot change after archival.
+
+Migration 0024 widened `effect_class` to the same closed vocabulary as
+`tool_definitions.effect_class`, and `tool_name` from the single literal
+`workspace.read_file.v1` to a 1–128 byte bound. The two are deliberately
+constrained differently. Effect class is a closed vocabulary because recovery
+behavior is derived from it. `tool_name` is not, because the register of which
+tools exist is `tool_definitions`, not this DDL; pinning a name list here would
+duplicate that register and demand a migration per tool. Neither column is
+free-floating: `tool_calls_validate_lineage` still requires both to equal the
+referenced definition's, so the authority for each value is the joined
+definition and the column CHECK is the backstop that survives a narrowed
+trigger. Recovery routes on `tool_definition_id` and reads `tool_name` only for
+legibility, so no recovery branch is selected by that text.
+
+The 0024 downgrade fails closed, on the rule migration 0023 established. It
+refuses while any row carries a widened value rather than rewriting it, guards
+four pins with four diagnostics, and changes nothing when it refuses. Every
+guard counts **all** rows, not only live or active ones, because the restored
+CHECKs are column constraints that reach terminal, archived, and revoked rows.
+The two `tool_calls` pins are checked first, ahead of the two clearable ones,
+and their consequence is accepted rather than engineered around: a historical
+tool call is audit evidence that cannot be revoked, retired, or cleared, and
+`tool_calls_frozen_fields_are_immutable` refuses any update to either column, so
+once such a call exists the downgrade can never succeed on that database. Their
+diagnostics say so rather than implying an operator action that would clear
+them, and reporting the permanent obstruction before a clearable one avoids
+sending an operator to do work that could not have helped.
 
 #### `tool_call_attempts`
 

@@ -306,6 +306,21 @@ does not clear the obstruction. Schema presence advertises nothing: the daemon
 still writes only the read-only literal and still compares it for exact
 equality.
 
+`0024_multi_tool_effect_classes` widens `tool_definitions.effect_class` and
+`tool_calls.effect_class` from the single migration-0011 literal
+`idempotent_read` to the closed three-value vocabulary ADR-0040 records, widens
+`tool_calls.tool_name` from one literal to a 1–128 byte bound, and drops the
+three literal pins — ordinal, definition ID, definition digest — from
+`agent_tool_snapshot_entries_validate_exact_authority` while keeping its
+authority half verbatim. Both tables are rebuilt under the same deferred
+foreign-key and `legacy_alter_table` pattern as 0023, for the same reason:
+triggers on other tables name them. The `capability` columns are deliberately
+**not** widened, which is what keeps the wider effect vocabulary from making
+write authority reachable. Its downgrade fails closed on four pins with four
+diagnostics, counting all rows rather than only live ones, and checks the two
+`tool_calls` pins first because a historical tool call is audit evidence that no
+operator action can clear.
+
 The closing generalized-turn and service-plane release does not add another
 schema revision. Generalized turn/checkpoint authority remains migrations
 0016–0020 and 0022; resumable artifact publication remains migrations 0016 and

@@ -898,6 +898,7 @@ TEST_CASE("daemon upgrade preserves legacy chat definitions and selects generali
     auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
     REQUIRE(migrations.has_value());
     REQUIRE(migrations->run(*database).has_value());
+    REQUIRE(**migrations->revert(*database) == 24);
     REQUIRE(**migrations->revert(*database) == 23);
     auto reverted = migrations->revert(*database);
     REQUIRE(reverted.has_value());
