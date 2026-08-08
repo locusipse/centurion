@@ -171,8 +171,8 @@ message AgentAttempt {
 message AgentMutationEvidence {
   string path_digest = 1;
   AgentMutationOperation operation = 2;
-  optional string expected_sha256 = 3;
-  string postimage_sha256 = 4;
+  optional string expected_digest = 3;
+  string postimage_digest = 4;
   uint64 content_bytes = 5;
   AgentMutationResolution resolution = 6;
   google.protobuf.Timestamp resolved_at = 7;

@@ -94,9 +94,17 @@ reused rather than duplicated. Two reasons are added: a capability outside the
 closed vocabulary is `WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY`, and a set
 carrying a filesystem or process capability without
 `filesystem.workspace.read` is `WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED`.
-An unauthorized caller keeps the existing
-`WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE` refusal, and an empty
-capability list is an ordinary invalid-argument field violation. Duplicate and
+An empty capability
+list is an ordinary invalid-argument field violation. An unauthorized principal
+is not a new refusal: missing and unauthorized workspaces use the same
+not-found policy stated above.
+`WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE` is not that refusal — it
+belongs to the dispatch capability gate, which reports a deployment fact rather
+than an authorization one, so once these operations are bound to
+`centurion.workspace.registry` a daemon not advertising that key refuses them
+ahead of the handler. Keeping the two apart is deliberate: a refusal reason must
+not disclose per-principal authorization to the caller it just refused.
+Duplicate and
 unsorted input is canonicalized rather than refused: the repeated field is a
 set, and `WorkspaceGrant.capabilities` is reported sorted and unique.
 

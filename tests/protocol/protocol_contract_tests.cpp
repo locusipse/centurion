@@ -316,8 +316,8 @@ TEST_CASE("agent mutation evidence is digest-only and carries no path or content
   const auto* evidence = centurion::v1::AgentMutationEvidence::descriptor();
   CHECK(field_number(evidence, "path_digest") == 1);
   CHECK(field_number(evidence, "operation") == 2);
-  CHECK(field_number(evidence, "expected_sha256") == 3);
-  CHECK(field_number(evidence, "postimage_sha256") == 4);
+  CHECK(field_number(evidence, "expected_digest") == 3);
+  CHECK(field_number(evidence, "postimage_digest") == 4);
   CHECK(field_number(evidence, "content_bytes") == 5);
   CHECK(field_number(evidence, "resolution") == 6);
 

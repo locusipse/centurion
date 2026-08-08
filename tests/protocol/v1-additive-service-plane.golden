@@ -358,8 +358,8 @@ ENUM	centurion.v1.AgentMutationResolution	AGENT_MUTATION_RESOLUTION_COMMITTED	2
 ENUM	centurion.v1.AgentMutationResolution	AGENT_MUTATION_RESOLUTION_AMBIGUOUS	3
 FIELD	centurion.v1.AgentMutationEvidence	path_digest	1	1	9		-
 FIELD	centurion.v1.AgentMutationEvidence	operation	2	1	14	.centurion.v1.AgentMutationOperation	-
-FIELD	centurion.v1.AgentMutationEvidence	expected_sha256	3	1	9		0
-FIELD	centurion.v1.AgentMutationEvidence	postimage_sha256	4	1	9		-
+FIELD	centurion.v1.AgentMutationEvidence	expected_digest	3	1	9		0
+FIELD	centurion.v1.AgentMutationEvidence	postimage_digest	4	1	9		-
 FIELD	centurion.v1.AgentMutationEvidence	content_bytes	5	1	4		-
 FIELD	centurion.v1.AgentMutationEvidence	resolution	6	1	14	.centurion.v1.AgentMutationResolution	-
 FIELD	centurion.v1.AgentMutationEvidence	resolved_at	7	1	11	.google.protobuf.Timestamp	-
