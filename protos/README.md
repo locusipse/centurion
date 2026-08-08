@@ -42,7 +42,8 @@ durable-kernel walking skeleton.
 ## Workspace registration and selection contract
 
 `WorkspaceService` additively defines register, unregister, list, show, and
-explicit console-selection operations. Mutations put a client-generated
+explicit console-selection operations, plus the capability grant and revoke
+operations described below. Mutations put a client-generated
 `request_id` at field 1 and return stable replay/achieved-state results.
 Unregister and selection carry the expected workspace revision so a client
 cannot silently change the root beneath an active turn.
@@ -61,6 +62,59 @@ Workspace failures remain transport failures carrying the canonical bounded
 and the required capability. Neither error metadata nor typed details may
 contain canonical roots, file bytes, raw tool arguments, or another principal's
 identity. Missing and unauthorized workspaces use the same not-found policy.
+
+## Workspace capability grant contract
+
+`GrantWorkspaceCapabilities` and `RevokeWorkspaceCapabilities` append at method
+indices 5 and 6 and carry a principal's model authority for one workspace.
+`WorkspaceCapability` is a closed enum whose values mirror the durable capability
+vocabulary validated by migration `0023`; it is an enum rather than free text so
+an unrecognized capability is refused at the contract boundary instead of
+reaching the store's set validator. Declaring a value confers nothing — a
+capability is authority only while a principal holds a grant carrying it, and
+`WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE` exists on the wire with no
+daemon code path that acts on it.
+
+The two operations are asymmetric, and the durable shape is why. A grant row
+carries a whole validated set and is immutable in place, so changing a
+principal's authority is a new grant identity rather than an edit.
+`GrantWorkspaceCapabilities` therefore states the **complete** set the principal
+should end with — replacing, not accumulating — and narrowing a set is the same
+operation with fewer capabilities. `RevokeWorkspaceCapabilities` names no
+capabilities at all, because it expresses the one end state a grant request
+cannot: the principal holding no grant. A principal with no active grant is
+already in that state and is reported as achieved rather than failed.
+
+Both fence on `expected_grant_revision`, which is the **grant's** revision and
+not the workspace's. Zero asserts that the principal holds no active grant,
+which the durable revision floor of one makes unambiguous. A mismatch is
+`WORKSPACE_FAILURE_REASON_REVISION_MISMATCH` with the observed revision in
+`WorkspaceErrorDetail.current_revision`; the existing reason and field are
+reused rather than duplicated. Two reasons are added: a capability outside the
+closed vocabulary is `WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY`, and a set
+carrying a filesystem or process capability without
+`filesystem.workspace.read` is `WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED`.
+An unauthorized caller keeps the existing
+`WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE` refusal, and an empty
+capability list is an ordinary invalid-argument field violation. Duplicate and
+unsorted input is canonicalized rather than refused: the repeated field is a
+set, and `WorkspaceGrant.capabilities` is reported sorted and unique.
+
+`agent.proto` projects mutation evidence as `AgentToolCall.mutation`, an
+`AgentMutationEvidence` carrying the path digest, operation and resolution
+classifications, preimage and postimage digests, and the postimage byte count.
+It carries no relative path, no file content, and no temporary-file identity:
+the daemon's temporary basename exists so restart recovery can name what it
+created, not so a client can observe it, and a basename is a path fragment this
+projection does not carry. Recovery order for two mutations to one path is the
+containing call's `batch_ordinal` and `batch_position`, which are already on the
+wire, so the ledger's ordinal is not mirrored here.
+
+**The wire declaration and the server implementation are separate deliveries.**
+The operations, messages, and fixtures are declared; no handler serves them, no
+RPC policy-table binding exists, and no store write puts any capability beyond
+`filesystem.workspace.read` into a grant. A daemon behaves exactly as it did
+before this contract landed.
 
 Health negotiation keeps executable layers independent. Version 1 of
 `centurion.workspace.registry` covers register/unregister/list/show, version 1

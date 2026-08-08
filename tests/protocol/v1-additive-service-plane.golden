@@ -1,4 +1,4 @@
-# Exact additive common, agent inspection, and artifact service-plane records.
+# Exact additive common, agent inspection, artifact service-plane, and workspace capability-grant records.
 FILE	centurion/v1/agent.proto
 ENUM	centurion.v1.AgentTurnStatus	AGENT_TURN_STATUS_UNSPECIFIED	0
 ENUM	centurion.v1.AgentTurnStatus	AGENT_TURN_STATUS_PREPARED	1
@@ -304,3 +304,63 @@ FIELD	centurion.v1.StreamCursorDetail	last_safe_sequence	2	1	4		-
 FIELD	centurion.v1.StreamCursorDetail	last_safe_offset	3	1	4		-
 FIELD	centurion.v1.StreamKeepalive	last_sequence	1	1	4		-
 FIELD	centurion.v1.StreamKeepalive	last_offset	2	1	4		-
+
+# Additive workspace capability-grant records: the closed capability vocabulary, the
+# grant projection, the grant/revoke operations, and the two new failure reasons.
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY	9
+ENUM	centurion.v1.WorkspaceFailureReason	WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED	10
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_UNSPECIFIED	0
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ	1
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE	2
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_GIT_LOCAL_READ	3
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_PROCESS_BUILD	4
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_PROCESS_PROJECT_SCRIPT	5
+ENUM	centurion.v1.WorkspaceCapability	WORKSPACE_CAPABILITY_PROCESS_TEST	6
+ENUM	centurion.v1.WorkspaceGrantStatus	WORKSPACE_GRANT_STATUS_UNSPECIFIED	0
+ENUM	centurion.v1.WorkspaceGrantStatus	WORKSPACE_GRANT_STATUS_ACTIVE	1
+ENUM	centurion.v1.WorkspaceGrantStatus	WORKSPACE_GRANT_STATUS_REVOKED	2
+FIELD	centurion.v1.WorkspaceGrant	id	1	1	9		-
+FIELD	centurion.v1.WorkspaceGrant	workspace_id	2	1	9		-
+FIELD	centurion.v1.WorkspaceGrant	principal	3	1	9		-
+FIELD	centurion.v1.WorkspaceGrant	capabilities	4	3	14	.centurion.v1.WorkspaceCapability	-
+FIELD	centurion.v1.WorkspaceGrant	revision	5	1	4		-
+FIELD	centurion.v1.WorkspaceGrant	status	6	1	14	.centurion.v1.WorkspaceGrantStatus	-
+FIELD	centurion.v1.WorkspaceGrant	created_at	7	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.WorkspaceGrant	expires_at	8	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.WorkspaceGrant	revoked_at	9	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesRequest	request_id	1	1	9		-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesRequest	workspace_id	2	1	9		-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesRequest	principal	3	1	9		-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesRequest	capabilities	4	3	14	.centurion.v1.WorkspaceCapability	-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesRequest	expected_grant_revision	5	1	4		-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesResult	grant	1	1	11	.centurion.v1.WorkspaceGrant	-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesResult	replayed	2	1	8		-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesResult	achieved_state	3	1	8		-
+FIELD	centurion.v1.GrantWorkspaceCapabilitiesResponse	result	1	1	11	.centurion.v1.GrantWorkspaceCapabilitiesResult	-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesRequest	request_id	1	1	9		-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesRequest	workspace_id	2	1	9		-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesRequest	principal	3	1	9		-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesRequest	expected_grant_revision	4	1	4		-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesResult	grant	1	1	11	.centurion.v1.WorkspaceGrant	-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesResult	replayed	2	1	8		-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesResult	achieved_state	3	1	8		-
+FIELD	centurion.v1.RevokeWorkspaceCapabilitiesResponse	result	1	1	11	.centurion.v1.RevokeWorkspaceCapabilitiesResult	-
+METHOD	centurion.v1.WorkspaceService	5	GrantWorkspaceCapabilities	.centurion.v1.GrantWorkspaceCapabilitiesRequest	.centurion.v1.GrantWorkspaceCapabilitiesResponse	0	0
+METHOD	centurion.v1.WorkspaceService	6	RevokeWorkspaceCapabilities	.centurion.v1.RevokeWorkspaceCapabilitiesRequest	.centurion.v1.RevokeWorkspaceCapabilitiesResponse	0	0
+
+# Additive agent-turn mutation evidence records.
+ENUM	centurion.v1.AgentMutationOperation	AGENT_MUTATION_OPERATION_UNSPECIFIED	0
+ENUM	centurion.v1.AgentMutationOperation	AGENT_MUTATION_OPERATION_CREATE	1
+ENUM	centurion.v1.AgentMutationOperation	AGENT_MUTATION_OPERATION_REPLACE	2
+ENUM	centurion.v1.AgentMutationResolution	AGENT_MUTATION_RESOLUTION_UNSPECIFIED	0
+ENUM	centurion.v1.AgentMutationResolution	AGENT_MUTATION_RESOLUTION_UNATTEMPTED	1
+ENUM	centurion.v1.AgentMutationResolution	AGENT_MUTATION_RESOLUTION_COMMITTED	2
+ENUM	centurion.v1.AgentMutationResolution	AGENT_MUTATION_RESOLUTION_AMBIGUOUS	3
+FIELD	centurion.v1.AgentMutationEvidence	path_digest	1	1	9		-
+FIELD	centurion.v1.AgentMutationEvidence	operation	2	1	14	.centurion.v1.AgentMutationOperation	-
+FIELD	centurion.v1.AgentMutationEvidence	expected_sha256	3	1	9		0
+FIELD	centurion.v1.AgentMutationEvidence	postimage_sha256	4	1	9		-
+FIELD	centurion.v1.AgentMutationEvidence	content_bytes	5	1	4		-
+FIELD	centurion.v1.AgentMutationEvidence	resolution	6	1	14	.centurion.v1.AgentMutationResolution	-
+FIELD	centurion.v1.AgentMutationEvidence	resolved_at	7	1	11	.google.protobuf.Timestamp	-
+FIELD	centurion.v1.AgentToolCall	mutation	14	1	11	.centurion.v1.AgentMutationEvidence	-

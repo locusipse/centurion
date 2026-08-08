@@ -42,6 +42,29 @@ enum WorkspaceFailureReason {
   WORKSPACE_FAILURE_REASON_MAPPING_AUTHORITY_REQUIRED = 6;
   WORKSPACE_FAILURE_REASON_MAPPING_MISMATCH = 7;
   WORKSPACE_FAILURE_REASON_CAPABILITY_UNAVAILABLE = 8;
+  WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY = 9;
+  WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED = 10;
+}
+
+// WorkspaceCapability is the closed model-authority vocabulary a grant may carry.
+// It is a closed enum rather than free text so an unknown capability is refused at
+// the contract boundary instead of reaching the durable set validator. Declaring a
+// value here confers nothing; authority is decided by the grant a principal holds.
+enum WorkspaceCapability {
+  WORKSPACE_CAPABILITY_UNSPECIFIED = 0;
+  WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ = 1;
+  WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE = 2;
+  WORKSPACE_CAPABILITY_GIT_LOCAL_READ = 3;
+  WORKSPACE_CAPABILITY_PROCESS_BUILD = 4;
+  WORKSPACE_CAPABILITY_PROCESS_PROJECT_SCRIPT = 5;
+  WORKSPACE_CAPABILITY_PROCESS_TEST = 6;
+}
+
+// WorkspaceGrantStatus is the durable lifecycle of one capability grant.
+enum WorkspaceGrantStatus {
+  WORKSPACE_GRANT_STATUS_UNSPECIFIED = 0;
+  WORKSPACE_GRANT_STATUS_ACTIVE = 1;
+  WORKSPACE_GRANT_STATUS_REVOKED = 2;
 }
 
 // Workspace is a safe authorized projection. Canonical roots are deliberately absent.
@@ -82,6 +105,23 @@ message ConsoleWorkspaceSelection {
   uint64 workspace_revision = 3;
   google.protobuf.Timestamp selected_at = 4;
   google.protobuf.Timestamp updated_at = 5;
+}
+
+// WorkspaceGrant is one principal's capability set on one workspace.
+// The durable row's capability set is immutable, so narrowing or widening a
+// principal's authority produces a new grant identity rather than editing this
+// one; `id` is therefore what distinguishes a replaced grant from a relifecycled
+// one. The set is reported sorted and unique.
+message WorkspaceGrant {
+  string id = 1;
+  string workspace_id = 2;
+  string principal = 3;
+  repeated WorkspaceCapability capabilities = 4;
+  uint64 revision = 5;
+  WorkspaceGrantStatus status = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp expires_at = 8;
+  google.protobuf.Timestamp revoked_at = 9;
 }
 
 // RegisterWorkspaceRequest creates or idempotently replays one registered root.
@@ -167,6 +207,57 @@ message SelectWorkspaceResponse {
   SelectWorkspaceResult result = 1;
 }
 
+// GrantWorkspaceCapabilitiesRequest states the complete capability set a principal
+// should hold. It replaces rather than accumulates: the set supplied here is the
+// set the principal ends with, because the durable grant carries a whole validated
+// set and cannot be edited in place. `expected_grant_revision` fences the currently
+// active grant; zero asserts the principal holds no active grant, which the durable
+// revision floor of one makes unambiguous.
+message GrantWorkspaceCapabilitiesRequest {
+  string request_id = 1;
+  string workspace_id = 2;
+  string principal = 3;
+  repeated WorkspaceCapability capabilities = 4;
+  uint64 expected_grant_revision = 5;
+}
+
+// GrantWorkspaceCapabilitiesResult reports the grant the principal now holds.
+message GrantWorkspaceCapabilitiesResult {
+  WorkspaceGrant grant = 1;
+  bool replayed = 2;
+  bool achieved_state = 3;
+}
+
+// GrantWorkspaceCapabilitiesResponse contains one safe grant result.
+message GrantWorkspaceCapabilitiesResponse {
+  GrantWorkspaceCapabilitiesResult result = 1;
+}
+
+// RevokeWorkspaceCapabilitiesRequest withdraws a principal's grant wholesale.
+// Revocation is not per capability: withdrawing part of a set is a different,
+// smaller set and goes through GrantWorkspaceCapabilities, while this operation
+// expresses the one end state a grant request cannot — the principal holding no
+// grant at all. A principal with no active grant is already in that state and is
+// reported as achieved rather than failed.
+message RevokeWorkspaceCapabilitiesRequest {
+  string request_id = 1;
+  string workspace_id = 2;
+  string principal = 3;
+  uint64 expected_grant_revision = 4;
+}
+
+// RevokeWorkspaceCapabilitiesResult reports the revoked grant when one existed.
+message RevokeWorkspaceCapabilitiesResult {
+  WorkspaceGrant grant = 1;
+  bool replayed = 2;
+  bool achieved_state = 3;
+}
+
+// RevokeWorkspaceCapabilitiesResponse contains one safe revocation result.
+message RevokeWorkspaceCapabilitiesResponse {
+  RevokeWorkspaceCapabilitiesResult result = 1;
+}
+
 // WorkspaceService manages registered roots and explicit console selection.
 // Authentication supplies the principal out of band; identifiers are not bearer capabilities.
 service WorkspaceService {
@@ -175,4 +266,6 @@ service WorkspaceService {
   rpc ListWorkspaces(ListWorkspacesRequest) returns (ListWorkspacesResponse);
   rpc ShowWorkspace(ShowWorkspaceRequest) returns (ShowWorkspaceResponse);
   rpc SelectWorkspace(SelectWorkspaceRequest) returns (SelectWorkspaceResponse);
+  rpc GrantWorkspaceCapabilities(GrantWorkspaceCapabilitiesRequest) returns (GrantWorkspaceCapabilitiesResponse);
+  rpc RevokeWorkspaceCapabilities(RevokeWorkspaceCapabilitiesRequest) returns (RevokeWorkspaceCapabilitiesResponse);
 }

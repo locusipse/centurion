@@ -57,6 +57,21 @@ enum AgentToolCallStatus {
   AGENT_TOOL_CALL_STATUS_CANCELLED = 7;
 }
 
+// AgentMutationOperation classifies which conditional file mutation was intended.
+enum AgentMutationOperation {
+  AGENT_MUTATION_OPERATION_UNSPECIFIED = 0;
+  AGENT_MUTATION_OPERATION_CREATE = 1;
+  AGENT_MUTATION_OPERATION_REPLACE = 2;
+}
+
+// AgentMutationResolution is the durable state recovery resolves a mutation to.
+enum AgentMutationResolution {
+  AGENT_MUTATION_RESOLUTION_UNSPECIFIED = 0;
+  AGENT_MUTATION_RESOLUTION_UNATTEMPTED = 1;
+  AGENT_MUTATION_RESOLUTION_COMMITTED = 2;
+  AGENT_MUTATION_RESOLUTION_AMBIGUOUS = 3;
+}
+
 // AgentFallbackDisposition explains whether a route transition was permitted.
 enum AgentFallbackDisposition {
   AGENT_FALLBACK_DISPOSITION_UNSPECIFIED = 0;
@@ -146,6 +161,23 @@ message AgentAttempt {
   repeated AgentUsage usage = 22;
 }
 
+// AgentMutationEvidence is digest-only evidence for one conditional file mutation.
+// It carries classifications, digests, and byte counts and never a relative path, a
+// temporary basename, or file content, matching the arguments_digest/result_digest
+// shape it hangs beside. The daemon's temporary-file identity is deliberately absent:
+// it exists so restart recovery can name what it created, not so a client can observe
+// it, and a basename is a path fragment this projection does not carry. Recovery order
+// for two mutations to one path is the containing call's batch ordinal and position.
+message AgentMutationEvidence {
+  string path_digest = 1;
+  AgentMutationOperation operation = 2;
+  optional string expected_sha256 = 3;
+  string postimage_sha256 = 4;
+  uint64 content_bytes = 5;
+  AgentMutationResolution resolution = 6;
+  google.protobuf.Timestamp resolved_at = 7;
+}
+
 // AgentToolCall is safe logical-call inspection without raw arguments or bytes.
 message AgentToolCall {
   string id = 1;
@@ -161,6 +193,7 @@ message AgentToolCall {
   optional string failure_class = 11;
   google.protobuf.Timestamp created_at = 12;
   google.protobuf.Timestamp completed_at = 13;
+  AgentMutationEvidence mutation = 14;
 }
 
 // AgentFallback is one classified route-selection decision.

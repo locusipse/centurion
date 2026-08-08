@@ -226,11 +226,16 @@ TEST_CASE("ArtifactService freezes resumable authorized transfer semantics", "[p
 TEST_CASE("workspace service freezes explicit lifecycle operations", "[protocol][workspace][contract][golden]") {
   const auto* service = google::protobuf::DescriptorPool::generated_pool()->FindServiceByName("centurion.v1.WorkspaceService");
   REQUIRE(service != nullptr);
-  REQUIRE(service->method_count() == 5);
+  REQUIRE(service->method_count() == 7);
 
+  // The two capability operations append at indices 5 and 6. Their position is part of the
+  // contract: the golden METHOD records key on the index, so inserting either one ahead of a
+  // shipped method would silently renumber every method path after it.
   constexpr std::array methods{
-      std::string_view{"RegisterWorkspace"}, std::string_view{"UnregisterWorkspace"}, std::string_view{"ListWorkspaces"},
-      std::string_view{"ShowWorkspace"},     std::string_view{"SelectWorkspace"},
+      std::string_view{"RegisterWorkspace"},          std::string_view{"UnregisterWorkspace"},
+      std::string_view{"ListWorkspaces"},             std::string_view{"ShowWorkspace"},
+      std::string_view{"SelectWorkspace"},            std::string_view{"GrantWorkspaceCapabilities"},
+      std::string_view{"RevokeWorkspaceCapabilities"},
   };
   for (int index = 0; index < service->method_count(); ++index) {
     CHECK(service->method(index)->name() == methods[static_cast<std::size_t>(index)]);
@@ -269,6 +274,62 @@ TEST_CASE("workspace responses are safe projections without canonical roots", "[
   CHECK(field_number(centurion::v1::ConsoleWorkspaceSelection::descriptor(), "workspace_revision") == 3);
   CHECK(field_number(centurion::v1::WorkspaceErrorDetail::descriptor(), "reason") == 1);
   CHECK(field_number(centurion::v1::WorkspaceErrorDetail::descriptor(), "required_capability") == 4);
+}
+
+TEST_CASE("workspace capability grants freeze the closed vocabulary and revision fence",
+          "[protocol][workspace][capability][golden]") {
+  // The vocabulary is closed and mirrors the durable capability set validated by
+  // migration 0023. A value added here that the store's validator does not accept would be
+  // refused at insert time, so the two vocabularies are pinned to move together.
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_UNSPECIFIED == 0);
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ == 1);
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE == 2);
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_GIT_LOCAL_READ == 3);
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_PROCESS_BUILD == 4);
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_PROCESS_PROJECT_SCRIPT == 5);
+  CHECK(centurion::v1::WORKSPACE_CAPABILITY_PROCESS_TEST == 6);
+  CHECK(centurion::v1::WorkspaceCapability_descriptor()->value_count() == 7);
+  CHECK(centurion::v1::WORKSPACE_GRANT_STATUS_UNSPECIFIED == 0);
+
+  CHECK(centurion::v1::WORKSPACE_FAILURE_REASON_UNKNOWN_CAPABILITY == 9);
+  CHECK(centurion::v1::WORKSPACE_FAILURE_REASON_CAPABILITY_ELEVATION_REQUIRED == 10);
+
+  CHECK(field_number(centurion::v1::WorkspaceGrant::descriptor(), "capabilities") == 4);
+  CHECK(field_number(centurion::v1::WorkspaceGrant::descriptor(), "revision") == 5);
+  CHECK(field_number(centurion::v1::GrantWorkspaceCapabilitiesRequest::descriptor(), "request_id") == 1);
+  CHECK(field_number(centurion::v1::GrantWorkspaceCapabilitiesRequest::descriptor(), "capabilities") == 4);
+  CHECK(field_number(centurion::v1::GrantWorkspaceCapabilitiesRequest::descriptor(), "expected_grant_revision") == 5);
+  CHECK(field_number(centurion::v1::RevokeWorkspaceCapabilitiesRequest::descriptor(), "expected_grant_revision") == 4);
+
+  // Revocation is wholesale: it names no capabilities, because withdrawing part of a set is a
+  // smaller set and goes through the grant operation instead.
+  CHECK(centurion::v1::RevokeWorkspaceCapabilitiesRequest::descriptor()->FindFieldByName("capabilities") == nullptr);
+
+  // Grant results reuse the established stable outcome triple rather than a bespoke shape.
+  CHECK(field_number(centurion::v1::GrantWorkspaceCapabilitiesResult::descriptor(), "replayed") == 2);
+  CHECK(field_number(centurion::v1::GrantWorkspaceCapabilitiesResult::descriptor(), "achieved_state") == 3);
+  CHECK(field_number(centurion::v1::RevokeWorkspaceCapabilitiesResult::descriptor(), "achieved_state") == 3);
+}
+
+TEST_CASE("agent mutation evidence is digest-only and carries no path or content",
+          "[protocol][agent][security][golden]") {
+  const auto* evidence = centurion::v1::AgentMutationEvidence::descriptor();
+  CHECK(field_number(evidence, "path_digest") == 1);
+  CHECK(field_number(evidence, "operation") == 2);
+  CHECK(field_number(evidence, "expected_sha256") == 3);
+  CHECK(field_number(evidence, "postimage_sha256") == 4);
+  CHECK(field_number(evidence, "content_bytes") == 5);
+  CHECK(field_number(evidence, "resolution") == 6);
+
+  // The projection never carries a path, file bytes, or the daemon's temporary-file identity.
+  CHECK(evidence->FindFieldByName("relative_path") == nullptr);
+  CHECK(evidence->FindFieldByName("content") == nullptr);
+  CHECK(evidence->FindFieldByName("temp_name") == nullptr);
+  CHECK(evidence->FindFieldByName("temp_parent_path") == nullptr);
+
+  CHECK(centurion::v1::AGENT_MUTATION_OPERATION_UNSPECIFIED == 0);
+  CHECK(centurion::v1::AGENT_MUTATION_RESOLUTION_UNSPECIFIED == 0);
+  CHECK(field_number(centurion::v1::AgentToolCall::descriptor(), "mutation") == 14);
 }
 
 TEST_CASE("ConsoleService has the accepted additive v1 surface", "[protocol][console][contract]") {
