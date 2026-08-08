@@ -2,7 +2,7 @@
  * @file
  * @brief Declares the fail-closed advertisement policy for every workspace capability key.
  *
- * The header carries the workspace half of the daemon's capability surface: the four canonical keys, the three axes
+ * The header carries the workspace half of the daemon's capability surface: the six canonical keys, the three axes
  * (configured, operational, authorized) that decide whether a key is advertised, and the composable probe the transport
  * installs behind `console_service::advertised_capability`.
  * @see console_service.hpp
@@ -58,24 +58,48 @@ inline constexpr std::string_view workspace_read_file_tool_capability = "workspa
 inline constexpr std::string_view workspace_read_file_model_capability = "filesystem.workspace.read";
 
 /**
+ * @brief The per-tool key naming the versioned workspace mutation tool itself.
+ *
+ * Version 1 means the same thing it means for the read tool: the compiled mutation
+ * definition is reconciled into the registry at its exact frozen digest and the
+ * registry beneath it is queryable. It is a separate key from the read tool's
+ * because it names a separate definition with a separate digest, and the two can
+ * drift independently.
+ */
+inline constexpr std::string_view workspace_write_file_tool_capability = "workspace.write_file.v1";
+
+/**
+ * @brief The per-capability key naming the model authority the mutation tool carries.
+ *
+ * Paired with `workspace.write_file.v1` exactly as `filesystem.workspace.read` is
+ * paired with `workspace.read_file.v1`, and published for the same two audiences:
+ * a client negotiating a *tool* asks for the versioned name it will see in a
+ * provider tool list, while a client or grant reasoning about *authority* asks for
+ * the capability that appears in `workspace_grants`.
+ *
+ * Advertising it is not consent to mutate. ADR-0040's session-level approval gate
+ * (migration 0025) stands between this key and any actual write, and nothing in
+ * this header can satisfy it.
+ */
+inline constexpr std::string_view workspace_write_file_model_capability = "filesystem.workspace.write";
+
+/**
  * @brief Every workspace capability key, in one enumerable list.
  *
  * The health producer iterates this rather than restating the keys, and classifies
  * each one it emits with `is_workspace_tool_capability` below. That is what makes a
- * fifth key inherit its class from the predicate instead of from whichever emission
+ * seventh key inherit its class from the predicate instead of from whichever emission
  * loop its author happened to copy.
  */
-inline constexpr std::array<std::string_view, 4> workspace_capability_keys{
-    workspace_registry_capability,
-    workspace_selection_capability,
-    workspace_read_file_tool_capability,
-    workspace_read_file_model_capability,
+inline constexpr std::array<std::string_view, 6> workspace_capability_keys{
+    workspace_registry_capability,        workspace_selection_capability,       workspace_read_file_tool_capability,
+    workspace_read_file_model_capability, workspace_write_file_tool_capability, workspace_write_file_model_capability,
 };
 
-/** @brief Whether @p capability is one of the four workspace capability keys. */
+/** @brief Whether @p capability is one of the six workspace capability keys. */
 [[nodiscard]] auto is_workspace_capability(std::string_view capability) noexcept -> bool;
 
-/** @brief Whether @p capability is one of the two model-facing workspace tool keys. */
+/** @brief Whether @p capability is one of the four model-facing workspace tool keys. */
 [[nodiscard]] auto is_workspace_tool_capability(std::string_view capability) noexcept -> bool;
 
 /**
@@ -87,6 +111,22 @@ inline constexpr std::array<std::string_view, 4> workspace_capability_keys{
  */
 struct workspace_capability_configuration {
   bool tools_enabled_{false}; /**< Resolved `workspace.tools.enabled`; the opt-in for the model-facing tool surface. */
+  /**
+   * Resolved `workspace.tools.write.enabled`; the separate opt-in for the mutation half.
+   *
+   * Write does **not** ride `tools_enabled_`. Every operator who wanted read-file tooling
+   * has already set that switch, so a shared flag would make every such deployment begin
+   * advertising write authority on upgrade without anyone ever naming write. The 0025
+   * consent gate would still block the mutation itself, but the capability would have been
+   * offered — and an operational axis that turns itself on during an upgrade is not one an
+   * operator chose. The two are conjoined rather than independent: write needs its own key
+   * *and* the tool surface it belongs to.
+   *
+   * The converse misconfiguration — write enabled while the tool surface is not — is
+   * deliberately not rejected at startup. It advertises nothing, which is the same
+   * fail-closed answer every other unmet conjunct gives.
+   */
+  bool write_enabled_{false};
 };
 
 /**
@@ -99,6 +139,18 @@ struct workspace_runtime_readiness {
   bool registry_ready_{false};  /**< The workspace registry schema is queryable. */
   bool selection_ready_{false}; /**< The console workspace-selection schema is queryable. */
   bool read_tool_ready_{false}; /**< The compiled read-tool definition is reconciled at its exact frozen digest. */
+  /**
+   * The compiled mutation definition is reconciled at *its own* exact frozen digest.
+   *
+   * Deliberately a second flag rather than a reuse of `read_tool_ready_`. The two tools are
+   * two definitions with two identities and two digests, reconciled independently, so a
+   * daemon whose read definition is current while its mutation definition drifted from the
+   * binary is a reachable state — and it must advertise read and withhold write. Sharing one
+   * flag makes that state unrepresentable and would force the daemon to lie in one direction
+   * or the other: either promising a mutation contract it does not implement, or withdrawing
+   * a read tool that is perfectly executable.
+   */
+  bool write_tool_ready_{false};
 };
 
 /**
@@ -206,6 +258,10 @@ using workspace_readiness_source = std::function<workspace_runtime_readiness()>;
  * `authorize_workspace_capability`), so for them only their operational evidence
  * decides.
  *
+ * The two mutation keys carry one conjunct the read keys do not: their own
+ * configuration opt-in, `write_enabled_`, on top of `tools_enabled_`. See that
+ * member for why write does not ride the read surface's switch.
+ *
  * Every axis is a conjunct, so adding one can only ever remove a key from the
  * advertised set: for fixed @p configuration and @p readiness no value of
  * @p caller makes `advertise_workspace_capability` return a version where the
@@ -228,13 +284,18 @@ using workspace_readiness_source = std::function<workspace_runtime_readiness()>;
  * Both repositories must be attached to the connection the caller already
  * opened for this dispatch, so evaluation adds no connection and no transaction.
  * The registry and selection layers are probed independently with `LIMIT 0`
- * schema projections, and the tool layer is one primary-key read of the compiled
- * definition compared against its frozen digest — no filesystem access, no
- * workspace traversal, and nothing that depends on which principal is asking.
+ * schema projections, and each tool layer is one primary-key read of its own
+ * compiled definition compared against its own frozen digest — no filesystem
+ * access, no workspace traversal, and nothing that depends on which principal is
+ * asking.
+ *
+ * The read and mutation definitions are read separately and neither result is
+ * derived from the other, so a drifted mutation definition leaves the read tool
+ * ready and a drifted read definition leaves the mutation tool ready.
  *
  * @param workspaces Workspace registry repository on the caller's connection.
  * @param tools Compiled tool-registry repository on the caller's connection.
- * @return The three operational flags; any probe failure leaves its flag false.
+ * @return The four operational flags; any probe failure leaves its flag false.
  */
 [[nodiscard]] auto evaluate_workspace_runtime_readiness(const store::workspace_repository&     workspaces,
                                                         const store::tool_registry_repository& tools)
@@ -246,7 +307,7 @@ using workspace_readiness_source = std::function<workspace_runtime_readiness()>;
  * The returned probe answers only workspace keys and delegates everything else
  * to @p next (chaining, for example, to the artifact probe), returning `nullopt`
  * when no link in the chain owns the key. @p readiness is invoked lazily and at
- * most once per probe instance, so a health call that asks for all four keys
+ * most once per probe instance, so a health call that asks for all six keys
  * pays for one evaluation and a gated call that asks for none pays for zero.
  *
  * Probes are built per dispatch over that dispatch's own connection, so the

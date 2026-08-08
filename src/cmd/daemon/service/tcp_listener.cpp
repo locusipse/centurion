@@ -728,7 +728,8 @@ struct tcp_listener::impl {
       // memoized readiness is.
       store::tool_registry_repository tool_registry(*database);
       auto                            capabilities = workspace_capability_probe(
-          {.tools_enabled_ = configuration_.workspace_tools_enabled_},
+          {.tools_enabled_ = configuration_.workspace_tools_enabled_,
+           .write_enabled_ = configuration_.workspace_write_tool_enabled_},
           {.principal_ = principal, .transport_ = capability_transport::loopback},
           [&workspace_repository, &tool_registry] {
             return evaluate_workspace_runtime_readiness(workspace_repository, tool_registry);

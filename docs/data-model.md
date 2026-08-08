@@ -1301,9 +1301,11 @@ Migrations `0011_workspace_registry_tools`,
 `0012_tool_call_retention_invariants`, and
 `0013_agent_tool_snapshot_authority` create these canonical tables and their
 SQLite invariants; `0024_multi_tool_effect_classes` widens the effect-class
-vocabulary and lifts the single-definition assumption described below, and
+vocabulary and lifts the single-definition assumption described below,
 `0025_console_mutation_approvals` adds the console-scoped mutation consent
-dispatch requires alongside a grant. Runtime
+dispatch requires alongside a grant, and `0026_workspace_write_capability`
+widens the two capability pins 0024 deliberately left alone and couples the
+write capability to its effect class. Runtime
 reconciliation of the one compiled definition, immutable snapshot persistence,
 exact snapshot admission, and typed logical call/attempt operations are
 implemented.
@@ -1312,16 +1314,18 @@ implemented.
 
 | Column | Meaning |
 |---|---|
-| `id`, `name`, `version` | Immutable compiled definition identity; version 1 names `workspace.read_file.v1` |
+| `id`, `name`, `version` | Immutable compiled definition identity; version 1 names `workspace.read_file.v1` or `workspace.write_file.v1` |
 | `effect_class` | `idempotent_read`, `conditional_mutation`, or `opaque_effect` |
-| `capability` | `filesystem.workspace.read` |
+| `capability` | `filesystem.workspace.read` or `filesystem.workspace.write` |
 | `arguments_schema_json`, `result_schema_json` | Canonical bounded JSON schemas |
 | `implementation_version`, `definition_sha256` | Executable/schema provenance verified at startup |
 | `limits_json` | Startup-configured path, byte, result, call, continuation, deadline, and queue-admission ceilings |
 | `created_at` | Reconciliation time |
 
-Definition identity and hash are immutable. The initial registry contains no
-second tool and no write-capable definition.
+Definition identity and hash are immutable. The registry a shipped daemon
+reconciles still contains exactly one definition: startup registers the compiled
+read tool and nothing else, and `tool_registry_repository::reconcile` refuses a
+registry holding any definition beside the one it was handed.
 
 Migration 0024 widened `effect_class` from the single literal `idempotent_read`
 to the closed vocabulary [ADR-0040](adr/0040-capability-gated-workspace-mutation-and-contained-execution.md)
@@ -1331,10 +1335,36 @@ capability set is, and more strongly — recovery behavior is derived mechanical
 from the class, so an unrecognized value would reach a recovery path with no
 branch for it. Adding a fourth class requires a migration.
 
-`capability` was **not** widened. It still admits only
-`filesystem.workspace.read`, which is what keeps the wider effect vocabulary from
-making write authority reachable: a `conditional_mutation` or `opaque_effect`
-tool needs a capability outside that literal and so cannot be registered at all.
+Migration 0026 then widened `capability` from that single literal to
+`filesystem.workspace.read` and `filesystem.workspace.write`, and coupled the
+second to its effect class in the same statement:
+
+```sql
+check (capability <> 'filesystem.workspace.write' or effect_class = 'conditional_mutation')
+```
+
+The coupling is the point of the widening, not a detail of it. Recovery behavior
+and the 0025 consent gate both select on `effect_class`, never on the capability,
+so a write tool registered as `opaque_effect` — or as the inherited
+`idempotent_read` — would dispatch on grant authority alone and bypass the
+consent gate while still being a mutation. The capability pin was what made that
+unreachable; the coupling replaces it. It is a CHECK rather than a trigger
+because it reads two columns of the row being written, needs no `json_each`
+(unavailable in CHECK), and cannot evaluate to NULL, since both columns are
+`not null`. The implication is one-directional: `filesystem.workspace.read`
+keeps admitting all three classes.
+
+The four execution capabilities in the ADR-0040 vocabulary — `process.build`,
+`process.test`, `process.project_script`, `git.local.read` — are **not**
+admitted. `workspace_grants.scopes_json` already admits the full vocabulary and
+is unchanged, so a grant may name a capability no definition can declare, which
+confers nothing.
+
+Widening the column does not make a mutation call reachable. The tool-call
+admission path in `src/lib/store/store.cpp` still pins `definitions.capability`
+to the read literal in its own SQL, no compiled definition carrying the write
+capability is reconciled by startup, and the 0025 consent gate stands between an
+advertised write capability and an unconsented mutation.
 
 #### `agent_tool_snapshots`
 
@@ -1410,7 +1440,7 @@ definition that is.
 | `tool_name` | Frozen copy of the referenced definition's registered name, 1–128 bytes |
 | `workspace_id`, `workspace_revision`, `workspace_grant_id`, `grant_revision` | Selected root and exact authorization lineage |
 | `effect_class` | Frozen classification from the same closed vocabulary as `tool_definitions.effect_class` |
-| `capability` | Authorized granular capability; `filesystem.workspace.read` |
+| `capability` | Authorized granular capability; `filesystem.workspace.read` or `filesystem.workspace.write` |
 | `status` | Call lifecycle state |
 | `arguments_json` | Validated canonical arguments |
 | `arguments_sha256` | Replay/idempotency hash |
@@ -1475,6 +1505,22 @@ once such a call exists the downgrade can never succeed on that database. Their
 diagnostics say so rather than implying an operator action that would clear
 them, and reporting the permanent obstruction before a clearable one avoids
 sending an operator to do work that could not have helped.
+
+Migration 0026 widened `capability` to the same two-capability vocabulary as
+`tool_definitions.capability` and declared the same one-directional coupling on
+this table, so a call claiming write authority must also carry
+`conditional_mutation`. Declaring it here as well as on the registry is
+deliberate: `tool_calls_validate_lineage` already requires the call's capability
+and effect class to equal the referenced definition's, but that is a
+`before insert` trigger, and a column constraint is what survives a future
+rebuild that narrows it.
+
+The 0026 downgrade fails closed on the same rule, with the same ordering: the
+`tool_calls` pin is reported before the `tool_definitions` pin it necessarily
+implies. Neither is clearable — a tool call is audit evidence and a tool
+definition is durable compiled evidence that
+`tool_definitions_are_not_deleted` refuses to remove — so a database that ever
+registered write authority can never take this downgrade again.
 
 #### `tool_call_attempts`
 
@@ -1593,8 +1639,11 @@ nothing. `["git.local.read"]`, the one legal set the elevation rule exempts from
 carrying `filesystem.workspace.read`, correctly authorizes nothing there.
 
 A granted `filesystem.workspace.write` is durable authority that nothing
-consumes: no compiled tool definition declares that capability, so no snapshot
-can present one and no tool call can freeze one.
+consumes. Migration 0026 made a write-capable definition *registrable*, and the
+daemon compiles one — but nothing reconciles it, so no registry a shipped daemon
+serves holds it, no snapshot can present it, and no tool call can freeze it. The
+tool-call admission path additionally pins the definition capability it will
+admit to the read literal in its own SQL.
 
 #### `console_session_workspaces`
 

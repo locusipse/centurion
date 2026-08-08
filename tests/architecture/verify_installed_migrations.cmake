@@ -63,7 +63,9 @@ set(expected_migrations
     0024_multi_tool_effect_classes.down.sql
     0024_multi_tool_effect_classes.up.sql
     0025_console_mutation_approvals.down.sql
-    0025_console_mutation_approvals.up.sql)
+    0025_console_mutation_approvals.up.sql
+    0026_workspace_write_capability.down.sql
+    0026_workspace_write_capability.up.sql)
 
 function(has_exact_migration_set migration_dir result)
   file(GLOB installed_migrations RELATIVE "${migration_dir}"
@@ -97,4 +99,4 @@ endif()
 file(REMOVE_RECURSE "${damaged_dir}")
 
 message(STATUS
-        "Verified 24 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")
+        "Verified 26 reversible migrations and rejected a deleted file at ${INSTALL_DATADIR}/centurion/migrations")

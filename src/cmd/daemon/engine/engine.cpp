@@ -2787,7 +2787,8 @@ auto engine::start_transport(state& runtime) -> std::expected<void, error> {
         .console_engine_       = runtime._consoles.get(),
         // The advertisement opt-in, carried to the one place that composes the
         // workspace capability probe. Nothing else in the listener reads it.
-        .workspace_tools_enabled_ = configuration.workspace_tools_enabled_,
+        .workspace_tools_enabled_      = configuration.workspace_tools_enabled_,
+        .workspace_write_tool_enabled_ = configuration.workspace_write_tool_enabled_,
         .control_signal_ =
             [&runtime](std::string_view run_id, bool stop_workflow, bool stop_activities) {
               if (stop_workflow && runtime._workflow_worker)
@@ -3069,7 +3070,8 @@ auto to_engine_configuration(runtime_configuration configuration, engine_test_co
                                       .tool_turn_fault_hook_ = std::move(test_configuration.tool_turn_fault_hook_),
                                       .agent_turn_clock_     = std::move(test_configuration.agent_turn_clock_),
                                       .on_phase_enter_       = std::move(test_configuration.on_phase_enter_)},
-      .workspace_tools_enabled_    = configuration.workspace_tools_enabled_,
+      .workspace_tools_enabled_      = configuration.workspace_tools_enabled_,
+      .workspace_write_tool_enabled_ = configuration.workspace_write_tool_enabled_,
       .workspace_read_tool_limits_ = configuration.workspace_read_tool_limits_,
       .on_supervisor_terminal_     = std::move(configuration.on_supervisor_terminal_),
   };

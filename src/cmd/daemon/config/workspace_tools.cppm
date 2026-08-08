@@ -71,7 +71,7 @@ constexpr auto at_most = [](const ecfg::value& candidate) -> bool {
 };
 
 /** @brief Number of workspace-tool entries contributed to the daemon schema. */
-export inline constexpr std::size_t workspace_tool_entry_count = 8;
+export inline constexpr std::size_t workspace_tool_entry_count = 9;
 
 /**
  * @brief Workspace-tool entries layered into the daemon's built-in defaults tier.
@@ -86,11 +86,22 @@ export inline constexpr std::size_t workspace_tool_entry_count = 8;
  * grant, widen, or revoke any model authority, and `false` does not disable the
  * read-tool runtime that already exists — that runtime remains gated per turn by
  * the durable owner grant and the frozen snapshot.
+ *
+ * `workspace.tools.write.enabled` is a second, independent opt-in defaulting to
+ * `false`, and it is what keeps mutation off the switch operators already set for
+ * reading. Had write ridden `workspace.tools.enabled`, every deployment that ever
+ * wanted read-file tooling would have begun advertising write authority on
+ * upgrade without an operator ever naming write. It is conjoined with the surface
+ * opt-in rather than independent of it, so `true` here on a daemon whose tool
+ * surface is off advertises nothing rather than advertising mutation alone.
  */
 export inline constexpr std::array<ecfg::entry, workspace_tool_entry_count> workspace_tool_entries{
     ecfg::entry{.key_         = "workspace.tools.enabled",
                 .default_     = ecfg::value{false},
                 .description_ = "opt-in for advertising the workspace tool surface; grants no authority"},
+    ecfg::entry{.key_         = "workspace.tools.write.enabled",
+                .default_     = ecfg::value{false},
+                .description_ = "separate opt-in for advertising the workspace mutation tool; grants no authority"},
     ecfg::entry{.key_         = "workspace.tools.read.max_path_bytes",
                 .default_     = ecfg::value{static_cast<std::int64_t>(workspace_read_ceilings.maximum_path_bytes_)},
                 .description_ = "canonical relative-path byte ceiling",
@@ -123,7 +134,8 @@ export inline constexpr std::array<ecfg::entry, workspace_tool_entry_count> work
 
 /** @brief Effective workspace-tool configuration frozen for one daemon invocation. */
 export struct workspace_tool_settings {
-  bool enabled_{false}; /**< Opt-in for advertising the workspace tool surface; grants no authority. */
+  bool enabled_{false};       /**< Opt-in for advertising the workspace tool surface; grants no authority. */
+  bool write_enabled_{false}; /**< Separate opt-in for advertising the mutation tool; grants no authority. */
   store::workspace_read_tool_limits read_limits_{}; /**< Configured read ceilings, never above the compiled defaults. */
 
   /** @brief Compare every effective setting. @return Whether both the opt-in flag and every ceiling match. */
@@ -139,14 +151,15 @@ export struct workspace_tool_key {
 /**
  * @brief Declared classification of every workspace-tool key.
  *
- * `workspace.tools.enabled` is startup-only because the opt-in is meant to be
- * decided once, before anything can observe it. Every ceiling is snapshotted:
+ * Both opt-ins are startup-only because an opt-in is meant to be decided once,
+ * before anything can observe it. Every ceiling is snapshotted:
  * the store freezes limits into a tool definition and into each admitted agent
  * snapshot, so a re-resolved ceiling can only bind at the next admission and
  * can never rebind a turn already frozen.
  */
 export inline constexpr std::array<workspace_tool_key, workspace_tool_entry_count> workspace_tool_classification{
     workspace_tool_key{.key_ = "workspace.tools.enabled", .class_ = reload_class::startup_only},
+    workspace_tool_key{.key_ = "workspace.tools.write.enabled", .class_ = reload_class::startup_only},
     workspace_tool_key{.key_ = "workspace.tools.read.max_path_bytes", .class_ = reload_class::snapshotted},
     workspace_tool_key{.key_ = "workspace.tools.read.max_read_bytes", .class_ = reload_class::snapshotted},
     workspace_tool_key{.key_ = "workspace.tools.read.max_result_bytes", .class_ = reload_class::snapshotted},
@@ -196,8 +209,9 @@ export template <const auto& source_schema>
 [[nodiscard]] auto workspace_tool_settings_from(const ecfg::view<source_schema>& effective) -> workspace_tool_settings {
   const auto milliseconds = [](std::int64_t configured) { return std::chrono::milliseconds{configured}; };
   return workspace_tool_settings{
-      .enabled_     = effective.template get<"workspace.tools.enabled">(),
-      .read_limits_ = store::workspace_read_tool_limits{
+      .enabled_       = effective.template get<"workspace.tools.enabled">(),
+      .write_enabled_ = effective.template get<"workspace.tools.write.enabled">(),
+      .read_limits_   = store::workspace_read_tool_limits{
           .maximum_path_bytes_   = static_cast<std::uint64_t>(effective.template get<"workspace.tools.read.max_path_bytes">()),
           .maximum_read_bytes_   = static_cast<std::uint64_t>(effective.template get<"workspace.tools.read.max_read_bytes">()),
           .maximum_result_bytes_ = static_cast<std::uint64_t>(effective.template get<"workspace.tools.read.max_result_bytes">()),

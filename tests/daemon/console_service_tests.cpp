@@ -527,6 +527,58 @@ TEST_CASE("health advertises the workspace tool keys once the opt-in is set and 
   // Absent, not zero — asserted against the gate's own rule rather than restated.
   CHECK(remote.advertised_capability("workspace.read_file.v1") == std::nullopt);
   CHECK(remote.advertised_capability("filesystem.workspace.read") == std::nullopt);
+
+  // The mutation keys are absent from every map above. This daemon has the read
+  // surface enabled and its read definition reconciled, and it still offers no
+  // write capability: `workspace.tools.write.enabled` is unset and no mutation
+  // definition is registered, so both conjuncts are unmet.
+  for (const auto& emitted : {health, without_opt_in, to_remote})
+    for (const auto key : {"workspace.write_file.v1", "filesystem.workspace.write"})
+      CHECK_FALSE(emitted.capabilities().contains(key));
+}
+
+// The emission half of the mutation axis. The readiness source is stubbed rather
+// than driven from the store because what is under test here is `health()`'s
+// emission loop — that an advertised mutation key is actually published, and an
+// unadvertised one is absent rather than zero. Whether the store makes it ready is
+// pinned in the readiness suite against real definitions.
+TEST_CASE("health advertises the workspace mutation keys only when both opt-ins and the mutation runtime are engaged",
+          "[daemon][console][workspace][capability][health][mutation]") {
+  workspace target("workspace-mutation-advertised");
+  prepare(target);
+  centurion::service::console_engine operations(target.database_path(), now);
+
+  constexpr centurion::service::workspace_runtime_readiness everything_ready{
+      .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = true, .write_tool_ready_ = true};
+  const auto emitted = [&operations](centurion::service::workspace_capability_configuration configuration,
+                                     centurion::service::workspace_runtime_readiness       readiness) {
+    const auto probe =
+        centurion::service::workspace_capability_probe(configuration, loopback_caller(), [readiness] { return readiness; });
+    centurion::service::console_service adapter(operations, probe);
+    return adapter.health();
+  };
+
+  const auto engaged = emitted({.tools_enabled_ = true, .write_enabled_ = true}, everything_ready);
+  REQUIRE(engaged.capabilities().contains("workspace.write_file.v1"));
+  CHECK(engaged.capabilities().at("workspace.write_file.v1") == 1U);
+  REQUIRE(engaged.capabilities().contains("filesystem.workspace.write"));
+  CHECK(engaged.capabilities().at("filesystem.workspace.write") == 1U);
+  CHECK(engaged.capabilities().at("workspace.read_file.v1") == 1U);
+
+  // Each conjunct removed on its own removes the mutation keys and leaves the read
+  // keys alone. Without the read assertions these would pass against a daemon that
+  // had stopped advertising the workspace tool surface altogether.
+  constexpr centurion::service::workspace_runtime_readiness write_drifted{
+      .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = true, .write_tool_ready_ = false};
+  for (const auto& withheld : {emitted({.tools_enabled_ = true, .write_enabled_ = false}, everything_ready),
+                               emitted({.tools_enabled_ = true, .write_enabled_ = true}, write_drifted)}) {
+    CHECK(withheld.capabilities().at("workspace.read_file.v1") == 1U);
+    CHECK(withheld.capabilities().at("filesystem.workspace.read") == 1U);
+    // Absent rather than `0`: a zero is not a dispatch rejection at the RPC gate,
+    // so a zero here would offer a mutation surface this daemon cannot serve.
+    CHECK_FALSE(withheld.capabilities().contains("workspace.write_file.v1"));
+    CHECK_FALSE(withheld.capabilities().contains("filesystem.workspace.write"));
+  }
 }
 
 // Task 5303: the pre-dispatch capability gate consults advertised_capability,

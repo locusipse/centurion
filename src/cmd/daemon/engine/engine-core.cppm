@@ -84,6 +84,8 @@ export struct engine_configuration {
   model_client_config            model_{};                               /**< Model-module production settings. */
   engine_test_configuration      test_{};                                /**< Test-only deterministic seams. */
   bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
+  bool workspace_write_tool_enabled_{
+      false}; /**< Startup-configured `workspace.tools.write.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured tool ceilings frozen at admission. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1); see `centurion::daemon::runtime_configuration::on_supervisor_terminal_` for

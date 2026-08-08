@@ -168,6 +168,12 @@ capability, and a caller with no authenticated principal or on the remote
 mutual-TLS surface is withheld the model-facing tool keys. That third axis is
 enforced but not yet differentiating: one shared loopback bearer token means
 every authenticated caller resolves to the same principal (GAP-007).
+The ADR-0040 mutation capability is now advertised on its own operational axis
+behind its own `workspace.tools.write.enabled` opt-in, also defaulting to
+`false`, and migration `0026_workspace_write_capability` admits the write
+capability into the tool registry and the call ledger while coupling it to the
+`conditional_mutation` effect class. No daemon reconciles a mutation definition
+yet, so no build advertises the mutation keys.
 [ADR-0020](adr/0020-durable-read-only-workspace-tool-boundary.md) is
 accepted, its index/gap cross-links are recorded, and the additive
 `centurion.v1` workspace register/unregister/list/show/select schema plus

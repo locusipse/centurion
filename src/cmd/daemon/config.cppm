@@ -269,6 +269,7 @@ export auto to_runtime_configuration(invocation_configuration configuration) -> 
       .trusted_http_hostnames_           = std::move(configuration.trusted_http_hostnames_),
       .model_api_key_                    = std::move(configuration.model_api_key_),
       .workspace_tools_enabled_          = configuration.workspace_tools_.enabled_,
+      .workspace_write_tool_enabled_     = configuration.workspace_tools_.write_enabled_,
       .workspace_read_tool_limits_       = configuration.workspace_tools_.read_limits_,
       .on_supervisor_terminal_           = std::move(configuration.on_supervisor_terminal_),
   };

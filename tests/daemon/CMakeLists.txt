@@ -211,7 +211,7 @@ set_target_properties(centurion_workspace_readiness_tests PROPERTIES CXX_MODULE_
 target_link_libraries(
   centurion_workspace_readiness_tests
   PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::options
-          centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+          centurion::warnings SQLite::SQLite3 Catch2::Catch2WithMain centurion_catch2_compat)
 
 target_compile_definitions(centurion_workspace_readiness_tests PRIVATE CENTURION_MIGRATIONS="${PROJECT_SOURCE_DIR}/migrations")
 

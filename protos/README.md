@@ -178,6 +178,20 @@ until advertised and are never emitted as `0`, because dispatch authorization
 rejects only on an *absent* value — a zero would pass the gate rather than close
 it.
 
+`workspace.write_file.v1` and its model capability `filesystem.workspace.write`
+are two further model-facing keys on exactly those terms, and they are a
+**separate** operational axis: version 1 of `workspace.write_file.v1` means the
+registry schema is queryable and the daemon's compiled *mutation* definition is
+reconciled at its own exact frozen digest. A daemon whose read definition is
+current while its mutation definition drifted advertises read and withholds
+write. They additionally require their own startup opt-in,
+`workspace.tools.write.enabled`, which defaults to `false` and is conjoined with
+`workspace.tools.enabled` rather than replacing it, so no deployment begins
+advertising write authority merely by upgrading. Advertising them is not consent
+to mutate: the per-console-session approval gate still stands between the
+capability and any write, and no daemon reconciles the mutation definition yet,
+so neither key is advertised by a shipped build.
+
 The additive contract, generated C++ integration, canonical workspace store,
 daemon service, durable request replay, loopback dispatch, CLI/TUI workspace
 client, and installed mapping lifecycle are implemented. Health advertises

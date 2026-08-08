@@ -10,6 +10,7 @@
 #include "workspace_readiness.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <sqlite3.h>
 
 import std;
 import centurion.store;
@@ -31,6 +32,8 @@ using centurion::service::workspace_read_file_tool_capability;
 using centurion::service::workspace_registry_capability;
 using centurion::service::workspace_runtime_readiness;
 using centurion::service::workspace_selection_capability;
+using centurion::service::workspace_write_file_model_capability;
+using centurion::service::workspace_write_file_tool_capability;
 
 class temp_store {
   std::filesystem::path _root;
@@ -61,7 +64,8 @@ constexpr auto now() -> centurion::store::timestamp {
 
 // Every axis combination that can produce an advertised key, so a later change
 // that quietly relaxes one conjunct is caught rather than absorbed.
-constexpr workspace_runtime_readiness all_ready{.registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = true};
+constexpr workspace_runtime_readiness all_ready{
+    .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = true, .write_tool_ready_ = true};
 
 // Exactly the authorization axis the loopback listener composes for a frame that
 // already passed `authenticate_frame`: the one-way digest principal every
@@ -79,6 +83,50 @@ auto advertised_to_authenticated_loopback(std::string_view capability, const wor
   return advertise_workspace_capability(capability, configuration, readiness, authenticated_loopback());
 }
 
+// A well-formed 64-hex digest that is not the compiled mutation definition's. It
+// stands for a definition row written by a binary whose mutation schemas, limits,
+// or implementation version differ from this one's.
+constexpr std::string_view drifted_digest = "00000000000000000000000000000000000000000000000000000000deadbeef";
+
+auto migrated_store(const std::filesystem::path& path) -> centurion::store::database {
+  auto database = centurion::store::database::open({.path_ = path});
+  REQUIRE(database.has_value());
+  auto migrations = centurion::store::migrator::load(CENTURION_MIGRATIONS);
+  REQUIRE(migrations.has_value());
+  REQUIRE(migrations->run(*database).has_value());
+  return std::move(*database);
+}
+
+// Registers the compiled mutation definition at @p digest by raw SQL. Reconciling it
+// is not usable here: the registry refuses to hold any definition beside the one
+// being reconciled, and every case below needs the read definition present or a
+// digest the compiled definition would never carry.
+auto seed_mutation_definition(const std::filesystem::path& path, std::string_view digest) -> void {
+  const auto compiled = centurion::store::compiled_workspace_write_file_definition(now());
+  // The canonical limits rendering the store itself writes. It is spelled out rather
+  // than derived because no public surface exposes it; a drift in that rendering
+  // surfaces here as a definition this suite cannot read back, which is loud.
+  constexpr std::string_view limits =
+      R"json({"blocking_queue_admission_ms":1000,"maximum_continuations_per_turn":8,"maximum_path_bytes":4096,)json"
+      R"json("maximum_read_bytes":262144,"maximum_result_bytes":393216,"maximum_sequential_calls_per_turn":8,)json"
+      R"json("read_deadline_ms":10000})json";
+  const auto sql = std::string{"insert into tool_definitions (id, name, version, effect_class, capability, "
+                               "arguments_schema_json, result_schema_json, implementation_version, definition_sha256, "
+                               "limits_json, created_at) values ('"} +
+                   compiled.id_ + "', '" + compiled.name_ + "', 1, 'conditional_mutation', '" + compiled.capability_ + "', '" +
+                   compiled.arguments_schema_json_ + "', '" + compiled.result_schema_json_ + "', '" +
+                   compiled.implementation_version_ + "', '" + std::string{digest} + "', '" + std::string{limits} + "', 1);";
+  sqlite3*   connection = nullptr;
+  REQUIRE(sqlite3_open(path.string().c_str(), &connection) == SQLITE_OK);
+  char*      message = nullptr;
+  const auto status  = sqlite3_exec(connection, sql.c_str(), nullptr, nullptr, &message);
+  const auto reason  = message ? std::string{message} : std::string{};
+  sqlite3_free(message);
+  sqlite3_close(connection);
+  INFO(reason);
+  REQUIRE(status == SQLITE_OK);
+}
+
 // Every caller shape the policy can be handed, paired with whether the
 // authorization axis admits it for a model-facing tool key.
 const std::vector<std::pair<workspace_capability_caller, bool>> caller_matrix{
@@ -93,20 +141,28 @@ const std::vector<std::pair<workspace_capability_caller, bool>> caller_matrix{
 
 } // namespace
 
-TEST_CASE("the four workspace keys are recognized and the two tool keys are distinguished", "[daemon][workspace][capability]") {
-  for (const auto key : {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,
-                         workspace_read_file_model_capability})
+TEST_CASE("the six workspace keys are recognized and the four tool keys are distinguished", "[daemon][workspace][capability]") {
+  for (const auto key :
+       {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,
+        workspace_read_file_model_capability, workspace_write_file_tool_capability, workspace_write_file_model_capability})
     CHECK(is_workspace_capability(key));
-  CHECK(is_workspace_tool_capability(workspace_read_file_tool_capability));
-  CHECK(is_workspace_tool_capability(workspace_read_file_model_capability));
+  CHECK(centurion::service::workspace_capability_keys.size() == 6);
+  for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability,
+                         workspace_write_file_tool_capability, workspace_write_file_model_capability})
+    CHECK(is_workspace_tool_capability(key));
   CHECK_FALSE(is_workspace_tool_capability(workspace_registry_capability));
   CHECK_FALSE(is_workspace_tool_capability(workspace_selection_capability));
+  // The mutation keys are the exact strings ADR-0040 and the grant vocabulary use,
+  // not a respelling: a grant carries `filesystem.workspace.write`, and the tool key
+  // follows the read tool's `workspace.<verb>_file.v1` shape.
+  CHECK(workspace_write_file_model_capability == "filesystem.workspace.write");
+  CHECK(workspace_write_file_tool_capability == "workspace.write_file.v1");
   // A key this unit does not own — including an artifact key and a capability
   // that does not exist yet anywhere — is never claimed.
   CHECK_FALSE(is_workspace_capability("centurion.console"));
   CHECK_FALSE(is_workspace_capability(centurion::service::artifact_upload_capability));
-  CHECK_FALSE(is_workspace_capability("filesystem.workspace.write"));
-  CHECK_FALSE(is_workspace_capability("process.workspace.exec"));
+  CHECK_FALSE(is_workspace_capability("process.build"));
+  CHECK_FALSE(is_workspace_capability("git.local.read"));
 }
 
 TEST_CASE("registry and selection advertise on their own operational evidence and ignore the tool opt-in",
@@ -119,19 +175,22 @@ TEST_CASE("registry and selection advertise on their own operational evidence an
 
   // Each layer answers only for itself: an unqueryable selection schema does not
   // pull the registry down, and vice versa.
-  const workspace_runtime_readiness registry_only{.registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
+  const workspace_runtime_readiness registry_only{
+      .registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true, .write_tool_ready_ = true};
   CHECK(advertised_to_authenticated_loopback(workspace_registry_capability, disabled, registry_only) == 1U);
   CHECK(advertised_to_authenticated_loopback(workspace_selection_capability, disabled, registry_only) == std::nullopt);
 
-  const workspace_runtime_readiness selection_only{.registry_ready_ = false, .selection_ready_ = true, .read_tool_ready_ = true};
+  const workspace_runtime_readiness selection_only{
+      .registry_ready_ = false, .selection_ready_ = true, .read_tool_ready_ = true, .write_tool_ready_ = true};
   CHECK(advertised_to_authenticated_loopback(workspace_registry_capability, disabled, selection_only) == std::nullopt);
   CHECK(advertised_to_authenticated_loopback(workspace_selection_capability, disabled, selection_only) == 1U);
 }
 
-TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime", "[daemon][workspace][capability]") {
+TEST_CASE("a workspace read-tool key needs both the opt-in and an operational runtime", "[daemon][workspace][capability]") {
   const workspace_capability_configuration enabled{.tools_enabled_ = true};
   const workspace_capability_configuration disabled{.tools_enabled_ = false};
-  const workspace_runtime_readiness tool_unready{.registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = false};
+  const workspace_runtime_readiness        tool_unready{
+      .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = false, .write_tool_ready_ = false};
 
   for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability}) {
     // Configured and operational is the only combination that advertises.
@@ -154,6 +213,58 @@ TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime
             advertised_to_authenticated_loopback(workspace_read_file_model_capability, configuration, readiness));
 }
 
+TEST_CASE("the mutation keys carry their own configuration opt-in and their own operational flag",
+          "[daemon][workspace][capability][mutation]") {
+  const workspace_capability_configuration both{.tools_enabled_ = true, .write_enabled_ = true};
+  const workspace_capability_configuration surface_only{.tools_enabled_ = true, .write_enabled_ = false};
+  const workspace_capability_configuration write_only{.tools_enabled_ = false, .write_enabled_ = true};
+  const workspace_capability_configuration neither{};
+
+  for (const auto key : {workspace_write_file_tool_capability, workspace_write_file_model_capability}) {
+    CHECK(advertised_to_authenticated_loopback(key, both, all_ready) == 1U);
+    // The whole of decision 926: an operator who enabled the read surface and never
+    // named write is offered nothing. This is the assertion that fails if write is
+    // ever folded back onto `workspace.tools.enabled`.
+    CHECK(advertised_to_authenticated_loopback(key, surface_only, all_ready) == std::nullopt);
+    // ...and the converse misconfiguration advertises nothing rather than offering
+    // mutation on a daemon whose tool surface is off. It is not rejected at startup;
+    // it is simply not advertised, which is the same answer every unmet conjunct gives.
+    CHECK(advertised_to_authenticated_loopback(key, write_only, all_ready) == std::nullopt);
+    CHECK(advertised_to_authenticated_loopback(key, neither, all_ready) == std::nullopt);
+  }
+
+  // The read keys are untouched by the new key in either direction: enabling write
+  // cannot raise them and disabling it cannot lower them.
+  for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability}) {
+    CHECK(advertised_to_authenticated_loopback(key, both, all_ready) == 1U);
+    CHECK(advertised_to_authenticated_loopback(key, surface_only, all_ready) == 1U);
+    CHECK(advertised_to_authenticated_loopback(key, write_only, all_ready) == std::nullopt);
+  }
+
+  // The operational axis separates the same way. These two readiness values are the
+  // reachable states a daemon whose two definitions drifted independently can be in,
+  // and each must advertise exactly one tool pair. Collapsing `write_tool_ready_`
+  // into `read_tool_ready_` makes both lines below fail.
+  const workspace_runtime_readiness read_current{
+      .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = true, .write_tool_ready_ = false};
+  const workspace_runtime_readiness write_current{
+      .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = false, .write_tool_ready_ = true};
+  CHECK(advertised_to_authenticated_loopback(workspace_read_file_tool_capability, both, read_current) == 1U);
+  CHECK(advertised_to_authenticated_loopback(workspace_write_file_tool_capability, both, read_current) == std::nullopt);
+  CHECK(advertised_to_authenticated_loopback(workspace_read_file_tool_capability, both, write_current) == std::nullopt);
+  CHECK(advertised_to_authenticated_loopback(workspace_write_file_tool_capability, both, write_current) == 1U);
+
+  // Each pair still agrees with itself for every input, so the tool name and the
+  // authority name can never disagree about the same runtime slice.
+  for (const auto& configuration : {both, surface_only, write_only, neither})
+    for (const auto& readiness : {all_ready, read_current, write_current, workspace_runtime_readiness{}}) {
+      CHECK(advertised_to_authenticated_loopback(workspace_write_file_tool_capability, configuration, readiness) ==
+            advertised_to_authenticated_loopback(workspace_write_file_model_capability, configuration, readiness));
+      CHECK(advertised_to_authenticated_loopback(workspace_read_file_tool_capability, configuration, readiness) ==
+            advertised_to_authenticated_loopback(workspace_read_file_model_capability, configuration, readiness));
+    }
+}
+
 // The tool keys are gated on the opt-in and `read_tool_ready_` only, and
 // `read_tool_ready_` is derived from the registry schema plus the definition's
 // three frozen fields — the selection schema is probed for its own key and is
@@ -166,9 +277,9 @@ TEST_CASE("a workspace tool key needs both the opt-in and an operational runtime
 // alone — a selected workspace is a per-turn condition the tool's own
 // authorization resolves, not a precondition for advertising the tool.
 TEST_CASE("an unqueryable selection schema does not withhold the workspace tool keys", "[daemon][workspace][capability]") {
-  const workspace_capability_configuration enabled{.tools_enabled_ = true};
-  const workspace_runtime_readiness selection_unready{
-      .registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
+  const workspace_capability_configuration enabled{.tools_enabled_ = true, .write_enabled_ = true};
+  const workspace_runtime_readiness        selection_unready{
+      .registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true, .write_tool_ready_ = true};
 
   for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
     CHECK(advertised_to_authenticated_loopback(key, enabled, selection_unready) == 1U);
@@ -179,14 +290,13 @@ TEST_CASE("an unqueryable selection schema does not withhold the workspace tool 
 }
 
 TEST_CASE("no workspace key is advertised when nothing is operational", "[daemon][workspace][capability]") {
-  const workspace_capability_configuration enabled{.tools_enabled_ = true};
-  for (const auto key : {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,
-                         workspace_read_file_model_capability})
+  const workspace_capability_configuration enabled{.tools_enabled_ = true, .write_enabled_ = true};
+  for (const auto key : centurion::service::workspace_capability_keys)
     CHECK(advertised_to_authenticated_loopback(key, enabled, workspace_runtime_readiness{}) == std::nullopt);
   // A capability that does not exist in this daemon is refused even when
-  // everything it might depend on is ready, so no future mutation, process, or
-  // Git key can be advertised by accident.
-  for (const auto key : {"filesystem.workspace.write", "process.workspace.exec", "git.local.read"})
+  // everything it might depend on is ready, so no future process or Git key can
+  // be advertised by accident.
+  for (const auto key : {"process.build", "process.test", "process.project_script", "git.local.read"})
     CHECK(advertised_to_authenticated_loopback(key, enabled, all_ready) == std::nullopt);
 }
 
@@ -202,7 +312,8 @@ TEST_CASE("the authorization axis admits only an authenticated caller on a same-
   CHECK(is_local_capability_transport(capability_transport::unix_socket));
 
   for (const auto& [caller, admitted] : caller_matrix) {
-    for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability})
+    for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability,
+                           workspace_write_file_tool_capability, workspace_write_file_model_capability})
       CHECK(authorize_workspace_capability(key, caller) == admitted);
     // The two operator-facing console keys are outside this axis entirely: they
     // govern whether an *operator* may register or select a workspace, and
@@ -212,16 +323,17 @@ TEST_CASE("the authorization axis admits only an authenticated caller on a same-
     CHECK(authorize_workspace_capability(workspace_registry_capability, caller));
     CHECK(authorize_workspace_capability(workspace_selection_capability, caller));
     // The axis never invents authority for a key this daemon does not implement.
-    CHECK_FALSE(authorize_workspace_capability("filesystem.workspace.write", caller));
+    CHECK_FALSE(authorize_workspace_capability("process.build", caller));
     CHECK_FALSE(authorize_workspace_capability("centurion.console", caller));
   }
 }
 
 TEST_CASE("an unauthorized caller withholds the workspace tool keys even when configured and operational",
           "[daemon][workspace][capability][authorization]") {
-  const workspace_capability_configuration enabled{.tools_enabled_ = true};
+  const workspace_capability_configuration enabled{.tools_enabled_ = true, .write_enabled_ = true};
   for (const auto& [caller, admitted] : caller_matrix) {
-    for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability}) {
+    for (const auto key : {workspace_read_file_tool_capability, workspace_read_file_model_capability,
+                           workspace_write_file_tool_capability, workspace_write_file_model_capability}) {
       // Both other axes are fully satisfied here, so the authorization axis is
       // the only thing that can decide — this is the case that fails if the
       // conjunct is dropped from `advertise_workspace_capability`.
@@ -243,13 +355,16 @@ TEST_CASE("an unauthorized caller withholds the workspace tool keys even when co
 // two-axis decision (equivalently: the fully authorized caller) did not.
 TEST_CASE("no caller can widen advertisement beyond what a fully authorized caller sees",
           "[daemon][workspace][capability][authorization]") {
-  const workspace_runtime_readiness tool_unready{.registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = false};
-  const workspace_runtime_readiness registry_only{.registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true};
-  std::size_t                       narrowed = 0;
-  for (const auto key : {workspace_registry_capability, workspace_selection_capability, workspace_read_file_tool_capability,
-                         workspace_read_file_model_capability})
-    for (const auto& configuration :
-         {workspace_capability_configuration{.tools_enabled_ = true}, workspace_capability_configuration{.tools_enabled_ = false}})
+  const workspace_runtime_readiness tool_unready{
+      .registry_ready_ = true, .selection_ready_ = true, .read_tool_ready_ = false, .write_tool_ready_ = false};
+  const workspace_runtime_readiness registry_only{
+      .registry_ready_ = true, .selection_ready_ = false, .read_tool_ready_ = true, .write_tool_ready_ = true};
+  std::size_t narrowed = 0;
+  for (const auto key : centurion::service::workspace_capability_keys)
+    for (const auto& configuration : {workspace_capability_configuration{.tools_enabled_ = true, .write_enabled_ = true},
+                                      workspace_capability_configuration{.tools_enabled_ = true, .write_enabled_ = false},
+                                      workspace_capability_configuration{.tools_enabled_ = false, .write_enabled_ = true},
+                                      workspace_capability_configuration{.tools_enabled_ = false, .write_enabled_ = false}})
       for (const auto& readiness : {all_ready, tool_unready, registry_only, workspace_runtime_readiness{}}) {
         const auto authorized_ceiling = advertise_workspace_capability(key, configuration, readiness, authenticated_loopback());
         for (const auto& [caller, admitted] : caller_matrix) {
@@ -268,20 +383,19 @@ TEST_CASE("no caller can widen advertisement beyond what a fully authorized call
 TEST_CASE("the composed probe evaluates readiness at most once and only when a workspace key is asked for",
           "[daemon][workspace][capability]") {
   std::size_t evaluations = 0;
-  const auto  probe       = workspace_capability_probe({.tools_enabled_ = true}, authenticated_loopback(), [&evaluations] {
-    ++evaluations;
-    return all_ready;
-  });
+  const auto  probe =
+      workspace_capability_probe({.tools_enabled_ = true, .write_enabled_ = true}, authenticated_loopback(), [&evaluations] {
+        ++evaluations;
+        return all_ready;
+      });
 
   // A non-workspace key never touches the store-backed evaluation.
   CHECK(probe("centurion.console.chat") == std::nullopt);
   CHECK(evaluations == 0);
 
-  // A health call asks for all four keys and pays for exactly one evaluation.
-  CHECK(probe(workspace_registry_capability) == 1U);
-  CHECK(probe(workspace_selection_capability) == 1U);
-  CHECK(probe(workspace_read_file_tool_capability) == 1U);
-  CHECK(probe(workspace_read_file_model_capability) == 1U);
+  // A health call asks for all six keys and pays for exactly one evaluation.
+  for (const auto key : centurion::service::workspace_capability_keys)
+    CHECK(probe(key) == 1U);
   CHECK(evaluations == 1);
 }
 
@@ -289,7 +403,8 @@ TEST_CASE("the composed probe chains to its successor and fails an unowned key c
   const auto artifact = [](std::string_view capability) -> std::optional<std::uint32_t> {
     return capability == centurion::service::artifact_metadata_capability ? std::optional<std::uint32_t>{1U} : std::nullopt;
   };
-  const auto chained = workspace_capability_probe({.tools_enabled_ = false}, authenticated_loopback(), [] { return all_ready; }, artifact);
+  const auto chained =
+      workspace_capability_probe({.tools_enabled_ = false}, authenticated_loopback(), [] { return all_ready; }, artifact);
   CHECK(chained(centurion::service::artifact_metadata_capability) == 1U);
   // The workspace link answers its own keys and never delegates them, so a
   // successor cannot resurrect a key the workspace policy refused.
@@ -335,6 +450,7 @@ TEST_CASE("the operational axis is evaluated against the live store", "[daemon][
     CHECK_FALSE(readiness.registry_ready_);
     CHECK_FALSE(readiness.selection_ready_);
     CHECK_FALSE(readiness.read_tool_ready_);
+    CHECK_FALSE(readiness.write_tool_ready_);
   }
 
   SECTION("a migrated store serves the registry and selection layers but advertises no tool until it is reconciled") {
@@ -355,9 +471,92 @@ TEST_CASE("the operational axis is evaluated against the live store", "[daemon][
     // tool. That is the honest answer and the reason the tool key carries its own
     // evidence rather than inheriting the registry's.
     CHECK_FALSE(readiness.read_tool_ready_);
+    CHECK_FALSE(readiness.write_tool_ready_);
 
     REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
     readiness = evaluate_workspace_runtime_readiness(workspaces, tools);
     CHECK(readiness.read_tool_ready_);
+    // Reconciling the read definition says nothing about the mutation definition,
+    // which is still absent. A daemon as shipped stops exactly here: nothing
+    // registers the mutation definition yet, so write is never operational and
+    // therefore never advertised.
+    CHECK_FALSE(readiness.write_tool_ready_);
+  }
+}
+
+// The separation the whole axis exists for, driven from the store rather than from
+// a hand-built readiness value. The three sections are the three reachable shapes:
+// only read current, only the mutation definition current, and both current.
+//
+// Why this discriminates. If `write_tool_ready_` were hardwired false, or derived
+// from `read_tool_ready_` by conjunction, the drift section would still pass — so
+// the "both current" section is mandatory and asserts write actually advertises.
+// If the two flags were collapsed into one, the drift section fails, because read
+// would be withheld alongside write. Neither section is sufficient alone.
+TEST_CASE("a drifted mutation definition withholds write while read keeps advertising",
+          "[daemon][workspace][capability][store][mutation]") {
+  const workspace_capability_configuration engaged{.tools_enabled_ = true, .write_enabled_ = true};
+
+  const auto advertised = [&engaged](const workspace_runtime_readiness& readiness) {
+    return std::array{advertised_to_authenticated_loopback(workspace_read_file_tool_capability, engaged, readiness),
+                      advertised_to_authenticated_loopback(workspace_read_file_model_capability, engaged, readiness),
+                      advertised_to_authenticated_loopback(workspace_write_file_tool_capability, engaged, readiness),
+                      advertised_to_authenticated_loopback(workspace_write_file_model_capability, engaged, readiness)};
+  };
+  constexpr std::optional<std::uint32_t> present;
+  constexpr auto                         one = std::optional<std::uint32_t>{1U};
+
+  SECTION("the mutation definition drifted from the compiled digest") {
+    const temp_store                           target("write-drift");
+    auto                                       database = migrated_store(target.database_path());
+    centurion::store::workspace_repository     workspaces(database);
+    centurion::store::tool_registry_repository tools(database);
+    REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
+    // Everything about the row is the compiled mutation definition's except the
+    // digest, which is what a definition rebuilt by a different binary looks like.
+    seed_mutation_definition(target.database_path(), drifted_digest);
+
+    const auto readiness = evaluate_workspace_runtime_readiness(workspaces, tools);
+    CHECK(readiness.read_tool_ready_);
+    CHECK_FALSE(readiness.write_tool_ready_);
+    CHECK(advertised(readiness) == std::array{one, one, present, present});
+  }
+
+  SECTION("the mutation definition is current and the read definition is absent") {
+    const temp_store                           target("read-absent");
+    auto                                       database = migrated_store(target.database_path());
+    centurion::store::workspace_repository     workspaces(database);
+    centurion::store::tool_registry_repository tools(database);
+    seed_mutation_definition(target.database_path(), centurion::store::workspace_write_file_definition_sha256);
+
+    // The mirror image, and the reason neither flag may be derived from the other:
+    // an executable mutation definition is advertised even though the read tool this
+    // daemon also compiles is not reconciled.
+    const auto readiness = evaluate_workspace_runtime_readiness(workspaces, tools);
+    CHECK_FALSE(readiness.read_tool_ready_);
+    CHECK(readiness.write_tool_ready_);
+    CHECK(advertised(readiness) == std::array{present, present, one, one});
+  }
+
+  SECTION("both definitions are current") {
+    const temp_store                           target("both-current");
+    auto                                       database = migrated_store(target.database_path());
+    centurion::store::workspace_repository     workspaces(database);
+    centurion::store::tool_registry_repository tools(database);
+    REQUIRE(tools.reconcile(centurion::store::compiled_workspace_read_file_definition(now())).has_value());
+    seed_mutation_definition(target.database_path(), centurion::store::workspace_write_file_definition_sha256);
+
+    const auto readiness = evaluate_workspace_runtime_readiness(workspaces, tools);
+    CHECK(readiness.read_tool_ready_);
+    CHECK(readiness.write_tool_ready_);
+    CHECK(advertised(readiness) == std::array{one, one, one, one});
+    // ...and the configuration axis is still a separate conjunct on top of it: the
+    // same fully operational store advertises no mutation key to a daemon whose
+    // operator never named write.
+    const workspace_capability_configuration surface_only{.tools_enabled_ = true, .write_enabled_ = false};
+    CHECK(advertise_workspace_capability(workspace_write_file_tool_capability, surface_only, readiness,
+                                         authenticated_loopback()) == std::nullopt);
+    CHECK(advertise_workspace_capability(workspace_read_file_tool_capability, surface_only, readiness,
+                                         authenticated_loopback()) == 1U);
   }
 }

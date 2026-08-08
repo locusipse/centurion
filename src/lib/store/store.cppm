@@ -1275,8 +1275,19 @@ public:
                   timestamp changed_at) -> std::expected<workspace, error>;
 };
 
-/** @brief Closed effect classification for the first compiled tool registry. */
-export enum class tool_effect_class { idempotent_read };
+/**
+ * @brief Closed ADR-0040 effect classification carried by a tool definition and frozen into each call.
+ *
+ * Recovery behaviour is derived from this value rather than from per-tool policy, so the
+ * three enumerators are three different answers to "may an interrupted dispatch be
+ * repeated". They mirror the DDL vocabulary migration 0024 admits, and a row carrying a
+ * value outside it is refused by SQLite before it can be read back here.
+ */
+export enum class tool_effect_class {
+  idempotent_read,      /**< A dispatch recovered without a terminal result is ambiguous and fails closed. */
+  conditional_mutation, /**< Completion is provable by digest; one fenced re-dispatch may follow a proven non-effect. */
+  opaque_effect,        /**< Consequences are unknown to Centurion and a recovered dispatch is never repeated. */
+};
 
 /** @brief Frozen version-1 ceilings for one workspace read tool definition or snapshot. */
 export struct workspace_read_tool_limits {
@@ -1358,6 +1369,40 @@ export constexpr std::string_view workspace_read_file_definition_sha256 =
 
 /** @brief Construct the exact compiled workspace-read definition. @param created_at First reconciliation time. @return Canonical definition metadata and digest. */
 export auto compiled_workspace_read_file_definition(timestamp created_at) -> tool_definition;
+
+/**
+ * @brief Stable compiled identity for the version-1 workspace mutation definition.
+ *
+ * Deliberately not the next identity after the read tool's `...0001`. Fixtures across the
+ * suite seed ad-hoc second definitions at `...0002`, `...0003`, and `...0010` — one of them
+ * already under this tool's name with a placeholder digest — so keeping the compiled write
+ * identity clear of that range is what stops a fixture from satisfying write readiness, or
+ * colliding with it, by accident.
+ */
+export constexpr std::string_view workspace_write_file_definition_id = "019e0000-0000-7000-8000-000000000004";
+/** @brief Provider-visible name of the version-1 workspace mutation tool. */
+export constexpr std::string_view workspace_write_file_tool_name = "workspace.write_file.v1";
+/** @brief Canonical capability authorizing the version-1 workspace mutation tool. */
+export constexpr std::string_view workspace_write_file_capability = "filesystem.workspace.write";
+/** @brief SHA-256 of the canonical version-1 mutation schemas, limits, classification, and implementation version. */
+export constexpr std::string_view workspace_write_file_definition_sha256 =
+    "2e0da488181c97f77f8f6ea2579548c7e9b0ac2a13f5acd2349bde2b84f74b99";
+
+/**
+ * @brief Construct the exact compiled workspace-mutation definition.
+ *
+ * This is compiled evidence and nothing more. **No path reconciles it**: daemon startup
+ * registers the read definition alone, and `tool_registry_repository::reconcile` still
+ * refuses any registry holding a definition it was not handed. Its purpose here is to be the
+ * authority for @ref workspace_write_file_definition_sha256 — the digest capability
+ * advertisement compares a durable row against — so that constant is derived rather than
+ * asserted. Until the mutation executor registers it, no store carries the row and the write
+ * capability is therefore never operational, which is the intended fail-closed state.
+ *
+ * @param created_at First reconciliation time.
+ * @return Canonical definition metadata and digest.
+ */
+export auto compiled_workspace_write_file_definition(timestamp created_at) -> tool_definition;
 
 /** @brief Typed access to compiled tool definitions and immutable agent snapshots. */
 export class tool_registry_repository {

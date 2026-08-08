@@ -44,7 +44,38 @@ TEST_CASE("built-in workspace-tool defaults are the compiled ceilings and admit 
   // Configuring nothing must leave behavior exactly as it is today: the surface
   // is off, and every ceiling equals the value the store already compiles in.
   CHECK_FALSE(settings.enabled_);
+  CHECK_FALSE(settings.write_enabled_);
   CHECK(settings.read_limits_ == centurion::store::workspace_read_tool_limits{});
+}
+
+// Decision 926: mutation gets a key of its own rather than riding the read
+// surface's. The two assertions that matter are that enabling the surface leaves
+// write off -- an upgrade of a deployment that had only ever wanted read tooling
+// must not begin advertising write -- and that enabling write is expressible.
+TEST_CASE("the mutation opt-in is a separate key that the read surface's does not set", "[daemon][config][workspace][mutation]") {
+  CHECK(policy::classify_workspace_tool_key("workspace.tools.write.enabled") == policy::reload_class::startup_only);
+
+  ecfg::builder<tool_schema> surface_only;
+  REQUIRE(surface_only.apply_json(R"({"workspace":{"tools":{"enabled":true}}})", "user configuration"));
+  const auto without_write = resolved(std::move(surface_only));
+  CHECK(without_write.enabled_);
+  CHECK_FALSE(without_write.write_enabled_);
+
+  ecfg::builder<tool_schema> both;
+  REQUIRE(both.apply_json(R"({"workspace":{"tools":{"enabled":true,"write":{"enabled":true}}}})", "user configuration"));
+  const auto with_write = resolved(std::move(both));
+  CHECK(with_write.enabled_);
+  CHECK(with_write.write_enabled_);
+
+  // The derived environment variable names the same setting, and a non-boolean is
+  // refused exactly as the read surface's opt-in is.
+  ecfg::builder<tool_schema> environment;
+  REQUIRE(environment.apply_environment("CENTURION_", lookup_of({{"CENTURION_WORKSPACE_TOOLS_WRITE_ENABLED", "true"}})));
+  CHECK(resolved(std::move(environment)).write_enabled_);
+
+  ecfg::builder<tool_schema> mistyped;
+  CHECK_FALSE(mistyped.set("workspace.tools.write.enabled", std::int64_t{1}));
+  CHECK_FALSE(resolved(std::move(mistyped)).write_enabled_);
 }
 
 TEST_CASE("each tier overrides the one below it", "[daemon][config][workspace]") {

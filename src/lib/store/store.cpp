@@ -6645,12 +6645,44 @@ constexpr std::string_view workspace_read_result_schema =
     R"json({"additionalProperties":false,"properties":{"actual_length":{"minimum":0,"type":"integer"},"actual_offset":{"minimum":0,"type":"integer"},"content":{"type":"string"},"content_encoding":{"enum":["utf8","base64"]},"normalized_path":{"type":"string"},"requested_length":{"minimum":0,"type":["integer","null"]},"requested_offset":{"minimum":0,"type":"integer"},"sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"},"truncated":{"type":"boolean"}},"required":["normalized_path","requested_offset","requested_length","actual_offset","actual_length","truncated","content_encoding","content","sha256"],"type":"object"})json";
 constexpr std::string_view workspace_read_implementation_version = "centurion.workspace.read-file.v1";
 
+// The ADR-0040 mutation surface: a normalized relative path, an explicit operation, the
+// expected preimage digest (null for `create`, which asserts absence rather than content),
+// and the new content. No executable, no shell fragment, no absolute path, and no workspace
+// identifier -- the daemon takes the workspace from the frozen snapshot.
+constexpr std::string_view workspace_write_arguments_schema =
+    R"json({"additionalProperties":false,"properties":{"content":{"type":"string"},"expected_sha256":{"pattern":"^[0-9a-f]{64}$","type":["string","null"]},"operation":{"enum":["replace","create"]},"path":{"type":"string"}},"required":["path","operation","expected_sha256","content"],"type":"object"})json";
+// Both digests are recorded because they are the whole of the `conditional_mutation`
+// recovery proof: a postimage match proves the mutation completed, a preimage match proves
+// it did not, and anything else is ambiguous and fails closed.
+constexpr std::string_view workspace_write_result_schema =
+    R"json({"additionalProperties":false,"properties":{"bytes_written":{"minimum":0,"type":"integer"},"created":{"type":"boolean"},"normalized_path":{"type":"string"},"postimage_sha256":{"pattern":"^[0-9a-f]{64}$","type":"string"},"preimage_sha256":{"pattern":"^[0-9a-f]{64}$","type":["string","null"]}},"required":["normalized_path","created","preimage_sha256","postimage_sha256","bytes_written"],"type":"object"})json";
+constexpr std::string_view workspace_write_implementation_version = "centurion.workspace.write-file.v1";
+
 auto tool_effect_class_name(tool_effect_class value) noexcept -> std::string_view {
   switch (value) {
   case tool_effect_class::idempotent_read:
     return "idempotent_read";
+  case tool_effect_class::conditional_mutation:
+    return "conditional_mutation";
+  case tool_effect_class::opaque_effect:
+    return "opaque_effect";
   }
   std::unreachable();
+}
+
+// The inverse of `tool_effect_class_name`, and the only place a durable effect class is
+// admitted into the typed model. It is exhaustive over the DDL vocabulary rather than
+// pinned to one value: a projection that rejects `conditional_mutation` cannot read back a
+// mutation call at all, which would leave every such row unreachable to recovery -- the
+// state that forced the 0025 consent gate to seed calls already past admission.
+auto parse_tool_effect_class(std::string_view value) -> std::expected<tool_effect_class, error> {
+  if (value == "idempotent_read")
+    return tool_effect_class::idempotent_read;
+  if (value == "conditional_mutation")
+    return tool_effect_class::conditional_mutation;
+  if (value == "opaque_effect")
+    return tool_effect_class::opaque_effect;
+  return std::unexpected(error(error_code::invalid_data, "tool effect class is unknown"));
 }
 
 auto tool_limits_json(const workspace_read_tool_limits& limits) -> std::string {
@@ -6719,8 +6751,9 @@ auto read_tool_definition_row(sqlite3_stmt* row) -> std::expected<tool_definitio
   const auto limits_json    = required_text(row, 9, "tool_definitions.limits_json");
   if (!id || !name || !effect || !capability || !arguments || !result || !implementation || !digest || !limits_json)
     return std::unexpected(error(error_code::sqlite, "tool definition row is malformed"));
-  if (*effect != "idempotent_read")
-    return std::unexpected(error(error_code::invalid_data, "tool definition effect class is unknown"));
+  auto effect_class = parse_tool_effect_class(*effect);
+  if (!effect_class)
+    return std::unexpected(std::move(effect_class.error()));
   auto limits = parse_tool_limits(*limits_json);
   if (!limits)
     return std::unexpected(std::move(limits.error()));
@@ -6728,7 +6761,7 @@ auto read_tool_definition_row(sqlite3_stmt* row) -> std::expected<tool_definitio
       .id_                     = *id,
       .name_                   = *name,
       .version_                = static_cast<std::uint64_t>(sqlite3_column_int64(row, 2)),
-      .effect_class_           = tool_effect_class::idempotent_read,
+      .effect_class_           = *effect_class,
       .capability_             = *capability,
       .arguments_schema_json_  = *arguments,
       .result_schema_json_     = *result,
@@ -7001,6 +7034,24 @@ auto compiled_workspace_read_file_definition(timestamp created_at) -> tool_defin
   return definition;
 }
 
+auto compiled_workspace_write_file_definition(timestamp created_at) -> tool_definition {
+  tool_definition definition{
+      .id_                     = std::string(workspace_write_file_definition_id),
+      .name_                   = std::string(workspace_write_file_tool_name),
+      .version_                = 1U,
+      .effect_class_           = tool_effect_class::conditional_mutation,
+      .capability_             = std::string(workspace_write_file_capability),
+      .arguments_schema_json_  = std::string(workspace_write_arguments_schema),
+      .result_schema_json_     = std::string(workspace_write_result_schema),
+      .implementation_version_ = std::string(workspace_write_implementation_version),
+      .definition_sha256_      = {},
+      .limits_                 = {},
+      .created_at_             = created_at,
+  };
+  definition.definition_sha256_ = std::string(workspace_write_file_definition_sha256);
+  return definition;
+}
+
 tool_registry_repository::tool_registry_repository(database& target) noexcept : _database(&target) {
 }
 
@@ -7031,10 +7082,21 @@ FROM tool_definitions WHERE id = ?1
 auto tool_registry_repository::reconcile(const tool_definition& compiled) -> std::expected<void, error> {
   if (!_database->is_open())
     return std::unexpected(error(error_code::closed, "cannot reconcile tool registry on a closed database"));
-  const auto expected = compiled_workspace_read_file_definition(compiled.created_at_);
+  // Which compiled definition this argument claims to be is decided by its identity, so a
+  // caller cannot present the mutation definition's fields under the read definition's rules
+  // or the reverse. The digest is then re-derived from the manifest either way, which is what
+  // keeps each frozen `..._definition_sha256` constant honest rather than merely asserted.
+  //
+  // The single-definition rule below is deliberately NOT widened with this: the registry
+  // still refuses to hold any definition other than the one being reconciled, so admitting
+  // the mutation definition's identity here does not create a two-tool registry. Registering
+  // both is the mutation executor's change, not this one.
+  const auto expected = compiled.id_ == workspace_write_file_definition_id
+                            ? compiled_workspace_write_file_definition(compiled.created_at_)
+                            : compiled_workspace_read_file_definition(compiled.created_at_);
   if (!same_tool_definition(compiled, expected) ||
       compiled.definition_sha256_ != crypto::sha256_hex(tool_definition_manifest(compiled)))
-    return std::unexpected(error(error_code::invalid_data, "compiled workspace read definition is invalid"));
+    return std::unexpected(error(error_code::invalid_data, "compiled workspace tool definition is invalid"));
   auto*              connection = _database->_impl->connection;
   writer_transaction transaction(connection);
   if (auto begun = transaction.begin("begin tool registry reconciliation"); !begun)
@@ -7297,7 +7359,8 @@ auto read_tool_call_row(sqlite3_stmt* row) -> std::expected<tool_call, error> {
   auto reconciliation = required_text(row, 23, "tool_calls.reconciliation_policy_json");
   auto status         = parse_tool_call_status(*required[11]);
   auto retention      = parse_tool_call_retention(*required[14]);
-  if (!authorization || !reconciliation || !status || !retention || *required[9] != "idempotent_read")
+  auto effect_class   = parse_tool_effect_class(*required[9]);
+  if (!authorization || !reconciliation || !status || !retention || !effect_class)
     return std::unexpected(error(error_code::sqlite, "tool call row contains invalid lineage or state"));
   return tool_call{
       .id_                         = std::move(*required[0]),
@@ -7311,7 +7374,7 @@ auto read_tool_call_row(sqlite3_stmt* row) -> std::expected<tool_call, error> {
       .workspace_revision_         = static_cast<std::uint64_t>(sqlite3_column_int64(row, 8)),
       .workspace_grant_id_         = std::move(*required[8]),
       .grant_revision_             = static_cast<std::uint64_t>(sqlite3_column_int64(row, 10)),
-      .effect_class_               = tool_effect_class::idempotent_read,
+      .effect_class_               = *effect_class,
       .capability_                 = std::move(*required[10]),
       .status_                     = *status,
       .arguments_json_             = std::move(*required[12]),

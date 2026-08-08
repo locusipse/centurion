@@ -22,8 +22,20 @@ auto is_workspace_capability(std::string_view capability) noexcept -> bool {
 }
 
 auto is_workspace_tool_capability(std::string_view capability) noexcept -> bool {
-  return capability == workspace_read_file_tool_capability || capability == workspace_read_file_model_capability;
+  return capability == workspace_read_file_tool_capability || capability == workspace_read_file_model_capability ||
+         capability == workspace_write_file_tool_capability || capability == workspace_write_file_model_capability;
 }
+
+namespace {
+
+// The mutation half of the tool surface. Kept as its own predicate rather than
+// spelled out at each branch so the advertisement decision and the readiness
+// evaluation below cannot end up disagreeing about which keys are the write keys.
+auto is_workspace_write_capability(std::string_view capability) noexcept -> bool {
+  return capability == workspace_write_file_tool_capability || capability == workspace_write_file_model_capability;
+}
+
+} // namespace
 
 auto is_local_capability_transport(capability_transport transport) noexcept -> bool {
   switch (transport) {
@@ -70,11 +82,20 @@ auto advertise_workspace_capability(std::string_view capability, const workspace
     return advertise(readiness.registry_ready_);
   if (capability == workspace_selection_capability)
     return advertise(readiness.selection_ready_);
-  // The tool and its model capability are two names for one runtime slice, so
-  // they are advertised from identical evidence and can never disagree. Both
-  // require the opt-in: an unconfigured daemon has the read runtime compiled in
+  // Each tool key and its model capability are two names for one runtime slice, so
+  // each pair is advertised from identical evidence and can never disagree. Both
+  // pairs require the opt-in: an unconfigured daemon has the runtime compiled in
   // but is not offering it, and saying so honestly is the whole point of this
   // seam.
+  //
+  // The two pairs are otherwise independent. The mutation pair carries its own
+  // configuration key and its own operational flag, so neither axis of the read
+  // tool can raise it and neither axis of the mutation tool can lower the read
+  // tool. `write_enabled_` is conjoined with `tools_enabled_` rather than
+  // replacing it: enabling mutation without enabling the tool surface it belongs
+  // to advertises nothing.
+  if (is_workspace_write_capability(capability))
+    return advertise(configuration.tools_enabled_ && configuration.write_enabled_ && readiness.write_tool_ready_);
   if (is_workspace_tool_capability(capability))
     return advertise(configuration.tools_enabled_ && readiness.read_tool_ready_);
   return std::nullopt;
@@ -91,17 +112,27 @@ auto evaluate_workspace_runtime_readiness(const store::workspace_repository&    
   // it depends on.
   if (!readiness.registry_ready_)
     return readiness;
-  const auto definition = tools.definition(store::workspace_read_file_definition_id);
-  if (!definition || !definition->has_value())
-    return readiness;
-  // Compare the reconciled digest against the compiled one. A definition row
+  // Compare each reconciled digest against its own compiled one. A definition row
   // that drifted from the binary's frozen schemas, limits, or implementation
   // version is not an executable tool, and advertising it would promise a
   // contract this daemon does not implement.
-  const auto& reconciled     = **definition;
-  readiness.read_tool_ready_ = reconciled.name_ == store::workspace_read_file_tool_name &&
-                               reconciled.capability_ == store::workspace_read_file_capability &&
-                               reconciled.definition_sha256_ == store::workspace_read_file_definition_sha256;
+  //
+  // The two definitions are read independently and neither flag is derived from
+  // the other, which is what makes "read current, mutation drifted" — and its
+  // mirror image — a state this struct can actually represent.
+  const auto reconciled_at = [&tools](std::string_view id, std::string_view name, std::string_view capability,
+                                      std::string_view digest) {
+    const auto definition = tools.definition(id);
+    if (!definition || !definition->has_value())
+      return false;
+    const auto& durable = **definition;
+    return durable.name_ == name && durable.capability_ == capability && durable.definition_sha256_ == digest;
+  };
+  readiness.read_tool_ready_ = reconciled_at(store::workspace_read_file_definition_id, store::workspace_read_file_tool_name,
+                                             store::workspace_read_file_capability, store::workspace_read_file_definition_sha256);
+  readiness.write_tool_ready_ =
+      reconciled_at(store::workspace_write_file_definition_id, store::workspace_write_file_tool_name,
+                    store::workspace_write_file_capability, store::workspace_write_file_definition_sha256);
   return readiness;
 }
 

@@ -83,16 +83,35 @@ set:
 
 - **configured** — `workspace.tools.enabled`, frozen at startup. It gates only
   the model-facing tool keys (`workspace.read_file.v1`,
-  `filesystem.workspace.read`); the operator-facing `centurion.workspace.registry`
+  `filesystem.workspace.read`, `workspace.write_file.v1`,
+  `filesystem.workspace.write`); the operator-facing `centurion.workspace.registry`
   and `centurion.workspace.selection` have no configuration gate, because the tool
   opt-in governs what a *model* may call, not whether an operator may register a
   workspace.
+
+  The two mutation keys carry a **second** startup key of their own,
+  `workspace.tools.write.enabled`, conjoined with the first and defaulting to
+  `false`. Write does not ride the read surface's switch: every operator who
+  wanted read-file tooling has already set that one, so a shared flag would make
+  every such deployment begin advertising write authority on upgrade without
+  anyone naming write. The converse misconfiguration — write enabled, surface
+  disabled — is not rejected at startup; it simply advertises nothing, the same
+  answer every unmet conjunct gives.
 - **operational** — live evidence that the layer's runtime slice is executable:
   `LIMIT 0` schema probes for the registry and selection layers, and a
   primary-key read of the compiled tool definition compared against its frozen
-  digest for the tool layer. Evaluated on the connection the dispatch already
+  digest for each tool layer. Evaluated on the connection the dispatch already
   opened, lazily and at most once per probe, so a call that names no workspace key
   pays nothing.
+
+  The read and mutation tools have **separate** flags, `read_tool_ready_` and
+  `write_tool_ready_`, each read from its own definition row and its own digest.
+  Two definitions reconcile independently, so "read current, mutation drifted" is
+  a reachable state and the daemon must advertise read while withholding write;
+  one shared flag makes that unrepresentable and forces a lie in one direction or
+  the other. Nothing reconciles the compiled mutation definition yet, so
+  `write_tool_ready_` is false on every shipped daemon — which is the correct
+  fail-closed answer, not a gap.
 - **authorized** — the requesting principal and the ingress transport, threaded
   in per dispatch by the composition root (`tcp_listener::dispatch` derives the
   principal *before* building the probe, precisely so the probe can consume it).
@@ -115,7 +134,7 @@ set:
 Presence in the health map differs by key on purpose. The registry and selection
 keys have been in the published contract since the registry landed and clients
 index them, so they are always present and carry readiness in their value. The
-two tool keys are new, and a new key is **absent** until its complete runtime
+four tool keys are new, and a new key is **absent** until its complete runtime
 slice lands — never a zero a client could mistake for something negotiable.
 
 ## Reading order

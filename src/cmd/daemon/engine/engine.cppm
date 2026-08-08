@@ -104,6 +104,8 @@ export struct runtime_configuration {
   std::vector<std::string>       trusted_http_hostnames_{}; /**< Explicit DNS names allowed for the model transport. */
   std::optional<std::string>     model_api_key_{};          /**< Optional CLIProxyAPI bearer credential. */
   bool workspace_tools_enabled_{false}; /**< Startup-configured `workspace.tools.enabled`; advertisement opt-in only. */
+  bool workspace_write_tool_enabled_{
+      false}; /**< Startup-configured `workspace.tools.write.enabled`; advertisement opt-in only. */
   store::workspace_read_tool_limits workspace_read_tool_limits_{}; /**< Startup-configured workspace-read ceilings. */
   // Supervisor-terminal wake hook (task condvar-shutdown-wake, tech-spec 524
   // §1). Invoked synchronously, from a supervisor's own coroutine, the moment
