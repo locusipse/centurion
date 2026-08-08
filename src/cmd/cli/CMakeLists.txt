@@ -1,6 +1,14 @@
 # ------------------------------------------------------------------------------
 # centurion — the terminal client / CLI
 # ------------------------------------------------------------------------------
+# One target per layer of docs/cli-architecture.md. The split is what makes the
+# layering enforceable rather than advisory: Protobuf and gRPC are PRIVATE to
+# centurion_cli_engine, so no presentation target can see a wire type even by
+# accident. `centurion::cli_app` remains the aggregate the executable and the
+# test target consume.
+add_library(centurion_cli_engine STATIC)
+add_library(centurion_cli_repl STATIC)
+add_library(centurion_cli_tui STATIC)
 add_library(centurion_cli_app STATIC)
 add_library(centurion::cli_app ALIAS centurion_cli_app)
 
@@ -74,24 +82,21 @@ target_include_directories(centurion_cli_grpc_generated SYSTEM
 target_link_libraries(centurion_cli_grpc_generated
                       PUBLIC grpc++ centurion_protocol_generated)
 
-# Sources are grouped by the layer they belong to (docs/cli-architecture.md):
-# `engine/` owns daemon-derived state and, beneath it, `engine/transport/` owns
-# the wire adapters; `repl/`, `tui/`, and `command/` are presentation layers.
-# They are one target for now — the target split that makes the boundary
-# enforceable is a separate slice.
+# ------------------------------------------------------------------------------
+# engine — daemon-derived state and, beneath it, the wire adapters.
+#
+# `local_controls.cppm` lives here rather than with a front end because the
+# console controller consumes it to recognise client-local detach input before
+# anything reaches the daemon; both presentation layers get it transitively.
+# ------------------------------------------------------------------------------
 target_sources(
-  centurion_cli_app
-  PRIVATE engine/console_controller.cpp engine/ingress.cpp engine/linked_run_observers.cpp
+  centurion_cli_engine
+  PRIVATE engine/console_controller.cpp engine/engine.cpp engine/ingress.cpp
+          engine/linked_run_observers.cpp
           engine/transport/console_ingress.cpp engine/transport/grpc_ingress.cpp
           engine/transport/tcp_ingress.cpp
-          repl/repl.cpp
-          tui/tui_controls.cpp tui/tui_runtime.cpp tui/tui_state.cpp tui/tui_theme.cpp
-          tui/tui_view.cpp
-          command/app.cpp
-  PUBLIC FILE_SET CXX_MODULES FILES engine/console_controller.cppm
-         engine/linked_run_observers.cppm local_controls.cppm repl/repl.cppm
-         tui/tui_controls.cppm tui/tui_runtime.cppm tui/tui_state.cppm tui/tui_theme.cppm
-         tui/tui_view.cppm command/app.cppm
+  PUBLIC FILE_SET CXX_MODULES FILES engine/console_controller.cppm engine/engine.cppm
+         engine/linked_run_observers.cppm local_controls.cppm
   PUBLIC FILE_SET HEADERS BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}" FILES
          engine/ingress.hpp
          engine/transport/console_ingress.hpp
@@ -100,16 +105,17 @@ target_sources(
 
 # A file set's base directories may not nest, so the header set roots at the CLI
 # directory and the two layer directories are added as include roots separately.
-# This keeps the exceptional private headers resolving by bare name from every
-# translation unit that may see them, exactly as they did before the move.
+# This keeps the exceptional private headers resolving by bare name.
+#
+# The transport headers stay PUBLIC only because tests/cli still includes them
+# directly; they carry no Protobuf type, so a presentation layer that included
+# one would still not link the wire runtime. Narrowing them to PRIVATE waits on
+# the test-seam slice.
 target_include_directories(
-  centurion_cli_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/engine"
-                           "${CMAKE_CURRENT_SOURCE_DIR}/engine/transport")
+  centurion_cli_engine PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/engine"
+                              "${CMAKE_CURRENT_SOURCE_DIR}/engine/transport")
 
-# Opt this target into `import std;` (experimental gate set in the top-level
-# CMakeLists.txt). Scoped here rather than globally so third-party libs aren't
-# forced to consume the std module.
-set_target_properties(centurion_cli_app PROPERTIES CXX_MODULE_STD ON)
+set_target_properties(centurion_cli_engine PROPERTIES CXX_MODULE_STD ON)
 
 # engine/ingress.cpp and the engine/transport/ units are plain (non-module)
 # translation units that define the CLI error surface and the wire adapters
@@ -118,17 +124,64 @@ set_source_files_properties(
   engine/ingress.cpp engine/transport/console_ingress.cpp engine/transport/grpc_ingress.cpp
   engine/transport/tcp_ingress.cpp PROPERTIES CXX_MODULE_STD OFF)
 
+# Protobuf and gRPC are PRIVATE here and nowhere else in the CLI. This is the
+# enforceable half of the layering: a presentation target cannot acquire a wire
+# dependency without editing this line.
+target_link_libraries(
+  centurion_cli_engine
+  PRIVATE centurion_protocol_generated centurion_cli_grpc_generated grpc++
+  PUBLIC centurion::async
+         centurion::config
+         centurion::crypto
+         centurion::identity
+         centurion::options
+         centurion::warnings)
+
+# ------------------------------------------------------------------------------
+# repl / tui — presentation layers over the engine.
+# ------------------------------------------------------------------------------
+target_sources(
+  centurion_cli_repl
+  PRIVATE repl/repl.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES repl/repl.cppm)
+
+set_target_properties(centurion_cli_repl PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(centurion_cli_repl PUBLIC centurion_cli_engine centurion::options
+                                                centurion::warnings)
+
+target_sources(
+  centurion_cli_tui
+  PRIVATE tui/tui_controls.cpp tui/tui_runtime.cpp tui/tui_state.cpp tui/tui_theme.cpp
+          tui/tui_view.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES tui/tui_controls.cppm tui/tui_runtime.cppm
+         tui/tui_state.cppm tui/tui_theme.cppm tui/tui_view.cppm)
+
+set_target_properties(centurion_cli_tui PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_cli_tui
+  PRIVATE ftxui::component
+  PUBLIC centurion_cli_engine centurion::options centurion::warnings)
+
+# ------------------------------------------------------------------------------
+# command — argument parsing, one-shot verb formatting, and the exit-code table.
+# ------------------------------------------------------------------------------
+target_sources(
+  centurion_cli_app
+  PRIVATE command/app.cpp
+  PUBLIC FILE_SET CXX_MODULES FILES command/app.cppm)
+
+set_target_properties(centurion_cli_app PROPERTIES CXX_MODULE_STD ON)
+
 target_link_libraries(
   centurion_cli_app
-  PRIVATE centurion_protocol_generated centurion_cli_grpc_generated grpc++
-          etc::argpcli
-          centurion::async
-          centurion::config
-          centurion::crypto
-          centurion::identity
-          centurion::options
-          centurion::warnings
-          ftxui::component)
+  PRIVATE etc::argpcli
+  PUBLIC centurion_cli_engine
+         centurion_cli_repl
+         centurion_cli_tui
+         centurion::options
+         centurion::warnings)
 
 add_executable(centurion-cli main.cpp)
 

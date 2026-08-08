@@ -164,21 +164,10 @@ struct console_submission_record {
   std::optional<console_entry_record> result_entry_;
 };
 
-/** @brief Safe daemon workspace projection with canonical roots omitted. */
-struct workspace_record {
-  std::string                id_;
-  std::uint64_t              revision_{};
-  std::optional<std::string> display_name_;
-  std::string                status_;
-  std::string                registration_mode_;
-  std::string                mount_mode_;
-};
-
-/** @brief Explicit daemon-owned console workspace selection. */
-struct workspace_selection_record {
-  std::string      console_session_id_;
-  workspace_record workspace_;
-};
+// `workspace_record` and `workspace_selection_record` are declared in
+// `ingress.hpp`: they are engine vocabulary rather than wire vocabulary, because
+// the one-shot `workspace` verbs render them from the command layer, which may
+// not see a transport header.
 
 /** @brief Health-negotiated executable workspace protocol versions. */
 struct workspace_capability_record {

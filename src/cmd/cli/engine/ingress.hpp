@@ -111,4 +111,26 @@ struct prepare_run_follow_outcome {
   std::uint64_t current_sequence_{}; /**< Durable head when authorization occurred. */
 };
 
+/**
+ * @brief Safe daemon workspace projection with canonical roots omitted.
+ *
+ * Declared here rather than beside the wire adapters because the one-shot
+ * `workspace` verbs render it from the command layer, which may not see a
+ * transport header.
+ */
+struct workspace_record {
+  std::string                id_;                /**< Stable daemon workspace identity. */
+  std::uint64_t              revision_{};        /**< Current daemon-owned revision. */
+  std::optional<std::string> display_name_;      /**< Safe operator label, when present. */
+  std::string                status_;            /**< Stable workspace lifecycle name. */
+  std::string                registration_mode_; /**< Stable registration authority name. */
+  std::string                mount_mode_;        /**< Process visibility only, never tool authority. */
+};
+
+/** @brief Explicit daemon-owned console workspace selection. */
+struct workspace_selection_record {
+  std::string      console_session_id_; /**< Console bound by this selection. */
+  workspace_record workspace_;          /**< Safe projection of the selected workspace. */
+};
+
 } // namespace centurion::cli

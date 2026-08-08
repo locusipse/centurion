@@ -29,8 +29,9 @@ Slice numbers below refer to the terminal client architecture sequence in
 | Capability | Status | Reference |
 |------------|--------|-----------|
 | Daemon-derived state held below the front ends | Partial | `console_controller`, CLI-private and flat |
-| Layered layout (`engine/`, `repl/`, `tui/`, `command/`) | Planned | slice 1 |
-| Presentation targets free of Protobuf/gRPC | Planned | slice 1 |
+| Layered layout (`engine/`, `repl/`, `tui/`, `command/`) | Built | slice 1 |
+| One-shot run and workspace verbs behind an engine API | Built | slice 1 |
+| Presentation targets free of Protobuf/gRPC | Built | slice 1 |
 | Engine tests free of daemon-private headers and PTY | Planned | slice 2 |
 | Executor injection and single-executor affinity | Planned | slice 3; ADR-0041 |
 | Coroutine operations (`task<T>`) | Planned | slice 3; ADR-0041 |
@@ -120,8 +121,16 @@ exercises reconnect backoff without sleeping.
 All three front ends are peers over the same engine. `command/` is a
 presentation layer too: it formats one-shot verbs (`run start`, `run show`,
 `run watch`, and the `workspace` verbs) to streams and maps classified failures
-to process exit codes. The exit-code table lives there, not in the engine — an
-exit code is a process contract, not a client one.
+to process exit codes. Transport selection, endpoint discovery, request-identity
+generation, and daemon capability gating are the engine's, so no front end
+chooses a wire adapter.
+
+The exit-code table is engine vocabulary rather than `command/` policy, because
+`run_repl` also returns a process exit code as its own contract, and siting the
+table in `command/` would invert the dependency between two presentation
+layers. Moving the mapping to `command/` requires the REPL to return a
+classified `ingress_error` instead, which is a signature change deferred to the
+executor slice that reshapes the engine surface anyway.
 
 ### Served surface
 
