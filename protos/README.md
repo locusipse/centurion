@@ -133,7 +133,16 @@ and a grant carrying `filesystem.workspace.write` is now producible and durable.
 `GrantWorkspaceCapabilities` is `request_ledger` — repeating a set replacement is
 not naturally idempotent, so exactly-once comes from the durable ledger — and
 `RevokeWorkspaceCapabilities` is `achieved_state`, converging on the one end
-state a subject with no grant is in.
+state a subject with no grant is in. `achieved_state` describes repeating the
+*operation* under a re-read expectation, not repeating a *request*: both methods
+run under the durable ledger, as `UnregisterWorkspace` does, so retrying one
+request identity replays its recorded outcome and sets `replayed`. Authorization
+and the `expected_grant_revision` fence are therefore decided inside the ledger
+transaction; a fence proved ahead of it would refuse the retry of a call that had
+already succeeded and moved the revision, which is the one case the ledger exists
+to answer. A freshly decided revision mismatch reports `current_revision`; a
+replayed one does not, because that number described a state that no longer
+holds.
 
 A widened grant still confers nothing executable. The write capability is
 authority no code path consumes: no compiled tool definition declares it, so no
@@ -151,7 +160,8 @@ embed — to populate it correctly, including a per-row grant read on
 is the additive change to make when one does.
 
 Health negotiation keeps executable layers independent. Version 1 of
-`centurion.workspace.registry` covers register/unregister/list/show, version 1
+`centurion.workspace.registry` covers register/unregister/list/show and the
+grant/revoke administration bound to the same key, version 1
 of `centurion.workspace.selection` covers explicit console selection, and
 version 1 of `workspace.read_file.v1` means the workspace registry schema is
 queryable and the daemon's compiled read-tool definition is reconciled at its

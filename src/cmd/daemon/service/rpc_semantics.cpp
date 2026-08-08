@@ -97,9 +97,13 @@ constexpr std::array policies{
     // again lands on a different grant identity each time, so exactly-once has to come
     // from the durable ledger rather than from the end state.
     //
-    // Revoke is `achieved_state`, matching UnregisterWorkspace: it converges on the one
-    // end state a principal can be in with no grant, so a repeat that finds nothing to
-    // withdraw is success, not a replay artifact.
+    // Revoke is `achieved_state`, matching UnregisterWorkspace: a *distinct* request
+    // that finds nothing to withdraw converges on the one end state a principal can be
+    // in with no grant, and reports `achieved_state` rather than a refusal. That is a
+    // claim about repeating the operation, not about repeating a request — both
+    // methods, like UnregisterWorkspace, still run under the durable ledger, so a
+    // retry of the *same* request identity replays its recorded outcome and is marked
+    // `replayed`. The classification tells a client which of the two it is holding.
     rpc_operation_semantics{"centurion.v1.WorkspaceService.GrantWorkspaceCapabilities", "centurion.workspace.registry", 8 * kib,
                             64 * kib, 30s, 120s, rpc_idempotency::request_ledger, true, false},
     rpc_operation_semantics{"centurion.v1.WorkspaceService.RevokeWorkspaceCapabilities", "centurion.workspace.registry", 8 * kib,

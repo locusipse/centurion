@@ -513,3 +513,104 @@ TEST_CASE("revocation withdraws the grant wholesale and is achieved on a subject
   CHECK(stranger->result().achieved_state());
   CHECK_FALSE(stranger->result().has_grant());
 }
+
+// The canonical lost-response case, which is the whole reason these two methods run
+// under the ledger. Every case here retries the *exact* request identity after a call
+// that already succeeded and, in succeeding, moved the live grant revision away from
+// the expectation the retry still carries. The ledger has to answer before the fence
+// does, or the client is told its mutation failed when it succeeded.
+//
+// The existing widening case cannot detect this: replacing {read} with {read,write}
+// mints a fresh row, and minted rows insert at revision one, so the live revision after
+// the mutation is numerically what the request expected and its retry clears the fence
+// by coincidence. Both sections below are built to avoid that coincidence.
+TEST_CASE("a retried grant or revocation replays its recorded outcome instead of refighting the fence",
+          "[daemon][workspace][service][grant][revoke][replay]") {
+  service_fixture fixture;
+  const auto      principal    = std::string{"centurion:test:owner"};
+  const auto      workspace_id = registered_workspace(fixture, principal, "019b0000-0000-7000-8000-000000000251");
+
+  SECTION("a revocation that succeeded replays rather than refusing its own retry") {
+    auto revoked = fixture.service_.revoke_workspace_capabilities(
+        revoke_request("019b0000-0000-7000-8000-000000000252", workspace_id, principal, 1U), principal);
+    INFO((revoked ? std::string_view{} : revoked.error().message()));
+    REQUIRE(revoked.has_value());
+    CHECK_FALSE(revoked->result().replayed());
+    CHECK(revoked->result().grant().revision() == 2U);
+
+    // Nothing about the retry differs, so it still asserts revision one while the
+    // subject now holds no active grant at all — an observed revision of zero. The
+    // fence would call that a mismatch; the ledger calls it a completed request.
+    auto retried = fixture.service_.revoke_workspace_capabilities(
+        revoke_request("019b0000-0000-7000-8000-000000000252", workspace_id, principal, 1U), principal);
+    INFO((retried ? std::string_view{} : retried.error().message()));
+    REQUIRE(retried.has_value());
+    CHECK(retried->result().replayed());
+    CHECK(retried->result().grant().SerializeAsString() == revoked->result().grant().SerializeAsString());
+    CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspace_grants WHERE status = 'active'") == 0);
+  }
+
+  SECTION("a grant that relifecycled a row replays at the revision it recorded") {
+    // The first replacement mints and lands at revision one. The second relifecycles
+    // the original {read} row back to active at revision three, so the retry below
+    // asserts one against a live three and cannot pass the fence by coincidence.
+    REQUIRE(fixture.service_
+                .grant_workspace_capabilities(
+                    grant_request("019b0000-0000-7000-8000-000000000253", workspace_id, principal,
+                                  {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ,
+                                   centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_WRITE},
+                                  1U),
+                    principal)
+                .has_value());
+    auto relifecycled = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000254", workspace_id, principal,
+                      {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ}, 1U),
+        principal);
+    INFO((relifecycled ? std::string_view{} : relifecycled.error().message()));
+    REQUIRE(relifecycled.has_value());
+    CHECK_FALSE(relifecycled->result().replayed());
+    CHECK(relifecycled->result().grant().revision() == 3U);
+
+    auto retried = fixture.service_.grant_workspace_capabilities(
+        grant_request("019b0000-0000-7000-8000-000000000254", workspace_id, principal,
+                      {centurion::v1::WORKSPACE_CAPABILITY_FILESYSTEM_WORKSPACE_READ}, 1U),
+        principal);
+    INFO((retried ? std::string_view{} : retried.error().message()));
+    REQUIRE(retried.has_value());
+    CHECK(retried->result().replayed());
+    CHECK(retried->result().grant().SerializeAsString() == relifecycled->result().grant().SerializeAsString());
+    // The replay re-ran nothing: one active grant, still at three.
+    CHECK(scalar(fixture.database_path(), "SELECT revision FROM workspace_grants WHERE status = 'active'") == 3);
+    CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspace_grants WHERE status = 'active'") == 1);
+  }
+
+  SECTION("a refusal is recorded too, and its retry replays without the observed revision") {
+    // A freshly decided mismatch reports the revision the caller should have sent,
+    // which is the entire purpose of the field and is unchanged by deciding the fence
+    // inside the ledger.
+    auto stale = fixture.service_.revoke_workspace_capabilities(
+        revoke_request("019b0000-0000-7000-8000-000000000255", workspace_id, principal, 9U), principal);
+    REQUIRE_FALSE(stale.has_value());
+    CHECK(stale.error().code() == centurion::service::error_code::conflict);
+    const auto fresh = workspace_detail(stale.error());
+    CHECK(fresh.reason() == centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH);
+    CHECK(fresh.workspace_id() == workspace_id);
+    CHECK(fresh.current_revision() == 1U);
+
+    // The retry gets the same terminal refusal from the ledger, reconstructed from the
+    // recorded code and message. It carries no revision on purpose: the ledger records
+    // only stable redacted facts, and the number described a state a later replay has
+    // no reason to believe still holds.
+    auto retried = fixture.service_.revoke_workspace_capabilities(
+        revoke_request("019b0000-0000-7000-8000-000000000255", workspace_id, principal, 9U), principal);
+    REQUIRE_FALSE(retried.has_value());
+    CHECK(retried.error().code() == centurion::service::error_code::conflict);
+    const auto replayed = workspace_detail(retried.error());
+    CHECK(replayed.reason() == centurion::v1::WORKSPACE_FAILURE_REASON_REVISION_MISMATCH);
+    CHECK(replayed.workspace_id().empty());
+    CHECK(replayed.current_revision() == 0U);
+
+    // And the refusal, fresh or replayed, wrote nothing.
+    CHECK(scalar(fixture.database_path(), "SELECT count(*) FROM workspace_grants WHERE status = 'active'") == 1);
+  }
+}
