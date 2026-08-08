@@ -1010,3 +1010,100 @@ select count(*) from workspace_grants where scopes_json = '["filesystem.workspac
   CHECK(insert_grant(fixture.database_path(), "03", "centurion:test:writer",
                      R"(["filesystem.workspace.read","filesystem.workspace.write"])") == SQLITE_OK);
 }
+
+// Reaching the column CHECK at all requires removing the trigger. A BEFORE INSERT trigger fires ahead of column
+// constraints, so with workspace_grants_validate_capability_set installed every malformed insert aborts inside the
+// trigger and no column CHECK is ever evaluated -- which is why the 19-case acceptance matrix above, though it
+// covers the shapes the CHECK screens, never actually exercises the CHECK. Dropping exactly that trigger is not a
+// contrivance: it is the failure mode the CHECK exists to survive, a later migration retiring or narrowing the
+// trigger. Everything else here is the schema migration 0023 shipped, so what the CHECK is shown doing is what it
+// would do as the last line of defence.
+TEST_CASE("migration 0023 column CHECK backstops the capability-set trigger", "[store][workspace][migration][capability-set]") {
+  workspace_fixture fixture("capability-set-check-backstop");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  migrated_workspace(fixture, database, migrator);
+
+  REQUIRE(execute(fixture.database_path(), "drop trigger workspace_grants_validate_capability_set;") == SQLITE_OK);
+  REQUIRE(scalar(fixture.database_path(), "select count(*) from sqlite_schema where type = 'trigger' and name = "
+                                          "'workspace_grants_validate_capability_set'") == 0);
+
+  struct check_case {
+    std::string_view description_;
+    std::string_view scopes_;
+    int              expected_;
+  };
+
+  // The CHECK decides shape only: well-formed JSON, an array of one to six elements, minified canonical rendering.
+  // Membership, ordering, uniqueness, and read elevation are the dropped trigger's, so those rows are admitted
+  // here. The admitted half is as load-bearing as the refused half -- it is the residual exposure a narrowed
+  // trigger would leave, stated rather than assumed.
+  static constexpr auto cases = std::array{
+      check_case{"not json is refused as a constraint violation", "filesystem.workspace.read", SQLITE_CONSTRAINT},
+      check_case{"json scalar rather than array", R"("filesystem.workspace.read")", SQLITE_CONSTRAINT},
+      check_case{"object rather than array", R"({"a":1})", SQLITE_CONSTRAINT},
+      check_case{"empty set", "[]", SQLITE_CONSTRAINT},
+      check_case{"seven elements exceeds the closed vocabulary", R"(["a","b","c","d","e","f","g"])", SQLITE_CONSTRAINT},
+      check_case{"non-minified rendering", R"([ "filesystem.workspace.read" ])", SQLITE_CONSTRAINT},
+      check_case{"shape-legal, outside the vocabulary: trigger territory", R"(["git.remote.push"])", SQLITE_OK},
+      check_case{"shape-legal, unsorted: trigger territory", R"(["filesystem.workspace.write","filesystem.workspace.read"])",
+                 SQLITE_OK},
+      check_case{"shape-legal, duplicated: trigger territory", R"(["filesystem.workspace.read","filesystem.workspace.read"])",
+                 SQLITE_OK},
+      check_case{"shape-legal, unelevated: trigger territory", R"(["filesystem.workspace.write"])", SQLITE_OK},
+  };
+
+  auto ordinal = 20;
+  for (const auto& scenario : cases) {
+    ordinal += 1;
+    INFO(scenario.description_);
+    CHECK(insert_grant(fixture.database_path(), std::format("{:02}", ordinal),
+                       std::format("centurion:test:principal-{}", ordinal), scenario.scopes_) == scenario.expected_);
+  }
+}
+
+// Migration 0023 guards its JSON calls two ways, and the comments on them read as a contradiction: the column
+// CHECK's own guard leans on `and` short-circuiting around json_type, while the trigger wraps every JSON call in a
+// CASE on the stated grounds that short-circuiting is a planner optimization rather than a guarantee. This pins
+// what the pinned SQLite actually does, so neither guard gets "fixed" into the other's style on a guess.
+//
+// Both guards short-circuit here. The CHECK's does, which is why its `and` is safe. The trigger's does too --
+// stripping its CASE wrappers still yields the trigger's own abort rather than a bare malformed-JSON error -- so
+// the wrappers are redundancy against a planner that flattens the json_each subquery into a co-routine set up
+// before the guard is tested, not a workaround for one that does. Redundancy is the right call for a schema
+// constraint, but the distinction matters: if a future SQLite makes the unwrapped form raise, the second
+// expectation below flips to SQLITE_ERROR and says so directly.
+TEST_CASE("migration 0023 JSON guards short-circuit in both the CHECK and the trigger WHEN",
+          "[store][workspace][migration][capability-set]") {
+  workspace_fixture fixture("capability-set-short-circuit");
+  auto              database = open_database(fixture.database_path());
+  auto              migrator = migrations();
+  migrated_workspace(fixture, database, migrator);
+
+  REQUIRE(execute(fixture.database_path(), "drop trigger workspace_grants_validate_capability_set;") == SQLITE_OK);
+
+  // The CHECK alone. A constraint violation rather than SQLITE_ERROR is the short circuit being observed: an
+  // evaluated json_type over a non-JSON value raises, and nothing here caught such a raise.
+  CHECK(insert_grant(fixture.database_path(), "31", "centurion:test:short-circuit-check", "not json at all") ==
+        SQLITE_CONSTRAINT);
+
+  // The trigger's guard with the CASE wrappers stripped, over the same table and the same input. The trigger's own
+  // abort wins, so the leading json_valid disjunct did protect the json_each subquery behind it.
+  REQUIRE(execute(fixture.database_path(), R"sql(
+create trigger workspace_grants_probe_unwrapped
+before insert on workspace_grants
+when
+  json_valid(new.scopes_json) is not 1
+  or json_type(new.scopes_json) is not 'array'
+  or json_array_length(new.scopes_json) not between 1 and 6
+  or new.scopes_json is not (
+    select json_group_array(value)
+    from (select distinct value from json_each(new.scopes_json) order by value) as sorted
+  )
+begin
+  select raise(abort, 'unwrapped probe');
+end;
+)sql") == SQLITE_OK);
+  CHECK(insert_grant(fixture.database_path(), "32", "centurion:test:short-circuit-trigger", "not json at all") ==
+        SQLITE_CONSTRAINT);
+}

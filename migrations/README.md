@@ -46,6 +46,12 @@ The database URL must select SQLite when invoking SQLx CLI.
 - Sequence gaps, checksum mismatches, missing pairs, and a missing applied file
   are errors.
 - Both directions must be exercised by migration tests.
+- A rebuild that renames under `pragma legacy_alter_table` (first used by
+  `0023_grant_capability_sets`) renames without rewriting, so the stored DDL
+  keeps the table name quoted — `CREATE TABLE "workspace_grants"` — where a
+  table created directly under that name stores it unquoted. The difference is
+  textual only; do not chase it as a phantom diff when comparing a rebuilt
+  database against a freshly built reference.
 - SQL uses the repository-root `.sqlfluff` policy: SQLite syntax, lowercase
   keywords and names, two-space indentation, and a 130-column maximum.
 - End-of-line comments align within their statement. Prefer standalone `--`

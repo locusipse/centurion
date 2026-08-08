@@ -33,12 +33,22 @@ create table workspace_grants_next (
   -- legal set is longer. Minified canonical form is load-bearing rather than
   -- cosmetic: the read-only set must stay byte-identical to the literal that
   -- existing authorization predicates and the down migration compare against.
-  -- The guard is a CASE rather than an AND chain because json_array_length and
-  -- json raise a malformed-JSON error rather than returning NULL, and AND does not
-  -- reliably short-circuit around them; CASE evaluates its branches lazily, so a
-  -- non-JSON value fails as a constraint violation instead of a bare SQL error.
+  -- The guard is a CASE rather than a flat AND chain because json_array_length and
+  -- json raise a malformed-JSON error rather than returning NULL; CASE evaluates
+  -- only the branch it selects, so a non-JSON value fails as a constraint violation
+  -- instead of a bare SQL error.
   -- The explicit else 0 matters because a CHECK whose expression evaluates to NULL
   -- passes, so every non-array shape has to land on a literal false.
+  -- The AND that remains inside the when arm is not the same bet, and does not
+  -- contradict the wrapper note on the trigger below: a CHECK's own expression is
+  -- short-circuited, so json_type never sees the non-JSON value that json_valid
+  -- already rejected. The trigger's note is about a guard whose right operand is a
+  -- subquery over a table-valued function, where the planner may set the co-routine
+  -- up before the guard is tested. Under the pinned SQLite neither form actually
+  -- raises -- both are short-circuited, which the short-circuit case in
+  -- tests/store/workspace_repository_tests.cpp pins -- so the trigger's wrappers are
+  -- redundancy against a planner that does, not a workaround for one that does now.
+  -- Do not reconcile the two by rewriting either guard into the other's style.
   -- Membership, ordering, uniqueness, and the read-elevation rule need json_each,
   -- which is a table-valued function and therefore unavailable in a CHECK; they
   -- are enforced by workspace_grants_validate_capability_set below.
@@ -82,6 +92,13 @@ drop table workspace_grants;
 -- workspace_grants that does not exist between the drop above and the rename below, so the reparse fails.
 -- The legacy rename renames the table without rewriting references, which is what is wanted here: every
 -- existing reference already names workspace_grants, and nothing references workspace_grants_next.
+--
+-- One artifact of renaming without rewriting: the stored DDL keeps the quoted name the rename produced, so
+-- sqlite_schema.sql for this table reads create table "workspace_grants" where a database that created the
+-- table under that name directly stores it unquoted. The same holds after the downgrade. The difference is
+-- textual only -- columns, constraints, and triggers are identical, and no code path reads sqlite_schema.sql
+-- for this table -- but it does mean the post-downgrade DDL does not diff identical against a reference
+-- database built to 0022, contrary to what this migration's delivery report claimed.
 pragma legacy_alter_table = on;
 alter table workspace_grants_next rename to workspace_grants;
 pragma legacy_alter_table = off;
@@ -96,12 +113,16 @@ where status = 'active';
 --
 -- Every JSON call is wrapped in the same validity CASE rather than relying on the
 -- leading json_valid branch to short-circuit. OR short-circuiting is a planner
--- optimization, not a guarantee -- subqueries over a table-valued function get
--- flattened into co-routines that are set up before the branch is tested -- and
+-- optimization, not a guarantee: a subquery over a table-valued function may be
+-- flattened into a co-routine that is set up before the branch is tested, and
 -- json_each, json_array_length, and json_extract raise a bare malformed-JSON
--- error instead of returning NULL. Without the wrapper, a non-JSON value fails
--- with SQLITE_ERROR rather than a constraint violation. Substituting the empty
--- array keeps the failure on the length branch below.
+-- error instead of returning NULL, so an unprotected call would fail a non-JSON
+-- value with SQLITE_ERROR rather than a constraint violation. The pinned SQLite
+-- does short-circuit this guard, so the wrappers are redundancy rather than a
+-- fix for present behavior; see the note on the scopes_json CHECK above, which
+-- relies on short-circuiting for the same reason and is not in conflict with
+-- this one. Substituting the empty array keeps the failure on the length branch
+-- below.
 --
 -- Membership, uniqueness, ordering, and minified canonical form are all decided by
 -- one comparison: rebuild the set as a sorted, de-duplicated, vocabulary-filtered
