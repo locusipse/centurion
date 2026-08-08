@@ -1,3 +1,30 @@
+# The CLI suites are split by what they need to run, so the engine suite stays
+# fast and hermetic while the integration suite keeps the expensive seams.
+#
+# centurion_cli_engine_tests deliberately links no daemon target and defines no
+# CENTURION_CLI_BINARY: it drives the client engine against in-process gRPC and
+# loopback socket fakes only. That absence is the point — it is what stops
+# engine coverage from quietly depending on a real console engine, a listener,
+# or a pseudo-terminal.
+add_executable(centurion_cli_engine_tests cli_engine_tests.cpp)
+
+set_target_properties(centurion_cli_engine_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_cli_engine_tests
+  PRIVATE centurion::cli_app centurion_cli_grpc_generated grpc++ centurion::async
+          centurion::options centurion::warnings centurion::test_support
+          Catch2::Catch2WithMain centurion_catch2_compat)
+
+# A distinct prefix rather than an extra label: `catch_discover_tests` keeps only
+# the first entry of a LABELS list, so `ctest -L engine` would never select this
+# suite. The prefix makes `ctest -R centurion.cli.engine` the way to run the
+# fast, hermetic half on its own.
+catch_discover_tests(
+  centurion_cli_engine_tests
+  TEST_PREFIX "centurion.cli.engine."
+  PROPERTIES LABELS "cli")
+
 add_executable(centurion_cli_tests cli_tests.cpp)
 
 set_target_properties(centurion_cli_tests PROPERTIES CXX_MODULE_STD ON)

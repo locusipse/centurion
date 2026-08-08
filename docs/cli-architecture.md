@@ -32,7 +32,7 @@ Slice numbers below refer to the terminal client architecture sequence in
 | Layered layout (`engine/`, `repl/`, `tui/`, `command/`) | Built | slice 1 |
 | One-shot run and workspace verbs behind an engine API | Built | slice 1 |
 | Presentation targets free of Protobuf/gRPC | Built | slice 1 |
-| Engine tests free of daemon-private headers and PTY | Planned | slice 2 |
+| Engine tests free of daemon-private headers and PTY | Built | slice 2 |
 | Executor injection and single-executor affinity | Planned | slice 3; ADR-0041 |
 | Coroutine operations (`task<T>`) | Planned | slice 3; ADR-0041 |
 | `task_scope`-owned run observers | Planned | slice 3; today `linked_run_observers` runs a 16-thread pool |
