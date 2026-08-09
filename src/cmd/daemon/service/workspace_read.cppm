@@ -82,6 +82,100 @@ export auto workspace_read_failure_name(workspace_read_failure_class value) noex
  */
 export auto workspace_read_content_encoding_name(workspace_read_content_encoding value) noexcept -> std::string_view;
 
+/**
+ * @brief Move-only owner of one descriptor opened during contained workspace traversal.
+ *
+ * Exported so that a second contained primitive can hold a traversed handle for as long as it
+ * needs one. A default-constructed value owns nothing and reports a negative descriptor, which
+ * is how @ref open_workspace_parent_directory spells "the parent is the root itself".
+ */
+export class workspace_descriptor {
+  int _value{-1};
+
+public:
+  /** @brief Adopt an open descriptor. @param value Descriptor to own, negative for none. */
+  explicit workspace_descriptor(int value = -1) noexcept;
+
+  /** @brief Close the owned descriptor. */
+  ~workspace_descriptor();
+
+  /** @brief Take ownership from another holder. @param other Holder to consume. */
+  workspace_descriptor(workspace_descriptor&& other) noexcept;
+
+  /** @brief Replace the owned descriptor. @param other Holder to consume. @return This holder. */
+  auto operator=(workspace_descriptor&& other) noexcept -> workspace_descriptor&;
+
+  workspace_descriptor(const workspace_descriptor&)                    = delete;
+  auto operator=(const workspace_descriptor&) -> workspace_descriptor& = delete;
+
+  /** @brief Borrow the owned descriptor. @return Descriptor, or a negative value when none is owned. */
+  [[nodiscard]] auto get() const noexcept -> int;
+
+  /** @brief Relinquish ownership without closing. @return Previously owned descriptor. */
+  [[nodiscard]] auto release() noexcept -> int;
+};
+
+/** @brief One canonical workspace-relative path together with the components a traversal walks. */
+export struct workspace_relative_path {
+  std::string              normalized_; /**< Canonical `a/b/c` spelling with no empty, `.`, or `..` component. */
+  std::vector<std::string> components_; /**< Ordered components; never empty, the last one is the leaf. */
+};
+
+/**
+ * @brief Normalize one untrusted workspace-relative path into traversable components.
+ *
+ * Rejects absolute paths, embedded NUL or backslash, invalid UTF-8, any `..` component, and a
+ * path whose canonical spelling exceeds the frozen ceiling. This is the single normalization both
+ * contained primitives use, so a mutation can never reach a path a read could not.
+ * @param input Untrusted relative path.
+ * @param maximum_bytes Frozen canonical-path byte ceiling.
+ * @return Canonical spelling and components, or a stable redacted failure.
+ */
+export auto normalize_workspace_relative_path(std::string_view input, std::uint64_t maximum_bytes)
+    -> std::expected<workspace_relative_path, workspace_read_failure>;
+
+/**
+ * @brief Report whether a byte sequence is well-formed UTF-8.
+ *
+ * The read primitive uses this to choose a lossless content encoding; the mutation primitive uses
+ * it to refuse the non-UTF-8 writes ADR-0040 excludes, so both answer the question identically.
+ * @param value Bytes to validate.
+ * @return Whether every sequence is a shortest-form, non-surrogate, in-range code point.
+ */
+export auto workspace_text_is_utf8(std::string_view value) noexcept -> bool;
+
+/**
+ * @brief Open one path relative to a directory handle, retrying only an interrupted call.
+ * @param parent Directory descriptor the name resolves against.
+ * @param name Single path component.
+ * @param flags Open flags; callers supply `O_NOFOLLOW` for contained traversal.
+ * @return Open descriptor, or a negative value with `errno` set.
+ */
+export auto workspace_openat(int parent, const char* name, int flags) noexcept -> int;
+
+/**
+ * @brief Classify a failed handle-relative open without leaking path or content data.
+ * @param parent Directory the failed open was resolved against.
+ * @param component Component that failed to open.
+ * @param failure `errno` captured immediately after the failed call.
+ * @return Stable redacted failure class.
+ */
+export auto classify_workspace_open_failure(int parent, const std::string& component, int failure)
+    -> workspace_read_failure_class;
+
+/**
+ * @brief Walk every component but the last from a root handle with per-hop no-follow opens.
+ *
+ * Each hop is opened relative to the previous directory handle, so no pathname is re-resolved and a
+ * component swapped after a hop cannot redirect anything already traversed.
+ * @param root_descriptor Retained workspace root directory descriptor.
+ * @param components Ordered normalized components whose last entry is the leaf.
+ * @return Owned handle to the leaf's parent directory, or an unowned holder when the root is that
+ *         parent, or a stable redacted failure.
+ */
+export auto open_workspace_parent_directory(int root_descriptor, std::span<const std::string> components)
+    -> std::expected<workspace_descriptor, workspace_read_failure>;
+
 /** @brief Move-only daemon-owned reader retaining one already-open workspace root descriptor. */
 export class workspace_file_reader {
   int _root_descriptor{-1};
@@ -114,6 +208,16 @@ public:
    * @return Reader bound to the opened directory inode, or a redacted failure.
    */
   static auto open_root(const std::filesystem::path& root) -> std::expected<workspace_file_reader, workspace_read_failure>;
+
+  /**
+   * @brief Relinquish the retained root descriptor without closing it.
+   *
+   * Exists so a second contained primitive can adopt a root that was opened under this validated
+   * opener rather than resolving the root path a second time. A reader that has released its root
+   * retains none, and every subsequent read reports @ref workspace_read_failure_class::root_unavailable.
+   * @return Previously retained root descriptor, or a negative value when none was held.
+   */
+  [[nodiscard]] auto release_root() noexcept -> int;
 
   /**
    * @brief Normalize and synchronously read one regular file beneath the retained root.

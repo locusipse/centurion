@@ -234,6 +234,20 @@ catch_discover_tests(
   TEST_PREFIX "centurion.daemon.workspace.read."
   PROPERTIES LABELS "daemon;workspace;tool;filesystem;unit")
 
+add_executable(centurion_workspace_write_tests workspace_write_tests.cpp)
+
+set_target_properties(centurion_workspace_write_tests PROPERTIES CXX_MODULE_STD ON)
+
+target_link_libraries(
+  centurion_workspace_write_tests
+  PRIVATE centurion::daemon_service centurion::daemon_model centurion::store centurion::crypto centurion::options
+          centurion::warnings Catch2::Catch2WithMain centurion_catch2_compat)
+
+catch_discover_tests(
+  centurion_workspace_write_tests
+  TEST_PREFIX "centurion.daemon.workspace.write."
+  PROPERTIES LABELS "daemon;workspace;tool;filesystem;containment;unit")
+
 add_executable(centurion_console_service_tests console_service_tests.cpp)
 
 target_compile_definitions(

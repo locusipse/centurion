@@ -23,42 +23,6 @@ import std;
 namespace centurion::daemon {
 namespace {
 
-class file_descriptor {
-  int _value{-1};
-
-public:
-  explicit file_descriptor(int value = -1) noexcept : _value(value) {
-  }
-
-  ~file_descriptor() {
-    if (_value >= 0)
-      ::close(_value);
-  }
-
-  file_descriptor(file_descriptor&& other) noexcept : _value(std::exchange(other._value, -1)) {
-  }
-
-  auto operator=(file_descriptor&& other) noexcept -> file_descriptor& {
-    if (this != &other) {
-      if (_value >= 0)
-        ::close(_value);
-      _value = std::exchange(other._value, -1);
-    }
-    return *this;
-  }
-
-  file_descriptor(const file_descriptor&)                    = delete;
-  auto operator=(const file_descriptor&) -> file_descriptor& = delete;
-
-  [[nodiscard]] auto get() const noexcept -> int {
-    return _value;
-  }
-
-  [[nodiscard]] auto release() noexcept -> int {
-    return std::exchange(_value, -1);
-  }
-};
-
 auto valid_utf8(std::string_view value) noexcept -> bool {
   std::size_t index{};
   while (index < value.size()) {
@@ -96,8 +60,14 @@ auto valid_utf8(std::string_view value) noexcept -> bool {
   return true;
 }
 
-auto normalize_relative_path(std::string_view input, std::uint64_t maximum_bytes)
-    -> std::expected<std::pair<std::string, std::vector<std::string>>, workspace_read_failure> {
+} // namespace
+
+auto workspace_text_is_utf8(std::string_view value) noexcept -> bool {
+  return valid_utf8(value);
+}
+
+auto normalize_workspace_relative_path(std::string_view input, std::uint64_t maximum_bytes)
+    -> std::expected<workspace_relative_path, workspace_read_failure> {
   if (input.empty() || input.contains('\0') || input.contains('\\') || !valid_utf8(input) || input.starts_with('/'))
     return std::unexpected(workspace_read_failure{workspace_read_failure_class::invalid_path});
   std::vector<std::string> components;
@@ -127,8 +97,10 @@ auto normalize_relative_path(std::string_view input, std::uint64_t maximum_bytes
     normalized += '/' + components[index];
   if (normalized.size() > maximum_bytes)
     return std::unexpected(workspace_read_failure{workspace_read_failure_class::path_too_long});
-  return std::pair{std::move(normalized), std::move(components)};
+  return workspace_relative_path{.normalized_ = std::move(normalized), .components_ = std::move(components)};
 }
+
+namespace {
 
 auto open_retrying(const char* path, int flags) noexcept -> int {
   int descriptor;
@@ -138,15 +110,17 @@ auto open_retrying(const char* path, int flags) noexcept -> int {
   return descriptor;
 }
 
-auto openat_retrying(int parent, const char* path, int flags) noexcept -> int {
+} // namespace
+
+auto workspace_openat(int parent, const char* name, int flags) noexcept -> int {
   int descriptor;
   do {
-    descriptor = ::openat(parent, path, flags);
+    descriptor = ::openat(parent, name, flags);
   } while (descriptor < 0 && errno == EINTR);
   return descriptor;
 }
 
-auto classify_open_failure(int parent, const std::string& component, int failure) -> workspace_read_failure_class {
+auto classify_workspace_open_failure(int parent, const std::string& component, int failure) -> workspace_read_failure_class {
   if (failure == ENOENT)
     return workspace_read_failure_class::not_found;
   if (failure == EACCES || failure == EPERM)
@@ -168,6 +142,54 @@ auto classify_open_failure(int parent, const std::string& component, int failure
   }
   return workspace_read_failure_class::io_failure;
 }
+
+workspace_descriptor::workspace_descriptor(int value) noexcept : _value(value) {
+}
+
+workspace_descriptor::~workspace_descriptor() {
+  if (_value >= 0)
+    ::close(_value);
+}
+
+workspace_descriptor::workspace_descriptor(workspace_descriptor&& other) noexcept : _value(std::exchange(other._value, -1)) {
+}
+
+auto workspace_descriptor::operator=(workspace_descriptor&& other) noexcept -> workspace_descriptor& {
+  if (this != &other) {
+    if (_value >= 0)
+      ::close(_value);
+    _value = std::exchange(other._value, -1);
+  }
+  return *this;
+}
+
+auto workspace_descriptor::get() const noexcept -> int {
+  return _value;
+}
+
+auto workspace_descriptor::release() noexcept -> int {
+  return std::exchange(_value, -1);
+}
+
+// Every hop after the first is opened relative to the handle the previous hop produced, and the
+// handle is retained rather than the name, so a component replaced after it was traversed cannot
+// redirect anything downstream of it. An empty holder means the leaf's parent is the root, which
+// is the caller's own retained descriptor and is deliberately not duplicated here.
+auto open_workspace_parent_directory(int root_descriptor, std::span<const std::string> components)
+    -> std::expected<workspace_descriptor, workspace_read_failure> {
+  int                  parent = root_descriptor;
+  workspace_descriptor opened_directory;
+  for (std::size_t index = 0; index + 1U < components.size(); ++index) {
+    const auto descriptor = workspace_openat(parent, components[index].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (descriptor < 0)
+      return std::unexpected(workspace_read_failure{classify_workspace_open_failure(parent, components[index], errno)});
+    opened_directory = workspace_descriptor(descriptor);
+    parent           = opened_directory.get();
+  }
+  return opened_directory;
+}
+
+namespace {
 
 // The canonical durable form of one tool result (ADR-0020). Keys are emitted
 // in lexicographic order — that ordering is the canonical contract, not a
@@ -769,11 +791,15 @@ auto workspace_file_reader::open_root(const std::filesystem::path& root)
   return workspace_file_reader(descriptor);
 }
 
+auto workspace_file_reader::release_root() noexcept -> int {
+  return std::exchange(_root_descriptor, -1);
+}
+
 auto normalize_workspace_read_request(const workspace_read_request& request, const store::workspace_read_tool_limits& limits)
     -> std::expected<store::workspace_read_arguments, workspace_read_failure> {
   if (limits.maximum_path_bytes_ == 0U || limits.maximum_read_bytes_ == 0U)
     return std::unexpected(workspace_read_failure{workspace_read_failure_class::range_out_of_bounds});
-  auto normalized = normalize_relative_path(request.path_, limits.maximum_path_bytes_);
+  auto normalized = normalize_workspace_relative_path(request.path_, limits.maximum_path_bytes_);
   if (!normalized)
     return std::unexpected(normalized.error());
   if ((request.length_ && *request.length_ > limits.maximum_read_bytes_) ||
@@ -782,7 +808,7 @@ auto normalize_workspace_read_request(const workspace_read_request& request, con
       limits.maximum_read_bytes_ > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()))
     return std::unexpected(workspace_read_failure{workspace_read_failure_class::range_out_of_bounds});
   return store::workspace_read_arguments{
-      .normalized_path_ = std::move(normalized->first),
+      .normalized_path_ = std::move(normalized->normalized_),
       .offset_          = request.offset_,
       .length_          = request.length_,
   };
@@ -796,25 +822,21 @@ auto workspace_file_reader::read(const workspace_read_request& request, const st
   auto arguments = normalize_workspace_read_request(request, limits);
   if (!arguments)
     return std::unexpected(arguments.error());
-  auto normalized = normalize_relative_path(arguments->normalized_path_, limits.maximum_path_bytes_);
+  auto normalized = normalize_workspace_relative_path(arguments->normalized_path_, limits.maximum_path_bytes_);
   if (!normalized)
     return std::unexpected(normalized.error());
-  const auto& [normalized_path, components] = *normalized;
-  int             parent                    = _root_descriptor;
-  file_descriptor opened_directory;
-  for (std::size_t index = 0; index + 1U < components.size(); ++index) {
-    const auto descriptor = openat_retrying(parent, components[index].c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (descriptor < 0)
-      return std::unexpected(workspace_read_failure{classify_open_failure(parent, components[index], errno)});
-    opened_directory = file_descriptor(descriptor);
-    parent           = opened_directory.get();
-  }
+  const auto& normalized_path  = normalized->normalized_;
+  const auto& components       = normalized->components_;
+  auto        opened_directory = open_workspace_parent_directory(_root_descriptor, components);
+  if (!opened_directory)
+    return std::unexpected(opened_directory.error());
+  const int  parent = opened_directory->get() >= 0 ? opened_directory->get() : _root_descriptor;
   const auto final_descriptor =
-      openat_retrying(parent, components.back().c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+      workspace_openat(parent, components.back().c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (final_descriptor < 0)
-    return std::unexpected(workspace_read_failure{classify_open_failure(parent, components.back(), errno)});
-  file_descriptor file(final_descriptor);
-  struct stat     metadata{};
+    return std::unexpected(workspace_read_failure{classify_workspace_open_failure(parent, components.back(), errno)});
+  workspace_descriptor file(final_descriptor);
+  struct stat          metadata{};
   if (::fstat(file.get(), &metadata) != 0)
     return std::unexpected(workspace_read_failure{workspace_read_failure_class::io_failure});
   if (!S_ISREG(metadata.st_mode))
